@@ -13,6 +13,7 @@ from pathlib import Path
 from re import split
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from modules.supported_module_names import Modules
 from slips_files.common.parsers.analysis_config import (
     is_isolated_run,
 )
@@ -577,6 +578,28 @@ class ZeekInputUtils:
         )
 
         cmd = builder.build(pcap_or_interface, tcpdump_filter=tcpdump_filter)
+        packet_options = self.input.conf.read_configuration(
+            Modules.BEACONING.value, "packet_timing", {}
+        )
+        if (
+            isinstance(packet_options, dict)
+            and packet_options.get("enabled") is True
+            and self.input.conf.beaconing_enabled()
+            and Modules.BEACONING.value
+            not in self.input.conf.read_configuration("modules", "disable", [])
+        ):
+            from modules.beaconing.settings import PacketTimingSettings
+
+            packet_settings = PacketTimingSettings.from_config(self.input.conf)
+            cmd.extend(
+                [
+                    os.path.join(
+                        os.getcwd(), "zeek-scripts", "packet-timing.zeek"
+                    ),
+                    "-e",
+                    packet_settings.zeek_overrides(),
+                ]
+            )
         return cmd
 
     def run_zeek(
