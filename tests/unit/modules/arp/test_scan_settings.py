@@ -51,3 +51,15 @@ def test_settings_are_read_from_the_arp_section() -> None:
         call.args[0] for call in conf.read_configuration.call_args_list
     }
     assert sections_read == {"arp"}
+
+
+def test_all_arp_options_have_plain_web_explanations() -> None:
+    """Expose the meaning of every detector option in the Configuration tab."""
+    _factory = ModuleFactory()
+    from dataclasses import fields
+    from modules.arp.scan_settings import ARP_SCAN_EXPLANATIONS
+    from modules.web_interface.server import RunDataReader
+    assert set(ARP_SCAN_EXPLANATIONS) == {item.name for item in fields(ARPScanSettings)}
+    assert "alone never" in RunDataReader._setting_explanation("arp", "scan_min_targets")
+    assert "application bytes" in RunDataReader._setting_explanation("arp", "scan_familiar_min_interval_seconds")
+    assert "does not increase scores" in RunDataReader._setting_explanation("arp", "scan_broad_targets")
