@@ -32,6 +32,8 @@ from slips_files.core.database.sqlite_db.detection_history import (
     DetectionHistory,
     initialize_detection_history,
 )
+from slips_files.core.database.sqlite_db.packet_flows import find_packet_flow
+
 
 
 class SQLiteDB(ISQLite):
@@ -602,6 +604,7 @@ class SQLiteDB(ISQLite):
         res = self.select("flows", condition=condition, params=tuple(params))
         res = res[0][1] if res else {}
         return {uid: res}
+
 
     @staticmethod
     def _flow_event_time(flow) -> float:
