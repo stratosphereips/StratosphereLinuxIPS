@@ -153,6 +153,11 @@ to that folder.
 
 ### Running Slips as a daemon
 
+The interactive summary's **Evidence** value counts evidence currently retained
+in the active Redis run. A new finding increases it; removing a whitelisted or
+disabled finding decreases it once. Restarting the evidence handler preserves
+the existing count, and startup repairs negative counters left by older runs.
+
 ```bash
 ./slips.py -i eth0 -o output/my-network -w -D
 ```
