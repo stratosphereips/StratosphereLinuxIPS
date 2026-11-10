@@ -4,6 +4,7 @@
 # and final cleanup for ProcessManager.
 import multiprocessing
 import os
+import platform
 import select
 import signal
 import sys
@@ -764,6 +765,10 @@ class ShutdownMixin:
 
     def _handle_firewall_after_analysis(self) -> None:
         """Keep or remove managed firewall rules after an interactive run."""
+        if not self.main.args.blocking:
+            return
+        if platform.system() not in {"Linux", "Darwin"}:
+            return
         if has_slips_firewall_rules is None or not has_slips_firewall_rules():
             return
 

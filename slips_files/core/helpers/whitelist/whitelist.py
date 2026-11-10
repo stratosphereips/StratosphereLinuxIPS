@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
-import ipaddress
 import time
+import ipaddress
+import json
 from collections import OrderedDict
 from typing import (
     Any,
@@ -30,11 +31,13 @@ from slips_files.core.structures.evidence import (
     Attacker,
     Victim,
     IoCType,
+    is_icmp_protocol,
 )
 
 
 class Whitelist:
     name = "whitelist"
+    AIRPLAY_INFO_URI = "/info?txtAirPlay&txtRAOP RTSP/1."
 
     def __init__(self, logger: Output, db, bloom_filter_manager: BFManager):
         self.printer = Printer(logger, self.name)
@@ -54,6 +57,14 @@ class Whitelist:
         self._own_source_cache: OrderedDict[str, tuple[bool, float]] = (
             OrderedDict()
         )
+        self._filter_slips_own_traffic = (
+            self.db.get_input_type() == InputType.INTERFACE
+        )
+        self._own_source_cache: OrderedDict[str, tuple[bool, float]] = (
+            OrderedDict()
+        )
+        self._uri_rules: Dict[str, Dict[str, str]] = {}
+        self._uri_rules_refresh_at = 0.0
 
     def read_configuration(self):
         conf = ConfigParser()
@@ -69,6 +80,48 @@ class Whitelist:
         self.db.set_whitelist("domains", self.parser.whitelisted_domains)
         self.db.set_whitelist("organizations", self.parser.whitelisted_orgs)
         self.db.set_whitelist("macs", self.parser.whitelisted_mac)
+        self.db.set_whitelist("uris", self.parser.whitelisted_uris)
+        self._uri_rules_refresh_at = 0.0
+
+    def _flow_matches_whitelisted_uri(self, flow: Any) -> bool:
+        """Match request URI rules against HTTP and tagged parent connections.
+
+        Parameters:
+            flow: Parsed Zeek connection or HTTP record.
+
+        Returns:
+            Whether a flow-suppression URI rule matches this record.
+        """
+        flow_type = str(getattr(flow, "type_", ""))
+        if flow_type not in {"http", "conn"}:
+            return False
+        uri = str(getattr(flow, "uri", "")) if flow_type == "http" else ""
+        services = str(getattr(flow, "appproto", "")).split(",")
+        if not uri and "airplay-info" not in services:
+            return False
+        now = time.monotonic()
+        if now >= self._uri_rules_refresh_at:
+            rules: Dict[str, Dict[str, str]] = {}
+            for value, details in self.db.get_whitelist("uris").items():
+                try:
+                    parsed = json.loads(details)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(parsed, dict):
+                    rules[str(value)] = parsed
+            self._uri_rules = rules
+            self._uri_rules_refresh_at = now + 2
+        return any(
+            rule.get("what_to_ignore") in {"flows", "both"}
+            and (
+                uri == value
+                or (
+                    "airplay-info" in services
+                    and value == self.AIRPLAY_INFO_URI
+                )
+            )
+            for value, rule in self._uri_rules.items()
+        )
 
     def _check_if_whitelisted_domains_of_flow(self, flow) -> bool:
         dst_domains_to_check: List[str] = (
@@ -92,15 +145,19 @@ class Whitelist:
                 return True
         return False
 
-    def _flow_contains_whitelisted_ip(self, flow):
+    def _flow_contains_whitelisted_ip(self, flow) -> bool:
         """
         Returns True if any of the flow ips are whitelisted.
         checks the saddr, the daddr, and the dns answer
         """
-        if self.ip_analyzer.is_whitelisted(flow.saddr, Direction.SRC, "flows"):
+        if self.ip_analyzer.is_whitelisted(
+            flow.saddr, Direction.SRC, "flows", getattr(flow, "sport", None)
+        ):
             return True
 
-        if self.ip_analyzer.is_whitelisted(flow.daddr, Direction.DST, "flows"):
+        if self.ip_analyzer.is_whitelisted(
+            flow.daddr, Direction.DST, "flows", getattr(flow, "dport", None)
+        ):
             return True
 
         for answer in self.ip_analyzer.extract_dns_answers(flow):
@@ -139,6 +196,12 @@ class Whitelist:
          of this flow is whitelisted.
         """
         if self._is_slips_own_flow(flow):
+            return True
+
+        if self._is_slips_own_flow(flow):
+            return True
+
+        if self._flow_matches_whitelisted_uri(flow):
             return True
 
         if self._check_if_whitelisted_domains_of_flow(flow):
@@ -228,7 +291,9 @@ class Whitelist:
         """extracts all the ips it can from the given attacker/victim"""
         # check the IPs that belong to this domain
         entity_ip = (
-            [entity.value] if entity.ioc_type == IoCType.IP.name else []
+            [entity.value]
+            if entity.ioc_type in (IoCType.IP, IoCType.IP.name)
+            else []
         )
         resolutions: List[str] = (
             entity.DNS_resolution if entity.DNS_resolution else []
@@ -246,7 +311,9 @@ class Whitelist:
         cnames = entity.CNAME if entity.CNAME else []
         sni = [entity.SNI] if entity.SNI else []
         entity_domain = (
-            [entity.value] if entity.ioc_type == IoCType.DOMAIN.name else []
+            [entity.value]
+            if entity.ioc_type in (IoCType.DOMAIN, IoCType.DOMAIN.name)
+            else []
         )
         unique_domains = set(sni + queries + cnames + entity_domain)
         return unique_domains
@@ -265,16 +332,42 @@ class Whitelist:
             return False
 
         what_to_ignore = "alerts"
+        port = (
+            evidence.src_port
+            if entity.direction in (Direction.SRC, Direction.SRC.name)
+            else evidence.dst_port
+        )
 
         for ip in self.extract_ips_from_entity(entity):
+            destination = (
+                {"dst_port": evidence.dst_port}
+                if entity.direction in (Direction.SRC, Direction.SRC.name)
+                and entity.ioc_type in (IoCType.IP, IoCType.IP.name)
+                and ip == entity.value
+                and not is_icmp_protocol(getattr(evidence, "proto", None))
+                else {}
+            )
             if self.ip_analyzer.is_whitelisted(
-                ip, entity.direction, what_to_ignore
+                ip,
+                entity.direction,
+                what_to_ignore,
+                (
+                    port
+                    if entity.ioc_type in (IoCType.IP, IoCType.IP.name)
+                    and ip == entity.value
+                    else None
+                ),
+                evidence.evidence_type.name,
+                **destination,
             ):
                 return True
 
         for domain in self.extract_domains_from_entity(entity):
             if self.domain_analyzer.is_whitelisted(
-                domain, Direction.DST, what_to_ignore
+                domain,
+                entity.direction,
+                what_to_ignore,
+                evidence.evidence_type.name,
             ):
                 return True
 
