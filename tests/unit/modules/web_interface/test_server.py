@@ -36,7 +36,7 @@ from slips_files.common import web_auth
 from slips_files.common.slips_utils import utils
 from slips_files.common.mac import classify_mac
 from slips_files.common.sqlite_flock import SQLiteFlock
-from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
+from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore, read_host_profiles
 from tests.module_factory import ModuleFactory
 from redis.exceptions import ConnectionError as RedisConnectionError
 from slips_files.core.database.sqlite_db.database import SQLiteDB
@@ -193,7 +193,7 @@ def test_hourly_detection_pages_match_direct_queries(
     expected = reader.evidence(query)
     maintenance = DetectionHistory(db.conn, str(tmp_path))
     for _ in range(100):
-        if not maintenance.summary_step(2):
+        if not maintenance.update_hourly_summaries_batch(2):
             break
     result = reader.evidence(query)
     assert result == expected
@@ -222,11 +222,11 @@ def test_archive_context_resolves_other_segments_and_active_evidence(
     )
     maintenance = DetectionHistory(db.conn, str(tmp_path))
     for _ in range(5):
-        maintenance.archive_step("evidence", 100, 10, 1700000000)
+        maintenance.archive_next_batch("evidence", 100, 10, 1700000000)
     for _ in range(5):
-        maintenance.archive_step("alerts", 100, 10, 1703000000)
+        maintenance.archive_next_batch("alerts", 100, 10, 1703000000)
     for index in range(extra_segments):
-        archive = maintenance._open_archive(
+        archive = maintenance._open_archive_db(
             f"detections-2023-12-{index+10:04d}.sqlite"
         )
         archive.close()
@@ -438,7 +438,7 @@ def test_host_names_inventory_and_details_reject_ambiguous_mdns(
         "gateway_mac": "aa:bb:cc:dd:ee:01",
         "local_network": "192.168.1.0/24",
     }
-    store = HostProfileStore(
+    store = ModuleFactory().create_host_profile_store_obj(
         reader.host_profiles_path, "current", lambda _: network, ["en0"]
     )
     with connect_history(reader.history_path) as connection:
@@ -447,7 +447,7 @@ def test_host_names_inventory_and_details_reject_ambiguous_mdns(
                 "INSERT INTO host_snapshots VALUES (?, ?, ?)",
                 (ip, now, json.dumps({"ip": ip, "scope": "local"})),
             )
-            store.observe_flow(
+            store.save_host_identity_from_flow(
                 SimpleNamespace(
                     type_="conn",
                     interface="en0",
@@ -462,9 +462,7 @@ def test_host_names_inventory_and_details_reject_ambiguous_mdns(
                 "INSERT INTO facts VALUES (?,?,'mdns_name','storm.local',100,100,1)",
                 ("gateway:aa:bb:cc:dd:ee:01", ip),
             )
-    HostProfileStore.set_host_annotation(
-        reader.host_profiles_path,
-        "192.168.1.112",
+    ModuleFactory().create_host_profile_store_obj(reader.host_profiles_path).set_host_annotation("192.168.1.112",
         "gateway:aa:bb:cc:dd:ee:01",
         "iPad-Storm",
         "Tablet",
@@ -607,16 +605,15 @@ def _network_scope_reader(tmp_path: Path) -> RunDataReader:
             "VALUES (?,1,?,?,?,'udp',?,1)",
             flows,
         )
-    store = HostProfileStore(
+    store = ModuleFactory().create_host_profile_store_obj(
         reader.host_profiles_path,
         "output/network-test:123",
         lambda _: state,
         ["en0"],
     )
-    HostProfileStore.set_network_name(
-        reader.host_profiles_path, "gateway:aa:bb:cc:dd:ee:01", "Home-Wifi6"
+    ModuleFactory().create_host_profile_store_obj(reader.host_profiles_path).set_network_name("gateway:aa:bb:cc:dd:ee:01", "Home-Wifi6"
     )
-    store.observe_flow(
+    store.save_host_identity_from_flow(
         SimpleNamespace(
             interface="en0",
             starttime=now - 1200,
@@ -625,9 +622,9 @@ def _network_scope_reader(tmp_path: Path) -> RunDataReader:
             daddr="192.168.1.1",
         )
     )
-    store.observe_hostname("metadata-refresh", "profile_192.168.1.25")
-    store.observe_hostname("metadata-only", "profile_192.168.55.1")
-    store.observe_flow(
+    store.save_hostname_of_profile("metadata-refresh", "profile_192.168.1.25")
+    store.save_hostname_of_profile("metadata-only", "profile_192.168.55.1")
+    store.save_host_identity_from_flow(
         SimpleNamespace(
             interface="en0",
             starttime=now - 120,
@@ -977,9 +974,9 @@ def test_host_review_saved_then_filtered_and_searched(tmp_path: Path, device: bo
     reader = RunDataReader.__new__(RunDataReader)
     reader.host_profiles_path = tmp_path / "hosts.sqlite"
     state = {"local_network": "192.168.1.0/24", "gateway_mac": "aa:bb:cc:dd:ee:01"}
-    store = HostProfileStore(reader.host_profiles_path, "run", lambda _: state, ["en0"])
+    store = ModuleFactory().create_host_profile_store_obj(reader.host_profiles_path, "run", lambda _: state, ["en0"])
     for ip in ("192.168.1.20", "192.168.1.21"):
-        store.observe_flow(SimpleNamespace(interface="en0", starttime="100", type_="dhcp", saddr=ip,
+        store.save_host_identity_from_flow(SimpleNamespace(interface="en0", starttime="100", type_="dhcp", saddr=ip,
             daddr="192.168.1.1", smac="02:00:00:00:00:20", host_name="laptop"))
     saved = reader.save_host_annotation("192.168.1.20", "gateway:aa:bb:cc:dd:ee:01", "Laptop", "Investigate tomorrow",
                                         "to_analyze", [" lab ", "dns", "lab"])
@@ -1050,8 +1047,8 @@ def test_observed_legacy_host_can_be_marked_without_prior_permanent_profile(tmp_
     assert fallback["network_id"] == "run:fixture-run"
     reader.save_host_annotation("192.168.1.20", fallback["network_id"], "Printer", "Check tomorrow",
                                 "to_analyze", ["office"])
-    assert HostProfileStore.read(reader.host_profiles_path, "192.168.1.20")[0]["user_note"] == "Check tomorrow"
-    assert HostProfileStore.triage_for_ips(reader.host_profiles_path, ["192.168.1.20"])["192.168.1.20"] == {
+    assert read_host_profiles(HostProfileStore.get_host_profiles, reader.host_profiles_path, "192.168.1.20")[0]["user_note"] == "Check tomorrow"
+    assert read_host_profiles(HostProfileStore.get_triage_of_ips, reader.host_profiles_path, ["192.168.1.20"])["192.168.1.20"] == {
         "status": "to_analyze", "labels": ["office"]}
     reader._live_host.return_value = {"ip": "192.168.1.21"}
     with pytest.raises(ValueError, match="unavailable"):
@@ -2101,7 +2098,7 @@ def test_web_blocking_whitelist_uses_configured_file(tmp_path: Path, value: str)
 
     assert f"ip,{value},both,blocking\n" in path.read_text()
     policy = factory.create_blocking_whitelist_obj(str(path))
-    assert policy.is_exempt(value)
+    assert policy.is_whitelisted_from_blocking(value)
     reader.redis.hset.assert_called_once_with(
         "whitelist_IPs", value,
         json.dumps({"from": "both", "what_to_ignore": "blocking"}),
@@ -2112,7 +2109,7 @@ def test_web_blocking_whitelist_uses_configured_file(tmp_path: Path, value: str)
     reader.save_whitelist_rule("remove", value, "both", "blocking")
     assert f"ip,{value},both,blocking" not in path.read_text()
     policy._next_check = 0
-    assert not policy.is_exempt(value)
+    assert not policy.is_whitelisted_from_blocking(value)
 
 
 @pytest.mark.parametrize(
@@ -3282,7 +3279,7 @@ def test_save_network_name_labels_router_and_early_run_records(
         "network_id": "gateway:aa:bb:cc:dd:ee:01",
         "name": "Home Wi-Fi",
     }
-    assert HostProfileStore.network_names(
+    assert read_host_profiles(HostProfileStore.get_network_names,
         reader.host_profiles_path,
         ["gateway:aa:bb:cc:dd:ee:01", "run:output/test-run:123"],
     ) == {
@@ -3325,7 +3322,7 @@ def test_network_name_without_router_mac_is_scoped_to_current_run(
     assert reader._named_network_states([current])[0]["name"] == (
         "Hotel Ethernet"
     )
-    assert HostProfileStore.network_names(
+    assert read_host_profiles(HostProfileStore.get_network_names,
         reader.host_profiles_path,
         ["run:output/test-run:123", "run:output/another-run:456"],
     ) == {"run:output/test-run:123": "Hotel Ethernet"}
@@ -3341,8 +3338,8 @@ def test_historical_host_network_can_be_named_explicitly(
     """
     _module_factory = ModuleFactory()
     path = tmp_path / "hosts.sqlite"
-    store = HostProfileStore(path, "old-run", lambda _: {}, [])
-    store.observe_hostname("printer", "profile_192.168.1.20")
+    store = ModuleFactory().create_host_profile_store_obj(path, "old-run", lambda _: {}, [])
+    store.save_hostname_of_profile("printer", "profile_192.168.1.20")
     reader = RunDataReader.__new__(RunDataReader)
     reader.host_profiles_path = path
 
@@ -3352,7 +3349,7 @@ def test_historical_host_network_can_be_named_explicitly(
 
     assert saved["name"] == "Previous home Wi-Fi"
     assert (
-        HostProfileStore.read(path, "192.168.1.20")[0]["network_label"]
+        read_host_profiles(HostProfileStore.get_host_profiles, path, "192.168.1.20")[0]["network_label"]
         == "Previous home Wi-Fi"
     )
     with pytest.raises(ValueError, match="unavailable"):
@@ -3373,7 +3370,7 @@ def test_detection_network_is_resolved_by_event_time(tmp_path: Path) -> None:
     """
     _module_factory = ModuleFactory()
     path = tmp_path / "hosts.sqlite"
-    HostProfileStore(path, "run-one", lambda _: {}, [])
+    ModuleFactory().create_host_profile_store_obj(path, "run-one", lambda _: {}, [])
     with sqlite3.connect(path) as connection:
         connection.executemany(
             "INSERT INTO hosts VALUES (?, ?, ?, ?, ?)",
@@ -3403,14 +3400,14 @@ def test_detection_network_is_resolved_by_event_time(tmp_path: Path) -> None:
             "SELECT network_id,ip,first_seen,last_seen FROM hosts"
         )
 
-    assert HostProfileStore.network_for_observation(
+    assert read_host_profiles(HostProfileStore.get_network_of_observation,
         path, "192.168.1.20", 150
     ) == {
         "network_id": "gateway:aa:aa:aa:aa:aa:aa",
         "network_name": "",
         "network_label": "Old Wi-Fi",
     }
-    assert HostProfileStore.network_for_observation(
+    assert read_host_profiles(HostProfileStore.get_network_of_observation,
         path, "192.168.1.20", 350
     ) == {
         "network_id": "gateway:bb:bb:bb:bb:bb:bb",
@@ -3418,7 +3415,7 @@ def test_detection_network_is_resolved_by_event_time(tmp_path: Path) -> None:
         "network_label": "Current Wi-Fi",
     }
     assert (
-        HostProfileStore.network_for_observation(path, "192.168.1.20", 250)[
+        read_host_profiles(HostProfileStore.get_network_of_observation, path, "192.168.1.20", 250)[
             "network_label"
         ]
         == "Unknown network (not recorded)"
@@ -3446,7 +3443,7 @@ def test_detection_network_uses_capture_state_between_host_sightings(
     """
     _module_factory = ModuleFactory()
     path = tmp_path / "hosts.sqlite"
-    HostProfileStore(path, "test-run", lambda _: {}, [])
+    ModuleFactory().create_host_profile_store_obj(path, "test-run", lambda _: {}, [])
     with sqlite3.connect(path) as connection:
         connection.execute(
             "INSERT INTO hosts VALUES (?, ?, ?, ?, ?)",
@@ -3657,8 +3654,8 @@ def test_host_workspace_includes_permanent_identity_clues(
     """
     _module_factory = ModuleFactory()
     path = tmp_path / "host_profiles.sqlite"
-    store = HostProfileStore(path, "old-run", lambda _: {}, [])
-    store.observe_ip_info("8.8.8.8", {"reverse_dns": "dns.google"})
+    store = ModuleFactory().create_host_profile_store_obj(path, "old-run", lambda _: {}, [])
+    store.save_host_identity_from_ip_info("8.8.8.8", {"reverse_dns": "dns.google"})
     reader = RunDataReader.__new__(RunDataReader)
     reader.host_profiles_path = path
     reader._live_host = Mock(
@@ -4793,10 +4790,10 @@ def test_host_names_prefers_saved_name_then_vendor(tmp_path: Path) -> None:
         "local_network": "192.168.1.0/24",
         "gateway_mac": "aa:bb:cc:dd:ee:01",
     }
-    store = HostProfileStore(
+    store = ModuleFactory().create_host_profile_store_obj(
         profile_path, "run-one", lambda _: network, ["en0"]
     )
-    store.observe_flow(
+    store.save_host_identity_from_flow(
         SimpleNamespace(
             interface="en0",
             starttime="100",
@@ -6560,8 +6557,8 @@ def test_evidence_group_page_can_skip_network_full_total(
     expected = reader.evidence(query)
     if include_full_total is not None:
         query["include_full_total"] = [include_full_total]
-    from modules.web_interface.server import detection_total
-    with patch("modules.web_interface.server.detection_total", wraps=detection_total) as count:
+    from modules.web_interface.server import count_active_detection_records
+    with patch("modules.web_interface.server.count_active_detection_records", wraps=count_active_detection_records) as count:
         result = reader.evidence(query)
     if include_full_total == "0":
         count.assert_not_called()
@@ -6592,7 +6589,7 @@ def test_evidence_group_page_without_full_total_keeps_filtered_pagination(
     for _ in range(2):
         expected = reader.evidence(query)
         expected.pop("full_total")
-        with patch("modules.web_interface.server.detection_total", side_effect=AssertionError("Unneeded full-network count")):
+        with patch("modules.web_interface.server.count_active_detection_records", side_effect=AssertionError("Unneeded full-network count")):
             actual = reader.evidence({**query, "include_full_total":["0"]})
         assert actual == expected
         assert actual["next_cursor"]
@@ -8312,12 +8309,12 @@ def test_header_name_changes_between_routers_with_the_same_host_ip(tmp_path: Pat
     reader.redis.hget.side_effect = lambda key,field: json.dumps(state) if key=="network_states" else "123"
     reader._interface_addresses = Mock(return_value={"ipv4":["192.168.1.100"],"ipv6":[]})
     for suffix, name in [("01","Home"),("02","Guest")]:
-        HostProfileStore.set_network_name(reader.host_profiles_path,f"gateway:aa:bb:cc:dd:ee:{suffix}",name)
+        ModuleFactory().create_host_profile_store_obj(reader.host_profiles_path).set_network_name(f"gateway:aa:bb:cc:dd:ee:{suffix}",name)
     with patch("modules.web_interface.server.collect_network_state") as collect:
         assert reader._current_header_network(refresh=True)["name"] == "Home"
         state["gateway_mac"] = "aa:bb:cc:dd:ee:02"
         assert reader._current_header_network(refresh=True)["name"] == "Guest"
-        HostProfileStore.set_network_name(reader.host_profiles_path,"gateway:aa:bb:cc:dd:ee:02","Guest renamed")
+        ModuleFactory().create_host_profile_store_obj(reader.host_profiles_path).set_network_name("gateway:aa:bb:cc:dd:ee:02","Guest renamed")
         assert reader._current_header_network(refresh=True)["name"] == "Guest renamed"
         collect.assert_not_called()
 

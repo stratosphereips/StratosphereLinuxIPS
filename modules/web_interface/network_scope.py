@@ -92,7 +92,7 @@ def network_visits(
             continue
         if math.isfinite(stamp):
             rows[stamp] = (
-                HostProfileStore.network_id_for_state(snapshot, run_name)
+                HostProfileStore.build_network_id(snapshot, run_name)
                 if snapshot.get("connected")
                 else ""
             )

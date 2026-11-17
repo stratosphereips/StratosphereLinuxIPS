@@ -17,7 +17,10 @@ import redis
 from modules.supported_module_names import Modules
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.sqlite_flock import SQLiteFlock
-from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
+from slips_files.core.database.sqlite_db.host_profiles import (
+    HostProfileStore,
+    read_host_profiles,
+)
 
 ERROR_LINE = re.compile(
     r"^(?P<date>\d{4}[/-]\d{2}[/-]\d{2})\s+"
@@ -1094,12 +1097,13 @@ class HistoryCollector:
                 states.append(state)
         run_name = f"{self.output_dir}:{self.root_pid}"
         networks = [
-            HostProfileStore.network_id_for_state(state, run_name)
+            HostProfileStore.build_network_id(state, run_name)
             for state in states
         ]
         networks.append(f"run:{run_name}")
         try:
-            durable = HostProfileStore.identities_for_ips(
+            durable = read_host_profiles(
+                HostProfileStore.get_identities_of_ips,
                 self.host_profiles_path,
                 [ip for ip, _, _, _ in profile_data],
                 networks,

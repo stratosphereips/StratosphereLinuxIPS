@@ -49,7 +49,7 @@ def multiple_reader(tmp_path: Path, legacy: bool = False, shared: bool = False) 
             ("ap-earlier", "wlan_ap0", NOW-400), ("ap-new", "wlan_ap0", NOW-50),
             ("guest", "wlan_ap0", NOW-50), ("unknown", "default", NOW-50),
         ]:
-            identity = HostProfileStore.network_id_for_state(states[iface], "") if iface in states else ""
+            identity = HostProfileStore.build_network_id(states[iface], "") if iface in states else ""
             if identifier == "guest":
                 identity = "gateway:aa:bb:cc:dd:ee:03"
             data = json.dumps({"interface": iface, "detection_provenance": {"network_id": identity}})
@@ -166,7 +166,7 @@ def test_browser_combined_networks_and_independent_selectors(tmp_path: Path, mon
     reader, states = multiple_reader(tmp_path, legacy=True)
     assets = Path("modules/web_interface")
     networks = [{**s, "name": "Uplink" if n == "eth0" else "Test AP",
-                 "network_id": HostProfileStore.network_id_for_state(s, ""),
+                 "network_id": HostProfileStore.build_network_id(s, ""),
                  "connection_start": s["changed_at"],
                  "host_addresses": {"ipv4": ["192.168.1.170" if n == "eth0" else "192.168.12.1"], "ipv6": []}}
                 for n, s in states.items()]

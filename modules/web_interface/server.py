@@ -15,6 +15,7 @@ import re
 import socket
 import sys
 import sqlite3
+from contextlib import contextmanager
 import tempfile
 import threading
 import time
@@ -38,16 +39,19 @@ from slips_files.common.log_rotation import RotatingTextLog
 from slips_files.common.sqlite_flock import SQLiteFlock
 from slips_files.common.slips_utils import utils
 
-from managers.network_state import collect_network_state
-from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
+from managers.network_state_manager import collect_network_state
+from slips_files.core.database.sqlite_db.host_profiles import (
+    HostProfileStore,
+    read_host_profiles,
+)
 from slips_files.core.database.redis_db.constants import Constants
 from slips_files.core.database.sqlite_db.detection_queries import (
-    detection_total,
-    hourly_evidence_source,
+    count_active_detection_records,
+    build_hourly_evidence_source_sql,
 )
 from slips_files.core.database.sqlite_db.detection_history import (
-    ARCHIVE_GLOB,
-    ARCHIVE_NAME,
+    ARCHIVE_FILENAME_GLOB,
+    ARCHIVE_FILENAME_PATTERN,
 )
 from slips_files.core.structures.evidence import (
     EvidenceType,
@@ -95,9 +99,10 @@ from slips_files.core.database.redis_db.redis_auth import (
 
 
 from slips_files.common.parsers.config_parser import ConfigParser
+from slips_files.core.output import Output
 from slips_files.common.p2p_reports import (
-    evidence_display_type,
-    reported_detections,
+    get_first_evidence_in_peer_report,
+    extract_all_evidence_from_peer_report,
 )
 from slips_files.core.database.sqlite_db.packet_flows import find_packet_flow
 from slips_files.common.web_auth import (
@@ -1455,14 +1460,18 @@ class RunDataReader:
             return
         item["record_type"] = "P2P_REPORT"
         item["origin"] = "p2p"
-        item["reported_detections"] = reported_detections(peer)
+        item["reported_detections"] = extract_all_evidence_from_peer_report(
+            peer
+        )
         item["reported_evidence_types"] = list(
             dict.fromkeys(
                 detection["evidence_type"]
                 for detection in item["reported_detections"]
             )
         )
-        item["evidence_type"] = evidence_display_type("P2P_REPORT", peer)
+        item["evidence_type"] = get_first_evidence_in_peer_report(
+            "P2P_REPORT", peer
+        )
         if peer.get("peer_id"):
             item["reporting_peers"] = [str(peer["peer_id"])]
 
@@ -2110,7 +2119,7 @@ class RunDataReader:
                 except (OSError, sqlite3.Error):
                     visits = network_visits(state, run_name, saved.get(name))
                 identity = (
-                    HostProfileStore.network_id_for_state(state, run_name)
+                    HostProfileStore.build_network_id(state, run_name)
                     if checkpoint.get("start") is not None
                     else "unavailable"
                 )
@@ -2255,8 +2264,8 @@ class RunDataReader:
                         path
                         for path in (
                             self.output_dir / "databases" / "archives"
-                        ).glob(ARCHIVE_GLOB)
-                        if ARCHIVE_NAME.fullmatch(path.name)
+                        ).glob(ARCHIVE_FILENAME_GLOB)
+                        if ARCHIVE_FILENAME_PATTERN.fullmatch(path.name)
                         and not path.is_symlink()
                     ),
                     key=lambda path: abs(
@@ -2353,8 +2362,13 @@ class RunDataReader:
         """
         directory = self.output_dir / "databases" / "archives"
         items = []
-        for path in sorted(directory.glob(ARCHIVE_GLOB), reverse=True):
-            if not ARCHIVE_NAME.fullmatch(path.name) or path.is_symlink():
+        for path in sorted(
+            directory.glob(ARCHIVE_FILENAME_GLOB), reverse=True
+        ):
+            if (
+                not ARCHIVE_FILENAME_PATTERN.fullmatch(path.name)
+                or path.is_symlink()
+            ):
                 continue
             try:
                 with sqlite3.connect(
@@ -2435,7 +2449,7 @@ class RunDataReader:
         Returns:
             Request-local reader using the selected read-only archive.
         """
-        if not ARCHIVE_NAME.fullmatch(filename):
+        if not ARCHIVE_FILENAME_PATTERN.fullmatch(filename):
             raise KeyError("Unknown archive")
         path = self.output_dir / "databases" / "archives" / filename
         if not path.is_file() or path.is_symlink():
@@ -3774,7 +3788,7 @@ class RunDataReader:
                     ).fetchone()[0]
                 )
                 if scope
-                else detection_total(connection, "evidence")
+                else count_active_detection_records(connection, "evidence")
             )
             clauses = ["1 = 1"]
             params: List[Any] = []
@@ -3888,7 +3902,7 @@ class RunDataReader:
             if covered_groups and time_cover:
                 group_source = "evidence INDEXED BY evidence_time_cover_idx"
             summary_source = (
-                hourly_evidence_source(connection, start, end)
+                build_hourly_evidence_source_sql(connection, start, end)
                 if covered_groups
                 and visibility_clause == "1 = 1"
                 and self._query_value(query, "scored_only") != "1"
@@ -4350,7 +4364,7 @@ class RunDataReader:
                     )
                 }
                 full_total = (
-                    detection_total(connection, "evidence")
+                    count_active_detection_records(connection, "evidence")
                     if include_full_total
                     else None
                 )
@@ -4786,9 +4800,9 @@ class RunDataReader:
         paths.extend(
             path
             for path in (self.output_dir / "databases" / "archives").glob(
-                ARCHIVE_GLOB
+                ARCHIVE_FILENAME_GLOB
             )
-            if ARCHIVE_NAME.fullmatch(path.name)
+            if ARCHIVE_FILENAME_PATTERN.fullmatch(path.name)
             and path != self.sqlite_path
             and not path.is_symlink()
         )
@@ -4924,7 +4938,7 @@ class RunDataReader:
                     f"SELECT COUNT(*) FROM alerts a WHERE {where}", params
                 ).fetchone()[0]
                 return {"matching_total": int(total), "range": range_name}
-            full_total = detection_total(connection, "alerts")
+            full_total = count_active_detection_records(connection, "alerts")
             open_total = full_total - (
                 int(
                     connection.execute(
@@ -5206,7 +5220,7 @@ class RunDataReader:
                     params,
                 ).fetchone()[0]
                 return {"matching_total": int(total), "range": range_name}
-            full_total = detection_total(connection, "alerts")
+            full_total = count_active_detection_records(connection, "alerts")
             open_total = full_total - (
                 int(
                     connection.execute(
@@ -5388,7 +5402,7 @@ class RunDataReader:
             latest_row = {
                 "latest": self._latest_detection_time(connection, "alerts")
             }
-            full_total = detection_total(connection, "alerts")
+            full_total = count_active_detection_records(connection, "alerts")
             open_total = full_total - (
                 int(
                     connection.execute(
@@ -6087,7 +6101,8 @@ class RunDataReader:
             query: Selected capture network and view filters.
             live_identity: Optional freshly read profile fields to verify MACs.
         """
-        stored = HostProfileStore.identities_for_ips(
+        stored = read_host_profiles(
+            HostProfileStore.get_identities_of_ips,
             getattr(
                 self,
                 "host_profiles_path",
@@ -6109,7 +6124,7 @@ class RunDataReader:
                 identity.get("mac")
                 and host.get("mac")
                 and identity["mac"]
-                != HostProfileStore._usable_mac(host["mac"])
+                != HostProfileStore._normalize_unicast_mac(host["mac"])
             ):
                 host["hostname"] = fields.get("host_name", "")
                 host["dns_name"] = ""
@@ -6234,7 +6249,8 @@ class RunDataReader:
         ips = list(dict.fromkeys(requested.values()))
         if not ips:
             return {"names": {}}
-        annotations = HostProfileStore.annotations_for_ips(
+        annotations = read_host_profiles(
+            HostProfileStore.get_annotations_of_ips,
             getattr(
                 self,
                 "host_profiles_path",
@@ -6272,7 +6288,8 @@ class RunDataReader:
         except (AttributeError, redis.RedisError):
             live_identity = []
 
-        stored = HostProfileStore.identities_for_ips(
+        stored = read_host_profiles(
+            HostProfileStore.get_identities_of_ips,
             getattr(
                 self,
                 "host_profiles_path",
@@ -6295,7 +6312,7 @@ class RunDataReader:
                 stored.get(ip, {}).get("mac")
                 and snapshot.get("mac")
                 and stored[ip]["mac"]
-                != HostProfileStore._usable_mac(snapshot["mac"])
+                != HostProfileStore._normalize_unicast_mac(snapshot["mac"])
             )
             if identity_changed:
                 snapshot = {}
@@ -6490,7 +6507,7 @@ class RunDataReader:
                 addresses = interfaces.get(name.strip(), [])
                 mac = next(
                     (
-                        HostProfileStore._usable_mac(entry.address)
+                        HostProfileStore._normalize_unicast_mac(entry.address)
                         for entry in addresses
                         if entry.family == psutil.AF_LINK
                     ),
@@ -6636,7 +6653,8 @@ class RunDataReader:
         expressions = [flow_seen]
         if current_network:
             capture = self._current_header_network()
-            sightings = HostProfileStore.observation_times(
+            sightings = read_host_profiles(
+                HostProfileStore.get_last_observation_times,
                 getattr(
                     self,
                     "host_profiles_path",
@@ -7232,19 +7250,25 @@ class RunDataReader:
                 "host_profiles_path",
                 Path("permanent/host_profiles/hosts.sqlite"),
             )
-            triage = HostProfileStore.triage_for_ips(
-                profile_path, candidate_ips
+            triage = read_host_profiles(
+                HostProfileStore.get_triage_of_ips, profile_path, candidate_ips
             )
             saved_annotations = (
-                HostProfileStore.annotations_for_ips(
-                    profile_path, candidate_ips, annotation_networks
+                read_host_profiles(
+                    HostProfileStore.get_annotations_of_ips,
+                    profile_path,
+                    candidate_ips,
+                    annotation_networks,
                 )
                 if search
                 else {}
             )
             saved_identities = (
-                HostProfileStore.identities_for_ips(
-                    profile_path, candidate_ips, annotation_networks
+                read_host_profiles(
+                    HostProfileStore.get_identities_of_ips,
+                    profile_path,
+                    candidate_ips,
+                    annotation_networks,
                 )
                 if search
                 else {}
@@ -7475,7 +7499,8 @@ class RunDataReader:
             )
             identities = self._host_page_identity(page_ips)
         items: List[Dict[str, Any]] = []
-        annotations = HostProfileStore.annotations_for_ips(
+        annotations = read_host_profiles(
+            HostProfileStore.get_annotations_of_ips,
             getattr(
                 self,
                 "host_profiles_path",
@@ -7655,13 +7680,21 @@ class RunDataReader:
             "host_profiles_path",
             Path("permanent/host_profiles/hosts.sqlite"),
         )
-        triage = HostProfileStore.triage_for_ips(profile_path, ips)
-        saved_annotations = HostProfileStore.annotations_for_ips(
-            profile_path, ips, annotation_networks
+        triage = read_host_profiles(
+            HostProfileStore.get_triage_of_ips, profile_path, ips
+        )
+        saved_annotations = read_host_profiles(
+            HostProfileStore.get_annotations_of_ips,
+            profile_path,
+            ips,
+            annotation_networks,
         )
         saved_identities = (
-            HostProfileStore.identities_for_ips(
-                profile_path, ips, annotation_networks
+            read_host_profiles(
+                HostProfileStore.get_identities_of_ips,
+                profile_path,
+                ips,
+                annotation_networks,
             )
             if search
             else {}
@@ -7939,7 +7972,8 @@ class RunDataReader:
         limit = self._limit(query)
         page = filtered[:limit]
         page_ips = [ip for group in page for ip, _, _ in group["members"]]
-        annotations = HostProfileStore.annotations_for_ips(
+        annotations = read_host_profiles(
+            HostProfileStore.get_annotations_of_ips,
             getattr(
                 self,
                 "host_profiles_path",
@@ -8261,7 +8295,9 @@ class RunDataReader:
         Returns:
             Network identity, name, and display label.
         """
-        saved = HostProfileStore.network_for_observation(path, ip, observed_at)
+        saved = read_host_profiles(
+            HostProfileStore.get_network_of_observation, path, ip, observed_at
+        )
         try:
             address = ipaddress.ip_address(ip)
             timestamp = float(observed_at)
@@ -8303,9 +8339,7 @@ class RunDataReader:
                     except ValueError:
                         continue
             if is_local:
-                network_id = HostProfileStore.network_id_for_state(
-                    state, run_name
-                )
+                network_id = HostProfileStore.build_network_id(state, run_name)
                 if network_id:
                     matches[network_id] = state
         if len(matches) != 1:
@@ -8364,10 +8398,11 @@ class RunDataReader:
                 )
                 states[interface] = [*snapshots, state]
         run_name = self._network_run_name() if states else ""
-        names = HostProfileStore.network_names(
+        names = read_host_profiles(
+            HostProfileStore.get_network_names,
             host_profiles_path,
             (
-                HostProfileStore.network_id_for_state(state, run_name)
+                HostProfileStore.build_network_id(state, run_name)
                 for snapshots in states.values()
                 for state in snapshots
             ),
@@ -8455,7 +8490,7 @@ class RunDataReader:
                 continue
             if address in network:
                 current_ids.add(
-                    HostProfileStore.network_id_for_state(state, run_name)
+                    HostProfileStore.build_network_id(state, run_name)
                 )
         if not current_ids:
             return profiles
@@ -8521,7 +8556,8 @@ class RunDataReader:
             host["device_ips"] = host_ips
         host["load"] = self._host_load(ip, query)
         host["ti"] = self._ti_for_ip(ip)
-        host["permanent_profiles"] = HostProfileStore.read(
+        host["permanent_profiles"] = read_host_profiles(
+            HostProfileStore.get_host_profiles,
             getattr(
                 self,
                 "host_profiles_path",
@@ -8602,7 +8638,9 @@ class RunDataReader:
                 if ip in own_ips:
                     mac = next(
                         (
-                            HostProfileStore._usable_mac(entry.address)
+                            HostProfileStore._normalize_unicast_mac(
+                                entry.address
+                            )
                             for entry in addresses
                             if entry.family == psutil.AF_LINK
                         ),
@@ -8611,7 +8649,8 @@ class RunDataReader:
                     if mac:
                         host["mac"] = mac
                         host["mac_source"] = f"Monitored interface {interface}"
-        triage = HostProfileStore.triage_for_profiles(
+        triage = read_host_profiles(
+            HostProfileStore.get_triage_of_profiles,
             getattr(
                 self,
                 "host_profiles_path",
@@ -9725,13 +9764,14 @@ class RunDataReader:
         result = [
             {
                 **state,
-                "network_id": HostProfileStore.network_id_for_state(
+                "network_id": HostProfileStore.build_network_id(
                     state, run_name
                 ),
             }
             for state in states
         ]
-        names = HostProfileStore.network_names(
+        names = read_host_profiles(
+            HostProfileStore.get_network_names,
             getattr(
                 self,
                 "host_profiles_path",
@@ -9779,14 +9819,13 @@ class RunDataReader:
         if not current.get("connected"):
             raise ValueError("The selected interface is disconnected")
         run_name = self._network_run_name()
-        expected_id = HostProfileStore.network_id_for_state(current, run_name)
+        expected_id = HostProfileStore.build_network_id(current, run_name)
         if not expected_id or expected_id != network_id:
             raise ValueError(
                 "The network changed; refresh the page and try again"
             )
-        HostProfileStore.set_network_name(
-            self.host_profiles_path, expected_id, name
-        )
+        with self._open_host_profile_writer(run_name) as store:
+            store.set_network_name(expected_id, name)
         saved = self._loads(self.redis.hget("network_states", interface), {})
         if (
             current.get("gateway_mac")
@@ -9795,11 +9834,10 @@ class RunDataReader:
             == str(current["gateway_mac"]).lower()
             and run_name
         ):
-            HostProfileStore.set_network_name(
-                self.host_profiles_path,
-                HostProfileStore.network_id_for_state({}, run_name),
-                name,
-            )
+            with self._open_host_profile_writer(run_name) as store:
+                store.set_network_name(
+                    HostProfileStore.build_network_id({}, run_name), name
+                )
         return {"network_id": expected_id, "name": name}
 
     @staticmethod
@@ -9845,16 +9883,48 @@ class RunDataReader:
         if not isinstance(ip, str) or not isinstance(network_id, str):
             raise ValueError("Select a visible host network profile")
         name = self._validated_network_name(name)
-        if not HostProfileStore.has_network_profile(
-            self.host_profiles_path, ip, network_id
+        if not read_host_profiles(
+            HostProfileStore.has_network_profile,
+            self.host_profiles_path,
+            ip,
+            network_id,
         ):
             raise ValueError(
                 "The selected host network profile is unavailable"
             )
-        HostProfileStore.set_network_name(
-            self.host_profiles_path, network_id, name
-        )
+        with self._open_host_profile_writer(
+            network_id.removeprefix("run:")
+        ) as store:
+            store.set_network_name(network_id, name)
         return {"network_id": network_id, "name": name}
+
+    @contextmanager
+    def _open_host_profile_writer(
+        self, run_name: str
+    ) -> Iterator[HostProfileStore]:
+        """Open the run's shared host store for one user-requested write.
+
+        Parameters:
+            run_name: Identity used for networks without a router MAC.
+
+        Returns:
+            Open host store with the run's lock owner.
+        """
+        client = getattr(self, "redis", None)
+        owner = client.hget("PIDs", "main") if client is not None else None
+        pid = int(owner) if str(owner).isdecimal() else os.getpid()
+        store = HostProfileStore(
+            Output(create_logfiles=False),
+            self.host_profiles_path,
+            pid,
+            run_name,
+            lambda _: {},
+            [],
+        )
+        try:
+            yield store
+        finally:
+            store.conn.close()
 
     def save_host_annotation(
         self,
@@ -9921,29 +9991,20 @@ class RunDataReader:
                     "Use at most 10 labels of 40 printable characters"
                 )
             labels = list(dict.fromkeys(label.strip() for label in labels))
-        if not HostProfileStore.has_network_profile(
-            self.host_profiles_path, ip, network_id
-        ):
-            fallback = self._host_annotation_profile(ip)
-            if not fallback or fallback["network_id"] != network_id:
-                raise ValueError("The selected host profile is unavailable")
-            run_name = network_id.removeprefix("run:")
-            store = HostProfileStore(
-                self.host_profiles_path, run_name, lambda _: {}, []
+        with self._open_host_profile_writer(
+            network_id.removeprefix("run:")
+        ) as store:
+            if not store.has_network_profile(ip, network_id):
+                fallback = self._host_annotation_profile(ip)
+                if not fallback or fallback["network_id"] != network_id:
+                    raise ValueError(
+                        "The selected host profile is unavailable"
+                    )
+                store.run_name = network_id.removeprefix("run:")
+                store._save_host_facts(ip, "", fallback["last_seen"], [])
+            store.set_host_annotation(
+                ip, network_id, name, note, status, labels
             )
-            store._save(ip, "", fallback["last_seen"], [])
-        HostProfileStore.set_host_annotation(
-            self.host_profiles_path,
-            ip,
-            network_id,
-            name,
-            note,
-            **(
-                {"status": status, "labels": labels}
-                if status is not None
-                else {}
-            ),
-        )
         result = {
             "ip": ip,
             "network_id": network_id,
@@ -9970,7 +10031,7 @@ class RunDataReader:
             return 0
         scope = getattr(self, "_active_network_scope", None)
         if scope is None and start is None:
-            return detection_total(connection, "evidence")
+            return count_active_detection_records(connection, "evidence")
         stat = self.sqlite_path.stat()
         key = (str(self.sqlite_path), stat.st_dev, stat.st_ino, scope, start)
         cache = self.__dict__.setdefault("_overview_counts_cache", {})
@@ -10043,7 +10104,7 @@ class RunDataReader:
                         ),
                     ).fetchone()["count"]
                 )
-                durable_evidence = detection_total(
+                durable_evidence = count_active_detection_records(
                     connection, "evidence", "main"
                 )
         except sqlite3.Error:
@@ -11628,7 +11689,7 @@ class RunDataReader:
             else {}
         )
         validation_network = (
-            HostProfileStore.network_id_for_state(
+            HostProfileStore.build_network_id(
                 current_state, self._network_run_name()
             )
             if isinstance(current_state, dict) and current_state

@@ -26,9 +26,9 @@ def repeated_visits(tmp_path: Path) -> RunDataReader:
     """
     reader = _network_scope_reader(tmp_path)
     state = json.loads(reader.redis.hget("network_states", "en0"))
-    home = HostProfileStore.network_id_for_state(state, "")
+    home = HostProfileStore.build_network_id(state, "")
     guest_state = {**state, "gateway_mac": "aa:bb:cc:dd:ee:02"}
-    guest = HostProfileStore.network_id_for_state(guest_state, "")
+    guest = HostProfileStore.build_network_id(guest_state, "")
     state["history"] = [
         {**state, "changed_at": 1_999_995_000},
         {**guest_state, "changed_at": 1_999_997_000},
