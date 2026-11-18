@@ -2221,16 +2221,21 @@ class HostProfileStore(ISQLite):
                 transaction_cursor,
             )
 
-        for endpoint_ip, endpoint_facts in (
-            (source_ip, source_facts),
-            (destination_ip, destination_facts),
+        arp_request = (
+            flow_type == "arp"
+            and str(getattr(flow, "operation", "") or "").lower() != "reply"
+        )
+        for endpoint_ip, endpoint_facts, observed_traffic in (
+            (source_ip, source_facts, True),
+            (destination_ip, destination_facts, not arp_request),
         ):
             self._save_host_facts(
                 endpoint_ip,
                 interface,
                 observed_at,
                 endpoint_facts,
-                observed_traffic=True,
+                observed_traffic=observed_traffic,
+                from_packet=not observed_traffic,
                 capture_network_state=capture_network_state,
                 transaction_cursor=transaction_cursor,
             )
