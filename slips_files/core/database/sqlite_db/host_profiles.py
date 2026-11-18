@@ -2221,10 +2221,10 @@ class HostProfileStore(ISQLite):
                 transaction_cursor,
             )
 
-        arp_request = (
-            flow_type == "arp"
-            and str(getattr(flow, "operation", "") or "").lower() != "reply"
-        )
+        operation = str(getattr(flow, "operation", "") or "").lower()
+        arp_request = flow_type == "arp" and operation != "reply"
+        if flow_type == "arp" and operation == "request" and source_ip:
+            destination_facts.append(("arp_requested_by", source_ip))
         for endpoint_ip, endpoint_facts, observed_traffic in (
             (source_ip, source_facts, True),
             (destination_ip, destination_facts, not arp_request),
