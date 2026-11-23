@@ -764,6 +764,97 @@ class DetectionHistory:
         )
         return True
 
+    def _archive_evidence_batch(
+        self, cutoff: float, batch_size: int, now: float, filename: str
+    ) -> int:
+        """Archive a bounded group of ordinary evidence in one durable write.
+
+        Parameters:
+            cutoff: Evidence older than this time is eligible.
+            batch_size: Evidence batch bound used to size the link budget.
+            now: Archive update time.
+            filename: Current archive segment.
+
+        Returns:
+            Number of evidence records moved, or zero for a complex record.
+        """
+        connection = self.connection
+        limit = min(batch_size, 500)
+        candidates = [
+            row[0]
+            for row in connection.execute(
+                "SELECT evidence_id FROM evidence INDEXED BY evidence_time_cover_idx "
+                "WHERE evidence_time<? AND NOT EXISTS "
+                "(SELECT 1 FROM alert_evidence ae JOIN alerts a ON a.alert_id=ae.alert_id "
+                "WHERE ae.evidence_id=evidence.evidence_id AND a.alert_time>=?) "
+                "ORDER BY evidence_time,evidence_id LIMIT ?",
+                (cutoff, cutoff, limit),
+            )
+        ]
+        if len(candidates) < 2:
+            return 0
+        link_limit = max(200, batch_size * 8)
+        identifiers = []
+        link_count = 0
+        for identifier in candidates:
+            count = connection.execute(
+                "SELECT COUNT(*) FROM evidence_flows WHERE evidence_id=?",
+                (identifier,),
+            ).fetchone()[0]
+            if link_count + count > link_limit:
+                break
+            identifiers.append(identifier)
+            link_count += count
+        if len(identifiers) < 2:
+            return 0
+        marks = ",".join("?" for _ in identifiers)
+        links = connection.execute(
+            f"SELECT evidence_id,uid FROM evidence_flows WHERE evidence_id IN ({marks}) "
+            "ORDER BY evidence_id,uid",
+            identifiers,
+        ).fetchall()
+        with closing(self._open_archive_db(filename)) as archive:
+            try:
+                for identifier in identifiers:
+                    self._copy_row_to_archive(
+                        archive, "evidence", "evidence_id", identifier
+                    )
+                    self._copy_row_to_archive(
+                        archive, "evidence_reviews", "evidence_id", identifier
+                    )
+                archive.executemany(
+                    "INSERT OR IGNORE INTO evidence_flows(evidence_id,uid) VALUES (?,?)",
+                    links,
+                )
+                archive.execute(
+                    "INSERT OR REPLACE INTO archive_metadata VALUES ('ready','1')"
+                )
+                archive.execute(
+                    "INSERT OR REPLACE INTO archive_metadata VALUES ('updated_at',?)",
+                    (str(now),),
+                )
+                archive.commit()
+            finally:
+                archive.rollback()
+        connection.executemany(
+            "INSERT OR REPLACE INTO history_archived_ids VALUES (?,?,?)",
+            [("evidence", identifier, now) for identifier in identifiers],
+        )
+        connection.executemany(
+            "DELETE FROM evidence WHERE evidence_id=?",
+            [(identifier,) for identifier in identifiers],
+        )
+        connection.executemany(
+            "DELETE FROM evidence_reviews WHERE evidence_id=?",
+            [(identifier,) for identifier in identifiers],
+        )
+        connection.executemany(
+            "DELETE FROM evidence_flows WHERE evidence_id=?",
+            [(identifier,) for identifier in identifiers],
+        )
+        connection.commit()
+        return len(identifiers)
+
     def _pick_archive_filename(
         self, now: float, max_archive_file_size_mb: int
     ) -> str:
@@ -884,6 +975,12 @@ class DetectionHistory:
             ):
                 self.new_archive_filename = archive_filename
             self._set_checkpoint("archive_filename", archive_filename)
+            if table == "evidence":
+                moved = self._archive_evidence_batch(
+                    archive_older_than, batch_size, now, archive_filename
+                )
+                if moved:
+                    return moved
             connection.execute(
                 "INSERT INTO history_archive_queue(entity,record_id,filename) VALUES (?,?,?)",
                 (table, record_id, archive_filename),
@@ -1154,6 +1251,11 @@ class DetectionHistory:
                 > max_total_archives_size_mb * BYTES_PER_MB
             )
             last_write_time = archive_path.stat().st_mtime
+            if archive_path.name in archives_in_use or (
+                not total_size_over_limit
+                and last_write_time >= oldest_allowed_write_time
+            ):
+                continue
             try:
                 with sqlite3.connect(
                     f"file:{archive_path}?mode=ro", uri=True, timeout=0.1
@@ -1296,11 +1398,7 @@ class DetectionHistory:
                     int(policy.get("min_active_hours", 24)) * SECONDS_PER_HOUR,
                 )
             while time.monotonic() < pass_deadline:
-                status["phase"] = "summary"
-                steps_done_this_round = self.update_hourly_summaries_batch(
-                    batch_size
-                )
-                status["units"] += steps_done_this_round
+                steps_done_this_round = 0
                 if not status["disk_pressure"]:
                     for table in ARCHIVABLE_TABLES:
                         if time.monotonic() >= pass_deadline:
@@ -1315,8 +1413,18 @@ class DetectionHistory:
                         )
                         steps_done_this_round += archive_steps_done
                         status["units"] += archive_steps_done
+                if time.monotonic() < pass_deadline and (
+                    not status["size_pressure"] or not steps_done_this_round
+                ):
+                    status["phase"] = "summary"
+                    summarized = self.update_hourly_summaries_batch(batch_size)
+                    steps_done_this_round += summarized
+                    status["units"] += summarized
                 if not steps_done_this_round:
                     break
+            if status["units"] and status["size_pressure"]:
+                status["phase"] = "vacuum"
+                self.connection.execute("PRAGMA incremental_vacuum(256)")
         except sqlite3.OperationalError as error:
             self._handle_maintenance_sqlite_error(error, status)
         finally:
