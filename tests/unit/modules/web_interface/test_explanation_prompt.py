@@ -8,6 +8,7 @@ from modules.web_interface.explanation_prompt import (
     build_explanation_prompt,
     explain_https_anomaly_group,
     explain_localnet_group,
+    explain_unknown_port_group,
 )
 from tests.module_factory import ModuleFactory
 
@@ -19,17 +20,19 @@ def test_repeated_localnet_group_explains_behavior_and_detection_reason() -> Non
     for index in range(40):
         port = 23 if index < 31 else 20000 + index
         protocol = "tcp" if index < 31 else "udp"
-        records.append({
-            "evidence_type": "DIFFERENT_LOCALNET",
-            "description": (
-                "192.168.1.247 initiated a connection to 172.20.1.1 "
-                "using TCP: the private destination address is outside "
-                "the local network 192.168.1.0/24."
-            ),
-            "victim": {"value": f"172.20.1.{index + 1}"},
-            "proto": protocol,
-            "dst_port": port,
-        })
+        records.append(
+            {
+                "evidence_type": "DIFFERENT_LOCALNET",
+                "description": (
+                    "192.168.1.247 initiated a connection to 172.20.1.1 "
+                    "using TCP: the private destination address is outside "
+                    "the local network 192.168.1.0/24."
+                ),
+                "victim": {"value": f"172.20.1.{index + 1}"},
+                "proto": protocol,
+                "dst_port": port,
+            }
+        )
 
     explanation = explain_localnet_group(22537, records)
 
@@ -42,10 +45,13 @@ def test_repeated_localnet_group_explains_behavior_and_detection_reason() -> Non
     assert "successful connection or login" in explanation
 
 
-@pytest.mark.parametrize("evidence_type,ports", [
-    ("UNKNOWN_PORT", [23, 23, 23]),
-    ("DIFFERENT_LOCALNET", [23, 24, 25]),
-])
+@pytest.mark.parametrize(
+    "evidence_type,ports",
+    [
+        ("UNKNOWN_PORT", [23, 23, 23]),
+        ("DIFFERENT_LOCALNET", [23, 24, 25]),
+    ],
+)
 def test_direct_explanation_requires_repeated_localnet_behavior(
     evidence_type: str, ports: list[int]
 ) -> None:
@@ -60,7 +66,8 @@ def test_direct_explanation_requires_repeated_localnet_behavior(
         {
             "evidence_type": evidence_type,
             "victim": {"value": f"172.20.1.{index + 1}"},
-            "proto": "tcp", "dst_port": port,
+            "proto": "tcp",
+            "dst_port": port,
         }
         for index, port in enumerate(ports)
     ]
@@ -74,9 +81,11 @@ def test_group_prompt_summarizes_patterns_instead_of_event_lines() -> None:
     records = [
         {
             "evidence_type": "DIFFERENT_LOCALNET",
-            "threat_level": "high", "profile_ip": "192.168.1.247",
+            "threat_level": "high",
+            "profile_ip": "192.168.1.247",
             "victim": {"value": f"172.20.1.{index + 1}"},
-            "proto": "tcp", "dst_port": 23,
+            "proto": "tcp",
+            "dst_port": 23,
             "timestamp": 1795624257 + index,
             "description": (
                 f"192.168.1.247 connected to 172.20.1.{index + 1}: "
@@ -101,16 +110,27 @@ def test_https_anomaly_group_explains_baseline_features() -> None:
     records = []
     for index in range(40):
         feature = "bytes_to_known_server" if index < 25 else "new_server"
-        records.append({
-            "evidence_type": "ANOMALOUS_FLOW",
-            "source_module": "anomaly_detection_https",
-            "proto": "tcp", "dst_port": 443,
-            "victim": {"value": "chatgpt.com"},
-            "description": "Unusual HTTPS connection to chatgpt.com.",
-            "detection_details": {"https_anomaly": {"reasons": [{
-                "feature": feature, "value": 8192, "mean": 4096,
-            }]}},
-        })
+        records.append(
+            {
+                "evidence_type": "ANOMALOUS_FLOW",
+                "source_module": "anomaly_detection_https",
+                "proto": "tcp",
+                "dst_port": 443,
+                "victim": {"value": "chatgpt.com"},
+                "description": "Unusual HTTPS connection to chatgpt.com.",
+                "detection_details": {
+                    "https_anomaly": {
+                        "reasons": [
+                            {
+                                "feature": feature,
+                                "value": 8192,
+                                "mean": 4096,
+                            }
+                        ]
+                    }
+                },
+            }
+        )
 
     explanation = explain_https_anomaly_group(136, records)
     prompt = build_explanation_prompt("group", 136, records)
@@ -128,12 +148,37 @@ def test_https_anomaly_group_explains_baseline_features() -> None:
 def test_https_anomaly_explanation_requires_its_own_module() -> None:
     """Avoid applying HTTPS baseline wording to another anomaly detector."""
     _factory = ModuleFactory()
-    records = [{
-        "evidence_type": "ANOMALOUS_FLOW",
-        "source_module": "other_detector",
-        "detection_details": {"https_anomaly": {"reasons": [
-            {"feature": "new_server"}
-        ]}},
-    }]
+    records = [
+        {
+            "evidence_type": "ANOMALOUS_FLOW",
+            "source_module": "other_detector",
+            "detection_details": {
+                "https_anomaly": {"reasons": [{"feature": "new_server"}]}
+            },
+        }
+    ]
 
     assert explain_https_anomaly_group(1, records) is None
+
+
+def test_unknown_port_group_counts_all_ports_and_destinations() -> None:
+    """Describe the whole group rather than one repeated port in a sample."""
+    _factory = ModuleFactory()
+    records = [
+        {
+            "evidence_type": "UNKNOWN_PORT",
+            "proto": "udp",
+            "dst_port": 19295 + (index % 37),
+            "victim": {"value": f"104.29.159.{index % 44}"},
+        }
+        for index in range(50)
+    ]
+
+    explanation = explain_unknown_port_group(50, records)
+
+    assert explanation is not None
+    assert "Across all 50 records" in explanation
+    assert "50 Unknown Port findings (50 UDP)" in explanation
+    assert "44 destination IPs and 37 distinct destination ports" in explanation
+    assert "3 contacts" not in explanation
+    assert "DIFFERENT_LOCALNET" not in explanation

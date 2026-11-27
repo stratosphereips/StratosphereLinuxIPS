@@ -21,7 +21,12 @@ import yaml
 import psutil
 from pytest_mock import MockerFixture
 
-from modules.web_interface.history import connect_history, initialize_history, RUNTIME_RESOURCES_KEY, HistoryCollector
+from modules.web_interface.history import (
+    connect_history,
+    initialize_history,
+    RUNTIME_RESOURCES_KEY,
+    HistoryCollector,
+)
 from modules.web_interface.network_scope import NetworkScope, NetworkSelection
 from modules.supported_module_names import Modules
 from modules.llm_proxy.response_cache import LLMResponseCache, response_cache_path
@@ -52,30 +57,47 @@ def test_immune_views_read_bounded_stores(tmp_path: Path) -> None:
     _factory = ModuleFactory()
     reader = object.__new__(RunDataReader)
     reader.output_dir = tmp_path
-    reader._run_config = lambda: ({"regex_generator": {"store_dir": "output/regex_generator",
-                                                       "max_store_size_mb": 1},
-                                   "t_cell": {"store_dir": "output/t_cell/data"}}, None)
+    reader._run_config = lambda: (
+        {
+            "regex_generator": {
+                "store_dir": "output/regex_generator",
+                "max_store_size_mb": 1,
+            },
+            "t_cell": {"store_dir": "output/t_cell/data"},
+        },
+        None,
+    )
     regex_dir = tmp_path / "regex_generator"
     regex_dir.mkdir()
     with sqlite3.connect(regex_dir / "generated_regexes.sqlite") as db:
-        db.execute("CREATE TABLE generated_regexes (id INTEGER PRIMARY KEY, regex_type TEXT,"
-                   " regex TEXT, status TEXT, rejection_reason TEXT, backend_alias TEXT,"
-                   " model TEXT, created_at REAL)")
-        db.execute("INSERT INTO generated_regexes VALUES (1,'domain','^example','accepted',"
-                   "NULL,'local','model',100)")
+        db.execute(
+            "CREATE TABLE generated_regexes (id INTEGER PRIMARY KEY, regex_type TEXT,"
+            " regex TEXT, status TEXT, rejection_reason TEXT, backend_alias TEXT,"
+            " model TEXT, created_at REAL)"
+        )
+        db.execute(
+            "INSERT INTO generated_regexes VALUES (1,'domain','^example','accepted',"
+            "NULL,'local','model',100)"
+        )
     cell_dir = tmp_path / "t_cell" / "data"
     cell_dir.mkdir(parents=True)
     with sqlite3.connect(cell_dir / "t_cell.sqlite") as db:
-        db.executescript("CREATE TABLE cells (profile_ip TEXT,regex_type TEXT,"
-                         "antigen_value TEXT,state INTEGER,state_name TEXT,"
-                         "last_transition_at REAL,updated_at REAL);"
-                         "CREATE TABLE transitions (id INTEGER PRIMARY KEY,profile_ip TEXT,"
-                         "regex_type TEXT,antigen_value TEXT,from_state INTEGER,"
-                         "to_state INTEGER,reason TEXT,created_at REAL);")
-        db.execute("INSERT INTO cells VALUES ('192.0.2.1','domain','example',3,"
-                   "'activated',100,100)")
-        db.execute("INSERT INTO transitions VALUES (1,'192.0.2.1','domain',"
-                   "'example',1,3,'matched',100)")
+        db.executescript(
+            "CREATE TABLE cells (profile_ip TEXT,regex_type TEXT,"
+            "antigen_value TEXT,state INTEGER,state_name TEXT,"
+            "last_transition_at REAL,updated_at REAL);"
+            "CREATE TABLE transitions (id INTEGER PRIMARY KEY,profile_ip TEXT,"
+            "regex_type TEXT,antigen_value TEXT,from_state INTEGER,"
+            "to_state INTEGER,reason TEXT,created_at REAL);"
+        )
+        db.execute(
+            "INSERT INTO cells VALUES ('192.0.2.1','domain','example',3,"
+            "'activated',100,100)"
+        )
+        db.execute(
+            "INSERT INTO transitions VALUES (1,'192.0.2.1','domain',"
+            "'example',1,3,'matched',100)"
+        )
     regex = reader.regex_generator_status()
     cell = reader.t_cell_status()
     assert regex["statuses"] == [{"status": "accepted", "count": 1}]
@@ -86,11 +108,14 @@ def test_immune_views_read_bounded_stores(tmp_path: Path) -> None:
     assert cell["transitions"][0]["reason"] == "matched"
 
 
-@pytest.mark.parametrize("path,method", [
-    ("/api/immune/regex-generator", "regex_generator_status"),
-    ("/api/immune/t-cell", "t_cell_status"),
-    ("/api/explanations/status", "explanation_status"),
-])
+@pytest.mark.parametrize(
+    "path,method",
+    [
+        ("/api/immune/regex-generator", "regex_generator_status"),
+        ("/api/immune/t-cell", "t_cell_status"),
+        ("/api/explanations/status", "explanation_status"),
+    ],
+)
 def test_immune_status_routes(path: str, method: str) -> None:
     """Route monitoring requests to the matching read-only reader method.
 
@@ -107,23 +132,40 @@ def test_immune_status_routes(path: str, method: str) -> None:
     getattr(handler.server.reader, method).assert_called_once_with()
 
 
-def test_on_click_explanation_publishes_once_with_expiring_pending_key(tmp_path: Path) -> None:
+def test_on_click_explanation_publishes_once_with_expiring_pending_key(
+    tmp_path: Path,
+) -> None:
     """Queue an evidence explanation only after a request and dedupe clicks."""
     _factory = ModuleFactory()
     reader = object.__new__(RunDataReader)
     reader.output_dir = tmp_path
     reader.sqlite_path = tmp_path / "flows.sqlite"
-    reader._run_config = lambda: ({"alert_summary": {"enabled": True},
-                                   "llm_proxy": {"enabled": True}}, None)
+    reader._run_config = lambda: (
+        {"alert_summary": {"enabled": True}, "llm_proxy": {"enabled": True}},
+        None,
+    )
     with sqlite3.connect(reader.sqlite_path) as db:
         db.execute("CREATE TABLE evidence (evidence_id TEXT PRIMARY KEY,data TEXT)")
-        db.execute("INSERT INTO evidence VALUES (?,?)", ("e1", json.dumps({
-            "evidence_type": "TEST", "threat_level": "low",
-            "confidence": 0.8, "description": "Observed connection to port 1234"})))
+        db.execute(
+            "INSERT INTO evidence VALUES (?,?)",
+            (
+                "e1",
+                json.dumps(
+                    {
+                        "evidence_type": "TEST",
+                        "threat_level": "low",
+                        "confidence": 0.8,
+                        "description": "Observed connection to port 1234",
+                    }
+                ),
+            ),
+        )
     reader.redis = Mock()
     reader.redis.get.side_effect = lambda key: (
         json.dumps({"default_backend": "local", "backends": {"local": {}}})
-        if key == "available_llm_backends" else None)
+        if key == "available_llm_backends"
+        else None
+    )
     reader.redis.exists.return_value = False
     reader.redis.set.side_effect = [True, False]
     reader.redis.publish.return_value = 1
@@ -151,22 +193,31 @@ def test_web_explanation_reads_permanent_cache_after_redis_expiry(
     _factory = ModuleFactory()
     digest = "a" * 64
     cache = LLMResponseCache(response_cache_path(tmp_path))
-    cache.put("b" * 64, {
-        "text": "One observed event.", "provider": "llama_cpp",
-        "model": "summary", "backend": "local",
-    }, digest)
+    cache.put(
+        "b" * 64,
+        {
+            "text": "One observed event.",
+            "provider": "llama_cpp",
+            "model": "summary",
+            "backend": "local",
+        },
+        digest,
+    )
     reader = object.__new__(RunDataReader)
     reader.redis = Mock()
     reader.redis.get.return_value = None
     reader._run_config = lambda: (
-        {"parameters": {"permanent_dir": str(tmp_path)}}, tmp_path
+        {"parameters": {"permanent_dir": str(tmp_path)}},
+        tmp_path,
     )
 
     result = reader.explanation_result(digest)
 
     assert result == {
-        "status": "ready", "text": "One observed event.",
-        "error": "", "backend": "local",
+        "status": "ready",
+        "text": "One observed event.",
+        "error": "",
+        "backend": "local",
     }
     reader.redis.exists.assert_not_called()
 
@@ -177,24 +228,43 @@ def test_on_click_slips_incident_explanation_uses_model_format(tmp_path: Path) -
     reader = object.__new__(RunDataReader)
     reader.output_dir = tmp_path
     reader.sqlite_path = tmp_path / "flows.sqlite"
-    reader._run_config = lambda: ({"alert_summary": {
-        "enabled": True, "prompt_style": "slips_incident",
-        "allowed_backends": ["slips_summary_q4"],
-    }}, None)
+    reader._run_config = lambda: (
+        {
+            "alert_summary": {
+                "enabled": True,
+                "prompt_style": "slips_incident",
+                "allowed_backends": ["slips_summary_q4"],
+            }
+        },
+        None,
+    )
     with sqlite3.connect(reader.sqlite_path) as db:
         db.execute("CREATE TABLE evidence (evidence_id TEXT PRIMARY KEY,data TEXT)")
-        db.execute("INSERT INTO evidence VALUES (?,?)", ("e1", json.dumps({
-            "profile": {"ip": "192.168.1.25"},
-            "timestamp": "2026-04-28 10:00:00",
-            "evidence_type": "Horizontal Port Scan",
-            "threat_level": "high",
-            "description": "Scanned 30 local hosts on port 22/TCP",
-        })))
+        db.execute(
+            "INSERT INTO evidence VALUES (?,?)",
+            (
+                "e1",
+                json.dumps(
+                    {
+                        "profile": {"ip": "192.168.1.25"},
+                        "timestamp": "2026-04-28 10:00:00",
+                        "evidence_type": "Horizontal Port Scan",
+                        "threat_level": "high",
+                        "description": "Scanned 30 local hosts on port 22/TCP",
+                    }
+                ),
+            ),
+        )
     reader.redis = Mock()
     reader.redis.get.side_effect = lambda key: (
-        json.dumps({"default_backend": "local", "backends": {
-            "slips_summary_q4": {"provider": "llama_cpp"}}})
-        if key == "available_llm_backends" else None
+        json.dumps(
+            {
+                "default_backend": "local",
+                "backends": {"slips_summary_q4": {"provider": "llama_cpp"}},
+            }
+        )
+        if key == "available_llm_backends"
+        else None
     )
     reader.redis.exists.return_value = False
     reader.redis.set.return_value = True
@@ -216,28 +286,50 @@ def test_group_explanation_keeps_time_and_interface_scope(tmp_path: Path) -> Non
     reader = object.__new__(RunDataReader)
     reader.output_dir = tmp_path
     reader._run_config = lambda: ({"alert_summary": {"enabled": True}}, None)
-    reader.evidence = Mock(return_value={"total": 500, "items": [{
-        "evidence_type": "TEST", "threat_level": "medium",
-        "confidence": 0.8, "description": "Observed a network event",
-    }]})
+    reader.evidence = Mock(
+        return_value={
+            "total": 500,
+            "items": [
+                {
+                    "evidence_type": "TEST",
+                    "threat_level": "medium",
+                    "confidence": 0.8,
+                    "description": "Observed a network event",
+                }
+            ],
+        }
+    )
     reader.redis = Mock()
     reader.redis.get.side_effect = lambda key: (
         json.dumps({"default_backend": "local", "backends": {"local": {}}})
-        if key == "available_llm_backends" else None)
+        if key == "available_llm_backends"
+        else None
+    )
     reader.redis.exists.return_value = False
     reader.redis.set.return_value = True
     reader.redis.publish.return_value = 1
-    result = reader.request_explanation({"kind": "group", "query": {
-        "type": "TEST", "range": "custom", "from": "100", "interface": "en0",
-        "untrusted": "ignored",
-    }})
+    result = reader.request_explanation(
+        {
+            "kind": "group",
+            "query": {
+                "type": "TEST",
+                "range": "custom",
+                "from": "100",
+                "interface": "en0",
+                "untrusted": "ignored",
+            },
+        }
+    )
     query = reader.evidence.call_args.args[0]
     assert query["limit"] == ["20"]
     assert query["from"] == ["100"]
     assert query["interface"] == ["en0"]
     assert "untrusted" not in query
     published = json.loads(reader.redis.publish.call_args.args[1])
-    assert "1 sampled from the newest and oldest records" in published["messages"][0]["content"]
+    assert (
+        "1 sampled from the newest and oldest records"
+        in published["messages"][0]["content"]
+    )
     assert result["status"] == "pending"
 
 
@@ -252,41 +344,61 @@ def test_repeated_localnet_group_returns_grounded_explanation(
     _factory = ModuleFactory()
     reader = object.__new__(RunDataReader)
     reader.output_dir = tmp_path
-    reader._run_config = lambda: ({"alert_summary": {
-        "enabled": True, "allowed_backends": ["slips_summary_q4"],
-        "explanation_backend": "local_qwen",
-    }}, None)
+    reader._run_config = lambda: (
+        {
+            "alert_summary": {
+                "enabled": True,
+                "allowed_backends": ["slips_summary_q4"],
+                "explanation_backend": "local_qwen",
+            }
+        },
+        None,
+    )
     records = [
         {
-            "id": f"e{index}", "evidence_type": "DIFFERENT_LOCALNET",
+            "id": f"e{index}",
+            "evidence_type": "DIFFERENT_LOCALNET",
             "profile_ip": "192.168.1.247",
             "victim": {"value": f"172.20.1.{index + 1}"},
-            "proto": "tcp", "dst_port": 23,
+            "proto": "tcp",
+            "dst_port": 23,
             "description": (
-                "Private destination is outside the local network "
-                "192.168.1.0/24."
+                "Private destination is outside the local network " "192.168.1.0/24."
             ),
         }
         for index in range(40)
     ]
-    reader.evidence = Mock(side_effect=lambda query: {
-        "total": 22537,
-        "items": records[20:] if query.get("order") == ["asc"] else records[:20],
-    })
+    reader.evidence = Mock(
+        side_effect=lambda query: {
+            "total": 22537,
+            "items": records[20:] if query.get("order") == ["asc"] else records[:20],
+        }
+    )
     reader.redis = Mock()
     reader.redis.get.side_effect = lambda key: (
-        json.dumps({"default_backend": "local_qwen", "backends": {
-            "local_qwen": {"model": "qwen2.5-3b"},
-            "slips_summary_q4": {"model": "slips-summary-q4"},
-        }}) if key == "available_llm_backends" else None
+        json.dumps(
+            {
+                "default_backend": "local_qwen",
+                "backends": {
+                    "local_qwen": {"model": "qwen2.5-3b"},
+                    "slips_summary_q4": {"model": "slips-summary-q4"},
+                },
+            }
+        )
+        if key == "available_llm_backends"
+        else None
     )
     reader.redis.exists.return_value = False
 
-    result = reader.request_explanation({
-        "kind": "group", "query": {
-            "profile": "192.168.1.247", "type": "DIFFERENT_LOCALNET",
-        },
-    })
+    result = reader.request_explanation(
+        {
+            "kind": "group",
+            "query": {
+                "profile": "192.168.1.247",
+                "type": "DIFFERENT_LOCALNET",
+            },
+        }
+    )
 
     assert reader.explanation_status()["backend"] == "local_qwen"
     assert result["status"] == "ready"
@@ -307,34 +419,118 @@ def test_https_anomaly_group_uses_its_recorded_reasons(tmp_path: Path) -> None:
     reader = object.__new__(RunDataReader)
     reader.output_dir = tmp_path
     reader._run_config = lambda: ({"alert_summary": {"enabled": True}}, None)
-    records = [{
-        "id": f"e{index}", "evidence_type": "ANOMALOUS_FLOW",
-        "source_module": Modules.ANOMALY_DETECTION_HTTPS.value,
-        "profile_ip": "192.168.1.247", "proto": "tcp", "dst_port": 443,
-        "detection_details": {"https_anomaly": {"reasons": [{
-            "feature": "bytes_to_known_server", "value": 8192,
-            "mean": 4096,
-        }]}},
-    } for index in range(20)]
+    records = [
+        {
+            "id": f"e{index}",
+            "evidence_type": "ANOMALOUS_FLOW",
+            "source_module": Modules.ANOMALY_DETECTION_HTTPS.value,
+            "profile_ip": "192.168.1.247",
+            "proto": "tcp",
+            "dst_port": 443,
+            "detection_details": {
+                "https_anomaly": {
+                    "reasons": [
+                        {
+                            "feature": "bytes_to_known_server",
+                            "value": 8192,
+                            "mean": 4096,
+                        }
+                    ]
+                }
+            },
+        }
+        for index in range(20)
+    ]
     reader.evidence = Mock(return_value={"total": 136, "items": records})
     reader.redis = Mock()
     reader.redis.get.side_effect = lambda key: (
-        json.dumps({"default_backend": "local_qwen", "backends": {
-            "local_qwen": {"model": "qwen2.5-3b"},
-        }}) if key == "available_llm_backends" else None
+        json.dumps(
+            {
+                "default_backend": "local_qwen",
+                "backends": {
+                    "local_qwen": {"model": "qwen2.5-3b"},
+                },
+            }
+        )
+        if key == "available_llm_backends"
+        else None
     )
     reader.redis.exists.return_value = False
 
-    result = reader.request_explanation({
-        "kind": "group", "query": {
-            "profile": "192.168.1.247", "type": "ANOMALOUS_FLOW",
-        },
-    })
+    result = reader.request_explanation(
+        {
+            "kind": "group",
+            "query": {
+                "profile": "192.168.1.247",
+                "type": "ANOMALOUS_FLOW",
+            },
+        }
+    )
 
     assert result["status"] == "ready"
     assert "136" in result["text"]
     assert "unusual transfer sizes" in result["text"]
     assert "DIFFERENT_LOCALNET" not in result["text"]
+    reader.redis.publish.assert_not_called()
+
+
+def test_small_unknown_port_group_counts_every_record(tmp_path: Path) -> None:
+    """Fetch all matching records before counting an Unknown Port group.
+
+    Parameters:
+        tmp_path: Isolated run directory.
+    """
+    _factory = ModuleFactory()
+    reader = object.__new__(RunDataReader)
+    reader.output_dir = tmp_path
+    reader._run_config = lambda: ({"alert_summary": {"enabled": True}}, None)
+    records = [
+        {
+            "id": f"e{index}",
+            "evidence_type": "UNKNOWN_PORT",
+            "profile_ip": "192.168.1.158",
+            "proto": "udp",
+            "dst_port": 19295 + (index % 37),
+            "victim": {"value": f"104.29.159.{index % 44}"},
+        }
+        for index in range(50)
+    ]
+    reader.evidence = Mock(
+        side_effect=lambda query: {
+            "total": 50,
+            "items": records[: int(query["limit"][0])],
+        }
+    )
+    reader.redis = Mock()
+    reader.redis.get.side_effect = lambda key: (
+        json.dumps(
+            {
+                "default_backend": "local_qwen",
+                "backends": {
+                    "local_qwen": {"model": "qwen2.5-3b"},
+                },
+            }
+        )
+        if key == "available_llm_backends"
+        else None
+    )
+    reader.redis.exists.return_value = False
+
+    result = reader.request_explanation(
+        {
+            "kind": "group",
+            "query": {
+                "profile": "192.168.1.158",
+                "type": "UNKNOWN_PORT",
+            },
+        }
+    )
+
+    assert result["status"] == "ready"
+    assert "50 Unknown Port findings" in result["text"]
+    assert "44 destination IPs and 37 distinct destination ports" in result["text"]
+    assert reader.evidence.call_count == 2
+    assert reader.evidence.call_args.args[0]["limit"] == ["50"]
     reader.redis.publish.assert_not_called()
 
 
@@ -345,16 +541,22 @@ def test_alert_explanation_reads_only_matching_summary(tmp_path: Path) -> None:
     reader.output_dir = tmp_path
     path = tmp_path / "alerts" / "alerts_summary.log"
     path.parent.mkdir()
-    path.write_text("Now: Alert alert-one on timewindow 1.\n"
-                    "LLM summary: First finding.\n"
-                    "Now: Alert alert-two on timewindow 1.\n"
-                    "LLM summary: Second finding.\n")
+    path.write_text(
+        "Now: Alert alert-one on timewindow 1.\n"
+        "LLM summary: First finding.\n"
+        "Now: Alert alert-two on timewindow 1.\n"
+        "LLM summary: Second finding.\n"
+    )
     assert reader.alert_explanation("alert-one")["text"] == "First finding."
     assert reader.alert_explanation("missing")["available"] is False
     with sqlite3.connect(path.with_name("alert_summaries.sqlite")) as db:
-        db.execute("CREATE TABLE summaries (alert_id TEXT PRIMARY KEY,text TEXT,"
-                   "available INTEGER,created_at REAL)")
-        db.execute("INSERT INTO summaries VALUES ('alert-one','Indexed finding.',1,100)")
+        db.execute(
+            "CREATE TABLE summaries (alert_id TEXT PRIMARY KEY,text TEXT,"
+            "available INTEGER,created_at REAL)"
+        )
+        db.execute(
+            "INSERT INTO summaries VALUES ('alert-one','Indexed finding.',1,100)"
+        )
     assert reader.alert_explanation("alert-one")["text"] == "Indexed finding."
 
 
@@ -370,19 +572,40 @@ def test_threat_intelligence_reads_only_status_and_hash_sizes(failed: bool) -> N
     reader.cache = Mock()
     now = time.time()
     reader.cache.hgetall.return_value = {
-        "https://user:secret@example.com/feed?token=private": json.dumps({
-            "counts": {"ips": 5, "domains": 3}, "downloaded_at": now - 30,
-            "loaded_at": now - 20, "checked_at": now - 10, "time": now - 10,
-            "status": "ready", "update_period": 86400,
-        }),
+        "https://user:secret@example.com/feed?token=private": json.dumps(
+            {
+                "counts": {"ips": 5, "domains": 3},
+                "downloaded_at": now - 30,
+                "loaded_at": now - 20,
+                "checked_at": now - 10,
+                "time": now - 10,
+                "status": "ready",
+                "update_period": 86400,
+            }
+        ),
         "old.csv": json.dumps({"time": now - 50}),
         "empty.csv": json.dumps({"counts": {"ja3": 0}, "status": "ready"}),
         "broken.csv": "not-json",
-        "failed.csv": json.dumps({"status": "error", "counts": {"ips": 2},
-                                   "error": "secret token from download"}),
-        "overdue.csv": json.dumps({"status": "ready", "checked_at": now - 100, "update_period": 10}),
+        "failed.csv": json.dumps(
+            {
+                "status": "error",
+                "counts": {"ips": 2},
+                "error": "secret token from download",
+            }
+        ),
+        "overdue.csv": json.dumps(
+            {"status": "ready", "checked_at": now - 100, "update_period": 10}
+        ),
     }
-    reader.cache.pipeline.return_value.execute.return_value = [10, 20, 30, 40, 50, 60, 70]
+    reader.cache.pipeline.return_value.execute.return_value = [
+        10,
+        20,
+        30,
+        40,
+        50,
+        60,
+        70,
+    ]
     if failed:
         reader.cache.hgetall.side_effect = RedisConnectionError("offline")
     result = reader.threat_intelligence()
@@ -422,7 +645,9 @@ def test_review_writer_lock_matches_capture_namespace(
         main_pid: Redis owner of the active run, if any.
     """
     _factory = ModuleFactory()
-    monkeypatch.setattr("slips_files.common.sqlite_flock.SLIPS_LOCKS_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        "slips_files.common.sqlite_flock.SLIPS_LOCKS_DIR", str(tmp_path)
+    )
     reader = object.__new__(RunDataReader)
     reader.redis = Mock()
     reader.redis.hget.return_value = main_pid
@@ -458,9 +683,7 @@ def test_hourly_detection_pages_match_direct_queries(
     """
     factory = ModuleFactory()
     db = SQLiteDB(factory.logger, str(tmp_path), 12345)
-    monkeypatch.setattr(
-        "modules.web_interface.server.time.time", lambda: 20000.0
-    )
+    monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 20000.0)
     records = [
         ("edge-first", 1200, "192.0.2.1", "SCAN", "low", 0.2, 0),
         ("inside", 3700, "fe80::1", "SCAN", "medium", 0.8, 0),
@@ -476,9 +699,7 @@ def test_hourly_detection_pages_match_direct_queries(
             "accumulated_ratl,whitelisted) VALUES (?,?,?,?,?,?,?)",
             record,
         )
-        db.execute(
-            "INSERT INTO alert_evidence VALUES ('alert',?)", (record[0],)
-        )
+        db.execute("INSERT INTO alert_evidence VALUES ('alert',?)", (record[0],))
     reader = RunDataReader.__new__(RunDataReader)
     reader.output_dir = tmp_path
     reader.sqlite_path = Path(db.get_db_path())
@@ -530,18 +751,14 @@ def test_archive_context_resolves_other_segments_and_active_evidence(
         "INSERT INTO evidence(evidence_id,evidence_time) VALUES ('old',1),('recent',1000)"
     )
     db.execute("INSERT INTO alerts(alert_id,alert_time) VALUES ('alert',2)")
-    db.execute(
-        "INSERT INTO alert_evidence VALUES ('alert','old'),('alert','recent')"
-    )
+    db.execute("INSERT INTO alert_evidence VALUES ('alert','old'),('alert','recent')")
     maintenance = DetectionHistory(db.conn, str(tmp_path))
     for _ in range(5):
         maintenance.archive_step("evidence", 100, 10, 1700000000)
     for _ in range(5):
         maintenance.archive_step("alerts", 100, 10, 1703000000)
     for index in range(extra_segments):
-        archive = maintenance._open_archive(
-            f"detections-2023-12-{index+10:04d}.sqlite"
-        )
+        archive = maintenance._open_archive(f"detections-2023-12-{index+10:04d}.sqlite")
         archive.close()
     db.execute("INSERT INTO altflows(uid,flow) VALUES ('retained-uid','{}')")
     reader = RunDataReader.__new__(RunDataReader)
@@ -552,7 +769,10 @@ def test_archive_context_resolves_other_segments_and_active_evidence(
     reader.redis.hgetall.return_value = {}
     files = reader.archives()["items"]
     assert len(files) == 2
-    assert {(item["start_time"], item["end_time"]) for item in files} == {(1.0, 1.0), (2.0, 2.0)}
+    assert {(item["start_time"], item["end_time"]) for item in files} == {
+        (1.0, 1.0),
+        (2.0, 2.0),
+    }
     assert all("1970-01-01" in item["label"] for item in files)
     archived = reader.with_archive(files[0]["id"], context=True)
     with archived._connect_sqlite() as connection:
@@ -563,14 +783,14 @@ def test_archive_context_resolves_other_segments_and_active_evidence(
         reader.with_archive("../flows.sqlite")
     with pytest.raises(ValueError, match="read-only"):
         archived.save_review("alert", {"id": "alert", "action": "review"})
-    assert (
-        len(archived.flow_details("retained-uid", {})["protocol_flows"]) == 1
-    )
+    assert len(archived.flow_details("retained-uid", {})["protocol_flows"]) == 1
     db.close()
 
 
 @pytest.mark.parametrize("proto", ["icmp", "icmp6"])
-def test_saved_icmp_evidence_is_corrected_without_rewriting_history(tmp_path: Path, proto: str) -> None:
+def test_saved_icmp_evidence_is_corrected_without_rewriting_history(
+    tmp_path: Path, proto: str
+) -> None:
     """Correct both Redis and SQLite evidence while preserving the saved record.
 
     Parameters:
@@ -580,10 +800,18 @@ def test_saved_icmp_evidence_is_corrected_without_rewriting_history(tmp_path: Pa
     factory = ModuleFactory()
     db = SQLiteDB(factory.logger, str(tmp_path), 12345)
     description = f"A connection from a private IP (10.0.2.2) on port 0/{proto} outside of the used local network 192.168.0.0/16"
-    saved = {"id": "legacy-icmp", "evidence_type": "DIFFERENT_LOCALNET", "proto": proto,
-             "src_port": 11, "dst_port": 0, "description": description}
-    db.execute("INSERT INTO evidence(evidence_id,evidence_time,description,data) VALUES (?,?,?,?)",
-               ("legacy-icmp", 100, description, json.dumps(saved)))
+    saved = {
+        "id": "legacy-icmp",
+        "evidence_type": "DIFFERENT_LOCALNET",
+        "proto": proto,
+        "src_port": 11,
+        "dst_port": 0,
+        "description": description,
+    }
+    db.execute(
+        "INSERT INTO evidence(evidence_id,evidence_time,description,data) VALUES (?,?,?,?)",
+        ("legacy-icmp", 100, description, json.dumps(saved)),
+    )
     db.conn.row_factory = sqlite3.Row
     reader = object.__new__(RunDataReader)
     row = db.conn.execute("SELECT * FROM evidence").fetchone()
@@ -597,7 +825,9 @@ def test_saved_icmp_evidence_is_corrected_without_rewriting_history(tmp_path: Pa
         assert "using ICMP" in result["description"]
         assert result["icmp_type"] == 11 and result["icmp_code"] == 0
         assert result["src_port"] is None and result["dst_port"] is None
-    assert db.conn.execute("SELECT description FROM evidence").fetchone()[0] == description
+    assert (
+        db.conn.execute("SELECT description FROM evidence").fetchone()[0] == description
+    )
     assert saved["src_port"] == 11
     db.close()
 
@@ -614,9 +844,16 @@ def test_saved_icmp_evidence_is_corrected_without_rewriting_history(tmp_path: Pa
     ],
 )
 def test_host_inventory_findings_match_opened_evidence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: bool,
-    range_name: str, network: bool, hide_excluded: bool, recent: bool,
-    expected_peak: float | None, expected_threat: str, expected_count: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    device: bool,
+    range_name: str,
+    network: bool,
+    hide_excluded: bool,
+    recent: bool,
+    expected_peak: float | None,
+    expected_threat: str,
+    expected_count: int,
 ) -> None:
     """A displayed peak and threat must have evidence in the same selected scope.
 
@@ -640,21 +877,45 @@ def test_host_inventory_findings_match_opened_evidence(
     alias = "fe80::249"
     with connect_history(reader.history_path) as connection:
         for address in (ip, alias):
-            connection.execute("INSERT INTO host_snapshots VALUES (?, ?, ?)", (address, now,
-                json.dumps({"ip": address, "scope": "local", "mac": "d8:3a:dd:bb:1d:6c"})))
-            connection.execute("INSERT INTO flow_index(uid, flow_rowid, event_time, src_ip, dst_ip, bytes, packets) "
-                "VALUES (?,1,?,?, '8.8.8.8',1,1)", (address, now-10, address))
-    rows = [("old-medium", now-7200, ip, "medium", .49, 0),
-            ("excluded-critical", now-20, ip, "critical", 8.0, 1)]
+            connection.execute(
+                "INSERT INTO host_snapshots VALUES (?, ?, ?)",
+                (
+                    address,
+                    now,
+                    json.dumps(
+                        {"ip": address, "scope": "local", "mac": "d8:3a:dd:bb:1d:6c"}
+                    ),
+                ),
+            )
+            connection.execute(
+                "INSERT INTO flow_index(uid, flow_rowid, event_time, src_ip, dst_ip, bytes, packets) "
+                "VALUES (?,1,?,?, '8.8.8.8',1,1)",
+                (address, now - 10, address),
+            )
+    rows = [
+        ("old-medium", now - 7200, ip, "medium", 0.49, 0),
+        ("excluded-critical", now - 20, ip, "critical", 8.0, 1),
+    ]
     if recent:
-        rows.append(("recent-low", now-60, alias if device else ip, "low", .1, 0))
+        rows.append(("recent-low", now - 60, alias if device else ip, "low", 0.1, 0))
     with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.executemany("INSERT INTO evidence(evidence_id,evidence_time,profile_ip,threat_level,accumulated_ratl,whitelisted) "
-            "VALUES (?,?,?,?,?,?)", rows)
-    query = {"range": [range_name], "hide_excluded": ["1" if hide_excluded else "0"],
-             **({"network": ["current"]} if network else {}), **({"device": ["1"]} if device else {})}
+        connection.executemany(
+            "INSERT INTO evidence(evidence_id,evidence_time,profile_ip,threat_level,accumulated_ratl,whitelisted) "
+            "VALUES (?,?,?,?,?,?)",
+            rows,
+        )
+    query = {
+        "range": [range_name],
+        "hide_excluded": ["1" if hide_excluded else "0"],
+        **({"network": ["current"]} if network else {}),
+        **({"device": ["1"]} if device else {}),
+    }
     inventory = reader.hosts(query)
-    row = next(item for item in inventory["items"] if ip in item.get("device_ips", [item["ip"]]))
+    row = next(
+        item
+        for item in inventory["items"]
+        if ip in item.get("device_ips", [item["ip"]])
+    )
     if device:
         assert row["ip"] == ip
         assert reader.host(alias, query)["ip"] == ip
@@ -677,7 +938,8 @@ def test_host_inventory_findings_match_opened_evidence(
 
 @pytest.mark.parametrize("device", [False, True])
 def test_host_inventory_uses_activity_clock_for_offline_findings(
-    tmp_path: Path, device: bool,
+    tmp_path: Path,
+    device: bool,
 ) -> None:
     """Offline inventory findings use the same capture clock as their activity API.
 
@@ -689,28 +951,56 @@ def test_host_inventory_uses_activity_clock_for_offline_findings(
     reader = _network_scope_reader(tmp_path)
     previous_hget = reader.redis.hget.side_effect
     reader.redis.hget.side_effect = lambda key, field: (
-        "pcap" if (key, field) == ("analysis", "input_type") else previous_hget(key, field)
+        "pcap"
+        if (key, field) == ("analysis", "input_type")
+        else previous_hget(key, field)
     )
     ip = "192.168.1.20"
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.execute("DELETE FROM evidence")
         connection.execute("DELETE FROM alerts")
-        connection.execute("INSERT INTO evidence(evidence_id,evidence_time,profile_ip,threat_level,accumulated_ratl) "
-            "VALUES ('offline',1999992800,?,'medium',0.49)", (ip,))
-        connection.execute("INSERT INTO alerts VALUES ('offline-alert',?,1999992800,'malicious',5)", (ip,))
-    query = {"range": ["live"], "hide_excluded": ["1"], "device": ["1" if device else "0"]}
-    row = next(item for item in reader.hosts(query)["items"] if ip in item.get("device_ips", [item["ip"]]))
+        connection.execute(
+            "INSERT INTO evidence(evidence_id,evidence_time,profile_ip,threat_level,accumulated_ratl) "
+            "VALUES ('offline',1999992800,?,'medium',0.49)",
+            (ip,),
+        )
+        connection.execute(
+            "INSERT INTO alerts VALUES ('offline-alert',?,1999992800,'malicious',5)",
+            (ip,),
+        )
+    query = {
+        "range": ["live"],
+        "hide_excluded": ["1"],
+        "device": ["1" if device else "0"],
+    }
+    row = next(
+        item
+        for item in reader.hosts(query)["items"]
+        if ip in item.get("device_ips", [item["ip"]])
+    )
     detail = reader.host(ip, query)
-    assert row["evidence_count"] == detail["evidence_count"] == reader.evidence_for_host(ip, query)["total"] == 1
+    assert (
+        row["evidence_count"]
+        == detail["evidence_count"]
+        == reader.evidence_for_host(ip, query)["total"]
+        == 1
+    )
     assert row["alert_count"] == detail["alert_count"] == 1
     assert row["peak_alert_score"] == detail["peak_alert_score"] == 0.49
     assert row["max_threat_level"] == detail["max_threat_level"] == "medium"
 
 
 @pytest.mark.parametrize("device", [False, True])
-@pytest.mark.parametrize("mac,kind", [("A2:D7:7B:FA:6A:55", "locally_administered"),
-    ("d8:58:d7:0:67:11", "universally_administered")])
-def test_mac_classification_in_inventory_and_details(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: bool, mac: str, kind: str) -> None:
+@pytest.mark.parametrize(
+    "mac,kind",
+    [
+        ("A2:D7:7B:FA:6A:55", "locally_administered"),
+        ("d8:58:d7:0:67:11", "universally_administered"),
+    ],
+)
+def test_mac_classification_in_inventory_and_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: bool, mac: str, kind: str
+) -> None:
     """Derive the same classification for old snapshots, devices and host details.
 
     Parameters:
@@ -721,13 +1011,21 @@ def test_mac_classification_in_inventory_and_details(tmp_path: Path, monkeypatch
         kind: Classification expected from its IEEE bits.
     """
     _module_factory = ModuleFactory()
-    monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
+    monkeypatch.setattr(
+        "modules.web_interface.server.time.time", lambda: 2_000_000_000.0
+    )
     reader = _network_scope_reader(tmp_path)
     ip = "192.168.1.20"
     with connect_history(reader.history_path) as connection:
-        connection.execute("UPDATE host_snapshots SET data=? WHERE ip=?",
-            (json.dumps({"ip": ip, "mac": mac, "scope": "local"}), ip))
-    query = {"range": ["all"], "search": [kind.replace("_", " ")], **({"device": ["1"]} if device else {})}
+        connection.execute(
+            "UPDATE host_snapshots SET data=? WHERE ip=?",
+            (json.dumps({"ip": ip, "mac": mac, "scope": "local"}), ip),
+        )
+    query = {
+        "range": ["all"],
+        "search": [kind.replace("_", " ")],
+        **({"device": ["1"]} if device else {}),
+    }
     page = reader.hosts(query)
     assert page["items"]
     assert all(item["mac_address_type"] == kind for item in page["items"])
@@ -879,9 +1177,7 @@ def _network_scope_reader(tmp_path: Path) -> RunDataReader:
             "INSERT INTO alerts VALUES ('new-alert','192.168.1.22',?,'malicious',5)",
             (now - 100,),
         )
-        connection.execute(
-            "INSERT INTO alert_evidence VALUES ('new-alert','new')"
-        )
+        connection.execute("INSERT INTO alert_evidence VALUES ('new-alert','new')")
     addresses = [
         "192.168.12.1",
         "192.168.55.1",
@@ -912,8 +1208,7 @@ def _network_scope_reader(tmp_path: Path) -> RunDataReader:
                             "scope": "local",
                             "mac": (
                                 "02:00:00:00:00:20"
-                                if ip
-                                in {"192.168.12.1", "192.168.1.20", "fe80::20"}
+                                if ip in {"192.168.12.1", "192.168.1.20", "fe80::20"}
                                 else ""
                             ),
                         }
@@ -1048,9 +1343,7 @@ def test_current_network_traffic_sort_uses_displayed_totals(
     )
 
     assert [row["ip"] for row in page["items"]] == (
-        ["192.168.1.20", "192.168.13.1"]
-        if device
-        else ["fe80::20", "192.168.13.1"]
+        ["192.168.1.20", "192.168.13.1"] if device else ["fe80::20", "192.168.13.1"]
     )
     assert [row["load"][sort] for row in page["items"]] == (
         [2, 1]
@@ -1081,9 +1374,7 @@ def test_current_network_alerts_only_excludes_resolved_alerts(
         "alerts_only": ["1"],
         "device": ["1" if device else "0"],
     }
-    assert [row["ip"] for row in reader.hosts(query)["items"]] == [
-        "192.168.1.22"
-    ]
+    assert [row["ip"] for row in reader.hosts(query)["items"]] == ["192.168.1.22"]
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.executescript(
             "CREATE TABLE alert_reviews(alert_id TEXT PRIMARY KEY, status TEXT);"
@@ -1112,8 +1403,7 @@ def test_host_traffic_and_score_endpoints_share_current_network_boundary(
     page_load = reader._host_page_loads(["192.168.1.20"], 1_999_999_400)
     assert page_load["192.168.1.20"]["flows"] == 1
     assert [
-        row["uid"]
-        for row in reader.flows_for_host("192.168.1.20", query)["items"]
+        row["uid"] for row in reader.flows_for_host("192.168.1.20", query)["items"]
     ] == ["current-v4"]
     summary = reader.traffic_summary("192.168.1.20", query)
     assert sum(row["outbound_bytes"] for row in summary["timeline"]) == 20
@@ -1124,10 +1414,7 @@ def test_host_traffic_and_score_endpoints_share_current_network_boundary(
     ]
     stale = reader.host("192.168.12.1", query)
     assert (
-        stale["load"]["flows"]
-        == stale["alert_count"]
-        == stale["evidence_count"]
-        == 0
+        stale["load"]["flows"] == stale["alert_count"] == stale["evidence_count"] == 0
     )
     assert stale["seen_on_current_network"] is False
     assert stale["capture_network"]["name"] == "Home-Wifi6"
@@ -1220,13 +1507,17 @@ def test_device_evidence_uses_member_profiles_before_network_filter(
         return connection
 
     reader._connect_sqlite = traced_connection
-    page = reader.evidence({
-        "range": ["7d"], "network": ["connection"],
-        "device_id": ["mac:02:00:00:00:00:20"],
-        "include_full_total": ["0"],
-    })
+    page = reader.evidence(
+        {
+            "range": ["7d"],
+            "network": ["connection"],
+            "device_id": ["mac:02:00:00:00:00:20"],
+            "include_full_total": ["0"],
+        }
+    )
     assert {item["id"] for item in page["items"]} == {
-        "current-v4-evidence", "current-v6-evidence"
+        "current-v4-evidence",
+        "current-v6-evidence",
     }
     assert any("profile_ip IN" in sql for sql in statements)
 
@@ -1251,7 +1542,8 @@ def test_current_network_does_not_fall_back_when_disconnected(
     original_hget = reader.redis.hget.side_effect
     reader.redis.hget.side_effect = lambda key, field: (
         json.dumps({"connected": False, "changed_at": 2_000_000_000})
-        if key == "network_states" else original_hget(key, field)
+        if key == "network_states"
+        else original_hget(key, field)
     )
     query = {
         "network": ["current"],
@@ -1268,12 +1560,19 @@ def test_current_network_does_not_fall_back_when_disconnected(
 @pytest.mark.parametrize("device", [False, True])
 @pytest.mark.parametrize(
     "threat, expected",
-    [("low_or_more", {"10.0.0.3"}), ("info_or_more", {"10.0.0.2", "10.0.0.3"}),
-     ("info", {"10.0.0.2"}), ("high", {"10.0.0.3"}),
-     ("", {"10.0.0.1", "10.0.0.2", "10.0.0.3"})],
+    [
+        ("low_or_more", {"10.0.0.3"}),
+        ("info_or_more", {"10.0.0.2", "10.0.0.3"}),
+        ("info", {"10.0.0.2"}),
+        ("high", {"10.0.0.3"}),
+        ("", {"10.0.0.1", "10.0.0.2", "10.0.0.3"}),
+    ],
 )
 def test_host_threat_filters_use_scoped_findings(
-    tmp_path: Path, device: bool, threat: str, expected: set[str],
+    tmp_path: Path,
+    device: bool,
+    threat: str,
+    expected: set[str],
 ) -> None:
     """Old high threat metadata cannot turn a host without current findings into Low+."""
     _module_factory = ModuleFactory()
@@ -1297,19 +1596,38 @@ def test_host_threat_filters_use_scoped_findings(
             "('10.0.0.2', 110, 'info'), ('10.0.0.3', 110, 'high');"
         )
     with connect_history(reader.history_path) as connection:
-        connection.executemany("INSERT INTO host_snapshots VALUES (?, 120, ?)", [
-            (ip, json.dumps({"ip": ip, "scope": "local", "max_threat_level": "critical"}))
-            for ip in ("10.0.0.1", "10.0.0.2", "10.0.0.3")
-        ])
+        connection.executemany(
+            "INSERT INTO host_snapshots VALUES (?, 120, ?)",
+            [
+                (
+                    ip,
+                    json.dumps(
+                        {"ip": ip, "scope": "local", "max_threat_level": "critical"}
+                    ),
+                )
+                for ip in ("10.0.0.1", "10.0.0.2", "10.0.0.3")
+            ],
+        )
     with connect_history(reader.history_path) as connection:
-        connection.execute("INSERT INTO flow_index (uid, flow_rowid, event_time, src_ip, dst_ip, bytes, packets) "
-                           "VALUES ('current-no-findings',1,110,'10.0.0.1','8.8.8.8',10,1)")
-    page = reader.hosts({"range": ["all"], "network": ["current"],
-                         "threat": [threat], "device": ["1" if device else "0"]})
+        connection.execute(
+            "INSERT INTO flow_index (uid, flow_rowid, event_time, src_ip, dst_ip, bytes, packets) "
+            "VALUES ('current-no-findings',1,110,'10.0.0.1','8.8.8.8',10,1)"
+        )
+    page = reader.hosts(
+        {
+            "range": ["all"],
+            "network": ["current"],
+            "threat": [threat],
+            "device": ["1" if device else "0"],
+        }
+    )
     assert {row["ip"] for row in page["items"]} == expected
     for row in page["items"]:
         assert row["has_findings"] == (row["ip"] != "10.0.0.1")
-        assert row["max_threat_level"] == {"10.0.0.1": "", "10.0.0.2": "info", "10.0.0.3": "high"}[row["ip"]]
+        assert (
+            row["max_threat_level"]
+            == {"10.0.0.1": "", "10.0.0.2": "info", "10.0.0.3": "high"}[row["ip"]]
+        )
 
 
 def test_evidence_flow_pages_preserve_all_uids_and_protocols(tmp_path: Path) -> None:
@@ -1330,8 +1648,10 @@ def test_evidence_flow_pages_preserve_all_uids_and_protocols(tmp_path: Path) -> 
             if index % 3:
                 connection.execute("INSERT INTO flows VALUES (?, '{}')", (uid,))
             if index % 3 != 1:
-                connection.execute("INSERT INTO altflows VALUES (?, ?, 'dns')",
-                                   (uid, json.dumps({"query": uid + ".example"})))
+                connection.execute(
+                    "INSERT INTO altflows VALUES (?, ?, 'dns')",
+                    (uid, json.dumps({"query": uid + ".example"})),
+                )
     query: dict[str, list[str]] = {}
     seen = []
     while True:
@@ -1341,7 +1661,10 @@ def test_evidence_flow_pages_preserve_all_uids_and_protocols(tmp_path: Path) -> 
         seen.extend(item["uid"] for item in page["items"])
         for item in page["items"]:
             if item["protocol_flows"]:
-                assert item["protocol_flows"][0]["flow"]["query"] == item["uid"] + ".example"
+                assert (
+                    item["protocol_flows"][0]["flow"]["query"]
+                    == item["uid"] + ".example"
+                )
         if not page["next_cursor"]:
             break
         query["cursor"] = [page["next_cursor"]]
@@ -1374,13 +1697,25 @@ def test_live_host_preserves_saved_identity(tmp_path: Path) -> None:
     reader.redis = Mock()
     reader.redis.hgetall.return_value = {"threat_level": "info"}
     reader.redis.hget.return_value = None
-    reader._snapshot = Mock(return_value={"mac": "02:00:00:00:00:01", "mac_vendor": "Vendor", "hostname": "laptop"})
+    reader._snapshot = Mock(
+        return_value={
+            "mac": "02:00:00:00:00:01",
+            "mac_vendor": "Vendor",
+            "hostname": "laptop",
+        }
+    )
     host = reader._live_host("192.168.1.163")
-    assert (host["mac"], host["mac_vendor"], host["hostname"]) == ("02:00:00:00:00:01", "Vendor", "laptop")
+    assert (host["mac"], host["mac_vendor"], host["hostname"]) == (
+        "02:00:00:00:00:01",
+        "Vendor",
+        "laptop",
+    )
 
 
 @pytest.mark.parametrize("device", [False, True])
-def test_host_review_saved_then_filtered_and_searched(tmp_path: Path, device: bool) -> None:
+def test_host_review_saved_then_filtered_and_searched(
+    tmp_path: Path, device: bool
+) -> None:
     """Host marks, labels and notes survive a fresh reader and filter before pagination."""
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -1388,13 +1723,30 @@ def test_host_review_saved_then_filtered_and_searched(tmp_path: Path, device: bo
     state = {"local_network": "192.168.1.0/24", "gateway_mac": "aa:bb:cc:dd:ee:01"}
     store = HostProfileStore(reader.host_profiles_path, "run", lambda _: state, ["en0"])
     for ip in ("192.168.1.20", "192.168.1.21"):
-        store.observe_flow(SimpleNamespace(interface="en0", starttime="100", type_="dhcp", saddr=ip,
-            daddr="192.168.1.1", smac="02:00:00:00:00:20", host_name="laptop"))
-    saved = reader.save_host_annotation("192.168.1.20", "gateway:aa:bb:cc:dd:ee:01", "Laptop", "Investigate tomorrow",
-                                        "to_analyze", [" lab ", "dns", "lab"])
+        store.observe_flow(
+            SimpleNamespace(
+                interface="en0",
+                starttime="100",
+                type_="dhcp",
+                saddr=ip,
+                daddr="192.168.1.1",
+                smac="02:00:00:00:00:20",
+                host_name="laptop",
+            )
+        )
+    saved = reader.save_host_annotation(
+        "192.168.1.20",
+        "gateway:aa:bb:cc:dd:ee:01",
+        "Laptop",
+        "Investigate tomorrow",
+        "to_analyze",
+        [" lab ", "dns", "lab"],
+    )
     assert saved["labels"] == ["lab", "dns"]
     # An older client editing only name/note does not discard the review mark.
-    reader.save_host_annotation("192.168.1.20", "gateway:aa:bb:cc:dd:ee:01", "Laptop", "Investigate tomorrow")
+    reader.save_host_annotation(
+        "192.168.1.20", "gateway:aa:bb:cc:dd:ee:01", "Laptop", "Investigate tomorrow"
+    )
     fresh = RunDataReader.__new__(RunDataReader)
     fresh.host_profiles_path = reader.host_profiles_path
     fresh.sqlite_path = tmp_path / "flows.sqlite"
@@ -1408,14 +1760,33 @@ def test_host_review_saved_then_filtered_and_searched(tmp_path: Path, device: bo
     fresh._ip_context_for_ip = Mock(return_value={})
     initialize_history(fresh.history_path)
     with sqlite3.connect(fresh.sqlite_path) as connection:
-        connection.executescript("CREATE TABLE evidence(profile_ip TEXT); CREATE TABLE alerts(ip_alerted TEXT);")
+        connection.executescript(
+            "CREATE TABLE evidence(profile_ip TEXT); CREATE TABLE alerts(ip_alerted TEXT);"
+        )
     with connect_history(fresh.history_path) as connection:
-        connection.executemany("INSERT INTO host_snapshots VALUES (?, 100, ?)", [
-            (ip, json.dumps({"ip": ip, "scope": "local", "mac": "02:00:00:00:00:20"}))
-            for ip in ("192.168.1.20", "192.168.1.21")])
+        connection.executemany(
+            "INSERT INTO host_snapshots VALUES (?, 100, ?)",
+            [
+                (
+                    ip,
+                    json.dumps(
+                        {"ip": ip, "scope": "local", "mac": "02:00:00:00:00:20"}
+                    ),
+                )
+                for ip in ("192.168.1.20", "192.168.1.21")
+            ],
+        )
     for search in ("dns", "Investigate tomorrow", "Laptop"):
-        page = fresh.hosts({"range": ["all"], "search": [search], "review": ["to_analyze"],
-                            "device": ["1" if device else "0"], "sort": ["review"], "limit": ["1"]})
+        page = fresh.hosts(
+            {
+                "range": ["all"],
+                "search": [search],
+                "review": ["to_analyze"],
+                "device": ["1" if device else "0"],
+                "sort": ["review"],
+                "limit": ["1"],
+            }
+        )
         assert page["total"] == (1 if device else 2)
         assert page["items"][0]["user_status"] == "to_analyze"
         assert page["items"][0]["user_labels"] == ["lab", "dns"]
@@ -1435,19 +1806,28 @@ def test_host_detail_reads_own_mac_from_monitored_interface(tmp_path: Path) -> N
     reader._host_load = Mock(return_value={})
     reader._ti_for_ip = Mock(return_value={})
     reader.alerts = Mock(return_value={"items": [], "total": 0})
-    reader._host_finding_stats = Mock(return_value={
-        "192.168.1.163": {"evidence": 0, "peak": None, "threat_rank": -1},
-    })
-    with patch("modules.web_interface.server.psutil.net_if_addrs", return_value={"en0": [
-        SimpleNamespace(family=socket.AF_INET, address="192.168.1.163"),
-        SimpleNamespace(family=psutil.AF_LINK, address="02:00:00:00:00:20"),
-    ]}):
+    reader._host_finding_stats = Mock(
+        return_value={
+            "192.168.1.163": {"evidence": 0, "peak": None, "threat_rank": -1},
+        }
+    )
+    with patch(
+        "modules.web_interface.server.psutil.net_if_addrs",
+        return_value={
+            "en0": [
+                SimpleNamespace(family=socket.AF_INET, address="192.168.1.163"),
+                SimpleNamespace(family=psutil.AF_LINK, address="02:00:00:00:00:20"),
+            ]
+        },
+    ):
         host = reader.host("192.168.1.163")
     assert host["mac"] == "02:00:00:00:00:20"
     assert host["mac_source"] == "Monitored interface en0"
 
 
-def test_observed_legacy_host_can_be_marked_without_prior_permanent_profile(tmp_path: Path) -> None:
+def test_observed_legacy_host_can_be_marked_without_prior_permanent_profile(
+    tmp_path: Path,
+) -> None:
     """An inventory host with no old identity store still has a persistent review editor."""
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -1457,18 +1837,35 @@ def test_observed_legacy_host_can_be_marked_without_prior_permanent_profile(tmp_
     reader._live_host = Mock(return_value={"observed_at": 100, "ip": "192.168.1.20"})
     fallback = reader._host_annotation_profile("192.168.1.20")
     assert fallback["network_id"] == "run:fixture-run"
-    reader.save_host_annotation("192.168.1.20", fallback["network_id"], "Printer", "Check tomorrow",
-                                "to_analyze", ["office"])
-    assert HostProfileStore.read(reader.host_profiles_path, "192.168.1.20")[0]["user_note"] == "Check tomorrow"
-    assert HostProfileStore.triage_for_ips(reader.host_profiles_path, ["192.168.1.20"])["192.168.1.20"] == {
-        "status": "to_analyze", "labels": ["office"]}
+    reader.save_host_annotation(
+        "192.168.1.20",
+        fallback["network_id"],
+        "Printer",
+        "Check tomorrow",
+        "to_analyze",
+        ["office"],
+    )
+    assert (
+        HostProfileStore.read(reader.host_profiles_path, "192.168.1.20")[0]["user_note"]
+        == "Check tomorrow"
+    )
+    assert HostProfileStore.triage_for_ips(reader.host_profiles_path, ["192.168.1.20"])[
+        "192.168.1.20"
+    ] == {"status": "to_analyze", "labels": ["office"]}
     reader._live_host.return_value = {"ip": "192.168.1.21"}
     with pytest.raises(ValueError, match="unavailable"):
-        reader.save_host_annotation("192.168.1.21", fallback["network_id"], "Invented", "", "", [])
+        reader.save_host_annotation(
+            "192.168.1.21", fallback["network_id"], "Invented", "", "", []
+        )
 
 
-@pytest.mark.parametrize("helper_name", ["create_set_evidence_helper", "create_conn_analyzer_set_evidence_helper"])
-def test_different_localnet_evidence_profiles_the_connection_source(helper_name: str) -> None:
+@pytest.mark.parametrize(
+    "helper_name",
+    ["create_set_evidence_helper", "create_conn_analyzer_set_evidence_helper"],
+)
+def test_different_localnet_evidence_profiles_the_connection_source(
+    helper_name: str,
+) -> None:
     """Keep source and receiving-host findings in their respective profiles.
 
     Parameters:
@@ -1477,11 +1874,21 @@ def test_different_localnet_evidence_profiles_the_connection_source(helper_name:
     factory = ModuleFactory()
     helper = getattr(factory, helper_name)()
     helper.db.get_local_network.return_value = "192.168.1.0/24"
-    flow = SimpleNamespace(saddr="192.168.1.163", daddr="172.17.0.1", sport=54321,
-                           dport=6668, proto="tcp", uid="docker-flow", starttime=100, interface="en0")
+    flow = SimpleNamespace(
+        saddr="192.168.1.163",
+        daddr="172.17.0.1",
+        sport=54321,
+        dport=6668,
+        proto="tcp",
+        uid="docker-flow",
+        starttime=100,
+        interface="en0",
+    )
     helper.different_localnet_usage("timewindow1", flow, "dstip")
-    findings = {call.args[0].profile.ip: call.args[0]
-                for call in helper.db.set_evidence.call_args_list}
+    findings = {
+        call.args[0].profile.ip: call.args[0]
+        for call in helper.db.set_evidence.call_args_list
+    }
     assert len(findings) == 2
     evidence = findings[flow.saddr]
     assert str(evidence.threat_level) == "high"
@@ -1528,18 +1935,32 @@ def test_reviewed_flow_export_preserves_detector_label(tmp_path: Path) -> None:
             "INSERT INTO altflows VALUES "
             "('u-alt','{}','malicious','p','tw',1,'normal');"
         )
-    reader.save_review("alert", {
-        "id": "a-false", "action": "review", "status": "resolved",
-        "verdict": "false_positive", "note": "Checked this alert",
-    })
-    reader.save_review("evidence", {
-        "id": "e-true", "action": "review", "status": "true_positive",
-        "note": "Confirmed this evidence",
-    })
+    reader.save_review(
+        "alert",
+        {
+            "id": "a-false",
+            "action": "review",
+            "status": "resolved",
+            "verdict": "false_positive",
+            "note": "Checked this alert",
+        },
+    )
+    reader.save_review(
+        "evidence",
+        {
+            "id": "e-true",
+            "action": "review",
+            "status": "true_positive",
+            "note": "Confirmed this evidence",
+        },
+    )
     rows = {row["uid"]: row for row in reader.iter_reviewed_flows()}
     assert {uid: row["human_review"] for uid, row in rows.items()} == {
-        "u-benign": "benign", "u-malicious": "malicious",
-        "u-conflict": "conflict", "u-unreviewed": "", "u-alt": "benign",
+        "u-benign": "benign",
+        "u-malicious": "malicious",
+        "u-conflict": "conflict",
+        "u-unreviewed": "",
+        "u-alt": "benign",
     }
     assert rows["u-benign"]["label"] == "malicious"
     assert rows["u-alt"]["aid"] is None
@@ -1549,20 +1970,29 @@ def test_reviewed_flow_download_streams_tsv() -> None:
     """The authenticated export route sends both detector and analyst columns."""
     _module_factory = ModuleFactory()
     reader = Mock()
-    reader.iter_reviewed_flows.return_value = iter([{
-        "uid": "u-1", "flow": "{}", "label": "malicious",
-        "profileid": "p", "twid": "tw", "aid": "a",
-        "event_time": 1, "retention_class": "normal",
-        "human_review": "benign",
-    }])
+    reader.iter_reviewed_flows.return_value = iter(
+        [
+            {
+                "uid": "u-1",
+                "flow": "{}",
+                "label": "malicious",
+                "profileid": "p",
+                "twid": "tw",
+                "aid": "a",
+                "event_time": 1,
+                "retention_class": "normal",
+                "human_review": "benign",
+            }
+        ]
+    )
     server = SlipsHTTPServer(("127.0.0.1", 0), RequestHandler, reader)
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
     try:
         with patch.object(RequestHandler, "_require_password", return_value=False):
             with urlopen(
-                f"http://127.0.0.1:{server.server_address[1]}"
-                "/api/flows/export", timeout=10
+                f"http://127.0.0.1:{server.server_address[1]}" "/api/flows/export",
+                timeout=10,
             ) as response:
                 body = response.read().decode("utf-8")
                 assert response.status == 200
@@ -1586,27 +2016,40 @@ def test_alert_review_persists_and_requires_resolution_note(tmp_path: Path) -> N
         connection.execute("CREATE TABLE alerts(alert_id TEXT PRIMARY KEY)")
         connection.execute("INSERT INTO alerts VALUES ('alert-1')")
     with pytest.raises(ValueError, match="note"):
-        reader.save_review("alert", {
-            "id": "alert-1", "action": "review", "status": "resolved", "note": ""
-        })
-    reader.save_review("alert", {
-        "id": "alert-1", "action": "review", "status": "resolved",
-        "note": "Checked the connection against the router log."
-    })
+        reader.save_review(
+            "alert",
+            {"id": "alert-1", "action": "review", "status": "resolved", "note": ""},
+        )
+    reader.save_review(
+        "alert",
+        {
+            "id": "alert-1",
+            "action": "review",
+            "status": "resolved",
+            "note": "Checked the connection against the router log.",
+        },
+    )
     with sqlite3.connect(reader.sqlite_path) as connection:
         open_clause = reader._review_clause(connection, "alert", "open", "alerts")
         resolved_clause = reader._review_clause(
             connection, "alert", "resolved", "alerts"
         )
-        assert connection.execute(
-            f"SELECT COUNT(*) FROM alerts WHERE {open_clause}"
-        ).fetchone()[0] == 0
-        assert connection.execute(
-            f"SELECT COUNT(*) FROM alerts WHERE {resolved_clause}"
-        ).fetchone()[0] == 1
-    reader.save_review("alert", {
-        "id": "alert-1", "action": "review", "status": "active", "note": "Reopened"
-    })
+        assert (
+            connection.execute(
+                f"SELECT COUNT(*) FROM alerts WHERE {open_clause}"
+            ).fetchone()[0]
+            == 0
+        )
+        assert (
+            connection.execute(
+                f"SELECT COUNT(*) FROM alerts WHERE {resolved_clause}"
+            ).fetchone()[0]
+            == 1
+        )
+    reader.save_review(
+        "alert",
+        {"id": "alert-1", "action": "review", "status": "active", "note": "Reopened"},
+    )
     with sqlite3.connect(reader.sqlite_path) as connection:
         assert connection.execute(
             "SELECT status, note FROM alert_reviews WHERE alert_id = 'alert-1'"
@@ -1641,10 +2084,15 @@ def test_grouped_alerts_filter_review_state(
             "INSERT INTO evidence VALUES ('e1','high'),('e2','critical');"
             "INSERT INTO alert_evidence VALUES ('open','e1'),('closed','e2');"
         )
-    reader.save_review("alert", {
-        "id": "closed", "action": "review", "status": "resolved",
-        "note": "Reviewed and closed"
-    })
+    reader.save_review(
+        "alert",
+        {
+            "id": "closed",
+            "action": "review",
+            "status": "resolved",
+            "note": "Reviewed and closed",
+        },
+    )
     result = reader._grouped_alerts_fast({"range": ["all"], "review": [review]})
     assert result["items"][0]["alert_count"] == expected
     assert result["matching_total"] == expected
@@ -1660,7 +2108,9 @@ def test_grouped_alerts_filter_review_state(
     ],
 )
 def test_alert_cleanup_preserves_shared_records(
-    tmp_path: Path, depth: str, expected_evidence: set[str],
+    tmp_path: Path,
+    depth: str,
+    expected_evidence: set[str],
     expected_flows: set[str],
 ) -> None:
     """Only unshared evidence and flow rows are removed at each depth."""
@@ -1690,43 +2140,56 @@ def test_alert_cleanup_preserves_shared_records(
             "CREATE TABLE flow_index(uid TEXT PRIMARY KEY);"
             "INSERT INTO flow_index VALUES ('shared-uid'), ('unique-uid');"
         )
-    result = reader.save_review("alert", {
-        "id": "first", "action": "delete", "depth": depth,
-        "note": "Duplicate alert after investigation"
-    })
+    result = reader.save_review(
+        "alert",
+        {
+            "id": "first",
+            "action": "delete",
+            "depth": depth,
+            "note": "Duplicate alert after investigation",
+        },
+    )
     with sqlite3.connect(reader.sqlite_path) as connection:
-        assert set(connection.execute(
-            "SELECT alert_id FROM alerts"
-        ).fetchall()) == {("second",)}
-        assert {row[0] for row in connection.execute(
-            "SELECT evidence_id FROM evidence"
-        )} == expected_evidence
-        assert {row[0] for row in connection.execute(
-            "SELECT uid FROM flows"
-        )} == expected_flows
-        assert connection.execute(
-            "SELECT COUNT(*) FROM review_deletions"
-        ).fetchone()[0] == 1
+        assert set(connection.execute("SELECT alert_id FROM alerts").fetchall()) == {
+            ("second",)
+        }
+        assert {
+            row[0] for row in connection.execute("SELECT evidence_id FROM evidence")
+        } == expected_evidence
+        assert {
+            row[0] for row in connection.execute("SELECT uid FROM flows")
+        } == expected_flows
+        assert (
+            connection.execute("SELECT COUNT(*) FROM review_deletions").fetchone()[0]
+            == 1
+        )
     with sqlite3.connect(reader.history_path) as connection:
-        assert {row[0] for row in connection.execute(
-            "SELECT uid FROM flow_index"
-        )} == expected_flows
+        assert {
+            row[0] for row in connection.execute("SELECT uid FROM flow_index")
+        } == expected_flows
     assert result["shared_preserved"] == (0 if depth == "alert" else 1)
 
 
 def _authenticated_request(url: str) -> Request:
     """A request carrying a valid session cookie, for gated pages."""
-    return Request(
-        url, headers={"Cookie": f"{SESSION_COOKIE_NAME}={issue_token()}"}
-    )
+    return Request(url, headers={"Cookie": f"{SESSION_COOKIE_NAME}={issue_token()}"})
 
 
-@pytest.mark.parametrize("case,expected", [
-    ("scoped", True), ("legacy", True), ("both", True),
-    ("invalid-scoped", False), ("none", False),
-])
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("scoped", True),
+        ("legacy", True),
+        ("both", True),
+        ("invalid-scoped", False),
+        ("none", False),
+    ],
+)
 def test_web_server_uses_its_own_session_cookie(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, expected: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    expected: bool,
 ) -> None:
     """Authenticate this server despite unrelated localhost session cookies.
 
@@ -1753,12 +2216,15 @@ def test_web_server_uses_its_own_session_cookie(
     elif case == "none":
         values = {}
     handler = RequestHandler.__new__(RequestHandler)
-    handler.headers = {"Cookie": "; ".join(f"{key}={value}" for key, value in values.items())}
+    handler.headers = {
+        "Cookie": "; ".join(f"{key}={value}" for key, value in values.items())
+    }
     assert handler._session_ok() is expected
 
 
 def test_web_login_issues_a_scoped_persistent_cookie(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Publish an installation-specific cookie with the existing protections.
 
@@ -1771,8 +2237,13 @@ def test_web_login_issues_a_scoped_persistent_cookie(
     auth.write_text(json.dumps({"hash": "ab" * 32}))
     monkeypatch.setattr(web_auth, "get_web_auth_path", lambda: str(auth))
     monkeypatch.setattr(web_auth, "ensure_web_password_matches_redis_password", Mock())
-    monkeypatch.setattr("modules.web_interface.server.ensure_web_password_matches_redis_password", Mock())
-    monkeypatch.setattr("modules.web_interface.server.is_locked_out", Mock(return_value=False))
+    monkeypatch.setattr(
+        "modules.web_interface.server.ensure_web_password_matches_redis_password",
+        Mock(),
+    )
+    monkeypatch.setattr(
+        "modules.web_interface.server.is_locked_out", Mock(return_value=False)
+    )
     verifier = Mock(return_value=True)
     monkeypatch.setattr("modules.web_interface.server.verify_web_password", verifier)
     body = b"password=test-password"
@@ -1797,9 +2268,7 @@ def test_web_login_issues_a_scoped_persistent_cookie(
 def test_every_static_web_table_header_has_a_sort_key() -> None:
     """Prevent a new visible table column from silently losing sorting."""
     _module_factory = ModuleFactory()
-    source = Path("modules/web_interface/index.html").read_text(
-        encoding="utf-8"
-    )
+    source = Path("modules/web_interface/index.html").read_text(encoding="utf-8")
     tables = re.findall(r"<table\b[^>]*>.*?</table>", source, re.S)
     assert len(tables) >= 13
     for table in tables:
@@ -1831,18 +2300,25 @@ def test_logs_sort_all_retained_rows_before_bounding_page(tmp_path: Path) -> Non
     assert result["items"][0]["module"] == "aaa"
 
 
-@pytest.mark.parametrize("scope,start,end,metadata_start,expected", [
-    ("current", "100", "", "", [140, 120, 100]),
-    ("current", "100", "130", "", [120, 100]),
-    ("current", "130", "", "", [140]),
-    ("current", "", "", "100", [140, 120, 100]),
-    ("current", "", "", "", []),
-    ("current", "nan", "", "", []),
-    ("history", "100", "130", "", [140, 120, 100, 90]),
-])
+@pytest.mark.parametrize(
+    "scope,start,end,metadata_start,expected",
+    [
+        ("current", "100", "", "", [140, 120, 100]),
+        ("current", "100", "130", "", [120, 100]),
+        ("current", "130", "", "", [140]),
+        ("current", "", "", "100", [140, 120, 100]),
+        ("current", "", "", "", []),
+        ("current", "nan", "", "", []),
+        ("history", "100", "130", "", [140, 120, 100, 90]),
+    ],
+)
 def test_logs_scope_uses_run_wall_clock(
-    tmp_path: Path, scope: str, start: str, end: str,
-    metadata_start: str, expected: list[int],
+    tmp_path: Path,
+    scope: str,
+    start: str,
+    end: str,
+    metadata_start: str,
+    expected: list[int],
 ) -> None:
     """Keep older errors out of this run while retaining explicit history.
 
@@ -1859,15 +2335,23 @@ def test_logs_scope_uses_run_wall_clock(
     reader.output_dir = tmp_path
     reader.history_path = tmp_path / "history.sqlite"
     reader.redis = Mock()
-    reader.redis.hgetall.return_value = {"analysis_start": start, "analysis_end": end,
-                                       "input_type": "pcap", "file_start": "1"}
+    reader.redis.hgetall.return_value = {
+        "analysis_start": start,
+        "analysis_end": end,
+        "input_type": "pcap",
+        "file_start": "1",
+    }
     if metadata_start:
         (tmp_path / "metadata").mkdir()
-        (tmp_path / "metadata" / "info.txt").write_text(f"Slips start date: {metadata_start}\n")
+        (tmp_path / "metadata" / "info.txt").write_text(
+            f"Slips start date: {metadata_start}\n"
+        )
     initialize_history(reader.history_path)
     with connect_history(reader.history_path) as history:
-        history.executemany("INSERT INTO error_events(event_time,module,message,line) VALUES (?,'Profiler','error','raw')",
-                            [(stamp,) for stamp in (90, 100, 120, 140)])
+        history.executemany(
+            "INSERT INTO error_events(event_time,module,message,line) VALUES (?,'Profiler','error','raw')",
+            [(stamp,) for stamp in (90, 100, 120, 140)],
+        )
     result = reader.logs({"scope": [scope]})
     assert [item["event_time"] for item in result["items"]] == expected
     assert result["total"] == len(expected)
@@ -1875,7 +2359,9 @@ def test_logs_scope_uses_run_wall_clock(
     if scope == "current" and expected:
         with connect_history(reader.history_path) as history:
             where, parameters, _, _ = reader._log_scope()
-            plan = history.execute("EXPLAIN QUERY PLAN SELECT * FROM error_events" + where, parameters).fetchall()
+            plan = history.execute(
+                "EXPLAIN QUERY PLAN SELECT * FROM error_events" + where, parameters
+            ).fetchall()
         assert any("error_time_idx" in str(tuple(row)) for row in plan)
     with pytest.raises(ValueError, match="Unknown log history scope"):
         reader.logs({"scope": ["invalid"]})
@@ -1936,8 +2422,11 @@ def test_host_flows_sort_before_cursor_paging(
     second = reader.flows_for_host(
         "10.0.0.1",
         {
-            "range": ["all"], "sort": [sort_key], "order": [order],
-            "limit": ["2"], "cursor": [first["next_cursor"]],
+            "range": ["all"],
+            "sort": [sort_key],
+            "order": [order],
+            "limit": ["2"],
+            "cursor": [first["next_cursor"]],
         },
     )
     assert len(second["items"]) == 1
@@ -1958,8 +2447,10 @@ def test_host_flows_filter_by_linked_evidence_threat(tmp_path: Path) -> None:
             "INSERT INTO flow_index(uid, flow_rowid, event_time, src_ip, "
             "dst_ip, proto, app_proto, bytes, packets, label) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            [(uid, index, float(index), "10.0.0.1", "10.0.0.2", "tcp", "", 1, 1, "")
-             for index, uid in enumerate(["high", "info", "unlinked"], 1)],
+            [
+                (uid, index, float(index), "10.0.0.1", "10.0.0.2", "tcp", "", 1, 1, "")
+                for index, uid in enumerate(["high", "info", "unlinked"], 1)
+            ],
         )
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.executescript(
@@ -1987,14 +2478,12 @@ def test_host_flows_filter_by_linked_evidence_threat(tmp_path: Path) -> None:
     )
 
     assert all_flows["total"] == 3
-    assert {item["uid"]: item["linked_threat_level"] for item in all_flows["items"]} == {
-        "high": "high", "info": "info", "unlinked": None
-    }
+    assert {
+        item["uid"]: item["linked_threat_level"] for item in all_flows["items"]
+    } == {"high": "high", "info": "info", "unlinked": None}
     assert [item["uid"] for item in high["items"]] == ["high"]
     assert {item["uid"] for item in linked["items"]} == {"high", "info"}
-    assert [item["uid"] for item in ordered["items"]] == [
-        "high", "info", "unlinked"
-    ]
+    assert [item["uid"] for item in ordered["items"]] == ["high", "info", "unlinked"]
 
 
 def test_current_network_profile_precedes_newer_run_fallback() -> None:
@@ -2059,9 +2548,7 @@ def test_idle_connection_does_not_block_page_requests() -> None:
 
 
 @pytest.mark.parametrize("failure_point", ["headers", "body"])
-@pytest.mark.parametrize(
-    "disconnect_error", [BrokenPipeError, ConnectionResetError]
-)
+@pytest.mark.parametrize("disconnect_error", [BrokenPipeError, ConnectionResetError])
 def test_json_response_ignores_client_disconnect(
     failure_point: str, disconnect_error: type[ConnectionError]
 ) -> None:
@@ -2088,7 +2575,8 @@ def test_json_response_ignores_client_disconnect(
 
 
 def test_api_response_exposes_request_duration(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Expose server latency in JSON response headers and the access log.
 
@@ -2149,36 +2637,30 @@ def test_server_rejects_non_ipv4_bind_addresses(value: str) -> None:
 def test_header_tracks_backend_heartbeat_and_freezes_uptime() -> None:
     """Keep retained pages honest after the Slips backend disconnects."""
     _module_factory = ModuleFactory()
-    app_source = Path("modules/web_interface/app.js").read_text(
-        encoding="utf-8"
-    )
-    style_source = Path("modules/web_interface/style.css").read_text(
-        encoding="utf-8"
-    )
-    connection_renderer = app_source.split(
-        "function renderConnectionState(", 1
-    )[1].split("function toast", 1)[0]
+    app_source = Path("modules/web_interface/app.js").read_text(encoding="utf-8")
+    style_source = Path("modules/web_interface/style.css").read_text(encoding="utf-8")
+    connection_renderer = app_source.split("function renderConnectionState(", 1)[
+        1
+    ].split("function toast", 1)[0]
     api_handler = app_source.split("async function api", 1)[1].split(
         "function renderTable", 1
     )[0]
 
     assert 'dot.className = "state-dot error"' in connection_renderer
-    assert (
-        'label.textContent = "Disconnected from backend"'
-        in connection_renderer
-    )
+    assert 'label.textContent = "Disconnected from backend"' in connection_renderer
     assert 'const prefix = disconnected ? "Last uptime" : "Uptime"' in (
         connection_renderer
     )
-    assert 'element.classList.toggle("error", disconnected)' in (
-        connection_renderer
-    )
+    assert 'element.classList.toggle("error", disconnected)' in (connection_renderer)
     assert "state.runUptimeRunning && state.connected" in connection_renderer
     assert "payload.backend_status?.connected === true" in api_handler
     assert 'label.textContent = "Viewing saved results"' in connection_renderer
     assert "payload.run_identity?.saved_view === true" in api_handler
     assert "renderConnectionState(false);" in api_handler
-    assert 'api("backendStatus", `/api/identity?${params}`, false, false, 10000)' in app_source
+    assert (
+        'api("backendStatus", `/api/identity?${params}`, false, false, 10000)'
+        in app_source
+    )
     assert "scheduleBackendStatusPoll();" in app_source
     assert ".run-state small.error { color: var(--danger); }" in style_source
 
@@ -2191,31 +2673,24 @@ def test_primary_tables_render_real_slips_score_column(tab: str) -> None:
         tab: Web-interface view whose score display is verified.
     """
     _module_factory = ModuleFactory()
-    app_source = Path("modules/web_interface/app.js").read_text(
-        encoding="utf-8"
-    )
-    index_source = Path("modules/web_interface/index.html").read_text(
-        encoding="utf-8"
-    )
+    app_source = Path("modules/web_interface/app.js").read_text(encoding="utf-8")
+    index_source = Path("modules/web_interface/index.html").read_text(encoding="utf-8")
 
     if tab == "alerts":
-        section = app_source.split(
-            "function renderAlertDetailPane(record)", 1
-        )[1].split("async function selectAlertDetailPane", 1)[0]
+        section = app_source.split("function renderAlertDetailPane(record)", 1)[
+            1
+        ].split("async function selectAlertDetailPane", 1)[0]
         assert '"Score / threshold", slipsScore(record)' in section
         assert '"Network", networkContext(record)' in section
         assert 'id="alerts-detail-pane"' in index_source
     elif tab == "evidence":
-        section = app_source.split("function renderEvidenceTable(payload)", 1)[
-            1
-        ].split("function evidenceClock(timestamp)", 1)[0]
+        section = app_source.split("function renderEvidenceTable(payload)", 1)[1].split(
+            "function evidenceClock(timestamp)", 1
+        )[0]
         assert '["Score", "score"]' in section
         assert "(row) => slipsScore(row)" in section
         assert 'id="evidence-right"' in index_source
-        assert (
-            '["Network", group.profile_ip ? networkContext(group)'
-            in app_source
-        )
+        assert '["Network", group.profile_ip ? networkContext(group)' in app_source
     else:
         section = app_source.split("async function loadHosts()", 1)[1].split(
             "function contextName", 1
@@ -2223,22 +2698,18 @@ def test_primary_tables_render_real_slips_score_column(tab: str) -> None:
         style_source = Path("modules/web_interface/style.css").read_text(
             encoding="utf-8"
         )
-        summary_renderer = app_source.split("function setSummaryCards", 1)[
-            1
-        ].split("function renderOverview", 1)[0]
+        summary_renderer = app_source.split("function setSummaryCards", 1)[1].split(
+            "function renderOverview", 1
+        )[0]
         assert 'data-host-column="score"' in index_source
         assert 'data-sort="score"' in index_source
-        assert (
-            'data-sort="peak_score">Threat · Peak score</th>' in index_source
-        )
+        assert 'data-sort="peak_score">Threat · Peak score</th>' in index_source
         assert "(row) => hostPeakScoreCell(row)" in section
         assert (
             'id="host-score-chart" class="line-chart" viewBox="0 0 1200 180"'
             in index_source
         )
-        assert (
-            ".score-history-figure .line-chart { height: 180px" in style_source
-        )
+        assert ".score-history-figure .line-chart { height: 180px" in style_source
         assert "height * renderedWidth / renderedHeight" in app_source
         assert "async function loadLegacyScoreHistory(params)" in app_source
         assert "compatibility_limited: total > records.length" in app_source
@@ -2250,9 +2721,9 @@ def test_primary_tables_render_real_slips_score_column(tab: str) -> None:
         )
         assert "(row) => slipsScore(row)" in section
         assert "openHost(preferredHostIp(row), row)" in section
-        host_workspace = app_source.split("async function openHost", 1)[
-            1
-        ].split("async function refreshHostWorkspace", 1)[0]
+        host_workspace = app_source.split("async function openHost", 1)[1].split(
+            "async function refreshHostWorkspace", 1
+        )[0]
         assert 'range: "all", search: ip' in host_workspace
         assert ".find((row) => row.ip === ip)" in host_workspace
         assert "value instanceof Node" in summary_renderer
@@ -2281,9 +2752,7 @@ def test_shared_renderers_humanize_unix_timestamps(
         expected: Human-time conversion required inside that renderer.
     """
     _module_factory = ModuleFactory()
-    app_source = Path("modules/web_interface/app.js").read_text(
-        encoding="utf-8"
-    )
+    app_source = Path("modules/web_interface/app.js").read_text(encoding="utf-8")
     section = app_source.split(renderer, 1)[1].split("\n}", 1)[0]
 
     assert expected in section
@@ -2305,9 +2774,7 @@ def test_nested_detail_fields_humanize_unix_timestamps(expected: str) -> None:
         expected: Required use of the recursive human-time formatter.
     """
     _module_factory = ModuleFactory()
-    app_source = Path("modules/web_interface/app.js").read_text(
-        encoding="utf-8"
-    )
+    app_source = Path("modules/web_interface/app.js").read_text(encoding="utf-8")
 
     assert expected in app_source
 
@@ -2347,9 +2814,7 @@ def test_configuration_explains_captured_run_snapshot(tmp_path) -> None:
     assert result["source"] == "run.yaml"
     assert result["total"] == 5
     parameters = result["sections"][0]
-    assert (
-        "evidence is accumulated" in parameters["settings"][0]["explanation"]
-    )
+    assert "evidence is accumulated" in parameters["settings"][0]["explanation"]
     assert parameters["settings"][0]["changed"] is False
     detection = result["sections"][1]
     assert detection["settings"][0]["changed"] is True
@@ -2384,9 +2849,7 @@ def test_whitelists_returns_parsed_runtime_rules(tmp_path) -> None:
     reader.redis = Mock()
     reader.redis.hgetall.side_effect = lambda key: {
         "whitelist_IPs": {
-            "147.32.80.37": json.dumps(
-                {"from": "both", "what_to_ignore": "alerts"}
-            )
+            "147.32.80.37": json.dumps({"from": "both", "what_to_ignore": "alerts"})
         }
     }.get(key, {})
     reader.cache = Mock()
@@ -2465,9 +2928,7 @@ def test_web_whitelist_rule_persists_and_can_be_removed(tmp_path) -> None:
     assert (tmp_path / "whitelist.conf.bak").read_text(encoding="utf-8") == (
         managed.read_text(encoding="utf-8")
     )
-    assert "ip,192.0.2.1,both,alerts" in configured.read_text(
-        encoding="utf-8"
-    )
+    assert "ip,192.0.2.1,both,alerts" in configured.read_text(encoding="utf-8")
     assert not (tmp_path / "whitelist.conf.web.conf").exists()
     reader.redis.hset.assert_called_once()
     whitelist = factory.create_whitelist_obj()
@@ -2484,7 +2945,9 @@ def test_web_whitelist_rule_persists_and_can_be_removed(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("value", ["192.0.2.10", "2001:db8::1"])
-def test_web_blocking_whitelist_uses_configured_file(tmp_path: Path, value: str) -> None:
+def test_web_blocking_whitelist_uses_configured_file(
+    tmp_path: Path, value: str
+) -> None:
     """Save and remove the same enforcement-only CSV used by action modules.
 
     Parameters:
@@ -2504,7 +2967,9 @@ def test_web_blocking_whitelist_uses_configured_file(tmp_path: Path, value: str)
     reader.output_dir = tmp_path
     reader.redis = Mock()
     reader.redis.hexists.return_value = False
-    reader.response_metadata = Mock(return_value={"backend_status": {"connected": True}})
+    reader.response_metadata = Mock(
+        return_value={"backend_status": {"connected": True}}
+    )
 
     reader.save_whitelist_rule("add", value, "both", "blocking")
 
@@ -2512,7 +2977,8 @@ def test_web_blocking_whitelist_uses_configured_file(tmp_path: Path, value: str)
     policy = factory.create_blocking_whitelist_obj(str(path))
     assert policy.is_exempt(value)
     reader.redis.hset.assert_called_once_with(
-        "whitelist_IPs", value,
+        "whitelist_IPs",
+        value,
         json.dumps({"from": "both", "what_to_ignore": "blocking"}),
     )
     effect = reader._whitelist_effect("both", "blocking")
@@ -2578,9 +3044,7 @@ def test_web_whitelist_refuses_missing_configured_file(tmp_path: Path) -> None:
     )
 
     with pytest.raises(FileNotFoundError, match="will not start"):
-        reader.save_whitelist_rule(
-            "add", "192.0.2.4", "src", "alerts", "ARP_SCAN"
-        )
+        reader.save_whitelist_rule("add", "192.0.2.4", "src", "alerts", "ARP_SCAN")
     assert not configured.exists()
     reader.redis.hset.assert_not_called()
 
@@ -2612,9 +3076,7 @@ def test_web_whitelist_restores_backup_before_adding_rule(
         return_value={"backend_status": {"connected": True}}
     )
 
-    reader.save_whitelist_rule(
-        "add", "192.0.2.4", "src", "alerts", "ARP_SCAN"
-    )
+    reader.save_whitelist_rule("add", "192.0.2.4", "src", "alerts", "ARP_SCAN")
 
     content = configured.read_text(encoding="utf-8")
     assert "domain,example.com,both,alerts" in content
@@ -2691,15 +3153,11 @@ def test_web_whitelist_can_scope_ip_to_alert_type(tmp_path) -> None:
         return_value={"backend_status": {"connected": True}}
     )
 
-    saved = reader.save_whitelist_rule(
-        "add", "192.0.2.4", "src", "alerts", "ARP_SCAN"
-    )
+    saved = reader.save_whitelist_rule("add", "192.0.2.4", "src", "alerts", "ARP_SCAN")
 
     assert saved["evidence_type"] == "ARP_SCAN"
     managed = configured
-    assert "ip,192.0.2.4,src,alerts,ARP_SCAN" in managed.read_text(
-        encoding="utf-8"
-    )
+    assert "ip,192.0.2.4,src,alerts,ARP_SCAN" in managed.read_text(encoding="utf-8")
     whitelist = factory.create_whitelist_obj()
     whitelist.parser.local_whitelist_path = str(configured)
     whitelist.parser.parse()
@@ -2708,15 +3166,9 @@ def test_web_whitelist_can_scope_ip_to_alert_type(tmp_path) -> None:
         == "ARP_SCAN"
     )
 
-    reader.save_whitelist_rule(
-        "remove", "192.0.2.4", "src", "alerts", "ARP_SCAN"
-    )
-    assert "ip,192.0.2.4,src,alerts,ARP_SCAN" not in managed.read_text(
-        encoding="utf-8"
-    )
-    reader.redis.hdel.assert_called_once_with(
-        "whitelist_IPs", "192.0.2.4|ARP_SCAN"
-    )
+    reader.save_whitelist_rule("remove", "192.0.2.4", "src", "alerts", "ARP_SCAN")
+    assert "ip,192.0.2.4,src,alerts,ARP_SCAN" not in managed.read_text(encoding="utf-8")
+    reader.redis.hdel.assert_called_once_with("whitelist_IPs", "192.0.2.4|ARP_SCAN")
 
 
 def test_web_whitelist_migrates_existing_sidecar(tmp_path: Path) -> None:
@@ -2766,15 +3218,14 @@ def test_web_whitelist_rejects_invalid_alert_scope(
     reader = RunDataReader.__new__(RunDataReader)
 
     with pytest.raises(ValueError):
-        reader.save_whitelist_rule(
-            "add", "192.0.2.4", "src", ignored, evidence_type
-        )
+        reader.save_whitelist_rule("add", "192.0.2.4", "src", ignored, evidence_type)
 
 
 @pytest.mark.parametrize("dst_port", [None, 902])
 @pytest.mark.parametrize("rule_type", [None, "domain", "mac", "organization", "uri"])
 def test_local_web_request_can_add_whitelist_rule(
-    dst_port: int | None, rule_type: str | None,
+    dst_port: int | None,
+    rule_type: str | None,
 ) -> None:
     """Route legacy and destination-port requests to the whitelist writer.
 
@@ -2816,7 +3267,10 @@ def test_local_web_request_can_add_whitelist_rule(
             assert response.status == 200
             assert json.load(response)["value"] == "192.0.2.4:443"
         reader.save_whitelist_rule.assert_called_once_with(
-            "add", "192.0.2.4:443", "dst", "alerts",
+            "add",
+            "192.0.2.4:443",
+            "dst",
+            "alerts",
             *((None, rule_type) if rule_type else ()),
             **({"dst_port": dst_port} if dst_port is not None else {}),
         )
@@ -2958,15 +3412,9 @@ def test_whitelisted_evidence_reports_matching_victim_rule() -> None:
 def test_configuration_and_whitelist_tabs_are_wired() -> None:
     """Keep both run-inspection tabs and evidence exclusion UI reachable."""
     _module_factory = ModuleFactory()
-    app_source = Path("modules/web_interface/app.js").read_text(
-        encoding="utf-8"
-    )
-    index_source = Path("modules/web_interface/index.html").read_text(
-        encoding="utf-8"
-    )
-    server_source = Path("modules/web_interface/server.py").read_text(
-        encoding="utf-8"
-    )
+    app_source = Path("modules/web_interface/app.js").read_text(encoding="utf-8")
+    index_source = Path("modules/web_interface/index.html").read_text(encoding="utf-8")
+    server_source = Path("modules/web_interface/server.py").read_text(encoding="utf-8")
 
     assert 'data-tab="configuration"' in index_source
     assert 'data-tab="whitelists"' in index_source
@@ -2981,15 +3429,9 @@ def test_configuration_and_whitelist_tabs_are_wired() -> None:
 def test_overview_prioritizes_operational_data() -> None:
     """Keep supporting metadata and logs out of the operational overview."""
     _module_factory = ModuleFactory()
-    app_source = Path("modules/web_interface/app.js").read_text(
-        encoding="utf-8"
-    )
-    server_source = Path("modules/web_interface/server.py").read_text(
-        encoding="utf-8"
-    )
-    index_source = Path("modules/web_interface/index.html").read_text(
-        encoding="utf-8"
-    )
+    app_source = Path("modules/web_interface/app.js").read_text(encoding="utf-8")
+    server_source = Path("modules/web_interface/server.py").read_text(encoding="utf-8")
+    index_source = Path("modules/web_interface/index.html").read_text(encoding="utf-8")
     overview = index_source.split('<section id="overview"', 1)[1].split(
         '<section id="logs"', 1
     )[0]
@@ -3021,7 +3463,7 @@ def test_overview_prioritizes_operational_data() -> None:
     assert '["Firewall blocks", firewall.current' in app_source
     assert 'sort: "cpu_percent", order: "desc"' in app_source
     assert 'id="load-module-evidence" disabled' in index_source
-    assert '`/api/overview/evidence-counts${scope}`' in app_source
+    assert "`/api/overview/evidence-counts${scope}`" in app_source
     assert "async function loadOverviewEvidenceCounts" in app_source
     assert "const count = state.titleAlertCount" in app_source
     assert "/api/live-counts" not in app_source
@@ -3059,9 +3501,7 @@ def test_legacy_live_counts_match_alert_and_host_ranges(
             [(newest - 60,), (newest - 7200,)],
         )
     with sqlite3.connect(reader.history_path) as connection:
-        connection.execute(
-            "CREATE TABLE host_snapshots (ip TEXT, observed_at REAL)"
-        )
+        connection.execute("CREATE TABLE host_snapshots (ip TEXT, observed_at REAL)")
         connection.execute(
             "CREATE TABLE flow_index (event_time REAL, src_ip TEXT, dst_ip TEXT)"
         )
@@ -3082,13 +3522,19 @@ def test_legacy_live_counts_match_alert_and_host_ranges(
         )
 
     assert reader.live_counts() == {"alerts": 1, "hosts": 2}
-    with patch.object(reader, "_connect_history", side_effect=AssertionError("Title must not count hosts")):
+    with patch.object(
+        reader,
+        "_connect_history",
+        side_effect=AssertionError("Title must not count hosts"),
+    ):
         assert reader.live_counts({"counts": ["alerts"]}) == {"alerts": 1}
 
 
 @pytest.mark.parametrize("device", [None, False, True])
 def test_live_counts_bound_work_to_recent_host_activity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: bool | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    device: bool | None,
 ) -> None:
     """Keep live counts cheap when many inactive hosts have retained flow history.
 
@@ -3109,8 +3555,11 @@ def test_live_counts_bound_work_to_recent_host_activity(
         connection.executemany(
             "INSERT INTO flow_index(uid,flow_rowid,event_time,src_ip,dst_ip,bytes,packets) "
             "VALUES (?,1,?,?, '8.8.8.8',1,1)",
-            [(f"old-{i}-{j}", now - 5000 - j, f"10.99.{i // 250}.{i % 250 + 1}")
-             for i in range(1000) for j in range(20)],
+            [
+                (f"old-{i}-{j}", now - 5000 - j, f"10.99.{i // 250}.{i % 250 + 1}")
+                for i in range(1000)
+                for j in range(20)
+            ],
         )
     connect = RunDataReader._connect_history
     work = [0]
@@ -3141,8 +3590,13 @@ def test_live_counts_bound_work_to_recent_host_activity(
     if device is None:
         assert reader.live_counts({"network": ["current"]}) == {"alerts": 1, "hosts": 5}
     else:
-        payload = reader.hosts({"network":["current"], "range":["live"],
-                                "device":["1" if device else "0"]})
+        payload = reader.hosts(
+            {
+                "network": ["current"],
+                "range": ["live"],
+                "device": ["1" if device else "0"],
+            }
+        )
         assert payload["total"] == (4 if device else 5)
     assert work[0] <= 400
 
@@ -3176,10 +3630,14 @@ def test_overview_network_counts_reuse_work_and_expire(
         assert fresh_request._overview_evidence_total(connection, 0) == 1
         clock[0] += 31
         assert fresh_request._overview_evidence_total(connection, 0) == 2
-    assert sum(sql.startswith("SELECT COUNT(*) FROM evidence") for sql in statements) == 2
+    assert (
+        sum(sql.startswith("SELECT COUNT(*) FROM evidence") for sql in statements) == 2
+    )
 
     other = reader._for_network_scope(query)
-    other._active_network_scope = NetworkScope("gateway:other", scoped._active_network_scope.visits, None)
+    other._active_network_scope = NetworkScope(
+        "gateway:other", scoped._active_network_scope.visits, None
+    )
     with other._connect_sqlite() as connection:
         assert other._overview_evidence_total(connection, 0) == 0
     with scoped._connect_sqlite() as connection:
@@ -3211,13 +3669,19 @@ def test_overview_unfiltered_evidence_uses_maintained_total(tmp_path: Path) -> N
     assert not any("COUNT(*)" in sql for sql in statements)
 
 
-@pytest.mark.parametrize("name,count,expected", [
-    ("Current run", None, "Slips"), ("sebas-en0", None, "Slips · sebas-en0"),
-    ("sebas-en0", 0, "Slips (0 alerts) · sebas-en0"),
-    ("sebas-en0", 1, "Slips (1 alert) · sebas-en0"),
-    ("sebas-en0", 7, "Slips (7 alerts) · sebas-en0"),
-])
-def test_browser_title_uses_run_name_without_requests(name: str, count: int | None, expected: str) -> None:
+@pytest.mark.parametrize(
+    "name,count,expected",
+    [
+        ("Current run", None, "Slips"),
+        ("sebas-en0", None, "Slips · sebas-en0"),
+        ("sebas-en0", 0, "Slips (0 alerts) · sebas-en0"),
+        ("sebas-en0", 1, "Slips (1 alert) · sebas-en0"),
+        ("sebas-en0", 7, "Slips (7 alerts) · sebas-en0"),
+    ],
+)
+def test_browser_title_uses_run_name_without_requests(
+    name: str, count: int | None, expected: str
+) -> None:
     """Show only alert totals and run identity without requesting other counts.
 
     Parameters:
@@ -3242,8 +3706,16 @@ assert.equal(context.document.title, EXPECTED);
 assert.ok(!source.includes('/api/live-counts'));
 """
     result = subprocess.run(
-        ["node", "-e", script.replace("NAME", json.dumps(name)).replace("COUNT", json.dumps(count)).replace("EXPECTED", json.dumps(expected))],
-        capture_output=True, text=True, check=False,
+        [
+            "node",
+            "-e",
+            script.replace("NAME", json.dumps(name))
+            .replace("COUNT", json.dumps(count))
+            .replace("EXPECTED", json.dumps(expected)),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -3261,13 +3733,22 @@ def test_identity_can_include_only_the_requested_alert_count(requested: bool) ->
     reader._current_network_start = Mock(return_value=None)
     reader.validate_run_identity = Mock(return_value={})
     reader.alerts = Mock(return_value={"matching_total": 7})
-    reader.live_counts = Mock(side_effect=AssertionError("Title must use the Alerts selection"))
+    reader.live_counts = Mock(
+        side_effect=AssertionError("Title must use the Alerts selection")
+    )
     query = {"title_alerts": ["1"], "network": ["current"]} if requested else {}
     payload = reader.identity(query)
     if requested:
         assert payload["alert_count"] == 7
-        reader.alerts.assert_called_once_with({"range": ["connection"], "review": ["open"], **query,
-                                              "group": ["host"], "count_only": ["1"]})
+        reader.alerts.assert_called_once_with(
+            {
+                "range": ["connection"],
+                "review": ["open"],
+                **query,
+                "group": ["host"],
+                "count_only": ["1"],
+            }
+        )
     else:
         assert "alert_count" not in payload
         reader.alerts.assert_not_called()
@@ -3283,8 +3764,13 @@ def test_title_alert_count_uses_selected_archive_without_changing_header() -> No
     archive = Mock()
     archive.alerts.return_value = {"matching_total": 3}
     reader.with_archive = Mock(return_value=archive)
-    query = {"title_alerts": ["1"], "alert_archive": ["history-2026-10.sqlite"],
-             "range": ["all"], "network": ["current"], "interface": ["en0"]}
+    query = {
+        "title_alerts": ["1"],
+        "alert_archive": ["history-2026-10.sqlite"],
+        "range": ["all"],
+        "network": ["current"],
+        "interface": ["en0"],
+    }
     payload = reader.identity(query)
     assert payload["alert_count"] == 3
     assert payload["current_network"] == {"name": "Current Wi-Fi"}
@@ -3295,18 +3781,29 @@ def test_title_alert_count_uses_selected_archive_without_changing_header() -> No
 
 
 @pytest.mark.parametrize("device", [False, True])
-@pytest.mark.parametrize("selection,expected", [
-    ({"range": ["connection"]}, 1), ({"range": ["live"]}, 0),
-    ({"range": ["all"]}, 1), ({"review": ["resolved"]}, 1), ({"review": ["all"]}, 2),
-    ({"search": ["older-open"]}, 1), ({"search": ["missing"]}, 0),
-    ({"search": ["unknown port"]}, 1),
-    ({"threat": ["medium_or_more"]}, 1), ({"threat": ["high_or_more"]}, 0),
-    ({"range": ["custom"], "from": ["1999994500"], "to": ["2000000000"]}, 1),
-    ({"range": ["custom"], "from": ["1999999000"], "to": ["2000000000"]}, 0),
-])
+@pytest.mark.parametrize(
+    "selection,expected",
+    [
+        ({"range": ["connection"]}, 1),
+        ({"range": ["live"]}, 0),
+        ({"range": ["all"]}, 1),
+        ({"review": ["resolved"]}, 1),
+        ({"review": ["all"]}, 2),
+        ({"search": ["older-open"]}, 1),
+        ({"search": ["missing"]}, 0),
+        ({"search": ["unknown port"]}, 1),
+        ({"threat": ["medium_or_more"]}, 1),
+        ({"threat": ["high_or_more"]}, 0),
+        ({"range": ["custom"], "from": ["1999994500"], "to": ["2000000000"]}, 1),
+        ({"range": ["custom"], "from": ["1999999000"], "to": ["2000000000"]}, 0),
+    ],
+)
 def test_title_alerts_match_overview_for_older_open_alerts_and_all_filters(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: bool,
-    selection: dict[str, list[str]], expected: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    device: bool,
+    selection: dict[str, list[str]],
+    expected: int,
 ) -> None:
     """Count older open alerts in this connection without loading host details.
 
@@ -3322,34 +3819,85 @@ def test_title_alerts_match_overview_for_older_open_alerts_and_all_filters(
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: now)
     reader = _network_scope_reader(tmp_path)
     current = "gateway:aa:bb:cc:dd:ee:01"
-    reader._active_network_scope = NetworkScope(current, ((now - 7200, current),), now - 7200)
+    reader._active_network_scope = NetworkScope(
+        current, ((now - 7200, current),), now - 7200
+    )
     reader._connection_only = True
     reader._current_header_network = Mock(return_value={})
     reader._current_network_start = Mock(return_value=now - 7200)
     reader.validate_run_identity = Mock(return_value={})
     with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.executescript("DELETE FROM alerts; DELETE FROM evidence; DELETE FROM alert_evidence;"
-            "CREATE TABLE alert_reviews(alert_id TEXT PRIMARY KEY, status TEXT);")
+        connection.executescript(
+            "DELETE FROM alerts; DELETE FROM evidence; DELETE FROM alert_evidence;"
+            "CREATE TABLE alert_reviews(alert_id TEXT PRIMARY KEY, status TEXT);"
+        )
         for identifier, age, network, status in [
-            ("older-open", 5400, current, "active"), ("resolved", 4000, current, "resolved"),
-            ("other-network", 30, "gateway:other", "active"), ("before-session", 9000, current, "active"),
+            ("older-open", 5400, current, "active"),
+            ("resolved", 4000, current, "resolved"),
+            ("other-network", 30, "gateway:other", "active"),
+            ("before-session", 9000, current, "active"),
         ]:
-            connection.execute("INSERT INTO alerts VALUES (?, '192.168.1.2', ?, 'malicious', 5)", (identifier, now - age))
-            connection.execute("INSERT INTO evidence(evidence_id,evidence_time,profile_ip,threat_level,evidence_type,data) "
+            connection.execute(
+                "INSERT INTO alerts VALUES (?, '192.168.1.2', ?, 'malicious', 5)",
+                (identifier, now - age),
+            )
+            connection.execute(
+                "INSERT INTO evidence(evidence_id,evidence_time,profile_ip,threat_level,evidence_type,data) "
                 "VALUES (?,?, '192.168.1.2','medium','UNKNOWN_PORT',?)",
-                (identifier, now - age, json.dumps({"detection_provenance": {"network_id": network}})))
-            connection.execute("INSERT INTO alert_evidence VALUES (?,?)", (identifier, identifier))
-            connection.execute("INSERT INTO alert_reviews VALUES (?,?)", (identifier, status))
-    query = {"range": ["connection"], "network": ["connection"], "review": ["open"], "group": ["host"],
-             "device": ["1" if device else "0"], "hide_excluded": ["1"], "limit": ["1"], **selection}
+                (
+                    identifier,
+                    now - age,
+                    json.dumps({"detection_provenance": {"network_id": network}}),
+                ),
+            )
+            connection.execute(
+                "INSERT INTO alert_evidence VALUES (?,?)", (identifier, identifier)
+            )
+            connection.execute(
+                "INSERT INTO alert_reviews VALUES (?,?)", (identifier, status)
+            )
+    query = {
+        "range": ["connection"],
+        "network": ["connection"],
+        "review": ["open"],
+        "group": ["host"],
+        "device": ["1" if device else "0"],
+        "hide_excluded": ["1"],
+        "limit": ["1"],
+        **selection,
+    }
     overview = reader.alerts(query)
     assert overview["matching_total"] == expected
-    with patch.object(reader, "_connect_history", side_effect=AssertionError("Count must not load hosts")), \
-         patch.object(reader, "_ip_context_for_ip", side_effect=AssertionError("Count must not enrich hosts")), \
-         patch.object(reader, "_annotate_detection_networks", side_effect=AssertionError("Count must not build rows")):
-        assert reader.identity({**query, "title_alerts": ["1"]})["alert_count"] == expected
-        assert reader.alerts({**query, "count_only": ["1"], "cursor": [reader._encode_cursor(0, "ignored")]})["matching_total"] == expected
-
+    with (
+        patch.object(
+            reader,
+            "_connect_history",
+            side_effect=AssertionError("Count must not load hosts"),
+        ),
+        patch.object(
+            reader,
+            "_ip_context_for_ip",
+            side_effect=AssertionError("Count must not enrich hosts"),
+        ),
+        patch.object(
+            reader,
+            "_annotate_detection_networks",
+            side_effect=AssertionError("Count must not build rows"),
+        ),
+    ):
+        assert (
+            reader.identity({**query, "title_alerts": ["1"]})["alert_count"] == expected
+        )
+        assert (
+            reader.alerts(
+                {
+                    **query,
+                    "count_only": ["1"],
+                    "cursor": [reader._encode_cursor(0, "ignored")],
+                }
+            )["matching_total"]
+            == expected
+        )
 
 
 @pytest.mark.parametrize("mode", ["grouped", "type", "host"])
@@ -3362,16 +3910,24 @@ def test_evidence_middle_list_survives_selection_and_refresh(mode: str) -> None:
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
     assets = Path("modules/web_interface")
-    script = (assets / "app.js").read_text().split(
-        "let viewPreferencesTimer = null;", 1
-    )[0]
+    script = (
+        (assets / "app.js").read_text().split("let viewPreferencesTimer = null;", 1)[0]
+    )
     records = [
-        {"id": f"record-{index}", "profile_ip": "192.0.2.1",
-         "evidence_type": "UNKNOWN_PORT", "module": "conn_analyzer",
-         "timestamp": 1793000000 + index, "threat_level": "medium",
-         "confidence": 0.8, "flow_count": 1, "alert_ids": [],
-         "description": f"Unknown port connection {index}",
-         "alert_score": index / 10, "alert_threshold": 1.2}
+        {
+            "id": f"record-{index}",
+            "profile_ip": "192.0.2.1",
+            "evidence_type": "UNKNOWN_PORT",
+            "module": "conn_analyzer",
+            "timestamp": 1793000000 + index,
+            "threat_level": "medium",
+            "confidence": 0.8,
+            "flow_count": 1,
+            "alert_ids": [],
+            "description": f"Unknown port connection {index}",
+            "alert_score": index / 10,
+            "alert_threshold": 1.2,
+        }
         for index in range(1, 4)
     ]
     errors = []
@@ -3395,10 +3951,24 @@ def test_evidence_middle_list_survives_selection_and_refresh(mode: str) -> None:
             route.fulfill(path=str(assets / "style.css"))
         elif url.path == "/api/evidence":
             queries.append(query)
-            items = [{**records[0], "id": "group-1", "evidence_count": 3, "alert_count": 0}] if query.get("group") else list(records)
+            items = (
+                [{**records[0], "id": "group-1", "evidence_count": 3, "alert_count": 0}]
+                if query.get("group")
+                else list(records)
+            )
             if query.get("sort") == ["score"]:
-                items.sort(key=lambda row: row["alert_score"], reverse=query.get("order") == ["desc"])
-            route.fulfill(json={"items": items, "total": len(items), "page_size": len(items), "next_cursor": None})
+                items.sort(
+                    key=lambda row: row["alert_score"],
+                    reverse=query.get("order") == ["desc"],
+                )
+            route.fulfill(
+                json={
+                    "items": items,
+                    "total": len(items),
+                    "page_size": len(items),
+                    "next_cursor": None,
+                }
+            )
         else:
             route.fulfill(json={"items": [], "total": 0, "names": {}})
 
@@ -3413,14 +3983,17 @@ def test_evidence_middle_list_survives_selection_and_refresh(mode: str) -> None:
             page.route("**/*", respond)
             page.goto("http://slips.test/")
             page.add_script_tag(content=script)
-            page.evaluate("""async mode => {
+            page.evaluate(
+                """async mode => {
               state.activeTab = 'evidence';
               document.querySelectorAll('main > .panel').forEach(panel => panel.classList.remove('active'));
               byId('evidence').classList.add('active');
               byId('evidence-view').value = mode;
               await loadEvidence();
               if (mode !== 'individual') selectEvidenceGroup(state.pages.evidence.items[0]);
-            }""", mode)
+            }""",
+                mode,
+            )
             rows = page.locator("#evidence-records-table tbody tr[data-clickable]")
             rows.first.wait_for()
             assert rows.count() == 3
@@ -3429,33 +4002,50 @@ def test_evidence_middle_list_survives_selection_and_refresh(mode: str) -> None:
             assert rows.count() == 3
             page.locator("#evidence-detail button", has_text="next ↓").click()
             page.wait_for_function("state.evidenceDetail.record?.id === 'record-2'")
-            assert page.locator("#evidence-records-table tr.selected").get_attribute("data-evidence-id") == "record-2"
+            assert (
+                page.locator("#evidence-records-table tr.selected").get_attribute(
+                    "data-evidence-id"
+                )
+                == "record-2"
+            )
             rows.nth(1).focus()
             before = len(queries)
             page.evaluate("async () => { await loadEvidence(); await loadEvidence(); }")
             assert len(queries) == before + 2
             assert rows.count() == 3
-            assert page.locator("#evidence-records-table tr.selected").get_attribute("data-evidence-id") == "record-2"
-            assert page.evaluate("document.activeElement.dataset.evidenceId") == "record-2"
+            assert (
+                page.locator("#evidence-records-table tr.selected").get_attribute(
+                    "data-evidence-id"
+                )
+                == "record-2"
+            )
+            assert (
+                page.evaluate("document.activeElement.dataset.evidenceId") == "record-2"
+            )
             page.locator("#evidence-record-sort-score").click()
-            page.wait_for_function("document.querySelector('#evidence-records-table tbody tr')?.dataset.evidenceId === 'record-3'")
+            page.wait_for_function(
+                "document.querySelector('#evidence-records-table tbody tr')?.dataset.evidenceId === 'record-3'"
+            )
             assert rows.count() == 3
             assert not errors, errors
         finally:
             browser.close()
 
 
-@pytest.mark.parametrize("timestamp,status,uncertain", [
-    (254.819068, "certificate is not yet valid", True),
-    (0, "certificate has expired", True),
-    (None, "certificate is not yet valid", True),
-    ("invalid timestamp", "certificate has expired", True),
-    (1440000000, "certificate is not yet valid", False),
-    ("2015-08-19T00:00:00Z", "certificate has expired", False),
-    (1440000000, "ok", False),
-    (254.819068, "self signed certificate", False),
-    (254.819068, "unable to get local issuer certificate", False),
-])
+@pytest.mark.parametrize(
+    "timestamp,status,uncertain",
+    [
+        (254.819068, "certificate is not yet valid", True),
+        (0, "certificate has expired", True),
+        (None, "certificate is not yet valid", True),
+        ("invalid timestamp", "certificate has expired", True),
+        (1440000000, "certificate is not yet valid", False),
+        ("2015-08-19T00:00:00Z", "certificate has expired", False),
+        (1440000000, "ok", False),
+        (254.819068, "self signed certificate", False),
+        (254.819068, "unable to get local issuer certificate", False),
+    ],
+)
 def test_tls_validation_uses_capture_clock(
     timestamp: float | str | None, status: str, uncertain: bool
 ) -> None:
@@ -3493,14 +4083,18 @@ assert.equal(context.protocolOutcome('ssl', flow), result.text);
 assert.ok(result.note.includes('capture') || result.note.includes('captured'));
 assert.equal(JSON.stringify(flow), original, 'The source result must remain intact');
 """.replace("FIXTURE", fixture).replace("UNCERTAIN", json.dumps(uncertain))
-    result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10, check=False)
+    result = subprocess.run(
+        ["node", "-e", script], capture_output=True, text=True, timeout=10, check=False
+    )
     assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize("runtime_messages", [0, 3])
 @pytest.mark.parametrize("scoped", [False, True])
 def test_overview_uses_counter_without_scanning_retained_evidence(
-    tmp_path: Path, runtime_messages: int, scoped: bool,
+    tmp_path: Path,
+    runtime_messages: int,
+    scoped: bool,
 ) -> None:
     """Keep the first Overview response independent of retained Redis size.
 
@@ -3567,8 +4161,12 @@ def test_overview_uses_counter_without_scanning_retained_evidence(
         connection.execute("CREATE TABLE evidence (evidence_id TEXT)")
 
     if scoped:
-        reader._active_network_scope = NetworkScope("gateway:test", ((0, "gateway:test"),), 0)
-    reader._overview_evidence_total = Mock(side_effect=AssertionError("Overview must not evaluate network counts"))
+        reader._active_network_scope = NetworkScope(
+            "gateway:test", ((0, "gateway:test"),), 0
+        )
+    reader._overview_evidence_total = Mock(
+        side_effect=AssertionError("Overview must not evaluate network counts")
+    )
     result = reader.overview()
     assert result["evidence_scope"] == "run"
 
@@ -3683,9 +4281,7 @@ def test_save_network_name_labels_router_and_early_run_records(
             "en0", "gateway:aa:bb:cc:dd:ee:01", "Home Wi-Fi"
         )
         with pytest.raises(ValueError, match="network changed"):
-            reader.save_network_name(
-                "en0", "gateway:aa:bb:cc:dd:ee:02", "Wrong router"
-            )
+            reader.save_network_name("en0", "gateway:aa:bb:cc:dd:ee:02", "Wrong router")
 
     assert result == {
         "network_id": "gateway:aa:bb:cc:dd:ee:01",
@@ -3731,9 +4327,7 @@ def test_network_name_without_router_mac_is_scoped_to_current_run(
         )
 
     assert result["name"] == "Hotel Ethernet"
-    assert reader._named_network_states([current])[0]["name"] == (
-        "Hotel Ethernet"
-    )
+    assert reader._named_network_states([current])[0]["name"] == ("Hotel Ethernet")
     assert HostProfileStore.network_names(
         reader.host_profiles_path,
         ["run:output/test-run:123", "run:output/another-run:456"],
@@ -3769,9 +4363,7 @@ def test_historical_host_network_can_be_named_explicitly(
             "192.168.1.20", "run:another-network", "Wrong network"
         )
     with pytest.raises(ValueError, match="at most 80"):
-        reader.save_profile_network_name(
-            "192.168.1.20", "run:old-run", "x" * 81
-        )
+        reader.save_profile_network_name("192.168.1.20", "run:old-run", "x" * 81)
 
 
 def test_detection_network_is_resolved_by_event_time(tmp_path: Path) -> None:
@@ -3812,16 +4404,12 @@ def test_detection_network_is_resolved_by_event_time(tmp_path: Path) -> None:
             "SELECT network_id,ip,first_seen,last_seen FROM hosts"
         )
 
-    assert HostProfileStore.network_for_observation(
-        path, "192.168.1.20", 150
-    ) == {
+    assert HostProfileStore.network_for_observation(path, "192.168.1.20", 150) == {
         "network_id": "gateway:aa:aa:aa:aa:aa:aa",
         "network_name": "",
         "network_label": "Old Wi-Fi",
     }
-    assert HostProfileStore.network_for_observation(
-        path, "192.168.1.20", 350
-    ) == {
+    assert HostProfileStore.network_for_observation(path, "192.168.1.20", 350) == {
         "network_id": "gateway:bb:bb:bb:bb:bb:bb",
         "network_name": "Current Wi-Fi",
         "network_label": "Current Wi-Fi",
@@ -4051,9 +4639,7 @@ def test_host_annotation_post_saves_name_and_note(triage: dict) -> None:
         "Kitchen tablet",
         **triage,
     )
-    handler._send_json.assert_called_once_with(
-        reader.save_host_annotation.return_value
-    )
+    handler._send_json.assert_called_once_with(reader.save_host_annotation.return_value)
 
 
 def test_host_workspace_includes_permanent_identity_clues(
@@ -4082,9 +4668,11 @@ def test_host_workspace_includes_permanent_identity_clues(
     reader._host_load = Mock(return_value={})
     reader._ti_for_ip = Mock(return_value={})
     reader.alerts = Mock(return_value={"total": 0, "items": []})
-    reader._host_finding_stats = Mock(return_value={
-        "8.8.8.8": {"evidence": 0, "peak": None, "threat_rank": -1},
-    })
+    reader._host_finding_stats = Mock(
+        return_value={
+            "8.8.8.8": {"evidence": 0, "peak": None, "threat_rank": -1},
+        }
+    )
 
     host = reader.host("8.8.8.8")
 
@@ -4134,9 +4722,7 @@ def test_overview_evidence_counts_scans_only_when_requested(
         ({"analysis_start": "200"}, 160.0, 0.0),
     ],
 )
-def test_run_uptime_seconds(
-    analysis: dict, now: float, expected: float | None
-) -> None:
+def test_run_uptime_seconds(analysis: dict, now: float, expected: float | None) -> None:
     """Calculate live uptime and freeze completed run duration."""
     _module_factory = ModuleFactory()
 
@@ -4233,15 +4819,14 @@ def test_logs_show_the_final_exception_in_traceback_summary(
         )
 
     item = reader.logs({"scope": ["history"]})["items"][0]
-    assert (
-        "RecursionError: maximum recursion depth exceeded" in item["message"]
-    )
+    assert "RecursionError: maximum recursion depth exceeded" in item["message"]
     assert '  File "detector.py", line 461' in item["line"]
 
 
 @pytest.mark.parametrize("sort", ["event_time", "level", "source"])
 def test_runtime_logs_keep_source_severity_and_undated_history(
-    tmp_path: Path, sort: str,
+    tmp_path: Path,
+    sort: str,
 ) -> None:
     """Combine sources without turning normal messages into errors or old dates.
 
@@ -4253,46 +4838,49 @@ def test_runtime_logs_keep_source_severity_and_undated_history(
     reader = object.__new__(RunDataReader)
     reader.history_path = tmp_path / "history.sqlite"
     reader.redis = Mock()
-    reader.redis.hgetall.return_value = {"analysis_start":"100"}
+    reader.redis.hgetall.return_value = {"analysis_start": "100"}
     initialize_history(reader.history_path)
     with connect_history(reader.history_path) as connection:
         connection.executemany(
             "INSERT INTO error_events(event_time,module,message,line,source,time_source) "
-            "VALUES (?,'main',?,?,?,?)", [
+            "VALUES (?,'main',?,?,?,?)",
+            [
                 (150, "Historical network change", "old", "slips.log", "unknown"),
                 (110, "Network settings changed", "network", "slips.log", "logged"),
-                (120, "Warning: queue capacity reached", "warning", "slips.log", "observed"),
+                (
+                    120,
+                    "Warning: queue capacity reached",
+                    "warning",
+                    "slips.log",
+                    "observed",
+                ),
                 (130, "Database unavailable", "error", "errors.log", "logged"),
                 (140, "Failed to update feed", "failure", "slips.log", "logged"),
             ],
         )
-    query = {"sort":[sort],"order":["asc"]}
+    query = {"sort": [sort], "order": ["asc"]}
     current = reader.logs(query)
-    history = reader.logs({**query,"scope":["history"]})
+    history = reader.logs({**query, "scope": ["history"]})
     assert current["total"] == 4
     assert history["total"] == 5
     assert all(row["time_source"] != "unknown" for row in current["items"])
-    rows = {row["message"]:row for row in history["items"]}
+    rows = {row["message"]: row for row in history["items"]}
     assert rows["Network settings changed"]["level"] == "info"
     assert rows["Warning: queue capacity reached"]["level"] == "warning"
     assert rows["Database unavailable"]["level"] == "error"
     assert rows["Failed to update feed"]["level"] == "error"
     assert rows["Historical network change"]["time_source"] == "unknown"
-    assert [row[sort] for row in history["items"]] == sorted(row[sort] for row in history["items"])
+    assert [row[sort] for row in history["items"]] == sorted(
+        row[sort] for row in history["items"]
+    )
 
 
 def test_log_rows_open_the_colored_raw_console() -> None:
     """Keep each log row clickable with its exact source line visible."""
     _module_factory = ModuleFactory()
-    app_source = Path("modules/web_interface/app.js").read_text(
-        encoding="utf-8"
-    )
-    index_source = Path("modules/web_interface/index.html").read_text(
-        encoding="utf-8"
-    )
-    style_source = Path("modules/web_interface/style.css").read_text(
-        encoding="utf-8"
-    )
+    app_source = Path("modules/web_interface/app.js").read_text(encoding="utf-8")
+    index_source = Path("modules/web_interface/index.html").read_text(encoding="utf-8")
+    style_source = Path("modules/web_interface/style.css").read_text(encoding="utf-8")
 
     assert "function openLog(record)" in app_source
     assert 'openDrawer("RUNTIME LOG", record.module || "Slips")' in app_source
@@ -4342,12 +4930,8 @@ def test_empty_notice_uid_is_not_reported_as_a_flow(tmp_path) -> None:
     reader.redis = Mock()
     reader.redis.hget.return_value = None
     with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
-        connection.execute(
-            "INSERT INTO evidence_flows VALUES ('notice-1', '')"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
+        connection.execute("INSERT INTO evidence_flows VALUES ('notice-1', '')")
 
     assert reader._flow_uids_for_evidence("notice-1") == []
 
@@ -4395,7 +4979,9 @@ def test_flows_for_evidence_falls_back_to_evidence_uids(tmp_path) -> None:
 @pytest.mark.parametrize("primary", [True, False])
 @pytest.mark.parametrize("protocol_count", [0, 23])
 def test_flow_details_reads_only_selected_uid_with_protocol_pages(
-    tmp_path: Path, primary: bool, protocol_count: int,
+    tmp_path: Path,
+    primary: bool,
+    protocol_count: int,
 ) -> None:
     """Keep primary data and every related record accessible through bounded reads.
 
@@ -4409,14 +4995,27 @@ def test_flow_details_reads_only_selected_uid_with_protocol_pages(
     reader.sqlite_path = tmp_path / "flows.sqlite"
     uid = "C'selected/flow+%"
     with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.executescript("CREATE TABLE flows(uid TEXT,flow TEXT,label TEXT);"
+        connection.executescript(
+            "CREATE TABLE flows(uid TEXT,flow TEXT,label TEXT);"
             "CREATE INDEX flow_uid ON flows(uid);"
             "CREATE TABLE altflows(uid TEXT,flow TEXT,flow_type TEXT);"
-            "CREATE INDEX alt_uid ON altflows(uid);")
+            "CREATE INDEX alt_uid ON altflows(uid);"
+        )
         if primary:
-            connection.execute("INSERT INTO flows VALUES (?,?,'malicious')", (uid, json.dumps({"saddr":"fe80::1", "daddr":"ff02::fb", "dport":5353})))
+            connection.execute(
+                "INSERT INTO flows VALUES (?,?,'malicious')",
+                (
+                    uid,
+                    json.dumps(
+                        {"saddr": "fe80::1", "daddr": "ff02::fb", "dport": 5353}
+                    ),
+                ),
+            )
         for index in range(protocol_count):
-            connection.execute("INSERT INTO altflows VALUES (?,?,'dns')", (uid, json.dumps({"query":f"query-{index}.local"})))
+            connection.execute(
+                "INSERT INTO altflows VALUES (?,?,'dns')",
+                (uid, json.dumps({"query": f"query-{index}.local"})),
+            )
         connection.execute("INSERT INTO altflows VALUES ('unrelated','{}','http')")
 
     page = reader.flow_details(uid, {})
@@ -4427,19 +5026,26 @@ def test_flow_details_reads_only_selected_uid_with_protocol_pages(
         assert page["network_flow"]["flow"]["dport"] == 5353
     assert page["protocol_flow_total"] == protocol_count
     assert len(page["protocol_flows"]) == min(protocol_count, 20)
-    assert all(record["uid"] == uid and record["table"] == "altflows" for record in page["protocol_flows"])
+    assert all(
+        record["uid"] == uid and record["table"] == "altflows"
+        for record in page["protocol_flows"]
+    )
     if protocol_count:
-        second = reader.flow_details(uid, {"cursor":[page["next_cursor"]]})
-        assert [row["flow"]["query"] for row in second["protocol_flows"]] == [f"query-{index}.local" for index in range(20, protocol_count)]
+        second = reader.flow_details(uid, {"cursor": [page["next_cursor"]]})
+        assert [row["flow"]["query"] for row in second["protocol_flows"]] == [
+            f"query-{index}.local" for index in range(20, protocol_count)
+        ]
         assert second["next_cursor"] is None
     else:
         assert page["next_cursor"] is None
     assert reader.flow_details("missing", {})["protocol_flows"] == []
 
 
-@pytest.mark.parametrize("limit,expected", [("bad",20),("0",1),("999",100)])
+@pytest.mark.parametrize("limit,expected", [("bad", 20), ("0", 1), ("999", 100)])
 def test_flow_details_bounds_protocol_request(
-    tmp_path: Path, limit: str, expected: int,
+    tmp_path: Path,
+    limit: str,
+    expected: int,
 ) -> None:
     """Bound protocol work even for invalid or oversized request limits.
 
@@ -4453,8 +5059,10 @@ def test_flow_details_bounds_protocol_request(
     reader.sqlite_path = tmp_path / "flows.sqlite"
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.execute("CREATE TABLE altflows(uid TEXT,flow TEXT,flow_type TEXT)")
-        connection.executemany("INSERT INTO altflows VALUES ('u','{}','dns')", [()] * 105)
-    result = reader.flow_details("u", {"limit":[limit]})
+        connection.executemany(
+            "INSERT INTO altflows VALUES ('u','{}','dns')", [()] * 105
+        )
+    result = reader.flow_details("u", {"limit": [limit]})
     assert result["network_flow"] is None
     assert len(result["protocol_flows"]) == expected
     assert result["next_cursor"] == str(expected)
@@ -4465,10 +5073,13 @@ def test_flow_details_route_decodes_uid_and_preserves_pagination() -> None:
     _module_factory = ModuleFactory()
     handler = RequestHandler.__new__(RequestHandler)
     handler.server = Mock()
-    handler.server.reader.flow_details.return_value = {"uid":"C/unsafe+%"}
+    handler.server.reader.flow_details.return_value = {"uid": "C/unsafe+%"}
     handler.server.reader.response_metadata.return_value = {}
-    query = {"limit":["20"],"cursor":["40"]}
-    assert handler._api_response("/api/flows/C%2Funsafe%2B%25", query)["uid"] == "C/unsafe+%"
+    query = {"limit": ["20"], "cursor": ["40"]}
+    assert (
+        handler._api_response("/api/flows/C%2Funsafe%2B%25", query)["uid"]
+        == "C/unsafe+%"
+    )
     handler.server.reader.flow_details.assert_called_once_with("C/unsafe+%", query)
 
 
@@ -4486,9 +5097,7 @@ def test_flows_for_evidence_reads_durable_conn_and_altflows(tmp_path) -> None:
             "CREATE TABLE altflows (uid TEXT, flow TEXT, label TEXT, "
             "profileid TEXT, twid TEXT, flow_type TEXT)"
         )
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
         connection.execute(
             "INSERT INTO flows VALUES (?, ?, ?, ?, ?, ?)",
             (
@@ -4557,9 +5166,7 @@ def test_flows_for_evidence_recovers_pruned_dga_from_zeek(
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.execute("CREATE TABLE flows (uid TEXT, flow TEXT)")
         connection.execute("CREATE TABLE altflows (uid TEXT, flow TEXT)")
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
         connection.execute(
             "INSERT INTO evidence_flows VALUES (?, ?)",
             ("dga-evidence", "dns-flow "),
@@ -4613,7 +5220,9 @@ def test_flows_for_evidence_recovers_pruned_dga_from_zeek(
 
 @pytest.mark.parametrize("protocol,needs_connection", [("arp", False), ("dns", True)])
 def test_protocol_only_flows_recover_connections_when_expected(
-    tmp_path: Path, protocol: str, needs_connection: bool,
+    tmp_path: Path,
+    protocol: str,
+    needs_connection: bool,
 ) -> None:
     """Recover a missing conn row even when its protocol row already exists.
 
@@ -4628,16 +5237,23 @@ def test_protocol_only_flows_recover_connections_when_expected(
     reader.sqlite_path = tmp_path / "flows.sqlite"
     reader.redis = Mock()
     with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.executescript("CREATE TABLE flows(uid TEXT, flow TEXT);"
+        connection.executescript(
+            "CREATE TABLE flows(uid TEXT, flow TEXT);"
             "CREATE TABLE altflows(uid TEXT, flow TEXT, flow_type TEXT);"
-            "CREATE TABLE evidence_flows(evidence_id TEXT, uid TEXT);")
+            "CREATE TABLE evidence_flows(evidence_id TEXT, uid TEXT);"
+        )
         connection.execute("INSERT INTO altflows VALUES ('uid', '{}', ?)", (protocol,))
         connection.execute("INSERT INTO evidence_flows VALUES ('evidence', 'uid')")
     logs = tmp_path / "zeek_files"
     logs.mkdir()
-    (logs / "conn.log").write_text(json.dumps({"uid": "uid", "ts": 100, "service": protocol}) + "\n")
+    (logs / "conn.log").write_text(
+        json.dumps({"uid": "uid", "ts": 100, "service": protocol}) + "\n"
+    )
     group = reader.flow_details("uid", {})
-    assert reader._needs_connection_record({"protocol_flows": group["protocol_flows"]}) is needs_connection
+    assert (
+        reader._needs_connection_record({"protocol_flows": group["protocol_flows"]})
+        is needs_connection
+    )
     assert bool(group["network_flow"]) is needs_connection
     assert group["protocol_flow_total"] == 1
     evidence = reader.flows_for_evidence("evidence")
@@ -4658,9 +5274,7 @@ def test_api_routes_evidence_flow_ids() -> None:
     result = handler._api_response("/api/evidence/evidence-1/flows", {})
 
     assert result["count"] == 0
-    handler.server.reader.flows_for_evidence.assert_called_once_with(
-        "evidence-1"
-    )
+    handler.server.reader.flows_for_evidence.assert_called_once_with("evidence-1")
 
     handler.server.reader.evidence_for_host.return_value = {
         "items": [],
@@ -4669,9 +5283,7 @@ def test_api_routes_evidence_flow_ids() -> None:
     host_result = handler._api_response("/api/hosts/10.0.0.1/evidence", {})
 
     assert host_result["total"] == 2
-    handler.server.reader.evidence_for_host.assert_called_once_with(
-        "10.0.0.1", {}
-    )
+    handler.server.reader.evidence_for_host.assert_called_once_with("10.0.0.1", {})
 
     handler.server.reader.score_history.return_value = {
         "timeline": [],
@@ -4787,9 +5399,7 @@ def test_web_returns_durable_connection_without_dns_and_linked_alert(
             "evidence_type TEXT, source_module TEXT, description TEXT, "
             "confidence REAL, data TEXT)"
         )
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
         connection.execute(
             "CREATE TABLE alert_evidence (alert_id TEXT, evidence_id TEXT)"
         )
@@ -4829,9 +5439,7 @@ def test_web_returns_durable_connection_without_dns_and_linked_alert(
     evidence_page = reader.evidence(
         {"range": ["all"], "search": ["CONNECTION_WITHOUT_DNS"]}
     )
-    grouped_evidence_page = reader.evidence(
-        {"range": ["all"], "group": ["host_type"]}
-    )
+    grouped_evidence_page = reader.evidence({"range": ["all"], "group": ["host_type"]})
     alert_page = reader.alerts(
         {"range": ["all"], "search": ["alert-1"], "limit": ["1"]}
     )
@@ -4846,9 +5454,7 @@ def test_web_returns_durable_connection_without_dns_and_linked_alert(
     assert host["alerts"][0]["evidence_count"] == 1
     assert evidence_page["full_total"] == 1
     assert evidence_page["total"] == 1
-    assert (
-        evidence_page["items"][0]["evidence_type"] == "CONNECTION_WITHOUT_DNS"
-    )
+    assert evidence_page["items"][0]["evidence_type"] == "CONNECTION_WITHOUT_DNS"
     assert evidence_page["items"][0]["alert_ids"] == ["alert-1"]
     assert evidence_page["items"][0]["module"] == "conn_analyzer"
     assert grouped_evidence_page["items"][0]["module"] == "conn_analyzer"
@@ -4894,17 +5500,25 @@ def test_evidence_threat_minimum_filter(
             "evidence_type TEXT, source_module TEXT, description TEXT, "
             "confidence REAL, data TEXT)"
         )
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
         connection.execute(
             "CREATE TABLE alert_evidence (alert_id TEXT, evidence_id TEXT)"
         )
         for rank, level in enumerate(("info", "low", "medium", "high", "critical")):
             connection.execute(
                 "INSERT INTO evidence VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (level, rank + 1, "10.0.0.1", "timewindow1", level,
-                 level.upper(), "test", level, 1.0, "{}"),
+                (
+                    level,
+                    rank + 1,
+                    "10.0.0.1",
+                    "timewindow1",
+                    level,
+                    level.upper(),
+                    "test",
+                    level,
+                    1.0,
+                    "{}",
+                ),
             )
 
     query = {"range": ["all"], "threat": [threat]}
@@ -4939,10 +5553,15 @@ def test_evidence_review_filter_keeps_verdicts_visible(
             "('reviewed',1,'10.0.0.1','timewindow1','low','ARP_SCAN','arp','scan',1,'{}'),"
             "('other',2,'10.0.0.1','timewindow1','low','ARP_SCAN','arp','scan',1,'{}');"
         )
-    reader.save_review("evidence", {
-        "id": "reviewed", "action": "review", "status": "false_positive",
-        "note": "Router discovery"
-    })
+    reader.save_review(
+        "evidence",
+        {
+            "id": "reviewed",
+            "action": "review",
+            "status": "false_positive",
+            "note": "Router discovery",
+        },
+    )
     query = {"range": ["all"], "review": ["false_positive"]}
     if grouped:
         query["group"] = ["host_type"]
@@ -4955,7 +5574,8 @@ def test_evidence_review_filter_keeps_verdicts_visible(
 
 @pytest.mark.parametrize("group", ["", "type", "host_type"])
 def test_ignore_is_durable_reversible_and_independent_of_reviews(
-    tmp_path: Path, group: str,
+    tmp_path: Path,
+    group: str,
 ) -> None:
     """Hide one record without changing its review, score or relationships.
 
@@ -4966,15 +5586,29 @@ def test_ignore_is_durable_reversible_and_independent_of_reviews(
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
     identifier = "record-006"
-    reader.save_review("evidence", {"id": identifier, "action": "review",
-                                   "status": "false_positive", "note": "Checked router traffic"})
+    reader.save_review(
+        "evidence",
+        {
+            "id": identifier,
+            "action": "review",
+            "status": "false_positive",
+            "note": "Checked router traffic",
+        },
+    )
     with sqlite3.connect(reader.sqlite_path) as connection:
-        original = connection.execute("SELECT * FROM evidence WHERE evidence_id=?", (identifier,)).fetchone()
-        connection.execute("INSERT INTO evidence_flows VALUES (?, 'kept-flow')", (identifier,))
-        connection.execute("INSERT INTO alert_evidence VALUES ('kept-alert', ?)", (identifier,))
+        original = connection.execute(
+            "SELECT * FROM evidence WHERE evidence_id=?", (identifier,)
+        ).fetchone()
+        connection.execute(
+            "INSERT INTO evidence_flows VALUES (?, 'kept-flow')", (identifier,)
+        )
+        connection.execute(
+            "INSERT INTO alert_evidence VALUES ('kept-alert', ?)", (identifier,)
+        )
     with patch("modules.web_interface.server.queue_review_event") as feedback:
-        assert reader.save_review("evidence", {"id": identifier, "action": "ignore", "ignored": True}) == {
-            "id": identifier, "ignored": True}
+        assert reader.save_review(
+            "evidence", {"id": identifier, "action": "ignore", "ignored": True}
+        ) == {"id": identifier, "ignored": True}
         feedback.assert_not_called()
     query = {"range": ["all"], "limit": ["200"], "compact": ["1"]}
     if group:
@@ -4992,15 +5626,33 @@ def test_ignore_is_durable_reversible_and_independent_of_reviews(
     assert record["id"] == identifier and record["ignored"] is True
     assert record["review_status"] == "false_positive"
     assert record["review_note"] == "Checked router traffic"
-    reader2.save_review("evidence", {"id": identifier, "action": "review", "status": "true_positive"})
-    reader2.save_review("evidence", {"id": identifier, "action": "ignore", "ignored": False})
-    restored = reader2.evidence({"range": ["all"], "review": ["true_positive"]})["items"][0]
-    assert restored["ignored"] is False and restored["review_note"] == "Checked router traffic"
+    reader2.save_review(
+        "evidence", {"id": identifier, "action": "review", "status": "true_positive"}
+    )
+    reader2.save_review(
+        "evidence", {"id": identifier, "action": "ignore", "ignored": False}
+    )
+    restored = reader2.evidence({"range": ["all"], "review": ["true_positive"]})[
+        "items"
+    ][0]
+    assert (
+        restored["ignored"] is False
+        and restored["review_note"] == "Checked router traffic"
+    )
     assert reader2.evidence(query)["matching_total" if group else "total"] == 123
     with sqlite3.connect(reader.sqlite_path) as connection:
-        assert connection.execute("SELECT * FROM evidence WHERE evidence_id=?", (identifier,)).fetchone() == original
-        assert ("kept-flow",) in connection.execute("SELECT uid FROM evidence_flows WHERE evidence_id=?", (identifier,)).fetchall()
-        assert ("kept-alert",) in connection.execute("SELECT alert_id FROM alert_evidence WHERE evidence_id=?", (identifier,)).fetchall()
+        assert (
+            connection.execute(
+                "SELECT * FROM evidence WHERE evidence_id=?", (identifier,)
+            ).fetchone()
+            == original
+        )
+        assert ("kept-flow",) in connection.execute(
+            "SELECT uid FROM evidence_flows WHERE evidence_id=?", (identifier,)
+        ).fetchall()
+        assert ("kept-alert",) in connection.execute(
+            "SELECT alert_id FROM alert_evidence WHERE evidence_id=?", (identifier,)
+        ).fetchall()
 
 
 @pytest.mark.parametrize("ignored", [None, "true", 1])
@@ -5014,15 +5666,26 @@ def test_ignore_requires_an_explicit_boolean(tmp_path: Path, ignored: object) ->
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
     with pytest.raises(ValueError, match="whether to ignore"):
-        reader.save_review("evidence", {"id": "record-006", "action": "ignore", "ignored": ignored})
+        reader.save_review(
+            "evidence", {"id": "record-006", "action": "ignore", "ignored": ignored}
+        )
 
 
-@pytest.mark.parametrize("filters", [{}, {"origin": ["local"]}, {"origin": ["p2p"]},
-    {"threat": ["low_or_more"], "record_threat": ["critical"]},
-    {"search": ["connection"], "record_search": ["needle"]}, {"review": ["unreviewed"]},
-    {"type": ["UNKNOWN_PORT"]}])
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {},
+        {"origin": ["local"]},
+        {"origin": ["p2p"]},
+        {"threat": ["low_or_more"], "record_threat": ["critical"]},
+        {"search": ["connection"], "record_search": ["needle"]},
+        {"review": ["unreviewed"]},
+        {"type": ["UNKNOWN_PORT"]},
+    ],
+)
 def test_nested_record_types_count_all_matching_records_and_preserve_parent_scope(
-    tmp_path: Path, filters: dict[str, list[str]],
+    tmp_path: Path,
+    filters: dict[str, list[str]],
 ) -> None:
     """Count types across the full parent group with all record filters applied.
 
@@ -5032,7 +5695,12 @@ def test_nested_record_types_count_all_matching_records_and_preserve_parent_scop
     """
     _factory = ModuleFactory()
     reader = _record_types_reader(tmp_path)
-    query = {"range": ["all"], "profile": ["192.0.2.20"], "include_full_total": ["0"], **filters}
+    query = {
+        "range": ["all"],
+        "profile": ["192.0.2.20"],
+        "include_full_total": ["0"],
+        **filters,
+    }
     individual = reader.evidence(query)
     groups = reader.evidence({**query, "record_group": ["type"], "limit": ["1"]})
     assert groups["matching_total"] == individual["total"]
@@ -5040,29 +5708,61 @@ def test_nested_record_types_count_all_matching_records_and_preserve_parent_scop
     seen = []
     while True:
         for group in groups["items"]:
-            records = reader.evidence({**query, "record_type": [group["evidence_type"]]})
+            records = reader.evidence(
+                {**query, "record_type": [group["evidence_type"]]}
+            )
             assert group["evidence_count"] == records["total"]
-            assert all(record["evidence_type"] == group["evidence_type"] for record in records["items"])
+            assert all(
+                record["evidence_type"] == group["evidence_type"]
+                for record in records["items"]
+            )
             seen.append(group)
         if not groups["next_cursor"]:
             break
-        groups = reader.evidence({**query, "record_group": ["type"], "limit": ["1"], "cursor": [groups["next_cursor"]]})
+        groups = reader.evidence(
+            {
+                **query,
+                "record_group": ["type"],
+                "limit": ["1"],
+                "cursor": [groups["next_cursor"]],
+            }
+        )
         assert groups["matching_total"] == individual["total"]
     assert sum(group["evidence_count"] for group in seen) == individual["total"]
     assert len(seen) == groups["total"]
     if not filters:
-        assert next(group["evidence_count"] for group in seen if group["evidence_type"] == "UNKNOWN_PORT") == 80
+        assert (
+            next(
+                group["evidence_count"]
+                for group in seen
+                if group["evidence_type"] == "UNKNOWN_PORT"
+            )
+            == 80
+        )
     if filters.get("type"):
-        assert reader.evidence({**query, "record_type": ["ANOMALOUS_FLOW"]})["total"] == 0
+        assert (
+            reader.evidence({**query, "record_type": ["ANOMALOUS_FLOW"]})["total"] == 0
+        )
 
 
-
-@pytest.mark.parametrize("filters", [{}, {"origin": ["p2p"]}, {"origin": ["local"]},
-    {"hide_excluded": ["1"], "scored_only": ["1"]}, {"threat": ["low_or_more"]},
-    {"record_threat": ["high"]}, {"search": ["connection"]}, {"association": ["linked"]},
-    {"review": ["unreviewed"]}, {"review": ["ignored"]}])
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {},
+        {"origin": ["p2p"]},
+        {"origin": ["local"]},
+        {"hide_excluded": ["1"], "scored_only": ["1"]},
+        {"threat": ["low_or_more"]},
+        {"record_threat": ["high"]},
+        {"search": ["connection"]},
+        {"association": ["linked"]},
+        {"review": ["unreviewed"]},
+        {"review": ["ignored"]},
+    ],
+)
 def test_record_type_counts_exclude_ignored_without_scanning_full_records(
-    tmp_path: Path, filters: dict[str, list[str]],
+    tmp_path: Path,
+    filters: dict[str, list[str]],
 ) -> None:
     """Keep exact visibility counts while using covered aggregates when possible.
 
@@ -5073,10 +5773,15 @@ def test_record_type_counts_exclude_ignored_without_scanning_full_records(
     _factory = ModuleFactory()
     reader = _record_types_reader(tmp_path)
     for index in [0, 80, *range(110, 122)]:
-        reader.save_review("evidence", {"id": f"record-{index:03}", "action": "ignore", "ignored": True})
+        reader.save_review(
+            "evidence",
+            {"id": f"record-{index:03}", "action": "ignore", "ignored": True},
+        )
     with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.execute("CREATE INDEX evidence_group_cover_idx ON evidence("
-            "profile_ip,evidence_type,evidence_time,threat_level,source_module,whitelisted,accumulated_ratl)")
+        connection.execute(
+            "CREATE INDEX evidence_group_cover_idx ON evidence("
+            "profile_ip,evidence_type,evidence_time,threat_level,source_module,whitelisted,accumulated_ratl)"
+        )
     statements: list[str] = []
     original = reader._connect_sqlite
 
@@ -5091,25 +5796,54 @@ def test_record_type_counts_exclude_ignored_without_scanning_full_records(
         return connection
 
     reader._connect_sqlite = traced_connection
-    query = {"range": ["all"], "profile": ["192.0.2.20"], "include_full_total": ["0"], **filters}
+    query = {
+        "range": ["all"],
+        "profile": ["192.0.2.20"],
+        "include_full_total": ["0"],
+        **filters,
+    }
     records = reader.evidence(query)
     grouped = reader.evidence({**query, "record_group": ["type"]})
     assert grouped["matching_total"] == records["total"]
-    assert sum(group["evidence_count"] for group in grouped["items"]) == records["total"]
+    assert (
+        sum(group["evidence_count"] for group in grouped["items"]) == records["total"]
+    )
     for group in grouped["items"]:
-        assert group["evidence_count"] == reader.evidence({**query, "record_type": [group["evidence_type"]]})["total"]
+        assert (
+            group["evidence_count"]
+            == reader.evidence({**query, "record_type": [group["evidence_type"]]})[
+                "total"
+            ]
+        )
     if not filters:
-        assert {group["evidence_type"]: group["evidence_count"] for group in grouped["items"]} == {
-            "UNKNOWN_PORT": 79, "ANOMALOUS_FLOW": 29,
+        assert {
+            group["evidence_type"]: group["evidence_count"]
+            for group in grouped["items"]
+        } == {
+            "UNKNOWN_PORT": 79,
+            "ANOMALOUS_FLOW": 29,
         }
-        aggregate = next(statement for statement in statements if statement.startswith("WITH types AS"))
+        aggregate = next(
+            statement
+            for statement in statements
+            if statement.startswith("WITH types AS")
+        )
         with original() as connection:
-            plan = [row[3] for row in connection.execute("EXPLAIN QUERY PLAN " + aggregate)]
-        assert any("USING COVERING INDEX evidence_group_cover_idx" in detail for detail in plan)
-        assert any("SEARCH evidence USING INDEX sqlite_autoindex_evidence_1" in detail for detail in plan)
+            plan = [
+                row[3] for row in connection.execute("EXPLAIN QUERY PLAN " + aggregate)
+            ]
+        assert any(
+            "USING COVERING INDEX evidence_group_cover_idx" in detail for detail in plan
+        )
+        assert any(
+            "SEARCH evidence USING INDEX sqlite_autoindex_evidence_1" in detail
+            for detail in plan
+        )
 
 
-def test_nested_record_type_unknown_and_empty_match_saved_records(tmp_path: Path) -> None:
+def test_nested_record_type_unknown_and_empty_match_saved_records(
+    tmp_path: Path,
+) -> None:
     """Keep legacy records with missing types together and accessible.
 
     Parameters:
@@ -5118,11 +5852,17 @@ def test_nested_record_type_unknown_and_empty_match_saved_records(tmp_path: Path
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
     with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.execute("UPDATE evidence SET evidence_type=NULL WHERE evidence_id='record-001'")
-        connection.execute("UPDATE evidence SET evidence_type='' WHERE evidence_id='record-002'")
+        connection.execute(
+            "UPDATE evidence SET evidence_type=NULL WHERE evidence_id='record-001'"
+        )
+        connection.execute(
+            "UPDATE evidence SET evidence_type='' WHERE evidence_id='record-002'"
+        )
     query = {"range": ["all"], "profile": ["192.0.2.20"]}
     groups = reader.evidence({**query, "record_group": ["type"]})
-    unknown = next(group for group in groups["items"] if group["evidence_type"] == "unknown")
+    unknown = next(
+        group for group in groups["items"] if group["evidence_type"] == "unknown"
+    )
     assert unknown["evidence_count"] == 2
     assert reader.evidence({**query, "record_type": ["unknown"]})["total"] == 2
 
@@ -5158,10 +5898,22 @@ def test_host_names_resolves_live_and_historical_identity(
         )
     reader.redis = Mock()
     reader.redis.pipeline.return_value.execute.return_value = [
-        "current-host", None, None, None,
-        None, None, None, None,
-        None, json.dumps({"domains": ["new.local"]}), None, None,
-        None, None, None, None,
+        "current-host",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        json.dumps({"domains": ["new.local"]}),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
     ]
     reader.cache = Mock()
     reader.cache.hget.return_value = "cached.example"
@@ -5185,9 +5937,7 @@ def test_host_names_resolves_live_and_historical_identity(
         "2001:0DB8:0:0::5": {"name": "cached.example", "source": "rDNS"},
     }
     assert reader.redis.pipeline.return_value.hget.call_count == 16
-    reader.cache.hget.assert_called_once_with(
-        "IPsInfo:reverse_dns", "2001:db8::5"
-    )
+    reader.cache.hget.assert_called_once_with("IPsInfo:reverse_dns", "2001:db8::5")
 
 
 def test_current_network_does_not_reuse_another_networks_host_identity(
@@ -5202,40 +5952,64 @@ def test_current_network_does_not_reuse_another_networks_host_identity(
     ip = "192.168.1.248"
     old_mac = "d8:3a:dd:bb:1d:6d"
     profile_path = tmp_path / "hosts.sqlite"
-    state = {"local_network": "192.168.1.0/24",
-             "gateway_mac": "aa:bb:cc:dd:ee:01"}
+    state = {"local_network": "192.168.1.0/24", "gateway_mac": "aa:bb:cc:dd:ee:01"}
     store = HostProfileStore(profile_path, "run", lambda _: state, ["en0"])
-    store.observe_flow(SimpleNamespace(type_="conn", interface="en0",
-        starttime=100, saddr=ip, daddr="8.8.8.8", smac=old_mac))
+    store.observe_flow(
+        SimpleNamespace(
+            type_="conn",
+            interface="en0",
+            starttime=100,
+            saddr=ip,
+            daddr="8.8.8.8",
+            smac=old_mac,
+        )
+    )
     state["gateway_mac"] = "aa:bb:cc:dd:ee:02"
-    store.observe_flow(SimpleNamespace(type_="arp", operation="request",
-        interface="en0", starttime=200, saddr="192.168.1.20",
-        daddr=ip, src_hw="02:00:00:00:00:20",
-        dst_hw="00:00:00:00:00:00"))
+    store.observe_flow(
+        SimpleNamespace(
+            type_="arp",
+            operation="request",
+            interface="en0",
+            starttime=200,
+            saddr="192.168.1.20",
+            daddr=ip,
+            src_hw="02:00:00:00:00:20",
+            dst_hw="00:00:00:00:00:00",
+        )
+    )
     reader = RunDataReader.__new__(RunDataReader)
     reader.host_profiles_path = profile_path
     reader.history_path = tmp_path / "history.sqlite"
-    reader._annotation_networks = Mock(
-        return_value=["gateway:aa:bb:cc:dd:ee:02"]
-    )
+    reader._annotation_networks = Mock(return_value=["gateway:aa:bb:cc:dd:ee:02"])
     initialize_history(reader.history_path)
-    snapshot = {"ip": ip, "scope": "local", "hostname": "rpi5-1.local",
-                "hostname_source": "mDNS", "mac": old_mac,
-                "mac_vendor": "Raspberry Pi"}
+    snapshot = {
+        "ip": ip,
+        "scope": "local",
+        "hostname": "rpi5-1.local",
+        "hostname_source": "mDNS",
+        "mac": old_mac,
+        "mac_vendor": "Raspberry Pi",
+    }
     with sqlite3.connect(reader.history_path) as connection:
-        connection.execute("INSERT INTO host_snapshots VALUES (?, ?, ?)",
-                           (ip, 100, json.dumps(snapshot)))
+        connection.execute(
+            "INSERT INTO host_snapshots VALUES (?, ?, ?)",
+            (ip, 100, json.dumps(snapshot)),
+        )
     host = dict(snapshot)
     reader._restore_host_identities([host], {"network": ["current"]})
     assert host["hostname"] == host["mac"] == host["mac_vendor"] == ""
     reader.redis = Mock()
     reader.redis.pipeline.return_value.execute.return_value = [
-        "rpi5-1.local", None, "Raspberry Pi", old_mac,
+        "rpi5-1.local",
+        None,
+        "Raspberry Pi",
+        old_mac,
     ]
     reader.cache = Mock()
-    assert reader.host_names({"network": ["current"], "ip": [ip]})[
-        "names"
-    ][ip] == {"name": "", "source": ""}
+    assert reader.host_names({"network": ["current"], "ip": [ip]})["names"][ip] == {
+        "name": "",
+        "source": "",
+    }
 
 
 def test_host_names_prefers_saved_name_then_vendor(tmp_path: Path) -> None:
@@ -5250,9 +6024,7 @@ def test_host_names_prefers_saved_name_then_vendor(tmp_path: Path) -> None:
         "local_network": "192.168.1.0/24",
         "gateway_mac": "aa:bb:cc:dd:ee:01",
     }
-    store = HostProfileStore(
-        profile_path, "run-one", lambda _: network, ["en0"]
-    )
+    store = HostProfileStore(profile_path, "run-one", lambda _: network, ["en0"])
     store.observe_flow(
         SimpleNamespace(
             interface="en0",
@@ -5356,9 +6128,7 @@ def test_firewall_marks_overdue_and_returns_transition_history(
         encoding="utf-8",
     )
 
-    with patch(
-        "modules.web_interface.server.time.time", return_value=1787781085.0
-    ):
+    with patch("modules.web_interface.server.time.time", return_value=1787781085.0):
         payload = reader.firewall({})
 
     assert payload["items"][0]["status"] == "overdue"
@@ -5529,9 +6299,7 @@ def test_firewall_includes_schedule_missing_from_blocked_set(
     reader._profile_evidence_count = Mock(return_value=10)
     reader._profile_alert_count = Mock(return_value=1)
 
-    with patch(
-        "modules.web_interface.server.time.time", return_value=1787781085.0
-    ):
+    with patch("modules.web_interface.server.time.time", return_value=1787781085.0):
         payload = reader.firewall({})
 
     assert payload["total"] == 1
@@ -5546,12 +6314,8 @@ def test_firewall_includes_schedule_missing_from_blocked_set(
 def test_firewall_tab_renders_transition_history() -> None:
     """Keep the durable firewall history visible in the browser tab."""
     _module_factory = ModuleFactory()
-    app_source = Path("modules/web_interface/app.js").read_text(
-        encoding="utf-8"
-    )
-    index_source = Path("modules/web_interface/index.html").read_text(
-        encoding="utf-8"
-    )
+    app_source = Path("modules/web_interface/app.js").read_text(encoding="utf-8")
+    index_source = Path("modules/web_interface/index.html").read_text(encoding="utf-8")
 
     assert 'id="firewall-history-table"' in index_source
     assert 'id="firewall-history-pager"' in index_source
@@ -5618,9 +6382,7 @@ def test_arp_evidence_uses_only_durable_arp_detections(
             "threat_level TEXT, evidence_type TEXT, description TEXT, "
             "confidence REAL, data TEXT)"
         )
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
         connection.execute(
             "CREATE TABLE alert_evidence (alert_id TEXT, evidence_id TEXT)"
         )
@@ -5664,9 +6426,7 @@ def test_arp_evidence_uses_only_durable_arp_detections(
 
     assert result["total"] == 1
     assert result["counts"] == {"MITM_ARP_ATTACK": 1}
-    assert [item["evidence_type"] for item in result["items"]] == [
-        "MITM_ARP_ATTACK"
-    ]
+    assert [item["evidence_type"] for item in result["items"]] == ["MITM_ARP_ATTACK"]
     assert result["items"][0]["flow_count"] == 2
     assert result["items"][0]["alert_count"] == 1
 
@@ -5698,9 +6458,7 @@ def test_arp_evidence_exclusion_filter(
             "evidence_type TEXT, description TEXT, confidence REAL, "
             "whitelisted INTEGER)"
         )
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
         connection.execute(
             "CREATE TABLE alert_evidence (alert_id TEXT, evidence_id TEXT)"
         )
@@ -5734,9 +6492,7 @@ def test_arp_evidence_exclusion_filter(
 
     assert result["total"] == len(expected_descriptions)
     assert result["counts"] == {"MITM_ARP_ATTACK": len(expected_descriptions)}
-    assert [
-        item["description"] for item in result["items"]
-    ] == expected_descriptions
+    assert [item["description"] for item in result["items"]] == expected_descriptions
 
 
 def test_arp_poisoning_summarizes_current_module_state(tmp_path: Path) -> None:
@@ -5792,15 +6548,9 @@ def test_arp_poisoning_summarizes_current_module_state(tmp_path: Path) -> None:
 def test_arp_poisoning_tab_is_wired_and_every_column_is_sortable() -> None:
     """Keep all ARP state, history, and evidence columns sortable."""
     _module_factory = ModuleFactory()
-    app_source = Path("modules/web_interface/app.js").read_text(
-        encoding="utf-8"
-    )
-    index_source = Path("modules/web_interface/index.html").read_text(
-        encoding="utf-8"
-    )
-    server_source = Path("modules/web_interface/server.py").read_text(
-        encoding="utf-8"
-    )
+    app_source = Path("modules/web_interface/app.js").read_text(encoding="utf-8")
+    index_source = Path("modules/web_interface/index.html").read_text(encoding="utf-8")
+    server_source = Path("modules/web_interface/server.py").read_text(encoding="utf-8")
     section = index_source.split('<section id="arp-poisoning"', 1)[1].split(
         '<section id="p2p"', 1
     )[0]
@@ -5827,9 +6577,7 @@ def test_evidence_cursor_is_stable_when_newer_rows_arrive(tmp_path) -> None:
             "threat_level TEXT, evidence_type TEXT, description TEXT, "
             "confidence REAL, data TEXT)"
         )
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
         connection.execute(
             "CREATE TABLE alert_evidence (alert_id TEXT, evidence_id TEXT)"
         )
@@ -5885,8 +6633,24 @@ def test_evidence_cursor_is_stable_when_newer_rows_arrive(tmp_path) -> None:
     ]
 
 
-@pytest.mark.parametrize("search", ["UNKNOWN_PORT", "unknown port", "scored", "100%",
-    "info", "none", "1970", "01/01/1970", "00:00:01", "1.0", "0", "%", "_"])
+@pytest.mark.parametrize(
+    "search",
+    [
+        "UNKNOWN_PORT",
+        "unknown port",
+        "scored",
+        "100%",
+        "info",
+        "none",
+        "1970",
+        "01/01/1970",
+        "00:00:01",
+        "1.0",
+        "0",
+        "%",
+        "_",
+    ],
+)
 def test_host_evidence_search_covers_displayed_columns(
     tmp_path: Path, search: str
 ) -> None:
@@ -5922,7 +6686,9 @@ def test_host_evidence_search_covers_displayed_columns(
 
 
 @pytest.mark.parametrize("device", [False, True])
-def test_host_flow_pages_match_device_traffic_scope(tmp_path: Path, device: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_host_flow_pages_match_device_traffic_scope(
+    tmp_path: Path, device: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Keep traffic totals, plot data and paged flows on the same address set.
 
     Parameters:
@@ -5931,7 +6697,9 @@ def test_host_flow_pages_match_device_traffic_scope(tmp_path: Path, device: bool
         monkeypatch: Use the isolated capture's live clock.
     """
     _factory = ModuleFactory()
-    monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
+    monkeypatch.setattr(
+        "modules.web_interface.server.time.time", lambda: 2_000_000_000.0
+    )
     reader = _network_scope_reader(tmp_path)
     ip = "192.168.12.1"
     query = {"range": ["all"], "network": ["current"], "limit": ["1"]}
@@ -5942,16 +6710,28 @@ def test_host_flow_pages_match_device_traffic_scope(tmp_path: Path, device: bool
     load = reader._host_load(ip, query)
     assert page["host_ips"] == traffic["host_ips"]
     assert page["total"] == load["flows"] == (2 if device else 0)
-    assert sum(point["inbound_flows"] + point["outbound_flows"]
-        for point in traffic["timeline"]) == page["total"]
-    assert sum(point["inbound_bytes"] + point["outbound_bytes"]
-        for point in traffic["timeline"]) == load["bytes"] == (60 if device else 0)
+    assert (
+        sum(
+            point["inbound_flows"] + point["outbound_flows"]
+            for point in traffic["timeline"]
+        )
+        == page["total"]
+    )
+    assert (
+        sum(
+            point["inbound_bytes"] + point["outbound_bytes"]
+            for point in traffic["timeline"]
+        )
+        == load["bytes"]
+        == (60 if device else 0)
+    )
     if device:
         assert set(page["host_ips"]) == {"192.168.1.20", "fe80::20"}
         assert len(page["items"]) == 1
         second = reader.flows_for_host(ip, {**query, "cursor": [page["next_cursor"]]})
         assert {page["items"][0]["uid"], second["items"][0]["uid"]} == {
-            "current-v4", "current-v6"
+            "current-v4",
+            "current-v6",
         }
         assert second["next_cursor"] is None
 
@@ -6000,9 +6780,7 @@ def test_host_flows_exclude_mac_alias_addresses(tmp_path) -> None:
             "CREATE TABLE flows (uid TEXT, flow TEXT, label TEXT, "
             "profileid TEXT, twid TEXT, aid TEXT)"
         )
-        connection.executemany(
-            "INSERT INTO flows VALUES (?, ?, ?, ?, ?, ?)", raw_rows
-        )
+        connection.executemany("INSERT INTO flows VALUES (?, ?, ?, ?, ?, ?)", raw_rows)
     with connect_history(reader.history_path) as connection:
         connection.executemany(
             "INSERT INTO flow_index "
@@ -6076,7 +6854,8 @@ def test_metrics_response_never_exceeds_requested_points(tmp_path) -> None:
 
 @pytest.mark.parametrize("cache_port", [6379, 6381])
 def test_metrics_response_includes_redis_server_history(
-    tmp_path, cache_port: int,
+    tmp_path,
+    cache_port: int,
 ) -> None:
     """Expose Redis series and identify when two databases share a process.
 
@@ -6188,9 +6967,7 @@ def test_live_evidence_range_uses_newest_capture_timestamp(
             "threat_level TEXT, evidence_type TEXT, description TEXT, "
             "confidence REAL, data TEXT)"
         )
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
         connection.execute(
             "CREATE TABLE alert_evidence (alert_id TEXT, evidence_id TEXT)"
         )
@@ -6220,9 +6997,7 @@ def test_live_evidence_range_uses_newest_capture_timestamp(
 
 
 @pytest.mark.parametrize("saved_view", [False, True])
-def test_full_run_keeps_mixed_clock_evidence(
-    tmp_path: Path, saved_view: bool
-) -> None:
+def test_full_run_keeps_mixed_clock_evidence(tmp_path: Path, saved_view: bool) -> None:
     """Keep identical saved evidence IDs even when Zeek logs mix clocks.
 
     Parameters:
@@ -6243,11 +7018,18 @@ def test_full_run_keeps_mixed_clock_evidence(
             "confidence REAL, data TEXT)"
         )
         connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
-        connection.execute("CREATE TABLE alert_evidence (alert_id TEXT, evidence_id TEXT)")
+        connection.execute(
+            "CREATE TABLE alert_evidence (alert_id TEXT, evidence_id TEXT)"
+        )
         connection.executemany(
             "INSERT INTO evidence VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            [(key, timestamp, "10.0.0.1", "tw", "low", "TEST", "", 1.0, "{}")
-             for key, timestamp in [("relative", 254.819), ("calendar", 1632302615.44)]],
+            [
+                (key, timestamp, "10.0.0.1", "tw", "low", "TEST", "", 1.0, "{}")
+                for key, timestamp in [
+                    ("relative", 254.819),
+                    ("calendar", 1632302615.44),
+                ]
+            ],
         )
     full = reader.evidence({"range": ["all"]})
     recent = reader.evidence({"range": ["24h"]})
@@ -6258,15 +7040,29 @@ def test_full_run_keeps_mixed_clock_evidence(
 @pytest.mark.parametrize(
     ("network_state", "expected"),
     [
-        ({"connected": True, "changed_at": 200, "gateway_mac": "AA",
-          "history": [
-              {"connected": True, "changed_at": 100, "gateway_mac": "BB"},
-              {"connected": True, "changed_at": 150, "gateway_mac": "AA"},
-          ]}, 150.0),
-        ({"connected": True, "changed_at": 200, "gateway_mac": "",
-          "history": [
-              {"connected": True, "changed_at": 150, "gateway_mac": ""},
-          ]}, 200.0),
+        (
+            {
+                "connected": True,
+                "changed_at": 200,
+                "gateway_mac": "AA",
+                "history": [
+                    {"connected": True, "changed_at": 100, "gateway_mac": "BB"},
+                    {"connected": True, "changed_at": 150, "gateway_mac": "AA"},
+                ],
+            },
+            150.0,
+        ),
+        (
+            {
+                "connected": True,
+                "changed_at": 200,
+                "gateway_mac": "",
+                "history": [
+                    {"connected": True, "changed_at": 150, "gateway_mac": ""},
+                ],
+            },
+            200.0,
+        ),
         ({"connected": False, "changed_at": 200, "gateway_mac": "AA"}, None),
     ],
 )
@@ -6282,11 +7078,10 @@ def test_current_network_scope_stops_at_prior_connection(
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.redis = Mock()
-    reader.redis.hgetall.return_value = {
-        "input_type": "interface", "interface": "en0"
-    }
+    reader.redis.hgetall.return_value = {"input_type": "interface", "interface": "en0"}
     reader.redis.hget.side_effect = lambda key, field: (
-        "interface" if (key, field) == ("analysis", "input_type")
+        "interface"
+        if (key, field) == ("analysis", "input_type")
         else json.dumps(network_state)
     )
 
@@ -6317,9 +7112,7 @@ def test_current_network_history_survives_same_router_restart(
     }
     original_get = reader.redis.hget.side_effect
     reader.redis.hget.side_effect = lambda key, field: (
-        json.dumps(state)
-        if key == "network_states"
-        else original_get(key, field)
+        json.dumps(state) if key == "network_states" else original_get(key, field)
     )
     with connect_history(reader.history_path) as connection:
         connection.execute(
@@ -6338,9 +7131,7 @@ def test_current_network_history_survives_same_router_restart(
             ),
         )
     query = {"range": ["all"], "network": ["current"]}
-    with patch(
-        "modules.web_interface.server.time.time", return_value=2_000_000_000
-    ):
+    with patch("modules.web_interface.server.time.time", return_value=2_000_000_000):
         evidence = reader.evidence({**query, "group": [group]})
         assert evidence.get("matching_total", evidence.get("total")) == 1
         assert reader.alerts(query)["total"] == 1
@@ -6361,13 +7152,11 @@ def test_current_network_scope_filters_durable_detection_pages(
     reader = RunDataReader.__new__(RunDataReader)
     reader.sqlite_path = tmp_path / "flows.sqlite"
     reader.redis = Mock()
-    reader.redis.hgetall.return_value = {
-        "input_type": "interface", "interface": "en0"
-    }
+    reader.redis.hgetall.return_value = {"input_type": "interface", "interface": "en0"}
     reader.redis.hget.side_effect = lambda key, field: (
-        json.dumps({"connected": True, "changed_at": 20,
-                    "gateway_mac": "aa"})
-        if key == "network_states" else "interface"
+        json.dumps({"connected": True, "changed_at": 20, "gateway_mac": "aa"})
+        if key == "network_states"
+        else "interface"
     )
     reader.score_mode = "ratl"
     reader._ip_context_for_ip = Mock(return_value={})
@@ -6413,7 +7202,9 @@ def test_current_network_scope_filters_durable_detection_pages(
 
 @pytest.mark.parametrize("active", [True, False])
 def test_device_grouping_verifies_own_interface_after_many_addresses(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, active: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    active: bool,
 ) -> None:
     """Group verified own addresses despite roaming history, excluding next hops.
 
@@ -6432,52 +7223,97 @@ def test_device_grouping_verifies_own_interface_after_many_addresses(
     old = [f"10.1.0.{index}" for index in range(1, 22)]
     with connect_history(reader.history_path) as connection:
         connection.execute("DELETE FROM host_snapshots")
-        connection.executemany("INSERT INTO host_snapshots VALUES (?,?,?)", [
-            (ip, now, json.dumps({"ip":ip,"mac":mac,
-                "scope":"public" if ip in {own[-1],"8.8.8.8"} else "local"}))
-            for ip in [*own,*old,"8.8.8.8","192.168.1.1"]])
+        connection.executemany(
+            "INSERT INTO host_snapshots VALUES (?,?,?)",
+            [
+                (
+                    ip,
+                    now,
+                    json.dumps(
+                        {
+                            "ip": ip,
+                            "mac": mac,
+                            "scope": (
+                                "public" if ip in {own[-1], "8.8.8.8"} else "local"
+                            ),
+                        }
+                    ),
+                )
+                for ip in [*own, *old, "8.8.8.8", "192.168.1.1"]
+            ],
+        )
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.execute("DELETE FROM evidence")
         connection.execute("DELETE FROM alerts")
-        connection.executemany("INSERT INTO evidence(evidence_id,profile_ip,evidence_time,evidence_type,threat_level) "
-            "VALUES (?,?,?,'UNKNOWN_PORT','high')", [(ip,ip,now-10) for ip in own])
-        connection.executemany("INSERT INTO alerts VALUES (?,?,?,'malicious',5)",
-            [(ip,ip,now-10) for ip in own])
-        connection.executemany("INSERT INTO alert_evidence VALUES (?,?)", [(ip,ip) for ip in own])
+        connection.executemany(
+            "INSERT INTO evidence(evidence_id,profile_ip,evidence_time,evidence_type,threat_level) "
+            "VALUES (?,?,?,'UNKNOWN_PORT','high')",
+            [(ip, ip, now - 10) for ip in own],
+        )
+        connection.executemany(
+            "INSERT INTO alerts VALUES (?,?,?,'malicious',5)",
+            [(ip, ip, now - 10) for ip in own],
+        )
+        connection.executemany(
+            "INSERT INTO alert_evidence VALUES (?,?)", [(ip, ip) for ip in own]
+        )
     previous_hgetall = reader.redis.hgetall.side_effect
     reader.redis.hgetall.side_effect = lambda key: (
-        {"input_type":"interface","interface":"en0", **({} if active else {"analysis_end":"1"})}
-        if key == "analysis" else previous_hgetall(key))
-    addresses = [SimpleNamespace(family=psutil.AF_LINK,address=mac),
-        *[SimpleNamespace(family=socket.AF_INET if ":" not in ip else socket.AF_INET6,
-                         address=ip+"%en0" if ip.startswith("fe80:") else ip) for ip in own]]
-    monkeypatch.setattr("modules.web_interface.server.psutil.net_if_addrs",
-        lambda: {"en0":addresses,"en1":[SimpleNamespace(family=socket.AF_INET,address="192.168.1.1")]})
+        {
+            "input_type": "interface",
+            "interface": "en0",
+            **({} if active else {"analysis_end": "1"}),
+        }
+        if key == "analysis"
+        else previous_hgetall(key)
+    )
+    addresses = [
+        SimpleNamespace(family=psutil.AF_LINK, address=mac),
+        *[
+            SimpleNamespace(
+                family=socket.AF_INET if ":" not in ip else socket.AF_INET6,
+                address=ip + "%en0" if ip.startswith("fe80:") else ip,
+            )
+            for ip in own
+        ],
+    ]
+    monkeypatch.setattr(
+        "modules.web_interface.server.psutil.net_if_addrs",
+        lambda: {
+            "en0": addresses,
+            "en1": [SimpleNamespace(family=socket.AF_INET, address="192.168.1.1")],
+        },
+    )
     keys = reader._device_key_map()
     if not active:
         assert not any(ip in keys for ip in own)
         return
     assert {keys[ip] for ip in own} == {f"mac:{mac}"}
-    assert not any(ip in keys for ip in [*old,"8.8.8.8","192.168.1.1"])
-    query = {"device":["1"],"range":["all"],"network":["current"]}
+    assert not any(ip in keys for ip in [*old, "8.8.8.8", "192.168.1.1"])
+    query = {"device": ["1"], "range": ["all"], "network": ["current"]}
     inventory = reader.hosts(query)
-    own_groups = [item for item in inventory["items"] if set(item["device_ips"]) & set(own)]
+    own_groups = [
+        item for item in inventory["items"] if set(item["device_ips"]) & set(own)
+    ]
     assert len(own_groups) == 1
     assert set(own_groups[0]["device_ips"]) == set(own)
     assert own_groups[0]["evidence_count"] == 3
-    evidence = reader.evidence({**query,"group":["host"]})
+    evidence = reader.evidence({**query, "group": ["host"]})
     assert evidence["total"] == 1
     assert evidence["items"][0]["evidence_count"] == 3
-    alerts = reader.alerts({**query,"group":["host"]})
+    alerts = reader.alerts({**query, "group": ["host"]})
     assert alerts["total"] == 1
     assert alerts["items"][0]["alert_count"] == 3
-    assert set(reader._host_ips(own[0],query)) == set(own)
+    assert set(reader._host_ips(own[0], query)) == set(own)
 
 
 @pytest.mark.parametrize("indexed", [True, False])
 @pytest.mark.parametrize("bounded", [True, False])
 def test_host_finding_queries_choose_indexes_without_changing_filters(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, indexed: bool, bounded: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    indexed: bool,
+    bounded: bool,
 ) -> None:
     """Use covering indexes while keeping exact scoped findings.
 
@@ -6494,16 +7330,28 @@ def test_host_finding_queries_choose_indexes_without_changing_filters(
     ip = "192.168.1.20"
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.execute("DELETE FROM evidence")
-        connection.execute("ALTER TABLE evidence ADD COLUMN accumulated_threat_level REAL")
+        connection.execute(
+            "ALTER TABLE evidence ADD COLUMN accumulated_threat_level REAL"
+        )
         if indexed:
-            connection.executescript("CREATE INDEX evidence_profile_time_idx ON evidence(profile_ip,evidence_time);"
+            connection.executescript(
+                "CREATE INDEX evidence_profile_time_idx ON evidence(profile_ip,evidence_time);"
                 "CREATE INDEX evidence_group_cover_idx ON evidence(profile_ip,evidence_type,evidence_time,"
-                "threat_level,source_module,whitelisted,accumulated_ratl,accumulated_threat_level);")
-        connection.executemany("INSERT INTO evidence(evidence_id,profile_ip,evidence_time,threat_level,accumulated_ratl,whitelisted) "
-            "VALUES (?,?,?,?,?,?)", [(f"{index}-{kind}",ip,ts,level,score,excluded)
-                for index in range(600) for kind,ts,level,score,excluded in (
-                    ("old",now-7200,"medium",0.49,0),("recent",now-30,"low",0.1,0),
-                    ("excluded",now-30,"critical",99,1))])
+                "threat_level,source_module,whitelisted,accumulated_ratl,accumulated_threat_level);"
+            )
+        connection.executemany(
+            "INSERT INTO evidence(evidence_id,profile_ip,evidence_time,threat_level,accumulated_ratl,whitelisted) "
+            "VALUES (?,?,?,?,?,?)",
+            [
+                (f"{index}-{kind}", ip, ts, level, score, excluded)
+                for index in range(600)
+                for kind, ts, level, score, excluded in (
+                    ("old", now - 7200, "medium", 0.49, 0),
+                    ("recent", now - 30, "low", 0.1, 0),
+                    ("excluded", now - 30, "critical", 99, 1),
+                )
+            ],
+        )
     statements: list[str] = []
     original = reader._connect_sqlite
 
@@ -6518,20 +7366,30 @@ def test_host_finding_queries_choose_indexes_without_changing_filters(
         return connection
 
     reader._connect_sqlite = traced_connection
-    query = {"range":["live" if bounded else "all"],"hide_excluded":["1"]}
-    stats = reader._host_finding_stats([ip],query)[ip]
-    count = reader._host_page_counts([ip],query=query)[ip]
-    assert stats == {"evidence":600 if bounded else 1200,"peak":0.1 if bounded else 0.49,
-                     "threat_rank":1 if bounded else 2}
-    assert count == {"evidence":stats["evidence"],"alerts":0}
-    aggregates = [sql for sql in statements if "FROM evidence" in sql and "GROUP BY profile_ip" in sql]
+    query = {"range": ["live" if bounded else "all"], "hide_excluded": ["1"]}
+    stats = reader._host_finding_stats([ip], query)[ip]
+    count = reader._host_page_counts([ip], query=query)[ip]
+    assert stats == {
+        "evidence": 600 if bounded else 1200,
+        "peak": 0.1 if bounded else 0.49,
+        "threat_rank": 1 if bounded else 2,
+    }
+    assert count == {"evidence": stats["evidence"], "alerts": 0}
+    aggregates = [
+        sql
+        for sql in statements
+        if "FROM evidence" in sql and "GROUP BY profile_ip" in sql
+    ]
     assert len(aggregates) == 2
     with original() as connection:
         for sql in aggregates:
             if indexed:
                 expected = "evidence_group_cover_idx"
                 assert f"INDEXED BY {expected}" in sql
-                plan = " ".join(str(row[3]) for row in connection.execute("EXPLAIN QUERY PLAN "+sql))
+                plan = " ".join(
+                    str(row[3])
+                    for row in connection.execute("EXPLAIN QUERY PLAN " + sql)
+                )
                 assert expected in plan
                 assert "SEARCH" in plan
                 assert "COVERING INDEX" in plan
@@ -6540,7 +7398,8 @@ def test_host_finding_queries_choose_indexes_without_changing_filters(
 
 
 def test_hosts_batch_findings_once_before_sorting_and_paging(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Sort the full inventory from one finding aggregate instead of per-row reads.
 
@@ -6549,22 +7408,25 @@ def test_hosts_batch_findings_once_before_sorting_and_paging(
         monkeypatch: Fix the active capture clock.
     """
     _module_factory = ModuleFactory()
-    monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
+    monkeypatch.setattr(
+        "modules.web_interface.server.time.time", lambda: 2_000_000_000.0
+    )
     reader = _network_scope_reader(tmp_path)
     reader._host_finding_stats = Mock(wraps=reader._host_finding_stats)
-    query = {"range":["all"],"sort":["peak_score"],"limit":["1"]}
+    query = {"range": ["all"], "sort": ["peak_score"], "limit": ["1"]}
     first = reader.hosts(query)
     assert first["items"][0]["peak_alert_score"] == 1
     assert reader._host_finding_stats.call_count == 1
     assert len(reader._host_finding_stats.call_args.args[0]) == 8
     assert first["next_cursor"]
-    reader.hosts({**query,"cursor":[first["next_cursor"]]})
+    reader.hosts({**query, "cursor": [first["next_cursor"]]})
     assert reader._host_finding_stats.call_count == 2
 
 
 @pytest.mark.parametrize("sort", ["last_seen", "ip", "hostname", "bytes"])
 def test_hosts_findings_follow_search_and_page(
-    tmp_path: Path, sort: str,
+    tmp_path: Path,
+    sort: str,
 ) -> None:
     """Read findings only for returned hosts when filtering does not need them.
 
@@ -6589,7 +7451,9 @@ def test_hosts_findings_follow_search_and_page(
 
 @pytest.mark.parametrize("scope", ["", "local"])
 def test_device_search_filters_before_traffic_and_preserves_members(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scope: str,
 ) -> None:
     """A match on one address keeps all device members without unrelated work.
 
@@ -6599,13 +7463,16 @@ def test_device_search_filters_before_traffic_and_preserves_members(
         scope: Optional local scope combined with the search.
     """
     _module_factory = ModuleFactory()
-    monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
+    monkeypatch.setattr(
+        "modules.web_interface.server.time.time", lambda: 2_000_000_000.0
+    )
     reader = _network_scope_reader(tmp_path)
     reader._host_page_loads = Mock(wraps=reader._host_page_loads)
     reader._host_page_counts = Mock(wraps=reader._host_page_counts)
     reader._host_finding_stats = Mock(wraps=reader._host_finding_stats)
-    page = reader.hosts({"range": ["all"], "device": ["1"],
-                         "search": ["fe80::20"], "scope": [scope]})
+    page = reader.hosts(
+        {"range": ["all"], "device": ["1"], "search": ["fe80::20"], "scope": [scope]}
+    )
 
     members = {"192.168.12.1", "192.168.1.20", "fe80::20"}
     assert page["total"] == 1
@@ -6629,10 +7496,16 @@ def test_device_search_keeps_unfiltered_offline_range_clock(tmp_path: Path) -> N
     reader.redis.hget.return_value = "pcap"
     with connect_history(reader.history_path) as connection:
         connection.execute("UPDATE host_snapshots SET observed_at=1")
-        connection.execute("UPDATE flow_index SET event_time=20000 WHERE src_ip='192.168.13.1'")
-        connection.execute("UPDATE flow_index SET event_time=100 WHERE src_ip!='192.168.13.1'")
+        connection.execute(
+            "UPDATE flow_index SET event_time=20000 WHERE src_ip='192.168.13.1'"
+        )
+        connection.execute(
+            "UPDATE flow_index SET event_time=100 WHERE src_ip!='192.168.13.1'"
+        )
     with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.execute("UPDATE evidence SET evidence_time=CASE WHEN profile_ip='192.168.12.1' THEN 100 ELSE 20000 END")
+        connection.execute(
+            "UPDATE evidence SET evidence_time=CASE WHEN profile_ip='192.168.12.1' THEN 100 ELSE 20000 END"
+        )
         connection.execute("UPDATE alerts SET alert_time=20000")
 
     page = reader.hosts({"range": ["live"], "device": ["1"], "search": ["fe80::20"]})
@@ -6644,7 +7517,10 @@ def test_device_search_keeps_unfiltered_offline_range_clock(tmp_path: Path) -> N
 @pytest.mark.parametrize("narrowed", ["", "profile", "type"])
 @pytest.mark.parametrize("indexed", [True, False])
 def test_bounded_evidence_search_uses_existing_covering_index(
-    tmp_path: Path, group: str, narrowed: str, indexed: bool,
+    tmp_path: Path,
+    group: str,
+    narrowed: str,
+    indexed: bool,
 ) -> None:
     """Use a covering time scan while preserving selective and legacy queries.
 
@@ -6660,9 +7536,11 @@ def test_bounded_evidence_search_uses_existing_covering_index(
     reader.redis.hget.return_value = "pcap"
     if indexed:
         with sqlite3.connect(reader.sqlite_path) as connection:
-            connection.execute("CREATE INDEX evidence_time_cover_idx ON evidence("
+            connection.execute(
+                "CREATE INDEX evidence_time_cover_idx ON evidence("
                 "evidence_time,evidence_id,profile_ip,evidence_type,threat_level,"
-                "source_module,whitelisted,accumulated_ratl)")
+                "source_module,whitelisted,accumulated_ratl)"
+            )
     statements: list[str] = []
     original = reader._connect_sqlite
 
@@ -6677,8 +7555,13 @@ def test_bounded_evidence_search_uses_existing_covering_index(
         return connection
 
     reader._connect_sqlite = traced_connection
-    query = {"range": ["24h"], "search": ["scan"], "group": [group],
-             "compact": ["1"], "hide_excluded": ["1"]}
+    query = {
+        "range": ["24h"],
+        "search": ["scan"],
+        "group": [group],
+        "compact": ["1"],
+        "hide_excluded": ["1"],
+    }
     if narrowed:
         query[narrowed] = ["ARP_SCAN" if narrowed == "type" else "192.168.1.22"]
     result = reader.evidence(query)
@@ -6686,8 +7569,11 @@ def test_bounded_evidence_search_uses_existing_covering_index(
     assert result["total"] == (1 if narrowed == "profile" else 2)
     selections = [statement for statement in statements if " LIKE " in statement]
     assert selections
-    assert all(("INDEXED BY evidence_time_cover_idx" in statement) == (indexed and not narrowed)
-               for statement in selections[:2])
+    assert all(
+        ("INDEXED BY evidence_time_cover_idx" in statement)
+        == (indexed and not narrowed)
+        for statement in selections[:2]
+    )
     with original() as connection:
         assert reader._evidence_page_source(connection, False, False) == "evidence"
 
@@ -6716,14 +7602,25 @@ def test_device_view_combines_local_addresses_before_paging(
     with connect_history(reader.history_path) as connection:
         connection.executemany(
             "INSERT INTO host_snapshots VALUES (?, ?, ?)",
-            [(ip, time_seen, json.dumps({
-                "ip": ip, "mac": mac, "scope": scope,
-                "max_threat_level": "high",
-            })) for ip, time_seen, scope in (
-                ("10.0.0.1", 10, "local"),
-                ("fe80::1", 11, "local"),
-                ("8.8.8.8", 12, "public"),
-            )],
+            [
+                (
+                    ip,
+                    time_seen,
+                    json.dumps(
+                        {
+                            "ip": ip,
+                            "mac": mac,
+                            "scope": scope,
+                            "max_threat_level": "high",
+                        }
+                    ),
+                )
+                for ip, time_seen, scope in (
+                    ("10.0.0.1", 10, "local"),
+                    ("fe80::1", 11, "local"),
+                    ("8.8.8.8", 12, "public"),
+                )
+            ],
         )
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.executescript(
@@ -6749,19 +7646,29 @@ def test_device_view_combines_local_addresses_before_paging(
     inventory = reader.hosts(query)
     alert_groups = reader.alerts({**query, "group": ["host"]})
     evidence_groups = reader.evidence({**query, "group": ["host_type"]})
-    device_alerts = reader.alerts({**query, "device_id": [device_id],
-                                   "details": ["false"]})
+    device_alerts = reader.alerts(
+        {**query, "device_id": [device_id], "details": ["false"]}
+    )
     device_evidence = reader.evidence({**query, "device_id": [device_id]})
-    first_page = reader.hosts({**query, "limit": ["1"],
-                               "sort": ["ip"], "order": ["asc"]})
-    second_page = reader.hosts({**query, "limit": ["1"],
-                                "sort": ["ip"], "order": ["asc"],
-                                "cursor": [first_page["next_cursor"]]})
+    first_page = reader.hosts(
+        {**query, "limit": ["1"], "sort": ["ip"], "order": ["asc"]}
+    )
+    second_page = reader.hosts(
+        {
+            **query,
+            "limit": ["1"],
+            "sort": ["ip"],
+            "order": ["asc"],
+            "cursor": [first_page["next_cursor"]],
+        }
+    )
 
     assert reader._host_ips("10.0.0.1", query) == ["10.0.0.1", "fe80::1"]
     assert reader._host_ips("8.8.8.8", query) == ["8.8.8.8"]
     assert inventory["total"] == 2
-    grouped = next(item for item in inventory["items"] if item["device_id"] == device_id)
+    grouped = next(
+        item for item in inventory["items"] if item["device_id"] == device_id
+    )
     assert grouped["ip"] == "10.0.0.1"
     assert set(grouped["device_ips"]) == {"10.0.0.1", "fe80::1"}
     assert alert_groups["total"] == 1
@@ -6778,13 +7685,20 @@ def test_device_view_combines_local_addresses_before_paging(
 
 @pytest.mark.parametrize("group", ["host", "host_type"])
 @pytest.mark.parametrize("compact", [False, True])
-@pytest.mark.parametrize("search, threat, expected", [
-    ("", "", "10.0.1.15"),
-    ("IPv6", "", "fe80::1"),
-    ("", "medium", "fe80::1"),
-])
+@pytest.mark.parametrize(
+    "search, threat, expected",
+    [
+        ("", "", "10.0.1.15"),
+        ("IPv6", "", "fe80::1"),
+        ("", "medium", "fe80::1"),
+    ],
+)
 def test_device_evidence_heading_follows_latest_matching_record(
-    tmp_path: Path, group: str, compact: bool, search: str, threat: str,
+    tmp_path: Path,
+    group: str,
+    compact: bool,
+    search: str,
+    threat: str,
     expected: str,
 ) -> None:
     """Use the latest filtered address, preserving group IDs and cursor sorting.
@@ -6804,10 +7718,13 @@ def test_device_evidence_heading_follows_latest_matching_record(
     mac = "12:92:7a:46:2f:7f"
     members = ["10.0.1.15", "192.168.1.158", "fe80::1"]
     with connect_history(reader.history_path) as connection:
-        connection.executemany("INSERT INTO host_snapshots VALUES (?, ?, ?)", [
-            (ip, 400, json.dumps({"ip": ip, "mac": mac, "scope": "local"}))
-            for ip in members
-        ])
+        connection.executemany(
+            "INSERT INTO host_snapshots VALUES (?, ?, ?)",
+            [
+                (ip, 400, json.dumps({"ip": ip, "mac": mac, "scope": "local"}))
+                for ip in members
+            ],
+        )
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.execute("DELETE FROM evidence")
         connection.execute("DELETE FROM alert_evidence")
@@ -6822,10 +7739,18 @@ def test_device_evidence_heading_follows_latest_matching_record(
             "('other-type',300,'10.0.1.15','tw','critical','OTHER','other type',1,'{}',5,0,'conn_analyzer'),"
             "('other-host',250,'192.168.2.1','tw','medium','SCAN','scan other host',1,'{}',6,0,'conn_analyzer');"
         )
-    query = {"range": ["all"], "device": ["1"], "group": [group],
-             "compact": ["1" if compact else "0"], "hide_excluded": ["1"],
-             "search": [search], "threat": [threat], "sort": ["host"],
-             "order": ["asc"], "limit": ["1"]}
+    query = {
+        "range": ["all"],
+        "device": ["1"],
+        "group": [group],
+        "compact": ["1" if compact else "0"],
+        "hide_excluded": ["1"],
+        "search": [search],
+        "threat": [threat],
+        "sort": ["host"],
+        "order": ["asc"],
+        "limit": ["1"],
+    }
     rows = []
     while True:
         page = reader.evidence(query)
@@ -6834,9 +7759,15 @@ def test_device_evidence_heading_follows_latest_matching_record(
             break
         query["cursor"] = [page["next_cursor"]]
     assert len(rows) == len({row["id"] for row in rows})
-    assert [row["profile_ip"] for row in rows] == sorted(row["profile_ip"] for row in rows)
-    row = next(item for item in rows if item.get("device_id") == f"mac:{mac}"
-               and item["evidence_type"] in {"", "SCAN"})
+    assert [row["profile_ip"] for row in rows] == sorted(
+        row["profile_ip"] for row in rows
+    )
+    row = next(
+        item
+        for item in rows
+        if item.get("device_id") == f"mac:{mac}"
+        and item["evidence_type"] in {"", "SCAN"}
+    )
     assert row["profile_ip"] == expected
     assert row["timestamp"] == 300
     assert row["id"] == f"mac:{mac}" + ("\x1fSCAN" if group == "host_type" else "")
@@ -6933,9 +7864,7 @@ def test_host_score_history_reports_peaks_resets_and_missing_coverage(
             ],
         )
 
-    result = reader.score_history(
-        "10.0.0.1", {"range": ["all"], "max_points": ["100"]}
-    )
+    result = reader.score_history("10.0.0.1", {"range": ["all"], "max_points": ["100"]})
 
     assert result["evidence_total"] == 5
     assert result["scored_evidence"] == 4
@@ -6995,21 +7924,51 @@ def _group_records_reader(tmp_path: Path) -> RunDataReader:
             description = f"{'alpha' if index % 2 else 'beta'} connection {index:03}"
             if index == 3:
                 description += " needle"
-            data = {"record_type": "P2P_REPORT", "peer_report": {
-                "peer_id": f"reporter-{index % 8}", "peer_ip": "192.0.2.200",
-                "provenance": [{"evidence_type": "UNKNOWN_PORT", "module": "conn_analyzer", "description": description}],
-            }} if peer else {}
-            connection.execute("INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (
-                identifier, 1700000000 + index, "192.0.2.20", "timewindow1",
-                ["info", "low", "medium", "high", "critical"][index % 5],
-                "UNKNOWN_PORT", description, (index % 11) / 10, json.dumps(data),
-                None if index == 120 else index / 1000, int(index == 121),
-                Modules.P2P_TRUST.value if peer else Modules.CONN_ANALYZER.value,
-            ))
+            data = (
+                {
+                    "record_type": "P2P_REPORT",
+                    "peer_report": {
+                        "peer_id": f"reporter-{index % 8}",
+                        "peer_ip": "192.0.2.200",
+                        "provenance": [
+                            {
+                                "evidence_type": "UNKNOWN_PORT",
+                                "module": "conn_analyzer",
+                                "description": description,
+                            }
+                        ],
+                    },
+                }
+                if peer
+                else {}
+            )
+            connection.execute(
+                "INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    identifier,
+                    1700000000 + index,
+                    "192.0.2.20",
+                    "timewindow1",
+                    ["info", "low", "medium", "high", "critical"][index % 5],
+                    "UNKNOWN_PORT",
+                    description,
+                    (index % 11) / 10,
+                    json.dumps(data),
+                    None if index == 120 else index / 1000,
+                    int(index == 121),
+                    Modules.P2P_TRUST.value if peer else Modules.CONN_ANALYZER.value,
+                ),
+            )
             for flow in range(index % 4):
-                connection.execute("INSERT INTO evidence_flows VALUES (?,?)", (identifier, f"flow-{index}-{flow}"))
+                connection.execute(
+                    "INSERT INTO evidence_flows VALUES (?,?)",
+                    (identifier, f"flow-{index}-{flow}"),
+                )
             if index % 6 == 0:
-                connection.execute("INSERT INTO alert_evidence VALUES (?,?)", (f"alert-{index}", identifier))
+                connection.execute(
+                    "INSERT INTO alert_evidence VALUES (?,?)",
+                    (f"alert-{index}", identifier),
+                )
     return reader
 
 
@@ -7026,19 +7985,35 @@ def _record_types_reader(tmp_path: Path) -> RunDataReader:
     with sqlite3.connect(reader.sqlite_path) as connection:
         for index in range(123):
             identifier = f"record-{index:03}"
-            evidence_type = "UNKNOWN_PORT" if index < 80 else "ANOMALOUS_FLOW" if index < 110 else "LONG_CONNECTION"
-            data = json.loads(connection.execute("SELECT data FROM evidence WHERE evidence_id=?", (identifier,)).fetchone()[0])
+            evidence_type = (
+                "UNKNOWN_PORT"
+                if index < 80
+                else "ANOMALOUS_FLOW" if index < 110 else "LONG_CONNECTION"
+            )
+            data = json.loads(
+                connection.execute(
+                    "SELECT data FROM evidence WHERE evidence_id=?", (identifier,)
+                ).fetchone()[0]
+            )
             if "peer_report" in data:
                 data["peer_report"]["provenance"][0]["evidence_type"] = evidence_type
-            connection.execute("UPDATE evidence SET evidence_type=?, data=? WHERE evidence_id=?", (evidence_type, json.dumps(data), identifier))
-        connection.execute("UPDATE evidence SET profile_ip='198.51.100.50' WHERE evidence_id='record-122'")
+            connection.execute(
+                "UPDATE evidence SET evidence_type=?, data=? WHERE evidence_id=?",
+                (evidence_type, json.dumps(data), identifier),
+            )
+        connection.execute(
+            "UPDATE evidence SET profile_ip='198.51.100.50' WHERE evidence_id='record-122'"
+        )
     return reader
 
 
 @pytest.mark.parametrize("network", ["", "current", "connection"])
 @pytest.mark.parametrize("include_full_total", [None, "1", "0"])
 def test_evidence_group_page_can_skip_network_full_total(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, network: str, include_full_total: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    network: str,
+    include_full_total: str | None,
 ) -> None:
     """Keep selected records exact without a full-network recount when omitted.
 
@@ -7049,16 +8024,26 @@ def test_evidence_group_page_can_skip_network_full_total(
         include_full_total: Default, explicit count or count opt-out.
     """
     _factory = ModuleFactory()
-    monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
+    monkeypatch.setattr(
+        "modules.web_interface.server.time.time", lambda: 2_000_000_000.0
+    )
     reader = _network_scope_reader(tmp_path)
-    query = {"range":["all"], "profile":["192.168.1.22"], "type":["ARP_SCAN"], "limit":["1"]}
+    query = {
+        "range": ["all"],
+        "profile": ["192.168.1.22"],
+        "type": ["ARP_SCAN"],
+        "limit": ["1"],
+    }
     if network:
         query["network"] = [network]
     expected = reader.evidence(query)
     if include_full_total is not None:
         query["include_full_total"] = [include_full_total]
     from modules.web_interface.server import detection_total
-    with patch("modules.web_interface.server.detection_total", wraps=detection_total) as count:
+
+    with patch(
+        "modules.web_interface.server.detection_total", wraps=detection_total
+    ) as count:
         result = reader.evidence(query)
     if include_full_total == "0":
         count.assert_not_called()
@@ -7073,7 +8058,9 @@ def test_evidence_group_page_can_skip_network_full_total(
 @pytest.mark.parametrize("origin", ["", "local", "p2p"])
 @pytest.mark.parametrize("order", ["asc", "desc"])
 def test_evidence_group_page_without_full_total_keeps_filtered_pagination(
-    tmp_path: Path, origin: str, order: str,
+    tmp_path: Path,
+    origin: str,
+    order: str,
 ) -> None:
     """Keep filtering, exact group totals and cursors identical on later pages.
 
@@ -7084,20 +8071,33 @@ def test_evidence_group_page_without_full_total_keeps_filtered_pagination(
     """
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
-    query = {"range":["all"], "profile":["192.0.2.20"], "type":["UNKNOWN_PORT"],
-        "limit":["7"], "origin":[origin], "order":[order], "hide_excluded":["1"], "threat":["low_or_more"]}
+    query = {
+        "range": ["all"],
+        "profile": ["192.0.2.20"],
+        "type": ["UNKNOWN_PORT"],
+        "limit": ["7"],
+        "origin": [origin],
+        "order": [order],
+        "hide_excluded": ["1"],
+        "threat": ["low_or_more"],
+    }
     for _ in range(2):
         expected = reader.evidence(query)
         expected.pop("full_total")
-        with patch("modules.web_interface.server.detection_total", side_effect=AssertionError("Unneeded full-network count")):
-            actual = reader.evidence({**query, "include_full_total":["0"]})
+        with patch(
+            "modules.web_interface.server.detection_total",
+            side_effect=AssertionError("Unneeded full-network count"),
+        ):
+            actual = reader.evidence({**query, "include_full_total": ["0"]})
         assert actual == expected
         assert actual["next_cursor"]
         query["cursor"] = [actual["next_cursor"]]
 
 
 @pytest.mark.parametrize("origin, count", [("", 123), ("p2p", 31), ("local", 92)])
-def test_group_record_source_filter_precedes_cursor_pagination(tmp_path: Path, origin: str, count: int) -> None:
+def test_group_record_source_filter_precedes_cursor_pagination(
+    tmp_path: Path, origin: str, count: int
+) -> None:
     """Filter all group records without losing source constraints on later pages.
 
     Parameters:
@@ -7107,7 +8107,12 @@ def test_group_record_source_filter_precedes_cursor_pagination(tmp_path: Path, o
     """
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
-    query = {"range": ["all"], "profile": ["192.0.2.20"], "origin": [origin], "limit": ["7"]}
+    query = {
+        "range": ["all"],
+        "profile": ["192.0.2.20"],
+        "origin": [origin],
+        "limit": ["7"],
+    }
     identifiers = []
     while True:
         result = reader.evidence(query)
@@ -7122,11 +8127,18 @@ def test_group_record_source_filter_precedes_cursor_pagination(tmp_path: Path, o
     assert len(identifiers) == len(set(identifiers)) == count
 
 
-@pytest.mark.parametrize("search, record_search, expected", [
-    ("alpha", "needle", ["record-003"]), ("beta", "needle", []),
-    ("", "0.123-no-match", []), ("", "0.122", ["record-122"]),
-])
-def test_group_record_search_intersects_parent_search(tmp_path: Path, search: str, record_search: str, expected: list[str]) -> None:
+@pytest.mark.parametrize(
+    "search, record_search, expected",
+    [
+        ("alpha", "needle", ["record-003"]),
+        ("beta", "needle", []),
+        ("", "0.123-no-match", []),
+        ("", "0.122", ["record-122"]),
+    ],
+)
+def test_group_record_search_intersects_parent_search(
+    tmp_path: Path, search: str, record_search: str, expected: list[str]
+) -> None:
     """Search beyond the first page while retaining the parent Evidence query.
 
     Parameters:
@@ -7137,17 +8149,31 @@ def test_group_record_search_intersects_parent_search(tmp_path: Path, search: st
     """
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
-    result = reader.evidence({"range": ["all"], "profile": ["192.0.2.20"],
-        "search": [search], "record_search": [record_search], "limit": ["2"]})
+    result = reader.evidence(
+        {
+            "range": ["all"],
+            "profile": ["192.0.2.20"],
+            "search": [search],
+            "record_search": [record_search],
+            "limit": ["2"],
+        }
+    )
     assert [item["id"] for item in result["items"]] == expected
     assert result["total"] == len(expected)
 
 
-@pytest.mark.parametrize("parent, record, count", [
-    ("", "high", 24), ("high_or_more", "high", 24),
-    ("low", "high", 0), ("critical", "info", 0),
-])
-def test_group_threat_filter_intersects_parent_filter(tmp_path: Path, parent: str, record: str, count: int) -> None:
+@pytest.mark.parametrize(
+    "parent, record, count",
+    [
+        ("", "high", 24),
+        ("high_or_more", "high", 24),
+        ("low", "high", 0),
+        ("critical", "info", 0),
+    ],
+)
+def test_group_threat_filter_intersects_parent_filter(
+    tmp_path: Path, parent: str, record: str, count: int
+) -> None:
     """Narrow a group without bypassing the main Evidence threat selection.
 
     Parameters:
@@ -7158,8 +8184,15 @@ def test_group_threat_filter_intersects_parent_filter(tmp_path: Path, parent: st
     """
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
-    result = reader.evidence({"range": ["all"], "profile": ["192.0.2.20"],
-        "threat": [parent], "record_threat": [record], "limit": ["7"]})
+    result = reader.evidence(
+        {
+            "range": ["all"],
+            "profile": ["192.0.2.20"],
+            "threat": [parent],
+            "record_threat": [record],
+            "limit": ["7"],
+        }
+    )
     assert result["total"] == count
     assert all(item["threat_level"] == record for item in result["items"])
 
@@ -7177,9 +8210,7 @@ def test_evidence_sorting_is_server_side_and_stable(tmp_path) -> None:
             "threat_level TEXT, evidence_type TEXT, description TEXT, "
             "confidence REAL, data TEXT)"
         )
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
         connection.execute(
             "CREATE TABLE alert_evidence (alert_id TEXT, evidence_id TEXT)"
         )
@@ -7191,9 +8222,7 @@ def test_evidence_sorting_is_server_side_and_stable(tmp_path) -> None:
             ],
         )
 
-    result = reader.evidence(
-        {"range": ["all"], "sort": ["host"], "order": ["asc"]}
-    )
+    result = reader.evidence({"range": ["all"], "sort": ["host"], "order": ["asc"]})
 
     assert [item["id"] for item in result["items"]] == ["a", "z"]
     assert result["sort"] == "host"
@@ -7225,9 +8254,7 @@ def test_evidence_score_sort_keeps_excluded_after_numbers(
             "confidence REAL, data TEXT, accumulated_ratl REAL, "
             "whitelisted INTEGER)"
         )
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
         connection.execute(
             "CREATE TABLE alert_evidence (alert_id TEXT, evidence_id TEXT)"
         )
@@ -7317,9 +8344,7 @@ def test_evidence_score_sort_keeps_excluded_after_numbers(
     assert len({item["id"] for item in items}) == len(items)
     statuses = [item["whitelisted"] for item in items]
     assert statuses == sorted(statuses)
-    numeric_scores = [
-        item["alert_score"] for item in items if not item["whitelisted"]
-    ]
+    numeric_scores = [item["alert_score"] for item in items if not item["whitelisted"]]
     assert numeric_scores == sorted(numeric_scores, reverse=order == "desc")
 
     query.pop("cursor", None)
@@ -7357,9 +8382,7 @@ def test_host_flow_filter_hides_only_exclusively_excluded_evidence(
     initialize_history(reader.history_path)
     uids = ["unlinked", "mixed", "scored", "excluded"]
     with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.execute(
-            "CREATE TABLE flows (uid TEXT, flow TEXT, label TEXT)"
-        )
+        connection.execute("CREATE TABLE flows (uid TEXT, flow TEXT, label TEXT)")
         connection.executemany(
             "INSERT INTO flows VALUES (?, ?, ?)",
             [(uid, "{}", "") for uid in uids],
@@ -7368,12 +8391,8 @@ def test_host_flow_filter_hides_only_exclusively_excluded_evidence(
             "CREATE TABLE evidence (evidence_id TEXT PRIMARY KEY, "
             "whitelisted INTEGER)"
         )
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
-        connection.execute(
-            "CREATE INDEX evidence_flows_uid_idx ON evidence_flows(uid)"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
+        connection.execute("CREATE INDEX evidence_flows_uid_idx ON evidence_flows(uid)")
         connection.executemany(
             "INSERT INTO evidence VALUES (?, ?)",
             [("excluded", 1), ("scored", 0)],
@@ -7446,8 +8465,7 @@ def test_p2p_evidence_page_shows_reporter_peer_ids(tmp_path) -> None:
     "description, evidence_type, expected",
     [
         (
-            "attacking another peer: 192.168.1.147 (peer-1). "
-            "confidence: 1.0",
+            "attacking another peer: 192.168.1.147 (peer-1). " "confidence: 1.0",
             "P2P_REPORT",
             "Received from P2P peer 192.168.1.147 (peer-1): "
             "reputation report about IP 198.51.100.7; confidence 1.0. "
@@ -7466,11 +8484,9 @@ def test_p2p_evidence_page_shows_reporter_peer_ids(tmp_path) -> None:
             "Received from P2P peer peer-2: reputation report",
         ),
         (
-            "attacking another peer: 192.168.1.147 (peer-1). "
-            "confidence: 1.0",
+            "attacking another peer: 192.168.1.147 (peer-1). " "confidence: 1.0",
             "MALICIOUS_IP_FROM_P2P_NETWORK",
-            "attacking another peer: 192.168.1.147 (peer-1). "
-            "confidence: 1.0",
+            "attacking another peer: 192.168.1.147 (peer-1). " "confidence: 1.0",
         ),
     ],
 )
@@ -7511,9 +8527,7 @@ def test_host_evidence_excludes_mac_alias_profiles(
             "threat_level TEXT, evidence_type TEXT, description TEXT, "
             "confidence REAL, data TEXT)"
         )
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
         connection.execute(
             "CREATE TABLE alert_evidence (alert_id TEXT, evidence_id TEXT)"
         )
@@ -7579,9 +8593,7 @@ def test_host_evidence_searches_all_durable_evidence_fields(tmp_path) -> None:
             "threat_level TEXT, evidence_type TEXT, description TEXT, "
             "confidence REAL, data TEXT)"
         )
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
         connection.execute(
             "CREATE TABLE alert_evidence (alert_id TEXT, evidence_id TEXT)"
         )
@@ -7685,9 +8697,7 @@ def test_evidence_aggregation_groups_host_and_type(tmp_path) -> None:
             "threat_level TEXT, evidence_type TEXT, description TEXT, "
             "confidence REAL, data TEXT)"
         )
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
         connection.execute(
             "CREATE TABLE alert_evidence (alert_id TEXT, evidence_id TEXT)"
         )
@@ -7792,9 +8802,7 @@ def test_type_grouping_counts_alerts_only_for_visible_groups(
         connection.execute(
             "CREATE TABLE alert_evidence (alert_id TEXT, evidence_id TEXT)"
         )
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
         connection.executemany(
             "INSERT INTO evidence VALUES (?, ?, ?, 'tw', 'low', ?, '', 1, '{}', 0)",
             [
@@ -7833,9 +8841,7 @@ def test_type_grouping_counts_alerts_only_for_visible_groups(
     }
 
     first = reader.evidence(query)
-    second = reader.evidence(
-        {**query, "cursor": [first["next_cursor"]]}
-    )
+    second = reader.evidence({**query, "cursor": [first["next_cursor"]]})
 
     assert first["total"] == second["total"] == 2
     assert first["items"][0]["evidence_type"] == "DNS"
@@ -7931,15 +8937,12 @@ def test_compact_evidence_preserves_scoped_alert_links(
             break
         query["cursor"] = [page["next_cursor"]]
     assert [
-        (item["id"], item["evidence_count"], item["alert_count"])
-        for item in items
+        (item["id"], item["evidence_count"], item["alert_count"]) for item in items
     ] == [
         (item["id"], item["evidence_count"], item["alert_count"])
         for item in expected["items"]
     ]
-    assert sum(item["alert_count"] for item in items) == (
-        4 if hide_excluded else 5
-    )
+    assert sum(item["alert_count"] for item in items) == (4 if hide_excluded else 5)
 
 
 def test_alert_aggregation_groups_each_host(tmp_path) -> None:
@@ -7962,9 +8965,7 @@ def test_alert_aggregation_groups_each_host(tmp_path) -> None:
             "threat_level TEXT, evidence_type TEXT, description TEXT, "
             "confidence REAL, data TEXT)"
         )
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
+        connection.execute("CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)")
         connection.execute(
             "CREATE TABLE alert_evidence (alert_id TEXT, evidence_id TEXT)"
         )
@@ -8056,34 +9057,44 @@ def test_alert_aggregation_groups_each_host(tmp_path) -> None:
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.execute(
             "INSERT INTO evidence VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            ("e2", 2.0, "10.0.0.1", "tw", "low", "UNKNOWN_PORT",
-             "Unknown port", 1.0, "{}"),
+            (
+                "e2",
+                2.0,
+                "10.0.0.1",
+                "tw",
+                "low",
+                "UNKNOWN_PORT",
+                "Unknown port",
+                1.0,
+                "{}",
+            ),
         )
-        connection.execute("INSERT INTO alert_evidence VALUES (?, ?)",
-                           ("a1", "e2"))
+        connection.execute("INSERT INTO alert_evidence VALUES (?, ?)", ("a1", "e2"))
     mixed_result = reader.alerts(
-        {"range": ["all"], "search": ["a1"], "details": ["false"],
-         "summary": ["1"]}
+        {"range": ["all"], "search": ["a1"], "details": ["false"], "summary": ["1"]}
     )
     assert mixed_result["items"][0]["evidence_types"] == [
-        {"type": "SCAN", "count": 1}, {"type": "UNKNOWN_PORT", "count": 1}
+        {"type": "SCAN", "count": 1},
+        {"type": "UNKNOWN_PORT", "count": 1},
     ]
     by_type = reader.alerts(
-        {"range": ["all"], "search": ["unknown port"], "details": ["false"],
-         "summary": ["1"]}
+        {
+            "range": ["all"],
+            "search": ["unknown port"],
+            "details": ["false"],
+            "summary": ["1"],
+        }
     )
     assert [item["alert_id"] for item in by_type["items"]] == ["a1"]
     exact_detail = reader.alerts(
-        {"range": ["all"], "review": ["all"], "alert_id": ["a1"],
-         "limit": ["1"]}
+        {"range": ["all"], "review": ["all"], "alert_id": ["a1"], "limit": ["1"]}
     )
     assert exact_detail["total"] == 1
-    assert [item["id"] for item in exact_detail["items"][0]["evidence"]] == [
-        "e2", "e1"
-    ]
-    assert reader.alerts(
-        {"range": ["all"], "review": ["all"], "alert_id": ["a"]}
-    )["total"] == 0
+    assert [item["id"] for item in exact_detail["items"][0]["evidence"]] == ["e2", "e1"]
+    assert (
+        reader.alerts({"range": ["all"], "review": ["all"], "alert_id": ["a"]})["total"]
+        == 0
+    )
     detail_id = "f0ddef53-5ed7-4337-ad92-920ddaf26af7"
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.execute(
@@ -8094,14 +9105,11 @@ def test_alert_aggregation_groups_each_host(tmp_path) -> None:
             "INSERT INTO alert_evidence VALUES (?, ?)", (detail_id, "e1")
         )
     old_browser_detail = reader.alerts(
-        {"range": ["all"], "review": ["all"], "limit": ["1"],
-         "search": [detail_id]}
+        {"range": ["all"], "review": ["all"], "limit": ["1"], "search": [detail_id]}
     )
     assert old_browser_detail["total"] == 1
     assert old_browser_detail["items"][0]["alert_id"] == detail_id
-    assert [item["id"] for item in old_browser_detail["items"][0][
-        "evidence"
-    ]] == ["e1"]
+    assert [item["id"] for item in old_browser_detail["items"][0]["evidence"]] == ["e1"]
 
 
 @pytest.mark.parametrize(
@@ -8145,9 +9153,7 @@ def test_alert_threat_minimum_filter(
                 "INSERT INTO alerts VALUES (?, ?, ?, ?, ?)",
                 (level, rank + 1, f"10.0.0.{rank + 1}", "malicious", rank),
             )
-            connection.execute(
-                "INSERT INTO evidence VALUES (?, ?)", (level, level)
-            )
+            connection.execute("INSERT INTO evidence VALUES (?, ?)", (level, level))
             connection.execute(
                 "INSERT INTO alert_evidence VALUES (?, ?)", (level, level)
             )
@@ -8195,10 +9201,20 @@ def test_hosts_filter_by_maximum_threat_level(
         connection.executemany(
             "INSERT INTO host_snapshots VALUES (?, ?, ?)",
             [
-                (f"10.0.0.{rank + 1}", rank + 1,
-                 json.dumps({"ip": f"10.0.0.{rank + 1}", "scope": "local",
-                             "max_threat_level": level}))
-                for rank, level in enumerate(("info", "low", "medium", "high", "critical"))
+                (
+                    f"10.0.0.{rank + 1}",
+                    rank + 1,
+                    json.dumps(
+                        {
+                            "ip": f"10.0.0.{rank + 1}",
+                            "scope": "local",
+                            "max_threat_level": level,
+                        }
+                    ),
+                )
+                for rank, level in enumerate(
+                    ("info", "low", "medium", "high", "critical")
+                )
             ],
         )
 
@@ -8212,9 +9228,7 @@ def test_hosts_filter_by_maximum_threat_level(
             return_value={"10.0.0.1": "critical", "10.0.0.4": "low"}
         )
         live_result = reader.hosts({"range": ["all"], "threat": [threat]})
-        assert {item["ip"] for item in live_result["items"]} == {
-            "10.0.0.1", "10.0.0.5"
-        }
+        assert {item["ip"] for item in live_result["items"]} == {"10.0.0.1", "10.0.0.5"}
 
 
 def test_hosts_page_batches_identity_and_counts(tmp_path: Path) -> None:
@@ -8327,9 +9341,7 @@ def test_hosts_show_and_sort_real_past_peak_score(tmp_path) -> None:
             ],
         )
 
-    result = reader.hosts(
-        {"range": ["all"], "sort": ["peak_score"], "order": ["desc"]}
-    )
+    result = reader.hosts({"range": ["all"], "sort": ["peak_score"], "order": ["desc"]})
 
     assert [item["ip"] for item in result["items"]] == [
         "10.0.0.1",
@@ -8435,8 +9447,7 @@ def test_p2p_reports_enabled_listener_and_healthy_empty_network(
     log_dir = output_dir / "p2p_trust"
     log_dir.mkdir(parents=True)
     log_dir.joinpath("p2p.log").write_text(
-        "[*] Your Multiaddress Is:  "
-        "/ip4/10.0.0.1/tcp/32768/p2p/QmLocalPeer\n",
+        "[*] Your Multiaddress Is:  " "/ip4/10.0.0.1/tcp/32768/p2p/QmLocalPeer\n",
         encoding="utf-8",
     )
     reader = RunDataReader.__new__(RunDataReader)
@@ -8545,9 +9556,7 @@ def test_p2p_uses_redis_identity_and_live_peer_state(
 
     result = reader.p2p()
 
-    assert result["listener"] == (
-        "/ip4/10.0.0.1/tcp/6668/p2p/QmRedisLocalPeer"
-    )
+    assert result["listener"] == ("/ip4/10.0.0.1/tcp/6668/p2p/QmRedisLocalPeer")
     assert result["local_peer_id"] == "QmRedisLocalPeer"
     assert result["counts"]["connected"] == 1
     assert result["peers"] == [
@@ -8642,9 +9651,7 @@ def test_p2p_uses_verified_peer_ip_and_persistent_trust_inputs(
                 {"ip": "127.0.0.1", "timestamp": 300, "reliability": 0.8}
             )
         },
-        "peer_trust": (
-            {"192.168.1.249": cached_trust} if cached_trust else {}
-        ),
+        "peer_trust": ({"192.168.1.249": cached_trust} if cached_trust else {}),
     }.get(key, {})
     reader.redis.zrange.return_value = []
     reader.redis.lrange.return_value = []
@@ -8656,17 +9663,26 @@ def test_p2p_uses_verified_peer_ip_and_persistent_trust_inputs(
         trust_path.with_name("report_validation.sqlite").touch()
         metadata = output_dir / "metadata"
         metadata.mkdir()
-        (metadata / "run.yaml").write_text("local_p2p:\n  local_reputation_half_life_hours: 48\n")
+        (metadata / "run.yaml").write_text(
+            "local_p2p:\n  local_reputation_half_life_hours: 48\n"
+        )
         reader.redis.hget.side_effect = lambda key, field: (
-            json.dumps({"connected": True, "local_network": "192.168.1.0/24",
-                        "gateway_mac": "aa:bb:cc:dd:ee:ff"})
-            if key == "network_states" else None
+            json.dumps(
+                {
+                    "connected": True,
+                    "local_network": "192.168.1.0/24",
+                    "gateway_mac": "aa:bb:cc:dd:ee:ff",
+                }
+            )
+            if key == "network_states"
+            else None
         )
     with patch("modules.web_interface.server.ReportValidator", return_value=validator):
         peer = reader.p2p()["peers"][0]
     if with_validation:
         assert validator.local_report.call_args.kwargs == {
-            "max_age": None, "decay_half_life": 172800,
+            "max_age": None,
+            "decay_half_life": 172800,
         }
         expected_trust = 0.155
 
@@ -8674,17 +9690,25 @@ def test_p2p_uses_verified_peer_ip_and_persistent_trust_inputs(
     assert peer["trust"] == pytest.approx(expected_trust)
     assert peer["trust_details"]["trust"] == pytest.approx(expected_trust)
     assert peer["trust_details"]["communication"] == pytest.approx(0.28)
-    assert peer["trust_details"]["local_behavior"] == pytest.approx(-0.15 if with_validation else 0.025)
+    assert peer["trust_details"]["local_behavior"] == pytest.approx(
+        -0.15 if with_validation else 0.025
+    )
     assert peer["trust_details"]["local_assessed"] is True
-    assert peer["trust_details"]["local_maliciousness"] == (0.8 if with_validation else 0)
-    assert peer["trust_details"]["local_confidence"] == (0.5 if with_validation else 0.05)
+    assert peer["trust_details"]["local_maliciousness"] == (
+        0.8 if with_validation else 0
+    )
+    assert peer["trust_details"]["local_confidence"] == (
+        0.5 if with_validation else 0.05
+    )
     assert peer["agreed_reports"] == (1 if with_validation else 0)
     assert peer["trust_details"]["agreement"] == (0.025 if with_validation else 0)
 
 
 @pytest.mark.parametrize("interfaces", ["en0", "en0,en1"])
 @pytest.mark.parametrize("connected", [True, False])
-def test_identity_returns_current_named_network_in_any_tab(interfaces: str, connected: bool) -> None:
+def test_identity_returns_current_named_network_in_any_tab(
+    interfaces: str, connected: bool
+) -> None:
     """The heartbeat includes every live monitored IP, even between connections.
 
     Parameters:
@@ -8701,35 +9725,56 @@ def test_identity_returns_current_named_network_in_any_tab(interfaces: str, conn
     reader.redis.hget.return_value = json.dumps(
         {"interface": "en0", "connected": connected, "host_ip": "192.0.2.4"}
     )
-    reader._named_network_states = Mock(side_effect=lambda states: [
-        {**state, "name": "Office", "network_id": "router-1"} for state in states
-    ])
+    reader._named_network_states = Mock(
+        side_effect=lambda states: [
+            {**state, "name": "Office", "network_id": "router-1"} for state in states
+        ]
+    )
     reader._network_members = Mock(return_value=())
 
-
     current_addresses = {
-        "en0": [SimpleNamespace(family=socket.AF_INET,address="192.0.2.4"),
-            SimpleNamespace(family=socket.AF_INET6,address="fe80::4%en0"),
-            SimpleNamespace(family=socket.AF_INET6,address="fd00::4"),
-            SimpleNamespace(family=socket.AF_INET6,address="2001:db8::4"),
-            SimpleNamespace(family=socket.AF_INET6,address="2001:db8::5")],
-        "en1": [SimpleNamespace(family=socket.AF_INET,address="198.51.100.4")],
+        "en0": [
+            SimpleNamespace(family=socket.AF_INET, address="192.0.2.4"),
+            SimpleNamespace(family=socket.AF_INET6, address="fe80::4%en0"),
+            SimpleNamespace(family=socket.AF_INET6, address="fd00::4"),
+            SimpleNamespace(family=socket.AF_INET6, address="2001:db8::4"),
+            SimpleNamespace(family=socket.AF_INET6, address="2001:db8::5"),
+        ],
+        "en1": [SimpleNamespace(family=socket.AF_INET, address="198.51.100.4")],
     }
     with (
-        patch("modules.web_interface.server.psutil.net_if_addrs", return_value=current_addresses),
-        patch("modules.web_interface.server.collect_network_state", side_effect=lambda interface, count: {
-            "interface": interface, "connected": connected, "host_ip": "192.0.2.4" if interface == "en0" else "198.51.100.4",
-        }),
+        patch(
+            "modules.web_interface.server.psutil.net_if_addrs",
+            return_value=current_addresses,
+        ),
+        patch(
+            "modules.web_interface.server.collect_network_state",
+            side_effect=lambda interface, count: {
+                "interface": interface,
+                "connected": connected,
+                "host_ip": "192.0.2.4" if interface == "en0" else "198.51.100.4",
+            },
+        ),
     ):
         result = reader._current_header_network(refresh=True)
         assert result["interface"] == interfaces
         assert result["connected"] is connected
-        assert [item["interface"] for item in result["networks"]] == interfaces.split(",")
-        assert result["host_addresses"]["ipv4"] == ["192.0.2.4"] + (["198.51.100.4"] if "," in interfaces else [])
-        assert all(item["name"] == ("Office" if connected else "") for item in result["networks"])
+        assert [item["interface"] for item in result["networks"]] == interfaces.split(
+            ","
+        )
+        assert result["host_addresses"]["ipv4"] == ["192.0.2.4"] + (
+            ["198.51.100.4"] if "," in interfaces else []
+        )
+        assert all(
+            item["name"] == ("Office" if connected else "")
+            for item in result["networks"]
+        )
         assert result["networks"][0]["host_addresses"]["ipv4"] == ["192.0.2.4"]
         current_addresses["en0"][4].address = "2001:db8::6"
-        assert reader._current_header_network(refresh=True)["host_addresses"]["ipv6"][-1] == "2001:db8::6"
+        assert (
+            reader._current_header_network(refresh=True)["host_addresses"]["ipv6"][-1]
+            == "2001:db8::6"
+        )
     reader.redis.hset.assert_not_called()
 
 
@@ -8743,17 +9788,42 @@ def test_header_refreshes_stale_saved_network_before_overview(connected: bool) -
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.redis = Mock()
-    reader.redis.hgetall.return_value = {"input_type":"interface","interface":"en0"}
-    reader.redis.hget.return_value = json.dumps({"interface":"en0","connected":True,
-        "host_ip":"192.168.1.247","gateway_mac":"aa:bb:cc:dd:ee:01","changed_at":100,
-        "addresses":[{"ip":"192.168.1.247"}]})
-    current = {"interface":"en0","connected":connected,"host_ip":"10.0.0.20" if connected else "",
-        "gateway_mac":"aa:bb:cc:dd:ee:02" if connected else ""}
-    reader._interface_addresses = Mock(return_value={"ipv4":["10.0.0.20"] if connected else [],"ipv6":[]})
-    reader._named_network_states = Mock(side_effect=lambda states: [
-        {**state,"name":"Office" if state.get("gateway_mac")==current["gateway_mac"] else "Home"}
-        for state in states])
-    with patch("modules.web_interface.server.collect_network_state", return_value=current) as collect:
+    reader.redis.hgetall.return_value = {"input_type": "interface", "interface": "en0"}
+    reader.redis.hget.return_value = json.dumps(
+        {
+            "interface": "en0",
+            "connected": True,
+            "host_ip": "192.168.1.247",
+            "gateway_mac": "aa:bb:cc:dd:ee:01",
+            "changed_at": 100,
+            "addresses": [{"ip": "192.168.1.247"}],
+        }
+    )
+    current = {
+        "interface": "en0",
+        "connected": connected,
+        "host_ip": "10.0.0.20" if connected else "",
+        "gateway_mac": "aa:bb:cc:dd:ee:02" if connected else "",
+    }
+    reader._interface_addresses = Mock(
+        return_value={"ipv4": ["10.0.0.20"] if connected else [], "ipv6": []}
+    )
+    reader._named_network_states = Mock(
+        side_effect=lambda states: [
+            {
+                **state,
+                "name": (
+                    "Office"
+                    if state.get("gateway_mac") == current["gateway_mac"]
+                    else "Home"
+                ),
+            }
+            for state in states
+        ]
+    )
+    with patch(
+        "modules.web_interface.server.collect_network_state", return_value=current
+    ) as collect:
         result = reader._current_header_network(refresh=True)
         assert reader._current_header_network(refresh=True) == result
     assert result["connected"] is connected
@@ -8767,14 +9837,18 @@ def test_header_network_snapshot_cache_expires_and_invalidates() -> None:
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.redis = Mock()
-    reader.redis.hgetall.return_value = {"input_type":"interface","interface":"en0"}
-    reader.redis.hget.return_value = json.dumps({"interface":"en0","connected":True,"host_ip":"192.0.2.1"})
-    reader._interface_addresses = Mock(return_value={"ipv4":["192.0.2.2"],"ipv6":[]})
-    reader._named_network_states = Mock(side_effect=lambda states:states)
-    current = {"interface":"en0","connected":True,"host_ip":"192.0.2.2"}
+    reader.redis.hgetall.return_value = {"input_type": "interface", "interface": "en0"}
+    reader.redis.hget.return_value = json.dumps(
+        {"interface": "en0", "connected": True, "host_ip": "192.0.2.1"}
+    )
+    reader._interface_addresses = Mock(return_value={"ipv4": ["192.0.2.2"], "ipv6": []})
+    reader._named_network_states = Mock(side_effect=lambda states: states)
+    current = {"interface": "en0", "connected": True, "host_ip": "192.0.2.2"}
     with (
-        patch("modules.web_interface.server.time.monotonic",return_value=100) as clock,
-        patch("modules.web_interface.server.collect_network_state",return_value=current) as collect,
+        patch("modules.web_interface.server.time.monotonic", return_value=100) as clock,
+        patch(
+            "modules.web_interface.server.collect_network_state", return_value=current
+        ) as collect,
     ):
         reader._current_header_network(refresh=True)
         reader._current_header_network(refresh=True)
@@ -8782,15 +9856,19 @@ def test_header_network_snapshot_cache_expires_and_invalidates() -> None:
         clock.return_value = 106
         reader._current_header_network(refresh=True)
         assert collect.call_count == 2
-        reader._interface_addresses.return_value = {"ipv4":["192.0.2.3"],"ipv6":[]}
+        reader._interface_addresses.return_value = {"ipv4": ["192.0.2.3"], "ipv6": []}
         reader._current_header_network(refresh=True)
         assert collect.call_count == 3
-        reader.redis.hget.return_value = json.dumps({"interface":"en0","connected":False})
+        reader.redis.hget.return_value = json.dumps(
+            {"interface": "en0", "connected": False}
+        )
         reader._current_header_network(refresh=True)
         assert collect.call_count == 4
 
 
-def test_header_name_changes_between_routers_with_the_same_host_ip(tmp_path: Path) -> None:
+def test_header_name_changes_between_routers_with_the_same_host_ip(
+    tmp_path: Path,
+) -> None:
     """Refresh saved names on router changes and renames without waiting for cache expiry.
 
     Parameters:
@@ -8803,23 +9881,38 @@ def test_header_name_changes_between_routers_with_the_same_host_ip(tmp_path: Pat
     reader.redis = Mock()
     reader.output_dir = tmp_path / "run"
     reader.host_profiles_path = tmp_path / "hosts.sqlite"
-    reader.redis.hgetall.return_value = {"input_type":"interface","interface":"en0"}
-    state = {"interface":"en0","connected":True,"host_ip":"192.168.1.100",
-        "addresses":[{"ip":"192.168.1.100"}],"gateway_mac":"aa:bb:cc:dd:ee:01"}
-    reader.redis.hget.side_effect = lambda key,field: json.dumps(state) if key=="network_states" else "123"
-    reader._interface_addresses = Mock(return_value={"ipv4":["192.168.1.100"],"ipv6":[]})
-    for suffix, name in [("01","Home"),("02","Guest")]:
-        HostProfileStore.set_network_name(reader.host_profiles_path,f"gateway:aa:bb:cc:dd:ee:{suffix}",name)
+    reader.redis.hgetall.return_value = {"input_type": "interface", "interface": "en0"}
+    state = {
+        "interface": "en0",
+        "connected": True,
+        "host_ip": "192.168.1.100",
+        "addresses": [{"ip": "192.168.1.100"}],
+        "gateway_mac": "aa:bb:cc:dd:ee:01",
+    }
+    reader.redis.hget.side_effect = lambda key, field: (
+        json.dumps(state) if key == "network_states" else "123"
+    )
+    reader._interface_addresses = Mock(
+        return_value={"ipv4": ["192.168.1.100"], "ipv6": []}
+    )
+    for suffix, name in [("01", "Home"), ("02", "Guest")]:
+        HostProfileStore.set_network_name(
+            reader.host_profiles_path, f"gateway:aa:bb:cc:dd:ee:{suffix}", name
+        )
     with patch("modules.web_interface.server.collect_network_state") as collect:
         assert reader._current_header_network(refresh=True)["name"] == "Home"
         state["gateway_mac"] = "aa:bb:cc:dd:ee:02"
         assert reader._current_header_network(refresh=True)["name"] == "Guest"
-        HostProfileStore.set_network_name(reader.host_profiles_path,"gateway:aa:bb:cc:dd:ee:02","Guest renamed")
+        HostProfileStore.set_network_name(
+            reader.host_profiles_path, "gateway:aa:bb:cc:dd:ee:02", "Guest renamed"
+        )
         assert reader._current_header_network(refresh=True)["name"] == "Guest renamed"
         collect.assert_not_called()
 
 
-def test_p2p_catchup_activity_is_bounded_to_current_network_and_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_p2p_catchup_activity_is_bounded_to_current_network_and_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Expose catch-up requests and replies without mixing other networks, runs or live reports."""
     _factory = ModuleFactory()
     monkeypatch.chdir(tmp_path)
@@ -8830,23 +9923,49 @@ def test_p2p_catchup_activity_is_bounded_to_current_network_and_run(tmp_path: Pa
     reader.redis.get.return_value = None
     reader.redis.hget.return_value = None
     now = time.time()
-    reader.redis.hgetall.side_effect = lambda key: {"analysis_start": str(now - 60)} if key == "analysis" else {}
+    reader.redis.hgetall.side_effect = lambda key: (
+        {"analysis_start": str(now - 60)} if key == "analysis" else {}
+    )
     reader.redis.zrange.return_value = []
     reader._catchup_network_identity = Mock(return_value="gateway:current")
-    base = {"timestamp": now, "network": "gateway:current", "message_type": "catchup_request", "direction": "sent", "peer": "remote"}
+    base = {
+        "timestamp": now,
+        "network": "gateway:current",
+        "message_type": "catchup_request",
+        "direction": "sent",
+        "peer": "remote",
+    }
     excluded = [
         {**base, "network": "gateway:other"},
         {**base, "timestamp": now - 120},
         {**base, "message_type": "report"},
     ]
-    reader.redis.lrange.return_value = [json.dumps(item) for item in [*excluded, base, *[{**base, "message_type": "catchup_page", "direction": "received", "records": 1} for _ in range(110)]]]
+    reader.redis.lrange.return_value = [
+        json.dumps(item)
+        for item in [
+            *excluded,
+            base,
+            *[
+                {
+                    **base,
+                    "message_type": "catchup_page",
+                    "direction": "received",
+                    "records": 1,
+                }
+                for _ in range(110)
+            ],
+        ]
+    ]
     result = reader.p2p()["catch_up"]
     assert result["network"] == "gateway:current"
     assert result["connected_peers"] == 0
     assert len(result["activity"]) == 100
     assert result["activity"][0]["message_type"] == "catchup_request"
     assert result["activity"][1]["message_type"] == "catchup_page"
-    assert all(item["network"] == "gateway:current" and item["timestamp"] >= now - 60 for item in result["activity"])
+    assert all(
+        item["network"] == "gateway:current" and item["timestamp"] >= now - 60
+        for item in result["activity"]
+    )
 
 
 def test_p2p_marks_recently_active_message_sender_online(
@@ -9007,8 +10126,7 @@ def test_p2p_report_counter_is_not_limited_to_latest_500(
             "(peerid TEXT, reliability REAL, update_time REAL)"
         )
         connection.execute(
-            "CREATE TABLE peer_ips "
-            "(peerid TEXT, ipaddress TEXT, update_time REAL)"
+            "CREATE TABLE peer_ips " "(peerid TEXT, ipaddress TEXT, update_time REAL)"
         )
         connection.execute(
             "INSERT INTO peer_ips VALUES (?, ?, ?)",
@@ -9142,9 +10260,7 @@ def test_host_workspace_live_range_uses_run_wide_flow_clock(tmp_path) -> None:
             ],
         )
     with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.execute(
-            "CREATE TABLE flows (uid TEXT, flow TEXT, label TEXT)"
-        )
+        connection.execute("CREATE TABLE flows (uid TEXT, flow TEXT, label TEXT)")
         connection.execute(
             "INSERT INTO flows VALUES (?, ?, ?)",
             ("inactive-host-flow", "{}", "benign"),
@@ -9177,19 +10293,18 @@ def test_host_workspace_live_range_uses_run_wide_flow_clock(tmp_path) -> None:
 def test_host_workspace_range_is_used_for_evidence_and_reset() -> None:
     """Send the selected host range to evidence and reset its cursor."""
     _module_factory = ModuleFactory()
-    app_source = Path("modules/web_interface/app.js").read_text(
-        encoding="utf-8"
-    )
-    evidence_loader = app_source.split("async function loadHostEvidence()", 1)[
-        1
-    ].split("async function loadHostFlows()", 1)[0]
-    host_binding = app_source.split('bindRange("host", "hostFlows"', 1)[
-        1
-    ].split("bindTableSort", 1)[0]
+    app_source = Path("modules/web_interface/app.js").read_text(encoding="utf-8")
+    evidence_loader = app_source.split("async function loadHostEvidence()", 1)[1].split(
+        "async function loadHostFlows()", 1
+    )[0]
+    host_binding = app_source.split('bindRange("host", "hostFlows"', 1)[1].split(
+        "bindTableSort", 1
+    )[0]
 
     assert "const params = hostEvidenceQuery();" in evidence_loader
     query_builder = app_source.split("function hostEvidenceQuery()", 1)[1].split(
-        "async function loadHostEvidenceTypes", 1)[0]
+        "async function loadHostEvidenceTypes", 1
+    )[0]
     assert "const params = hostRangeParams();" in query_builder
     assert 'range: "all"' not in evidence_loader
     assert 'resetPage("host-evidence");' in host_binding
@@ -9211,8 +10326,7 @@ def test_p2p_trust_history_honors_selected_range(
             "(peerid TEXT, reliability REAL, update_time REAL)"
         )
         connection.execute(
-            "CREATE TABLE peer_ips "
-            "(peerid TEXT, ipaddress TEXT, update_time REAL)"
+            "CREATE TABLE peer_ips " "(peerid TEXT, ipaddress TEXT, update_time REAL)"
         )
         connection.execute(
             "CREATE TABLE reports "
@@ -9245,18 +10359,17 @@ def test_p2p_trust_history_honors_selected_range(
     result = reader.p2p({"range": ["live"]})
 
     assert result["trust_range"] == "live"
-    assert [row["peer_id"] for row in result["trust_history"]] == [
-        "QmRecentPeer"
-    ]
+    assert [row["peer_id"] for row in result["trust_history"]] == ["QmRecentPeer"]
     assert {peer["peer_id"] for peer in result["peers"]} == {
         "QmOldPeer",
         "QmRecentPeer",
     }
     recent_peer = next(
-        peer for peer in result["peers"]
-        if peer["peer_id"] == "QmRecentPeer"
+        peer for peer in result["peers"] if peer["peer_id"] == "QmRecentPeer"
     )
-    assert recent_peer["reliability"] == result["trust_history"][0]["reliability"] == 0.75
+    assert (
+        recent_peer["reliability"] == result["trust_history"][0]["reliability"] == 0.75
+    )
     assert recent_peer["trust"] == pytest.approx(0.2625)
 
 
@@ -9281,17 +10394,14 @@ def test_p2p_trust_full_history_keeps_first_detection(
             "(peerid TEXT, reliability REAL, update_time REAL)"
         )
         connection.execute(
-            "CREATE TABLE peer_ips "
-            "(peerid TEXT, ipaddress TEXT, update_time REAL)"
+            "CREATE TABLE peer_ips " "(peerid TEXT, ipaddress TEXT, update_time REAL)"
         )
         connection.execute(
             "CREATE TABLE reports "
             "(reporter_peerid TEXT, reported_key TEXT, score REAL, "
             "confidence REAL, update_time REAL)"
         )
-        connection.execute(
-            "INSERT INTO peer_ips VALUES ('QmPeer', '192.0.2.1', 50)"
-        )
+        connection.execute("INSERT INTO peer_ips VALUES ('QmPeer', '192.0.2.1', 50)")
         connection.executemany(
             "INSERT INTO go_reliability VALUES (?, ?, ?)",
             (("QmPeer", 0.9, float(index)) for index in range(100, 2601)),
@@ -9334,40 +10444,26 @@ def test_p2p_api_forwards_selected_history_range() -> None:
 def test_p2p_reliability_chart_uses_compact_range_control() -> None:
     """Wire the compact peer chart to the selected API history range."""
     _module_factory = ModuleFactory()
-    app_source = Path("modules/web_interface/app.js").read_text(
-        encoding="utf-8"
-    )
-    html_source = Path("modules/web_interface/index.html").read_text(
-        encoding="utf-8"
-    )
-    css_source = Path("modules/web_interface/style.css").read_text(
-        encoding="utf-8"
-    )
+    app_source = Path("modules/web_interface/app.js").read_text(encoding="utf-8")
+    html_source = Path("modules/web_interface/index.html").read_text(encoding="utf-8")
+    css_source = Path("modules/web_interface/style.css").read_text(encoding="utf-8")
 
     assert 'id="p2p-range"' in html_source
     assert 'id="p2p-trust-chart"' in html_source
     assert "function renderP2PMetricChart" in app_source
     assert "/api/p2p?${params}" in app_source
     assert 'byId("p2p-range").addEventListener("change"' in app_source
-    assert (
-        ".compact-line-chart { height: 130px; min-height: 130px; }"
-        in css_source
-    )
+    assert ".compact-line-chart { height: 130px; min-height: 130px; }" in css_source
 
 
 def test_alerts_default_to_grouped_by_host() -> None:
     """Show host groups and a resizable empty pane before selection."""
     _module_factory = ModuleFactory()
-    html_source = Path("modules/web_interface/index.html").read_text(
-        encoding="utf-8"
-    )
-    app_source = Path("modules/web_interface/app.js").read_text(
-        encoding="utf-8"
-    )
+    html_source = Path("modules/web_interface/index.html").read_text(encoding="utf-8")
+    app_source = Path("modules/web_interface/app.js").read_text(encoding="utf-8")
 
     assert (
-        'id="alerts-workspace" class="alerts-workspace" data-panes="1"'
-        in html_source
+        'id="alerts-workspace" class="alerts-workspace" data-panes="1"' in html_source
     )
     assert (
         'id="alerts-list-pane" class="alerts-pane alerts-list-pane" hidden'
@@ -9411,12 +10507,8 @@ def test_header_shows_monitored_interface_addresses() -> None:
         "ipv4": ["192.0.2.10", "198.51.100.20"],
         "ipv6": ["2001:db8::10"],
     }
-    app_source = Path("modules/web_interface/app.js").read_text(
-        encoding="utf-8"
-    )
-    index_source = Path("modules/web_interface/index.html").read_text(
-        encoding="utf-8"
-    )
+    app_source = Path("modules/web_interface/app.js").read_text(encoding="utf-8")
+    index_source = Path("modules/web_interface/index.html").read_text(encoding="utf-8")
     assert 'id="run-addresses"' in index_source
     assert "data.host_addresses || {}" in app_source
     assert "function renderHeaderAddresses(data, network)" in app_source
@@ -9425,12 +10517,8 @@ def test_header_shows_monitored_interface_addresses() -> None:
 def test_header_uptime_ticks_from_server_baseline() -> None:
     """Show run uptime below Updated and advance it only while running."""
     _module_factory = ModuleFactory()
-    app_source = Path("modules/web_interface/app.js").read_text(
-        encoding="utf-8"
-    )
-    index_source = Path("modules/web_interface/index.html").read_text(
-        encoding="utf-8"
-    )
+    app_source = Path("modules/web_interface/app.js").read_text(encoding="utf-8")
+    index_source = Path("modules/web_interface/index.html").read_text(encoding="utf-8")
 
     assert 'id="run-uptime">Uptime —</small>' in index_source
     assert "function renderHeaderUptime()" in app_source
@@ -9515,7 +10603,9 @@ def test_response_metadata_exposes_stale_backend_status(
     }
 
 
-@pytest.mark.parametrize("selected_range,expected", [("all", [-0.5, 0.85]), ("live", [0.85])])
+@pytest.mark.parametrize(
+    "selected_range,expected", [("all", [-0.5, 0.85]), ("live", [0.85])]
+)
 def test_calculated_trust_history_preserves_actual_signed_samples(
     tmp_path: Path, selected_range: str, expected: list[float]
 ) -> None:
@@ -9529,8 +10619,13 @@ def test_calculated_trust_history_preserves_actual_signed_samples(
     _factory = ModuleFactory()
     path = tmp_path / "trustdb.db"
     with sqlite3.connect(path) as connection:
-        connection.execute("CREATE TABLE peer_trust_history(peerid TEXT, trust REAL, update_time REAL)")
-        connection.executemany("INSERT INTO peer_trust_history VALUES (?, ?, ?)", [("peer", -0.5, 100), ("peer", 0.85, 4000)])
+        connection.execute(
+            "CREATE TABLE peer_trust_history(peerid TEXT, trust REAL, update_time REAL)"
+        )
+        connection.executemany(
+            "INSERT INTO peer_trust_history VALUES (?, ?, ?)",
+            [("peer", -0.5, 100), ("peer", 0.85, 4000)],
+        )
     reader = RunDataReader.__new__(RunDataReader)
     reader.redis = Mock()
     reader.redis.hget.return_value = "pcap"
@@ -9540,7 +10635,9 @@ def test_calculated_trust_history_preserves_actual_signed_samples(
     assert not (tmp_path / "missing.db").exists()
 
 
-@pytest.mark.parametrize("table,metric", [("go_reliability", "reliability"), ("peer_trust_history", "trust")])
+@pytest.mark.parametrize(
+    "table,metric", [("go_reliability", "reliability"), ("peer_trust_history", "trust")]
+)
 def test_p2p_chart_work_is_bounded_with_large_history(
     tmp_path: Path, table: str, metric: str
 ) -> None:
@@ -9556,13 +10653,20 @@ def test_p2p_chart_work_is_bounded_with_large_history(
     reader.redis = Mock()
     reader.redis.hget.return_value = "pcap"
     with sqlite3.connect(tmp_path / "large-history.db") as connection:
-        connection.execute(f"CREATE TABLE {table} (peerid TEXT, {metric} REAL, update_time REAL)")
+        connection.execute(
+            f"CREATE TABLE {table} (peerid TEXT, {metric} REAL, update_time REAL)"
+        )
         connection.execute(f"CREATE INDEX peer_time ON {table}(peerid, update_time)")
         connection.executemany(
             f"INSERT INTO {table} VALUES (?, ?, ?)",
-            ((peer, index / 100000, float(index)) for peer in ("first", "second") for index in range(100000)),
+            (
+                (peer, index / 100000, float(index))
+                for peer in ("first", "second")
+                for index in range(100000)
+            ),
         )
         instructions = 0
+
         def progress() -> int:
             """Interrupt a regression that scans or sorts the full history.
 
@@ -9572,8 +10676,11 @@ def test_p2p_chart_work_is_bounded_with_large_history(
             nonlocal instructions
             instructions += 1000
             return int(instructions > 500000)
+
         connection.set_progress_handler(progress, 1000)
-        history, latest, selected_range = reader._p2p_metric_history(connection, table, metric, {"range": ["all"]})
+        history, latest, selected_range = reader._p2p_metric_history(
+            connection, table, metric, {"range": ["all"]}
+        )
         assert 2 <= len(history) <= 2000
         assert selected_range == "all"
         for peer in ("first", "second"):
@@ -9586,7 +10693,8 @@ def test_p2p_chart_work_is_bounded_with_large_history(
 
 @pytest.mark.parametrize("values", [(0.1, 0.9), (0.9, 0.1)])
 def test_p2p_reliability_uses_last_update_within_the_same_second(
-    tmp_path: Path, values: tuple[float, float],
+    tmp_path: Path,
+    values: tuple[float, float],
 ) -> None:
     """Keep table and chart values consistent with the trust model's latest row.
 
@@ -9599,12 +10707,19 @@ def test_p2p_reliability_uses_last_update_within_the_same_second(
     reader.redis = Mock()
     reader.redis.hget.return_value = "pcap"
     with sqlite3.connect(tmp_path / "ties.db") as connection:
-        connection.execute("CREATE TABLE go_reliability(id INTEGER PRIMARY KEY, peerid TEXT, reliability REAL, update_time REAL)")
-        connection.execute("CREATE INDEX peer_time ON go_reliability(peerid, update_time DESC, reliability)")
-        connection.executemany("INSERT INTO go_reliability(peerid,reliability,update_time) VALUES ('peer',?,100)",
-                               [(value,) for value in values])
+        connection.execute(
+            "CREATE TABLE go_reliability(id INTEGER PRIMARY KEY, peerid TEXT, reliability REAL, update_time REAL)"
+        )
+        connection.execute(
+            "CREATE INDEX peer_time ON go_reliability(peerid, update_time DESC, reliability)"
+        )
+        connection.executemany(
+            "INSERT INTO go_reliability(peerid,reliability,update_time) VALUES ('peer',?,100)",
+            [(value,) for value in values],
+        )
         history, latest, _ = reader._p2p_metric_history(
-            connection, "go_reliability", "reliability", {"range": ["all"]})
+            connection, "go_reliability", "reliability", {"range": ["all"]}
+        )
 
     assert latest["peer"]["reliability"] == values[-1]
     assert [row["reliability"] for row in history] == list(values)
@@ -9623,7 +10738,9 @@ def test_run_config_cache_detects_snapshot_edits(tmp_path: Path) -> None:
     metadata.mkdir()
     snapshot = metadata / "slips.yaml"
     snapshot.write_text("parameters: {permanent_dir: first}\n")
-    with patch("modules.web_interface.server.yaml.safe_load", wraps=yaml.safe_load) as load:
+    with patch(
+        "modules.web_interface.server.yaml.safe_load", wraps=yaml.safe_load
+    ) as load:
         assert reader._run_config()[0]["parameters"]["permanent_dir"] == "first"
         assert reader._run_config()[0]["parameters"]["permanent_dir"] == "first"
         assert load.call_count == 1
@@ -9632,8 +10749,10 @@ def test_run_config_cache_detects_snapshot_edits(tmp_path: Path) -> None:
         assert load.call_count == 2
 
 
-@pytest.mark.parametrize('group', ['', 'host_type', 'type'])
-def test_missing_evidence_scores_remain_null_in_individual_and_group_views(tmp_path: Path, group: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("group", ["", "host_type", "type"])
+def test_missing_evidence_scores_remain_null_in_individual_and_group_views(
+    tmp_path: Path, group: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Return missing values as null while preserving explicitly saved zero.
 
     Parameters:
@@ -9643,21 +10762,31 @@ def test_missing_evidence_scores_remain_null_in_individual_and_group_views(tmp_p
     """
     _factory = ModuleFactory()
     reader = _network_scope_reader(tmp_path)
-    reader.score_mode = 'atl'
-    monkeypatch.setattr('modules.web_interface.server.time.time', lambda: 2_000_000_000.)
+    reader.score_mode = "atl"
+    monkeypatch.setattr(
+        "modules.web_interface.server.time.time", lambda: 2_000_000_000.0
+    )
     with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.execute("ALTER TABLE evidence ADD COLUMN accumulated_threat_level REAL")
-        connection.execute("UPDATE evidence SET accumulated_threat_level=NULL,accumulated_ratl=NULL")
-    page = reader.evidence({'range':['all'], 'group':[group]})
-    assert page['items']
-    assert all(item['alert_score'] is None for item in page['items'])
+        connection.execute(
+            "ALTER TABLE evidence ADD COLUMN accumulated_threat_level REAL"
+        )
+        connection.execute(
+            "UPDATE evidence SET accumulated_threat_level=NULL,accumulated_ratl=NULL"
+        )
+    page = reader.evidence({"range": ["all"], "group": [group]})
+    assert page["items"]
+    assert all(item["alert_score"] is None for item in page["items"])
     with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.execute("UPDATE evidence SET accumulated_threat_level=0,accumulated_ratl=0")
-    page = reader.evidence({'range':['all'], 'group':[group]})
-    assert all(item['alert_score'] == 0 for item in page['items'])
+        connection.execute(
+            "UPDATE evidence SET accumulated_threat_level=0,accumulated_ratl=0"
+        )
+    page = reader.evidence({"range": ["all"], "group": [group]})
+    assert all(item["alert_score"] == 0 for item in page["items"])
 
 
-def test_pcap_score_history_keeps_current_remainder_on_capture_clock(tmp_path: Path) -> None:
+def test_pcap_score_history_keeps_current_remainder_on_capture_clock(
+    tmp_path: Path,
+) -> None:
     """Avoid stretching an old PCAP's score chart to today's wall-clock time.
 
     Parameters:
@@ -9665,26 +10794,41 @@ def test_pcap_score_history_keeps_current_remainder_on_capture_clock(tmp_path: P
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
-    reader.sqlite_path = tmp_path / 'flows.sqlite'
-    reader.score_mode = 'atl'
+    reader.sqlite_path = tmp_path / "flows.sqlite"
+    reader.score_mode = "atl"
     reader.alert_threshold = 1.2
-    reader._live_host = Mock(return_value={'live':True})
-    reader._attach_current_host_scores = Mock(side_effect=lambda rows: rows[0].update(alert_score=.32, alert_score_twid='timewindow1'))
+    reader._live_host = Mock(return_value={"live": True})
+    reader._attach_current_host_scores = Mock(
+        side_effect=lambda rows: rows[0].update(
+            alert_score=0.32, alert_score_twid="timewindow1"
+        )
+    )
     with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.execute('CREATE TABLE evidence(evidence_id TEXT,evidence_time REAL,profile_ip TEXT,timewindow TEXT,accumulated_threat_level REAL)')
-        connection.execute("INSERT INTO evidence VALUES ('trigger',1668887061,'1.2.3.4','timewindow1',1.28)")
-    history = reader.score_history('1.2.3.4',{'range':['all']})
-    assert history['peak_score'] == 1.28
-    assert history['timeline'][-1]['score'] == .32
-    assert history['timeline'][-1]['ts'] == pytest.approx(1668887061.001, rel=0, abs=.0001)
-    assert history['timeline'][-1]['current'] is True
+        connection.execute(
+            "CREATE TABLE evidence(evidence_id TEXT,evidence_time REAL,profile_ip TEXT,timewindow TEXT,accumulated_threat_level REAL)"
+        )
+        connection.execute(
+            "INSERT INTO evidence VALUES ('trigger',1668887061,'1.2.3.4','timewindow1',1.28)"
+        )
+    history = reader.score_history("1.2.3.4", {"range": ["all"]})
+    assert history["peak_score"] == 1.28
+    assert history["timeline"][-1]["score"] == 0.32
+    assert history["timeline"][-1]["ts"] == pytest.approx(
+        1668887061.001, rel=0, abs=0.0001
+    )
+    assert history["timeline"][-1]["current"] is True
 
 
-@pytest.mark.parametrize("source,value", [
-    ("192.0.2.10", "192.0.2.10->*:902"),
-    ("2001:db8::10", "[2001:db8::10]->*:902"),
-])
-def test_web_destination_port_rule_round_trip(tmp_path: Path, source: str, value: str) -> None:
+@pytest.mark.parametrize(
+    "source,value",
+    [
+        ("192.0.2.10", "192.0.2.10->*:902"),
+        ("2001:db8::10", "[2001:db8::10]->*:902"),
+    ],
+)
+def test_web_destination_port_rule_round_trip(
+    tmp_path: Path, source: str, value: str
+) -> None:
     """Save, list, reload and remove narrow rules without changing other ports.
 
     Parameters:
@@ -9706,15 +10850,25 @@ def test_web_destination_port_rule_round_trip(tmp_path: Path, source: str, value
     reader.redis = Mock()
     reader.cache = Mock()
     hashes: dict = {}
-    reader.redis.hset.side_effect = lambda name, key, data: hashes.setdefault(name, {}).__setitem__(key, data)
+    reader.redis.hset.side_effect = lambda name, key, data: hashes.setdefault(
+        name, {}
+    ).__setitem__(key, data)
     reader.redis.hgetall.side_effect = lambda name: hashes.get(name, {})
     reader.redis.hexists.side_effect = lambda name, key: key in hashes.get(name, {})
-    reader.redis.hdel.side_effect = lambda name, key: hashes.get(name, {}).pop(key, None)
-    reader.response_metadata = Mock(return_value={"backend_status": {"connected": True}})
-    saved = reader.save_whitelist_rule("add", source, "src", "alerts", "UNKNOWN_PORT", dst_port=902)
+    reader.redis.hdel.side_effect = lambda name, key: hashes.get(name, {}).pop(
+        key, None
+    )
+    reader.response_metadata = Mock(
+        return_value={"backend_status": {"connected": True}}
+    )
+    saved = reader.save_whitelist_rule(
+        "add", source, "src", "alerts", "UNKNOWN_PORT", dst_port=902
+    )
     assert saved["value"] == value
     assert saved["dst_port"] == "902"
-    reader.save_whitelist_rule("add", source, "src", "alerts", "UNKNOWN_PORT", dst_port=903)
+    reader.save_whitelist_rule(
+        "add", source, "src", "alerts", "UNKNOWN_PORT", dst_port=903
+    )
     payload = reader.whitelists()
     assert payload["supports_dst_port_rules"]
     rule = next(row for row in payload["rules"] if row["value"] == value)
@@ -9724,7 +10878,9 @@ def test_web_destination_port_rule_round_trip(tmp_path: Path, source: str, value
     whitelist = factory.create_whitelist_obj()
     whitelist.parser.local_whitelist_path = str(configured)
     assert whitelist.parser.parse()
-    assert whitelist.parser.whitelisted_ips[f"{value}|UNKNOWN_PORT"]["dst_port"] == "902"
+    assert (
+        whitelist.parser.whitelisted_ips[f"{value}|UNKNOWN_PORT"]["dst_port"] == "902"
+    )
     reader.save_whitelist_rule("remove", value, "src", "alerts", "UNKNOWN_PORT")
     assert f"ip,{value}," not in configured.read_text()
     assert f"ip,{source},src,alerts,ARP_SCAN" in configured.read_text()
@@ -9733,25 +10889,32 @@ def test_web_destination_port_rule_round_trip(tmp_path: Path, source: str, value
     assert remaining[0]["dst_port"] == "903"
 
 
-@pytest.mark.parametrize("value,port,direction,ignored,kind", [
-    ("192.0.2.10", 0, "src", "alerts", "ip"),
-    ("192.0.2.10", 65536, "src", "alerts", "ip"),
-    ("192.0.2.10", True, "src", "alerts", "ip"),
-    ("192.0.2.10", 902.5, "src", "alerts", "ip"),
-    ("192.0.2.10", "abc", "src", "alerts", "ip"),
-    ("192.0.2.10:50000", 902, "src", "alerts", "ip"),
-    ("*:50000", 902, "src", "alerts", "ip"),
-    ("192.0.2.0/24", 902, "src", "alerts", "ip"),
-    ("192.0.2.10", 902, "dst", "alerts", "ip"),
-    ("192.0.2.10", 902, "both", "alerts", "ip"),
-    ("192.0.2.10", 902, "src", "flows", "ip"),
-    ("192.0.2.10", 902, "src", "both", "ip"),
-    ("192.0.2.10", 902, "both", "blocking", "ip"),
-    ("/example", 902, "both", "flows", "uri"),
-    ("192.0.2.10->*:903", 902, "src", "alerts", "ip"),
-])
+@pytest.mark.parametrize(
+    "value,port,direction,ignored,kind",
+    [
+        ("192.0.2.10", 0, "src", "alerts", "ip"),
+        ("192.0.2.10", 65536, "src", "alerts", "ip"),
+        ("192.0.2.10", True, "src", "alerts", "ip"),
+        ("192.0.2.10", 902.5, "src", "alerts", "ip"),
+        ("192.0.2.10", "abc", "src", "alerts", "ip"),
+        ("192.0.2.10:50000", 902, "src", "alerts", "ip"),
+        ("*:50000", 902, "src", "alerts", "ip"),
+        ("192.0.2.0/24", 902, "src", "alerts", "ip"),
+        ("192.0.2.10", 902, "dst", "alerts", "ip"),
+        ("192.0.2.10", 902, "both", "alerts", "ip"),
+        ("192.0.2.10", 902, "src", "flows", "ip"),
+        ("192.0.2.10", 902, "src", "both", "ip"),
+        ("192.0.2.10", 902, "both", "blocking", "ip"),
+        ("/example", 902, "both", "flows", "uri"),
+        ("192.0.2.10->*:903", 902, "src", "alerts", "ip"),
+    ],
+)
 def test_web_rejects_invalid_destination_port_condition(
-    value: str, port: object, direction: str, ignored: str, kind: str,
+    value: str,
+    port: object,
+    direction: str,
+    ignored: str,
+    kind: str,
 ) -> None:
     """Reject unsafe combinations before accessing the whitelist file.
 
@@ -9765,20 +10928,31 @@ def test_web_rejects_invalid_destination_port_condition(
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     with pytest.raises(ValueError):
-        reader.save_whitelist_rule("add", value, direction, ignored, rule_type=kind, dst_port=port)
+        reader.save_whitelist_rule(
+            "add", value, direction, ignored, rule_type=kind, dst_port=port
+        )
 
 
-@pytest.mark.parametrize("source,side,port,kind,proto,indicator,expected", [
-    ("192.0.2.10", "SRC", 902, "UNKNOWN_PORT", "tcp", "IP", True),
-    ("192.0.2.11", "SRC", 902, "UNKNOWN_PORT", "tcp", "IP", False),
-    ("192.0.2.10", "DST", 902, "UNKNOWN_PORT", "tcp", "IP", False),
-    ("192.0.2.10", "SRC", 903, "UNKNOWN_PORT", "tcp", "IP", False),
-    ("192.0.2.10", "SRC", 902, "ARP_SCAN", "tcp", "IP", False),
-    ("192.0.2.10", "SRC", 902, "UNKNOWN_PORT", "icmp", "IP", False),
-    ("example.com", "SRC", 902, "UNKNOWN_PORT", "tcp", "DOMAIN", False),
-])
+@pytest.mark.parametrize(
+    "source,side,port,kind,proto,indicator,expected",
+    [
+        ("192.0.2.10", "SRC", 902, "UNKNOWN_PORT", "tcp", "IP", True),
+        ("192.0.2.11", "SRC", 902, "UNKNOWN_PORT", "tcp", "IP", False),
+        ("192.0.2.10", "DST", 902, "UNKNOWN_PORT", "tcp", "IP", False),
+        ("192.0.2.10", "SRC", 903, "UNKNOWN_PORT", "tcp", "IP", False),
+        ("192.0.2.10", "SRC", 902, "ARP_SCAN", "tcp", "IP", False),
+        ("192.0.2.10", "SRC", 902, "UNKNOWN_PORT", "icmp", "IP", False),
+        ("example.com", "SRC", 902, "UNKNOWN_PORT", "tcp", "DOMAIN", False),
+    ],
+)
 def test_web_explains_only_matching_destination_port_rules(
-    source: str, side: str, port: int, kind: str, proto: str, indicator: str, expected: bool,
+    source: str,
+    side: str,
+    port: int,
+    kind: str,
+    proto: str,
+    indicator: str,
+    expected: bool,
 ) -> None:
     """Keep the displayed whitelist reason consistent with the detection matcher.
 
@@ -9793,11 +10967,25 @@ def test_web_explains_only_matching_destination_port_rules(
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
-    rule = {"type": "IP address", "value": "192.0.2.10->*:902", "direction": "src",
-            "ignore": "alerts", "evidence_type": "UNKNOWN_PORT", "dst_port": "902"}
-    record = {"attacker": {"value": source, "direction": side, "ioc_type": indicator,
-                           "DNS_resolution": ["192.0.2.10"] if indicator == "DOMAIN" else []},
-              "dst_port": port, "evidence_type": kind, "proto": proto}
+    rule = {
+        "type": "IP address",
+        "value": "192.0.2.10->*:902",
+        "direction": "src",
+        "ignore": "alerts",
+        "evidence_type": "UNKNOWN_PORT",
+        "dst_port": "902",
+    }
+    record = {
+        "attacker": {
+            "value": source,
+            "direction": side,
+            "ioc_type": indicator,
+            "DNS_resolution": ["192.0.2.10"] if indicator == "DOMAIN" else [],
+        },
+        "dst_port": port,
+        "evidence_type": kind,
+        "proto": proto,
+    }
     assert bool(reader._whitelist_matches_for_record(record, [rule])) is expected
 
 
@@ -9824,7 +11012,9 @@ def test_offline_whitelist_lists_destination_port(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("stored", [False, True])
 @pytest.mark.parametrize("ended", [False, True])
-def test_p2p_graph_is_bounded_run_scoped_and_skips_trust_history(tmp_path: Path, stored: bool, ended: bool) -> None:
+def test_p2p_graph_is_bounded_run_scoped_and_skips_trust_history(
+    tmp_path: Path, stored: bool, ended: bool
+) -> None:
     """Expose actual delivery records without trust calculations or invented edges.
 
     Parameters:
@@ -9837,24 +11027,50 @@ def test_p2p_graph_is_bounded_run_scoped_and_skips_trust_history(tmp_path: Path,
     reader.output_dir = tmp_path
     reader.redis = Mock()
     reader.redis.hgetall.side_effect = lambda key: {
-        "analysis": {"analysis_start": "2026-10-28T10:00:00+00:00", **({"analysis_end": "1793185300"} if ended else {})},
+        "analysis": {
+            "analysis_start": "2026-10-28T10:00:00+00:00",
+            **({"analysis_end": "1793185300"} if ended else {}),
+        },
         "peer_info": {"peer-A": json.dumps({"ip": "192.0.2.2"}), "malformed": "[]"},
     }.get(key, {})
     reader.redis.get.return_value = "/ip4/0.0.0.0/tcp/6668/p2p/local-id"
     reader.redis.hget.return_value = "123"
     now = 1793185200
-    valid = {"direction": "received", "message_type": "report", "peer": "peer-A",
-             "target": "192.0.2.99", "timestamp": now, "message": {
-                 "evaluation": {"score": .8, "confidence": 1, "provenance": [{"evidence_type": "UNKNOWN_PORT"}]}}}
+    valid = {
+        "direction": "received",
+        "message_type": "report",
+        "peer": "peer-A",
+        "target": "192.0.2.99",
+        "timestamp": now,
+        "message": {
+            "evaluation": {
+                "score": 0.8,
+                "confidence": 1,
+                "provenance": [{"evidence_type": "UNKNOWN_PORT"}],
+            }
+        },
+    }
     sent = {**valid, "direction": "sent", "peer": "*"}
-    reader.redis.lrange.return_value = [json.dumps(item) for item in [
-        valid, sent, {**valid, "timestamp": 1}, {**valid, "message_type": "request"},
-        {**valid, "direction": "unknown"}, {**valid, "timestamp": now+1000}, [],
-    ]] + ["not-json"]
+    reader.redis.lrange.return_value = [
+        json.dumps(item)
+        for item in [
+            valid,
+            sent,
+            {**valid, "timestamp": 1},
+            {**valid, "message_type": "request"},
+            {**valid, "direction": "unknown"},
+            {**valid, "timestamp": now + 1000},
+            [],
+        ]
+    ] + ["not-json"]
     validation_path = tmp_path / "report_validation.sqlite"
     reader._report_validation_path = Mock(return_value=validation_path)
-    reader._p2p_metric_history = Mock(side_effect=AssertionError("Graph must not read metric history"))
-    reader._p2p_calculated_trust_history = Mock(side_effect=AssertionError("Graph must not read trust samples"))
+    reader._p2p_metric_history = Mock(
+        side_effect=AssertionError("Graph must not read metric history")
+    )
+    reader._p2p_calculated_trust_history = Mock(
+        side_effect=AssertionError("Graph must not read trust samples")
+    )
     if stored:
         with sqlite3.connect(tmp_path / "trustdb.db") as connection:
             connection.executescript("""
@@ -9863,13 +11079,20 @@ def test_p2p_graph_is_bounded_run_scoped_and_skips_trust_history(tmp_path: Path,
                 CREATE TABLE peer_ips(peerid TEXT, ipaddress TEXT, update_time REAL);
                 INSERT INTO peer_ips VALUES ('peer-B', '192.0.2.3', 1793185200);
             """)
-            connection.executemany("INSERT INTO reports VALUES (?, ?, .8, 1, ?)", [
-                ("peer-B", f"198.51.100.{index % 250 + 1}", now + index) for index in range(250)
-            ] + [("old-peer", "203.0.113.1", 1)])
+            connection.executemany(
+                "INSERT INTO reports VALUES (?, ?, .8, 1, ?)",
+                [
+                    ("peer-B", f"198.51.100.{index % 250 + 1}", now + index)
+                    for index in range(250)
+                ]
+                + [("old-peer", "203.0.113.1", 1)],
+            )
     result = reader.p2p_graph()
     assert result["local_peer_id"] == "local-id"
     assert result["enabled"] is True
-    assert result["activity"] == [valid, sent] + ([] if ended else [{**valid, "timestamp": now+1000}])
+    assert result["activity"] == [valid, sent] + (
+        [] if ended else [{**valid, "timestamp": now + 1000}]
+    )
     assert result["message_limit"] == 1000
     assert len(result["reports"]) == ((101 if ended else 200) if stored else 0)
     assert result["peers"][0] == {"peer_id": "peer-A", "ip": "192.0.2.2"}
@@ -9894,7 +11117,22 @@ def test_p2p_graph_api_uses_lightweight_reader() -> None:
     handler.server.reader.p2p.assert_not_called()
 
 
-@pytest.mark.parametrize("case", ["current", "partial", "stale", "future", "different_run", "disconnected", "saved_view", "missing", "invalid", "not_object", "nan"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "current",
+        "partial",
+        "stale",
+        "future",
+        "different_run",
+        "disconnected",
+        "saved_view",
+        "missing",
+        "invalid",
+        "not_object",
+        "nan",
+    ],
+)
 def test_overview_resource_sample_is_fresh_and_scoped(case: str) -> None:
     """Serve worker measurements without attributing stale usage to this run.
 
@@ -9906,8 +11144,14 @@ def test_overview_resource_sample_is_fresh_and_scoped(case: str) -> None:
     reader.redis = Mock()
     reader.redis.hget.return_value = "100"
     reader.saved_view = case == "saved_view"
-    sample = {"sampled_at": 995, "root_pid": 100, "cpu_percent": 12.5,
-              "memory_percent": 5, "memory_bytes": 1024, "complete": case != "partial"}
+    sample = {
+        "sampled_at": 995,
+        "root_pid": 100,
+        "cpu_percent": 12.5,
+        "memory_percent": 5,
+        "memory_bytes": 1024,
+        "complete": case != "partial",
+    }
     if case == "stale":
         sample["sampled_at"] = 980
     elif case == "future":
@@ -9931,7 +11175,9 @@ def test_overview_resource_sample_is_fresh_and_scoped(case: str) -> None:
 
 @pytest.mark.parametrize("device", [False, True])
 @pytest.mark.parametrize("finding", ["evidence", "alert"])
-def test_hosts_keep_recent_findings_after_old_flows_expire(tmp_path: Path, device: bool, finding: str) -> None:
+def test_hosts_keep_recent_findings_after_old_flows_expire(
+    tmp_path: Path, device: bool, finding: str
+) -> None:
     """Recent findings keep hosts visible when their identity snapshot is old.
 
     Parameters:
@@ -9945,24 +11191,34 @@ def test_hosts_keep_recent_findings_after_old_flows_expire(tmp_path: Path, devic
     ip = "192.168.1.22"
     with connect_history(reader.history_path) as connection:
         connection.execute("DELETE FROM flow_index")
-        connection.execute("UPDATE host_snapshots SET observed_at=?", (now-10*86400,))
+        connection.execute(
+            "UPDATE host_snapshots SET observed_at=?", (now - 10 * 86400,)
+        )
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.execute("DELETE FROM evidence")
         connection.execute("DELETE FROM alerts")
         if finding == "evidence":
-            connection.execute("INSERT INTO evidence(evidence_id,evidence_time,profile_ip,threat_level) VALUES ('recent',?,?,'medium')", (now-3600,ip))
+            connection.execute(
+                "INSERT INTO evidence(evidence_id,evidence_time,profile_ip,threat_level) VALUES ('recent',?,?,'medium')",
+                (now - 3600, ip),
+            )
         else:
-            connection.execute("INSERT INTO alerts(alert_id,alert_time,ip_alerted) VALUES ('recent',?,?)", (now-3600,ip))
-    query = {"range":["7d"], **({"device":["1"]} if device else {})}
+            connection.execute(
+                "INSERT INTO alerts(alert_id,alert_time,ip_alerted) VALUES ('recent',?,?)",
+                (now - 3600, ip),
+            )
+    query = {"range": ["7d"], **({"device": ["1"]} if device else {})}
     with patch("modules.web_interface.server.time.time", return_value=now):
         result = reader.hosts(query)
     assert [item["ip"] for item in result["items"]] == [ip]
-    assert result["items"][0]["last_seen"] == now-3600
+    assert result["items"][0]["last_seen"] == now - 3600
 
 
 @pytest.mark.parametrize("device", [False, True])
 @pytest.mark.parametrize("network", [False, True])
-def test_recovered_hosts_are_visible_without_redis_or_flows(tmp_path: Path, device: bool, network: bool) -> None:
+def test_recovered_hosts_are_visible_without_redis_or_flows(
+    tmp_path: Path, device: bool, network: bool
+) -> None:
     """Show evidence-only hosts after rebuilding a lost inventory.
 
     Parameters:
@@ -9975,8 +11231,14 @@ def test_recovered_hosts_are_visible_without_redis_or_flows(tmp_path: Path, devi
     with connect_history(reader.history_path) as connection:
         connection.execute("DELETE FROM host_snapshots")
         connection.execute("DELETE FROM flow_index")
-    HistoryCollector.restore_host_inventory(reader.history_path, reader.sqlite_path, complete=True)
-    query = {"range":["7d"], **({"device":["1"]} if device else {}), **({"network":["current"]} if network else {})}
+    HistoryCollector.restore_host_inventory(
+        reader.history_path, reader.sqlite_path, complete=True
+    )
+    query = {
+        "range": ["7d"],
+        **({"device": ["1"]} if device else {}),
+        **({"network": ["current"]} if network else {}),
+    }
     with patch("modules.web_interface.server.time.time", return_value=2_000_000_000):
         result = reader.hosts(query)
     assert "192.168.1.22" in {item["ip"] for item in result["items"]}
@@ -9986,7 +11248,9 @@ def test_recovered_hosts_are_visible_without_redis_or_flows(tmp_path: Path, devi
 
 
 @pytest.mark.parametrize("device", [False, True])
-def test_offline_hosts_clock_includes_findings_newer_than_flows(tmp_path: Path, device: bool) -> None:
+def test_offline_hosts_clock_includes_findings_newer_than_flows(
+    tmp_path: Path, device: bool
+) -> None:
     """Use a saved finding's clock after newer raw flow records were removed.
 
     Parameters:
@@ -9999,14 +11263,16 @@ def test_offline_hosts_clock_includes_findings_newer_than_flows(tmp_path: Path, 
     with connect_history(reader.history_path) as connection:
         connection.execute("UPDATE host_snapshots SET observed_at=1")
         connection.execute("UPDATE flow_index SET event_time=100")
-    query = {"range":["live"], **({"device":["1"]} if device else {})}
+    query = {"range": ["live"], **({"device": ["1"]} if device else {})}
     result = reader.hosts(query)
     assert "192.168.1.22" in {row["ip"] for row in result["items"]}
     assert reader.live_counts()["hosts"] >= 1
 
 
 @pytest.mark.parametrize("saved_view", [False, True])
-def test_reader_startup_restores_hosts_from_existing_findings(tmp_path: Path, saved_view: bool) -> None:
+def test_reader_startup_restores_hosts_from_existing_findings(
+    tmp_path: Path, saved_view: bool
+) -> None:
     """Repair the inventory before serving either a live or saved analysis.
 
     Parameters:
@@ -10017,20 +11283,31 @@ def test_reader_startup_restores_hosts_from_existing_findings(tmp_path: Path, sa
     source = tmp_path / "databases" / "flows.sqlite"
     source.parent.mkdir()
     with sqlite3.connect(source) as connection:
-        connection.execute("CREATE TABLE evidence(evidence_id TEXT PRIMARY KEY,profile_ip TEXT,evidence_time REAL)")
+        connection.execute(
+            "CREATE TABLE evidence(evidence_id TEXT PRIMARY KEY,profile_ip TEXT,evidence_time REAL)"
+        )
         connection.execute("INSERT INTO evidence VALUES ('saved','10.0.0.1',100)")
     client = Mock()
     client.hget.return_value = None
     with (
-        patch("modules.web_interface.server.try_connect_with_and_without_password", return_value=client),
-        patch.object(RunDataReader,"_detector_score_settings",return_value=("ratl",5)),
+        patch(
+            "modules.web_interface.server.try_connect_with_and_without_password",
+            return_value=client,
+        ),
+        patch.object(
+            RunDataReader, "_detector_score_settings", return_value=("ratl", 5)
+        ),
     ):
-        reader = RunDataReader(1234,str(tmp_path),str(tmp_path / "hosts.sqlite"),saved_view=saved_view)
-    with connect_history(reader.history_path,read_only=True) as connection:
-        assert connection.execute("SELECT ip,observed_at FROM host_snapshots").fetchone()[:] == ("10.0.0.1",100)
+        reader = RunDataReader(
+            1234, str(tmp_path), str(tmp_path / "hosts.sqlite"), saved_view=saved_view
+        )
+    with connect_history(reader.history_path, read_only=True) as connection:
+        assert connection.execute(
+            "SELECT ip,observed_at FROM host_snapshots"
+        ).fetchone()[:] == ("10.0.0.1", 100)
 
 
-@pytest.mark.parametrize("input_type", ["interface","stdin","cyst"])
+@pytest.mark.parametrize("input_type", ["interface", "stdin", "cyst"])
 def test_live_host_clock_avoids_finding_history_queries(input_type: str) -> None:
     """Avoid scanning saved findings when the live wall clock is sufficient.
 
@@ -10049,12 +11326,17 @@ def test_live_host_clock_avoids_finding_history_queries(input_type: str) -> None
     reader._attach_run_database.assert_not_called()
 
 
-@pytest.mark.parametrize("hostname,organization,expected", [
-    (None,"Google LLC",{"name":"Google LLC","source":"ASN organization"}),
-    ("google.example","Google LLC",{"name":"google.example","source":"rDNS"}),
-    (None,"Unknown",{"name":"","source":""}),
-])
-def test_public_host_label_uses_asn_without_inventing_rdns(tmp_path: Path, hostname: str | None, organization: str, expected: dict[str,str]) -> None:
+@pytest.mark.parametrize(
+    "hostname,organization,expected",
+    [
+        (None, "Google LLC", {"name": "Google LLC", "source": "ASN organization"}),
+        ("google.example", "Google LLC", {"name": "google.example", "source": "rDNS"}),
+        (None, "Unknown", {"name": "", "source": ""}),
+    ],
+)
+def test_public_host_label_uses_asn_without_inventing_rdns(
+    tmp_path: Path, hostname: str | None, organization: str, expected: dict[str, str]
+) -> None:
     """Use cached ownership only as a fallback for missing public hostnames.
 
     Parameters:
@@ -10069,23 +11351,44 @@ def test_public_host_label_uses_asn_without_inventing_rdns(tmp_path: Path, hostn
     reader.host_profiles_path = tmp_path / "missing-profiles.sqlite"
     initialize_history(reader.history_path)
     reader.redis = Mock()
-    reader.redis.pipeline.return_value.execute.return_value = [None]*4
+    reader.redis.pipeline.return_value.execute.return_value = [None] * 4
     reader.cache = Mock()
-    reader.cache.hget.side_effect = lambda key, ip: hostname if key == "IPsInfo:reverse_dns" else json.dumps({"org":organization,"number":"AS15169"})
-    assert reader.host_names({"ip":["142.250.82.212"]})["names"]["142.250.82.212"] == expected
+    reader.cache.hget.side_effect = lambda key, ip: (
+        hostname
+        if key == "IPsInfo:reverse_dns"
+        else json.dumps({"org": organization, "number": "AS15169"})
+    )
+    assert (
+        reader.host_names({"ip": ["142.250.82.212"]})["names"]["142.250.82.212"]
+        == expected
+    )
 
 
-@pytest.mark.parametrize("ip,ranges,owner", [
-    ("142.250.82.212", {"google": ["142.250.0.0/15"]}, "Google"),
-    ("2607:f8b0::1", {"google": ["2607:f8b0::/32"]}, "Google"),
-    ("142.250.82.212", {"google": ["invalid", "2001:db8::/32"]}, ""),
-    ("192.168.1.247", {"google": ["192.168.0.0/16"]}, ""),
-    ("142.250.82.212", {}, ""),
-    ("142.250.82.212", {"google": ["142.250.0.0/15"], "microsoft": ["142.250.82.0/24"]}, "Microsoft"),
-    ("142.250.82.212", {"google": ["142.250.0.0/15"], "microsoft": ["142.250.0.0/15"]}, ""),
-])
+@pytest.mark.parametrize(
+    "ip,ranges,owner",
+    [
+        ("142.250.82.212", {"google": ["142.250.0.0/15"]}, "Google"),
+        ("2607:f8b0::1", {"google": ["2607:f8b0::/32"]}, "Google"),
+        ("142.250.82.212", {"google": ["invalid", "2001:db8::/32"]}, ""),
+        ("192.168.1.247", {"google": ["192.168.0.0/16"]}, ""),
+        ("142.250.82.212", {}, ""),
+        (
+            "142.250.82.212",
+            {"google": ["142.250.0.0/15"], "microsoft": ["142.250.82.0/24"]},
+            "Microsoft",
+        ),
+        (
+            "142.250.82.212",
+            {"google": ["142.250.0.0/15"], "microsoft": ["142.250.0.0/15"]},
+            "",
+        ),
+    ],
+)
 def test_host_label_uses_cached_organization_ranges(
-    tmp_path: Path, ip: str, ranges: dict[str, list[str]], owner: str,
+    tmp_path: Path,
+    ip: str,
+    ranges: dict[str, list[str]],
+    owner: str,
 ) -> None:
     """Resolve ownership without DNS, ASN enrichment or external requests.
 
@@ -10117,8 +11420,12 @@ def test_host_label_uses_cached_organization_ranges(
         pipeline.execute.assert_called_once()
 
 
-@pytest.mark.parametrize("kind", ["NETWORK_GPS_LOCATION_LEAKED", "IP_GEOLOCATION_RESPONSE"])
-def test_packet_evidence_resolves_flow_that_arrives_after_detection(tmp_path: Path, kind: str) -> None:
+@pytest.mark.parametrize(
+    "kind", ["NETWORK_GPS_LOCATION_LEAKED", "IP_GEOLOCATION_RESPONSE"]
+)
+def test_packet_evidence_resolves_flow_that_arrives_after_detection(
+    tmp_path: Path, kind: str
+) -> None:
     """Resolve a packet finding after profiling supplies the real connection.
 
     Parameters:
@@ -10126,21 +11433,48 @@ def test_packet_evidence_resolves_flow_that_arrives_after_detection(tmp_path: Pa
         kind: Coordinate finding whose original UID was not yet available.
     """
     factory = ModuleFactory()
-    db = SQLiteDB(factory.logger,str(tmp_path),12345)
+    db = SQLiteDB(factory.logger, str(tmp_path), 12345)
     reader = RunDataReader.__new__(RunDataReader)
     reader.output_dir = tmp_path
     reader.sqlite_path = Path(db.get_db_path())
     reader.redis = Mock()
-    packet = {"saddr":"208.95.112.1","daddr":"147.32.80.44","sport":80,"dport":53400,"proto":"tcp","timestamp":100.5}
-    data = {"evidence_type":kind,"uid":[],"detection_details":{"packet":packet}}
-    db.execute("INSERT INTO evidence(evidence_id,evidence_time,profile_ip,evidence_type,data) VALUES (?,?,?,?,?)",
-               ("coordinates",100.5,"147.32.80.44",kind,json.dumps(data)))
+    packet = {
+        "saddr": "208.95.112.1",
+        "daddr": "147.32.80.44",
+        "sport": 80,
+        "dport": 53400,
+        "proto": "tcp",
+        "timestamp": 100.5,
+    }
+    data = {"evidence_type": kind, "uid": [], "detection_details": {"packet": packet}}
+    db.execute(
+        "INSERT INTO evidence(evidence_id,evidence_time,profile_ip,evidence_type,data) VALUES (?,?,?,?,?)",
+        ("coordinates", 100.5, "147.32.80.44", kind, json.dumps(data)),
+    )
     assert reader.flows_for_evidence("coordinates")["items"] == []
-    flow = {"saddr":"147.32.80.44","daddr":"208.95.112.1","sport":53400,"dport":80,"proto":"tcp","dur":1.0}
-    db.execute("INSERT INTO flows(uid,flow,profileid,twid,event_time) VALUES (?,?,?,?,?)",
-               ("real-uid",json.dumps(flow),"profile_147.32.80.44","timewindow1",100))
-    db.execute("INSERT INTO altflows(uid,flow,profileid,twid,flow_type,event_time) VALUES (?,?,?,?,?,?)",
-               ("real-uid",json.dumps({**flow,"type_":"http","host":"ip-api.com","uri":"/json"}),"profile_147.32.80.44","timewindow1","http",100.2))
+    flow = {
+        "saddr": "147.32.80.44",
+        "daddr": "208.95.112.1",
+        "sport": 53400,
+        "dport": 80,
+        "proto": "tcp",
+        "dur": 1.0,
+    }
+    db.execute(
+        "INSERT INTO flows(uid,flow,profileid,twid,event_time) VALUES (?,?,?,?,?)",
+        ("real-uid", json.dumps(flow), "profile_147.32.80.44", "timewindow1", 100),
+    )
+    db.execute(
+        "INSERT INTO altflows(uid,flow,profileid,twid,flow_type,event_time) VALUES (?,?,?,?,?,?)",
+        (
+            "real-uid",
+            json.dumps({**flow, "type_": "http", "host": "ip-api.com", "uri": "/json"}),
+            "profile_147.32.80.44",
+            "timewindow1",
+            "http",
+            100.2,
+        ),
+    )
     result = reader.flows_for_evidence("coordinates")
     assert result["linked_uid_count"] == 1
     assert result["unavailable_flow_count"] == 0
@@ -10150,17 +11484,60 @@ def test_packet_evidence_resolves_flow_that_arrives_after_detection(tmp_path: Pa
     db.close()
 
 
-@pytest.mark.parametrize("kind,value,normalized,category,attribute,scope", [
-    ("domain", "ICANHAZIP.com.", "icanhazip.com", "domains", "whitelisted_domains", ""),
-    ("domain", "api.example.com", "api.example.com", "domains", "whitelisted_domains", ""),
-    ("domain", "ICANHAZIP.com.", "icanhazip.com", "domains", "whitelisted_domains", "HTTP_TRAFFIC"),
-    ("domain", "api.example.com", "api.example.com", "domains", "whitelisted_domains", "ANOMALOUS_FLOW"),
-    ("mac", "AA:BB:CC:DD:EE:FF", "aa:bb:cc:dd:ee:ff", "macs", "whitelisted_mac", ""),
-    ("organization", "Google", "google", "organizations", "whitelisted_orgs", ""),
-])
+@pytest.mark.parametrize(
+    "kind,value,normalized,category,attribute,scope",
+    [
+        (
+            "domain",
+            "ICANHAZIP.com.",
+            "icanhazip.com",
+            "domains",
+            "whitelisted_domains",
+            "",
+        ),
+        (
+            "domain",
+            "api.example.com",
+            "api.example.com",
+            "domains",
+            "whitelisted_domains",
+            "",
+        ),
+        (
+            "domain",
+            "ICANHAZIP.com.",
+            "icanhazip.com",
+            "domains",
+            "whitelisted_domains",
+            "HTTP_TRAFFIC",
+        ),
+        (
+            "domain",
+            "api.example.com",
+            "api.example.com",
+            "domains",
+            "whitelisted_domains",
+            "ANOMALOUS_FLOW",
+        ),
+        (
+            "mac",
+            "AA:BB:CC:DD:EE:FF",
+            "aa:bb:cc:dd:ee:ff",
+            "macs",
+            "whitelisted_mac",
+            "",
+        ),
+        ("organization", "Google", "google", "organizations", "whitelisted_orgs", ""),
+    ],
+)
 def test_web_named_whitelist_rules_survive_reload_and_removal(
-    tmp_path: Path, kind: str, value: str, normalized: str,
-    category: str, attribute: str, scope: str,
+    tmp_path: Path,
+    kind: str,
+    value: str,
+    normalized: str,
+    category: str,
+    attribute: str,
+    scope: str,
 ) -> None:
     """Round-trip non-IP rules through file, parser, runtime list and deletion.
 
@@ -10186,19 +11563,25 @@ def test_web_named_whitelist_rules_survive_reload_and_removal(
     reader.output_dir = tmp_path
     reader.redis = Mock()
     reader.redis.hexists.return_value = False
-    reader.response_metadata = Mock(return_value={"backend_status": {"connected": True}})
-    saved = reader.save_whitelist_rule("add", value, "dst", "alerts", scope, rule_type=kind)
+    reader.response_metadata = Mock(
+        return_value={"backend_status": {"connected": True}}
+    )
+    saved = reader.save_whitelist_rule(
+        "add", value, "dst", "alerts", scope, rule_type=kind
+    )
     assert saved["value"] == normalized
     suffix = f",{scope}" if scope else ""
     key = f"{normalized}|{scope}" if scope else normalized
-    details = {"from": "dst", "what_to_ignore": "alerts", **({"evidence_type": scope} if scope else {})}
+    details = {
+        "from": "dst",
+        "what_to_ignore": "alerts",
+        **({"evidence_type": scope} if scope else {}),
+    }
     assert f"{kind},{normalized},dst,alerts{suffix}\n" in path.read_text()
     whitelist = factory.create_whitelist_obj()
     whitelist.parser.local_whitelist_path = str(path)
     whitelist.parser.parse()
-    assert getattr(whitelist.parser, attribute) == {
-        key: details
-    }
+    assert getattr(whitelist.parser, attribute) == {key: details}
     serialized = reader.redis.hset.call_args.args[2]
     reader.redis.hgetall.side_effect = lambda redis_key: (
         {key: serialized} if redis_key == f"whitelist_{category}" else {}
@@ -10207,25 +11590,32 @@ def test_web_named_whitelist_rules_survive_reload_and_removal(
     assert len(rules) == 1
     assert rules[0]["rule_type"] == kind
     assert rules[0]["managed"] is True
-    reader.save_whitelist_rule("remove", normalized, "dst", "alerts", scope, rule_type=kind)
+    reader.save_whitelist_rule(
+        "remove", normalized, "dst", "alerts", scope, rule_type=kind
+    )
     reader.redis.hdel.assert_called_once_with(f"whitelist_{category}", key)
     assert f"{kind},{normalized}," not in path.read_text()
 
 
-@pytest.mark.parametrize("kind,value,options", [
-    ("domain", "https://icanhazip.com/", {}),
-    ("domain", "icanhazip.com/path", {}),
-    ("domain", "icanhazip.com:80", {}),
-    ("domain", "icanhazip.com,src,flows", {}),
-    ("domain", "icanhazip.com\nip,192.0.2.1,both,flows", {}),
-    ("domain", "icanhazip.com", {"evidence_type": "NOT_A_DETECTION"}),
-    ("domain", "icanhazip.com", {"dst_port": 80}),
-    ("organization", "cloudflare", {}),
-    ("mac", "not-a-mac", {}),
-    ([], "icanhazip.com", {}),
-])
+@pytest.mark.parametrize(
+    "kind,value,options",
+    [
+        ("domain", "https://icanhazip.com/", {}),
+        ("domain", "icanhazip.com/path", {}),
+        ("domain", "icanhazip.com:80", {}),
+        ("domain", "icanhazip.com,src,flows", {}),
+        ("domain", "icanhazip.com\nip,192.0.2.1,both,flows", {}),
+        ("domain", "icanhazip.com", {"evidence_type": "NOT_A_DETECTION"}),
+        ("domain", "icanhazip.com", {"dst_port": 80}),
+        ("organization", "cloudflare", {}),
+        ("mac", "not-a-mac", {}),
+        ([], "icanhazip.com", {}),
+    ],
+)
 def test_web_named_whitelist_rejects_unsupported_or_ambiguous_rules(
-    kind: object, value: str, options: dict,
+    kind: object,
+    value: str,
+    options: dict,
 ) -> None:
     """Reject invalid kinds, CSV injection and unsupported scope before writes.
 
@@ -10238,16 +11628,25 @@ def test_web_named_whitelist_rejects_unsupported_or_ambiguous_rules(
     reader = RunDataReader.__new__(RunDataReader)
     reader.redis = Mock()
     with pytest.raises(ValueError):
-        reader.save_whitelist_rule("add", value, "dst", "alerts", rule_type=kind, **options)
+        reader.save_whitelist_rule(
+            "add", value, "dst", "alerts", rule_type=kind, **options
+        )
     reader.redis.hset.assert_not_called()
 
 
-@pytest.mark.parametrize("input_type,saved,read_latest", [
-    ("interface", False, False), ("stdin", False, False),
-    ("pcap", False, True), ("interface", True, True),
-])
+@pytest.mark.parametrize(
+    "input_type,saved,read_latest",
+    [
+        ("interface", False, False),
+        ("stdin", False, False),
+        ("pcap", False, True),
+        ("interface", True, True),
+    ],
+)
 def test_detection_range_clock_does_not_scan_live_history(
-    input_type: str, saved: bool, read_latest: bool,
+    input_type: str,
+    saved: bool,
+    read_latest: bool,
 ) -> None:
     """Use wall time during capture and retain saved-data clock semantics.
 
@@ -10263,7 +11662,9 @@ def test_detection_range_clock_does_not_scan_live_history(
     reader.saved_view = saved
     connection = Mock()
     connection.execute.return_value.fetchone.return_value = [123.0]
-    assert reader._latest_detection_time(connection, "alerts") == (123.0 if read_latest else 0.0)
+    assert reader._latest_detection_time(connection, "alerts") == (
+        123.0 if read_latest else 0.0
+    )
     assert connection.execute.called is read_latest
     with pytest.raises(ValueError):
         reader._latest_detection_time(connection, "untrusted_table")
