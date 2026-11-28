@@ -4842,6 +4842,42 @@ const tCellReasonLabels = {
   anergy_expired: "The anergy period ended, so the antigen can be evaluated again.",
 };
 
+/** Show the next requirement for each state using this run's T Cell rules.
+ * @param {Object} rules Effective thresholds and windows from the backend.
+ * @returns {void}
+ */
+function renderTCellStateHelp(rules) {
+  const guide = byId("t-cell-state-guide");
+  guide.replaceChildren();
+  const pamp = rules?.profiles?.PAMP;
+  const damp = rules?.profiles?.DAMP;
+  if (!pamp || !damp) {
+    guide.append(text("p", "Run thresholds are unavailable."));
+    return;
+  }
+  const coThresholds = `PAMP-primed ≥${numeric(pamp.co_stimulation).toFixed(2)}; DAMP-primed ≥${numeric(damp.co_stimulation).toFixed(2)}`;
+  const effectorGate = `novel regex, related PAMPs ≥${pamp.effector_related} if PAMP-primed or ≥${damp.effector_related} if DAMP-primed, and effector score ≥${numeric(pamp.effector).toFixed(2)} or ≥${numeric(damp.effector).toFixed(2)} respectively`;
+  const memoryGate = `familiar regex, related PAMPs ≥${pamp.memory_related} if PAMP-primed or ≥${damp.memory_related} if DAMP-primed, recent/previous danger ≤${numeric(rules.memory_trend_ratio_max).toFixed(2)}, and memory score ≥${numeric(pamp.memory).toFixed(2)} or ≥${numeric(damp.memory).toFixed(2)} respectively`;
+  const weights = rules.weights || {};
+  const rows = [
+    [0, "Mature", "New PAMP or DAMP evidence must contain an extractable value matched by an accepted Regex Generator pattern. No score threshold. A value without a match becomes anergic."],
+    [1, "Recognized", `A later PAMP matching this antigen or regex, or a later DAMP from the same IP, must raise co-stimulation to ${coThresholds} within ${formatDuration(pamp.wait_seconds)} if PAMP-primed or ${formatDuration(damp.wait_seconds)} if DAMP-primed. Score = ${Math.round(numeric(weights.confidence) * 100)}% current evidence confidence + ${Math.round(numeric(weights.related_pamps) * 100)}% related PAMP score + ${Math.round(numeric(weights.danger) * 100)}% danger. Related PAMP score = min(1, count with same antigen or regex / ${numeric(rules.related_pamps_saturation).toFixed(2)}) over ${formatDuration(rules.related_lookback_seconds)}; danger = min(1, (PAMP + ${numeric(rules.damp_danger_weight).toFixed(2)} × DAMP threat×confidence sums) / ${numeric(rules.danger_saturation).toFixed(2)}). If the wait expires, the cell becomes anergic.`],
+    [2, "Anergic", `Wait for the ${formatDuration(rules.anergy_ttl_seconds)} suppression period to expire. The next PAMP or DAMP observation can then return the cell to mature for a new regex check; no score can bypass the timer.`],
+    [3, "Activated", `A new PAMP matching this antigen or regex, or a new DAMP from the same IP, must pass one context gate within ${formatDuration(pamp.wait_seconds)} if PAMP-primed or ${formatDuration(damp.wait_seconds)} if DAMP-primed; the activating observation cannot count again. Effector: ${effectorGate}. Memory: ${memoryGate}. Novel means no stored memory or same-regex activity in ${formatDuration(rules.novelty_window_seconds)}. The latest ${formatDuration(rules.context_recent_window_seconds)} is compared with the previous equal window. Effector score = 0.45 × recent danger + 0.25 × related PAMP score + 0.30 × novelty. Memory score = 0.60 × danger decrease + 0.25 × familiarity + 0.15 × related-count stability. If neither gate passes, the cell returns to mature. Activation alone does not block.`],
+    [4, "Effector", `A later matching observation can move this cell to memory only if the memory gate passes: ${memoryGate}. Repeat containment for this cell is limited by a ${formatDuration(rules.effector_cooldown_seconds)} cooldown; blocking may be simulated.`],
+    [5, "Memory", "No new threshold is required. Later matching evidence keeps this cell in memory; it does not create another memory record."],
+  ];
+  rows.forEach(([stateNumber, name, requirement]) => {
+    guide.append(text("p", [text("strong", name), text("span", requirement)]));
+    const stateNode = document.querySelector(`#t-cell-cycle [data-t-cell-state="${stateNumber}"]`);
+    if (!stateNode) return;
+    const tooltip = document.createElementNS("http://www.w3.org/2000/svg", "title");
+    tooltip.textContent = `${name} — next requirement: ${requirement}`;
+    stateNode.querySelector("title")?.remove();
+    stateNode.prepend(tooltip);
+  });
+}
+
 /** Explain the current state of one stored T Cell.
  * @param {Object} item Cell state returned by the backend.
  * @returns {HTMLElement} State label with expandable decision details.
@@ -4933,6 +4969,7 @@ function tCellTransitionDetail(item) {
 async function loadTCell() {
   const payload = await api("t-cell", "/api/immune/t-cell", false);
   if (!payload) return;
+  renderTCellStateHelp(payload.rules);
   byId("t-cell-status").textContent = payload.available
     ? "Read-only view of stored cells and the newest 100 state transitions. A configured persistent store may include previous runs."
     : "No T Cell store is available for this run.";
