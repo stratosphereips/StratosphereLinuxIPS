@@ -95,6 +95,7 @@ parameters:
   # This directory stores databases and runtime-generated files that must
   # persist across different slips runs and should not be overwritten.
   # this dir is inside slips root dir.
+  # This is the same directory for live captures and for file/pcap analysis.
   permanent_dir: permanent
 
   # Default pcap packet filter. Used with zeek pcapfilter : 'ip or not ip'
@@ -183,6 +184,65 @@ parameters:
   client_ips: []
 
 #############################
+# Flow retention: how long Slips keeps raw flows when analysing
+# a live network interface, so the database doesn't grow forever.
+# - Flows that are part of an alert's evidence ( aka linked flows ) are kept longer than the rest.
+# - Not applied when you analyse a pcap/Zeek file; all flows are kept then.
+flow_retention:
+  # Set to false to keep all flows forever (the database will keep growing unlimited).
+  # disclaimer: setting it to False eats disk space.
+  enabled: true
+  # Hours to keep flows that are not linked to any evidence.
+  ordinary_hours: 24
+  # Days to keep flows that ARE linked to evidence (should be >= ordinary_hours).
+  linked_days: 30
+  # Soft size limit for the flow database, in MB. Above it, Slips deletes the
+  # oldest flows early: unlinked ones first, then linked ones.
+  # 0 = no size limit.
+  max_size_mb: 512
+  # Even when the size limit is exceeded, never delete unlinked flows younger
+  # than this many minutes, so detectors can still attach evidence to them.
+  size_min_age_minutes: 60
+
+#############################
+# Detection history: how long Slips keeps the details of past detections
+# (alerts and their evidence) so you can review them in the web interface.
+# Data goes through two stages:
+#   1. Active: recent details, stored in the main database
+#      (<output_dir>/databases/flows.sqlite).
+#   2. Archived: details older than active_days are moved out of flows.sqlite
+#      database into monthly archive files
+#      (<output_dir>/databases/archives/detections-YYYY-MM.sqlite), which
+#      are deleted after archive_retention_days.
+detection_history:
+  # Set to false to turn this cleanup off (history will keep growing).
+  # disclaimer: setting it to False eats disk space.
+  enabled: true
+  # Days detection details stay in the active database before being archived.
+  active_days: 90
+  # Soft size limit for the active database, in MB. Above it, details are
+  # archived earlier than active_days. 0 = no size limit.
+  max_active_size_mb: 2048
+  # Even above the size limit, details younger than this many hours are never
+  # archived early.
+  min_active_hours: 24
+
+  # Days an archive file is kept after its last write, then deleted.
+  archive_retention_days: 30
+  # Maximum size of a single archive file, in MB (a new file starts after it).
+  archive_file_size_mb: 256
+  # Soft size limit for all archives together, in MB. Above it, the oldest
+  # archive files are deleted early. 0 = no size limit.
+  max_archive_size_mb: 4096
+  # Stop archiving when free disk space drops below this many MB. 0 = never.
+  min_free_disk_mb: 1024
+
+  # Slips log files: rotate a log once it reaches this size (MB), and keep
+  # this many rotated logs.
+  log_max_size_mb: 64
+  log_backup_count: 30
+
+#############################
 Debug:
   # Generate latency, throughput, and other performance related CSV files and plots in output/performance_plots/ for debugging
   # When enabled, Slips records extra per-flow/per-minute performance data from
@@ -195,8 +255,9 @@ Debug:
 #############################
 detection:
   # Evidence detection threshold is used for non-live traffic only, such as
-  # pcaps and Zeek directories. It is the minimum accumulated threat level per
-  # time window needed to generate an alert for that IP in non-live analysis.
+  # pcaps and Zeek directories. The alert threshold for one host/time window is
+  # evidence_detection_threshold * time_window_width (seconds) / 60.
+  # Compare this threshold with the sum of threat value * confidence.
   # It controls how sensitive Slips is.
   # The default 0.25 value gives you balanced detections with
   # the optimal false positive rate and TPR.
@@ -215,13 +276,14 @@ detection:
   # Make Slips pop up alerts? Both Linux and Macos
   popup_alerts: false
 
-  # these risk weights define different sensitivity levels in slips.
-  # the higher the risk weight, the more sensitive slips is, the more alerts you will get.
+  # Live score = sum of threat value * confidence, multiplied by the active risk weight.
+  # Risk starts low and rises after alerts; the highest reached weight is shared across hosts.
+  # These levels are separate from evidence threat levels. Higher weight means more sensitive.
   low_risk_weight: 0.32
   medium_risk_weight: 1
   high_risk_weight: 1.72
-  # When the accumulated evidence weights reach this threshold, slips sets an evidence.
-  # the lower this value is, the more alerts slips will generate.
+  # Generate a live alert when the live score reaches this value.
+  # Lower means more sensitive. PCAP/log analysis uses evidence_detection_threshold instead.
   risk_accumulated_threat_level: 5
 
 #############################
@@ -431,6 +493,8 @@ regex_generator:
   # inside parameters.permanent_dir. If set, it takes precedence over
   # store_dir and lets the generator reuse the same DBs across many Slips
   # restarts.
+  # When Slips analyses a file/pcap with -m -f, this is ignored and
+  # store_dir (inside the output dir) is used, so the live DBs are not changed.
   persistent_store_dir: databases/regex_store
 
   # Persist rejected regexes in generated_regexes.sqlite.
@@ -488,6 +552,8 @@ t_cell:
   # Optional stable directory for the T Cell SQLite database.
   # Leave this empty for normal runs because T Cell state is run-specific.
   # If set, relative paths are resolved inside parameters.permanent_dir.
+  # When Slips analyses a file/pcap with -m -f, this is ignored and
+  # store_dir (inside the output dir) is used.
   persistent_store_dir: ""
 
   # Keep processed evidence observations for this many seconds.
@@ -627,10 +693,9 @@ ml_linear_model:
   model_load_path: modules/ml_linear_model/artifacts/model.bin
   preprocess_load_path: modules/ml_linear_model/artifacts/scaler.bin
   pca_load_path: modules/ml_linear_model/artifacts/pca.bin
-  # Store paths point to custom artifacts so training does not overwrite provided ones.
-  model_store_path: modules/ml_linear_model/artifacts/model_custom.bin
-  preprocess_store_path: modules/ml_linear_model/artifacts/scaler_custom.bin
-  pca_store_path: modules/ml_linear_model/artifacts/pca_custom.bin
+  # Models you train are saved for you, and never replace the provided ones:
+  # - when analyzing a file (-f): <output dir>/ml_linear_model/models/
+  # - on an interface or a growing dir: <permanent_dir>/ml_linear_model/models/
 
 ############################ #
 ml_online_model:
@@ -677,10 +742,9 @@ ml_online_model:
   model_load_path: modules/ml_online_model/artifacts/model.bin
   preprocess_load_path: modules/ml_online_model/artifacts/scaler.bin
   pca_load_path: modules/ml_online_model/artifacts/pca.bin
-  # Store paths point to custom artifacts so training does not overwrite provided ones.
-  model_store_path: modules/ml_online_model/artifacts/model_custom.bin
-  preprocess_store_path: modules/ml_online_model/artifacts/scaler_custom.bin
-  pca_store_path: modules/ml_online_model/artifacts/pca_custom.bin
+  # Models you train are saved for you, and never replace the provided ones:
+  # - when analyzing a file (-f): <output dir>/ml_online_model/models/
+  # - on an interface or a growing dir: <permanent_dir>/ml_online_model/models/
 
   # PCA training params (used only in mode: train)
   pca_n_components: 11
@@ -783,8 +847,9 @@ threatintelligence:
   local_threat_intelligence_files: config/local_ti_files/
 
   # yamllint disable-line rule:line-length
-  # The remote TI files will be temporaly stored in this directory
-  download_path_for_remote_threat_intelligence: modules/threat_intelligence/remote_data_files/
+  # The remote TI files will be temporaly stored in this directory.
+  # If empty, <parameters.permanent_dir>/remote_data_files/ is used.
+  download_path_for_remote_threat_intelligence: ""
 
   # Update period of threat_intelligence files. How often should Slips update
   # the IoCs.
@@ -1114,7 +1179,7 @@ web_interface:
   # Listen only on localhost, or on the IPv4 address of the monitored interface.
   # Allowed values: localhost, interface
   bind: localhost
-  # Define the port to use
+  # Web listener port. Override for one run with ./slips.py -w --web-port 55002.
   port: 55000
   # Require the shared redis/web password to log in before granting access.
   # Only disable this for CI/tests - never on a machine reachable beyond

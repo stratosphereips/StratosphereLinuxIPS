@@ -38,6 +38,7 @@ DB_MANAGER = "slips_files.core.database.database_manager.DBManager"
 
 
 class ModuleFactory:
+
     def __init__(self):
         self.profiler_queue = Queue()
         self.input_queue = Queue()
@@ -47,8 +48,60 @@ class ModuleFactory:
         """default is o port 6379, this is the one we're using in conftest"""
         return self.create_db_manager_obj(6379)
 
+    def create_redis_publisher_obj(self) -> object:
+        """Return a Redis publisher with a mocked client and no connection."""
+        from slips_files.core.database.redis_db.database import RedisDB
+
+        db = object.__new__(RedisDB)
+        db.r = Mock()
+        return db
+
     def mocked_init_flock(self):
         self.lockfile_path = "/tmp/fake.lock"
+
+    def _assert_redis_has_no_run_owner(self, port: int) -> None:
+        """Refuse to write unit-test data into an existing Slips run.
+
+        Parameters:
+            port: Redis port requested by the test.
+        """
+        import redis
+        from slips_files.common.slips_utils import utils
+        from slips_files.core.database.redis_db.redis_auth import (
+            try_connect_with_and_without_password,
+        )
+
+        if not utils.is_port_in_use(port):
+            return
+        client = None
+        try:
+            client = try_connect_with_and_without_password(
+                redis.Redis,
+                host="127.0.0.1",
+                port=port,
+                db=0,
+                decode_responses=True,
+                socket_connect_timeout=0.5,
+                socket_timeout=0.5,
+            )
+            owner = client.hget("analysis", "output_dir")
+            if owner:
+                raise RuntimeError(
+                    f"Refusing unit-test writes to Redis port {port}: "
+                    f"it belongs to Slips run {owner}. "
+                    "Use a separate Redis instance for tests."
+                )
+        except (
+            redis.exceptions.ConnectionError,
+            redis.exceptions.TimeoutError,
+        ) as error:
+            raise RuntimeError(
+                f"Cannot verify ownership of Redis port {port}; "
+                "refusing unit-test writes."
+            ) from error
+        finally:
+            if client is not None:
+                client.close()
 
     def create_db_manager_obj(
         self,
@@ -58,12 +111,25 @@ class ModuleFactory:
         start_redis_server=True,
         disabled_detections: list[str] | None = None,
     ):
-        from slips_files.core.database.database_manager import DBManager
+        """Create a database manager for tests without flushing by default.
 
+        Parameters:
+            port: Redis port used by the test database.
+            output_dir: Directory for test output.
+            flush_db: Whether to clear Redis during initialization.
+            start_redis_server: Whether the test may start Redis.
+            disabled_detections: Detection names disabled in the test.
+
+        Returns:
+            Configured test database manager.
         """
-        flush_db is False by default  because we use this function to check
-        the db after integration tests to make sure everything's going fine
-        """
+        self._assert_redis_has_no_run_owner(port)
+        from slips_files.core.database.database_manager import DBManager
+        from slips_files.common.parsers.config_parser import ConfigParser
+
+        # Redis authentication reads the real persistent path while the
+        # constructor below temporarily mocks builtins.open.
+        ConfigParser()
 
         mock_ctx = MagicMock()
         mock_ctx.__enter__.return_value = None
@@ -81,7 +147,16 @@ class ModuleFactory:
         )
         conf.get_tw_width_as_float = Mock(return_value=3600.0)
         conf.get_tw_width_in_seconds = Mock(return_value=3600)
-        conf.get_args = Mock(return_value=Mock(killall=False))
+        # realistic args: slips reads these during RedisDB.__new__
+        slips_args = Mock(
+            killall=False,
+            interface=None,
+            access_point=None,
+            growing=False,
+            save=False,
+            is_slips_started_by_an_update=False,
+        )
+        conf.get_args = Mock(return_value=slips_args)
         conf.client_ips = Mock(return_value=[])
         conf.use_local_p2p = Mock(return_value=False)
         conf.permanent_dir = Mock(return_value="permanent")
@@ -136,6 +211,37 @@ class ModuleFactory:
         assert db.get_used_redis_port() == port
         return db
 
+    def create_host_profile_store_obj(
+        self,
+        db_path,
+        run_name="run",
+        network_state_lookup=None,
+        interfaces=None,
+    ):
+        """Create a real host profile store on a test database file.
+
+        Parameters:
+            db_path: Path of the SQLite file, usually inside tmp_path.
+            run_name: Name that isolates unknown networks of this run.
+            network_state_lookup: Returns the network state of an interface.
+            interfaces: Monitored interface names.
+
+        Returns:
+            Store connected to db_path.
+        """
+        from slips_files.core.database.sqlite_db.host_profiles import (
+            HostProfileStore,
+        )
+
+        return HostProfileStore(
+            self.logger,
+            db_path,
+            os.getpid(),
+            run_name,
+            network_state_lookup or (lambda _: {}),
+            interfaces or [],
+        )
+
     def create_main_obj(self):
         try:
             from slips.main import Main
@@ -170,6 +276,7 @@ class ModuleFactory:
             ppid=Mock(),
             bloom_filters_manager=Mock(),
         )
+        http_analyzer._setup()
         http_analyzer.print = Mock()
         return http_analyzer
 
@@ -203,6 +310,7 @@ class ModuleFactory:
             ppid=Mock(),
             bloom_filters_manager=Mock(),
         )
+        llm._setup()
         llm.db.channels.LLM_REQUEST = "llm_request"
         llm.db.channels.LLM_RESPONSE = "llm_response"
         llm.channels = {"llm_request": llm.c1}
@@ -270,6 +378,7 @@ class ModuleFactory:
             ppid=12345,
             bloom_filters_manager=Mock(),
         )
+        regex_generator._setup()
         regex_generator.db.channels.LLM_REQUEST = "llm_request"
         regex_generator.db.channels.LLM_RESPONSE = "llm_response"
         regex_generator.channels = {
@@ -310,6 +419,7 @@ class ModuleFactory:
             ppid=12345,
             bloom_filters_manager=Mock(),
         )
+        alert_summary._setup()
         alert_summary.db.channels.LLM_REQUEST = "llm_request"
         alert_summary.db.channels.LLM_RESPONSE = "llm_response"
         alert_summary.subscribe_to_channels()
@@ -410,6 +520,7 @@ class ModuleFactory:
             ppid=12345,
             bloom_filters_manager=Mock(),
         )
+        t_cell._setup()
         t_cell.db.get_generated_regexes.return_value = []
         t_cell.db.get_generated_regexes_count.return_value = 0
         t_cell.db.get_enabled_modules.return_value = [
@@ -451,6 +562,7 @@ class ModuleFactory:
             ppid=Mock(),
             bloom_filters_manager=Mock(),
         )
+        fm._setup()
         fm.print = Mock()
         return fm
 
@@ -468,6 +580,7 @@ class ModuleFactory:
             ppid=Mock(),
             bloom_filters_manager=Mock(),
         )
+        virustotal._setup()
         virustotal.print = Mock()
         virustotal.__read_configuration = Mock()
         return virustotal
@@ -489,6 +602,7 @@ class ModuleFactory:
                 ppid=Mock(),
                 bloom_filters_manager=Mock(),
             )
+            arp._setup()
         arp.print = Mock()
         arp.evidence_filter.is_slips_peer = Mock(return_value=False)
         return arp
@@ -549,10 +663,10 @@ class ModuleFactory:
         with (
             patch(f"{daemon_module}.Daemon.read_pidfile", return_value=None),
             patch(f"{daemon_module}.Daemon.read_configuration"),
+            patch(f"{daemon_module}.Daemon.prepare_output_dir"),
             patch("builtins.open", mock_open(read_data=None)),
         ):
             slips = MagicMock()
-            slips.args.stopdaemon = True
             slips.args.is_slips_started_by_an_update = False
             slips.args.output = "output"
             daemon = Daemon(slips)
@@ -636,6 +750,10 @@ class ModuleFactory:
 
         with (
             patch(
+                "modules.blocking.blocking.platform.system",
+                return_value="Linux",
+            ),
+            patch(
                 "modules.blocking.blocking.utils.get_sudo_according_to_env",
                 return_value="",
             ),
@@ -653,10 +771,11 @@ class ModuleFactory:
                 redis_port=6379,
                 termination_event=Mock(),
                 slips_args=Mock(),
-                conf=Mock(),
+                conf=Mock(enable_local_whitelist=Mock(return_value=False)),
                 ppid=Mock(),
                 bloom_filters_manager=Mock(),
             )
+            blocking._setup()
         # override the print function to avoid broken pipes
         blocking.print = Mock()
         blocking.blocking_log_path = Mock()
@@ -694,6 +813,7 @@ class ModuleFactory:
             ppid=Mock(),
             bloom_filters_manager=Mock(),
         )
+        flowalerts._setup()
         flowalerts.print = Mock()
         return flowalerts
 
@@ -713,6 +833,7 @@ class ModuleFactory:
             ppid=Mock(),
             bloom_filters_manager=Mock(),
         )
+        brute_force_detector._setup()
         brute_force_detector.print = Mock()
         return brute_force_detector
 
@@ -779,6 +900,7 @@ class ModuleFactory:
             ppid=Mock(),
             bloom_filters_manager=Mock(),
         )
+        conn_analyzer._setup()
         conn_analyzer.print = Mock()
         return conn_analyzer
 
@@ -811,6 +933,7 @@ class ModuleFactory:
             ppid=Mock(),
             bloom_filters_manager=Mock(),
         )
+        ip_info._setup()
         ip_info.print = Mock()
         return ip_info
 
@@ -840,6 +963,7 @@ class ModuleFactory:
             is_profiler_done_event=Mock(),
             is_input_failed_event=Mock(),
         )
+        input._setup()
         input.db = mock_db
         input.mark_self_as_done_processing = Mock()
         input.bro_timeout = 1
@@ -873,6 +997,7 @@ class ModuleFactory:
             ppid=Mock(),
             bloom_filters_manager=Mock(),
         )
+        leak_detector._setup()
         leak_detector.print = Mock()
         # this is the path containing 1 yara rule for testing,
         # it matches every pcap
@@ -882,7 +1007,8 @@ class ModuleFactory:
         return leak_detector
 
     @patch(MODULE_DB_MANAGER, name="mock_db")
-    def create_profiler_obj(self, mock_db):
+    @patch("slips_files.core.profiler.AIDManager")
+    def create_profiler_obj(self, mock_aid: Mock, mock_db: Mock) -> object:
         from slips_files.core.profiler import Profiler
 
         slips_args = Mock()
@@ -907,6 +1033,7 @@ class ModuleFactory:
             is_input_failed_event=is_input_failed_event,
             is_profiler_done_starting_initial_workers_event=Mock(),
         )
+        profiler._setup()
         profiler.print = Mock()
         profiler.local_whitelist_path = "tests/unit/test_whitelist.conf"
         profiler.db = mock_db
@@ -932,6 +1059,7 @@ class ModuleFactory:
             aid_manager=Mock(),
             is_input_done_event=Mock(),
         )
+        profiler._setup()
         profiler.print = Mock()
         profiler.db = mock_db
         return profiler
@@ -953,6 +1081,47 @@ class ModuleFactory:
         main.db = mock_db
         main.args = Mock()
         return ProfilersManager(main)
+
+    @patch(MODULE_DB_MANAGER, name="mock_db")
+    def create_flow_cleanup_manager_obj(self, mock_db):
+        from managers.flow_cleanup_manager import FlowCleanupManager
+
+        main = self.create_main_obj()
+        main.db = mock_db
+        main.print = Mock()
+        main.args.interface = "eth0"
+        main.args.output = "output"
+        main.conf = Mock()
+        main.conf.flow_retention_policy.return_value = {
+            "enabled": True,
+            "ordinary_hours": 24,
+            "size_min_age_minutes": 60,
+            "linked_days": 30,
+            "max_size_mb": 512,
+        }
+        main.conf.detection_history_policy.return_value = {"enabled": False}
+        return FlowCleanupManager(main)
+
+    @patch(MODULE_DB_MANAGER, name="mock_db")
+    def create_log_rotation_manager_obj(self, mock_db):
+        from managers.log_rotation_manager import LogRotationManager
+
+        main = self.create_main_obj()
+        main.db = mock_db
+        main.print = Mock()
+        main.mode = "interactive"
+        main.args.output = "output"
+        main.logger = Mock()
+        main.logger.slips_logfile = os.path.join("output", "slips.log")
+        main.logger.errors_logfile = os.path.join("output", "errors.log")
+        main.conf = Mock()
+        main.conf.detection_history_policy.return_value = {
+            "enabled": True,
+            "log_max_size_mb": 1,
+            "log_backup_count": 30,
+            "archive_retention_days": 30,
+        }
+        return LogRotationManager(main)
 
     @patch(MODULE_DB_MANAGER, name="mock_db")
     def create_host_ip_manager_obj(self, mock_db):
@@ -993,6 +1162,7 @@ class ModuleFactory:
             ppid=Mock(),
             bloom_filters_manager=Mock(),
         )
+        threatintel._setup()
         threatintel.print = Mock()
         return threatintel
 
@@ -1018,6 +1188,7 @@ class ModuleFactory:
             ppid=Mock(),
             bloom_filters_manager=Mock(),
         )
+        update_manager._setup()
         update_manager.print = Mock()
         return update_manager
 
@@ -1204,6 +1375,7 @@ class ModuleFactory:
             ppid=Mock(),
             bloom_filters_manager=Mock(),
         )
+        network_discovery._setup()
         return network_discovery
 
     def create_markov_chain_obj(self):
@@ -1221,10 +1393,11 @@ class ModuleFactory:
             redis_port=6379,
             termination_event=Mock(),
             slips_args=Mock(),
-            conf=Mock(),
+            conf=Mock(enable_local_whitelist=Mock(return_value=False)),
             ppid=Mock(),
             bloom_filters_manager=Mock(),
         )
+        poisoner._setup()
         return poisoner
 
     @patch(MODULE_DB_MANAGER, name="mock_db")
@@ -1237,7 +1410,7 @@ class ModuleFactory:
         ):
             handler = EvidenceHandler(
                 logger=Mock(),
-                output_dir="/tmp",
+                output_dir=os.path.join("output", f"unit_tests_{os.getpid()}"),
                 redis_port=6379,
                 termination_event=Mock(),
                 slips_args=Mock(),
@@ -1245,6 +1418,7 @@ class ModuleFactory:
                 ppid=Mock(),
                 bloom_filters_manager=Mock(),
             )
+            handler._setup()
         handler.db = mock_db
         return handler
 
@@ -1283,7 +1457,7 @@ class ModuleFactory:
         ):
             worker = EvidenceHandlerWorker(
                 logger=self.logger,
-                output_dir="/tmp",
+                output_dir=os.path.join("output", f"unit_tests_{os.getpid()}"),
                 redis_port=6379,
                 termination_event=Mock(),
                 slips_args=Mock(),
@@ -1295,6 +1469,7 @@ class ModuleFactory:
                 evidence_logger_q=Mock(),
                 notify=None,
             )
+            worker._setup()
 
         worker.db = mock_db
         worker.print = Mock()
@@ -1331,7 +1506,7 @@ class ModuleFactory:
             handler = EvidenceLogger(
                 logger_stop_signal=Mock(),
                 evidence_logger_q=Mock(),
-                output_dir="/tmp",
+                output_dir=os.path.join("output", f"unit_tests_{os.getpid()}"),
             )
         return handler
 
@@ -1391,6 +1566,7 @@ class ModuleFactory:
             ppid=Mock(),
             bloom_filters_manager=Mock(),
         )
+        risk_iq._setup()
         risk_iq.db = mock_db
         return risk_iq
 
@@ -1411,6 +1587,7 @@ class ModuleFactory:
             ppid=Mock(),
             bloom_filters_manager=Mock(),
         )
+        tl._setup()
         tl.db = mock_db
         return tl
 
@@ -1579,6 +1756,7 @@ class ModuleFactory:
 
         conf = Mock()
         conf.web_interface_port = 55000
+        conf.permanent_dir = Mock(return_value="permanent")
         module = WebInterface(
             logger=self.logger,
             output_dir="output",
@@ -1589,5 +1767,6 @@ class ModuleFactory:
             ppid=12345,
             bloom_filters_manager=Mock(),
         )
+        module._setup()
         module.print = Mock()
         return module

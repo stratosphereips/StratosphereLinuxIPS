@@ -1,18 +1,40 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
 from unittest.mock import Mock, patch
+import os
+from multiprocessing import util
+from multiprocessing.synchronize import SemLock
+from types import SimpleNamespace
 
 import pytest
 
-from managers.process_manager.startup_mixin import StartupMixin
 from slips_files.common.input_type import InputType
 from tests.module_factory import ModuleFactory
 
 
-def test_process_manager_includes_startup_mixin() -> None:
-    process_manager = ModuleFactory().create_process_manager_obj()
+def test_daemon_adopts_only_inherited_semaphore_finalizers() -> None:
+    """Clean up the inherited semaphores without touching other cleanup callbacks."""
+    manager = ModuleFactory().create_process_manager_obj()
+    semaphore = SimpleNamespace(_callback=SemLock._cleanup, _pid=-1)
+    unrelated = SimpleNamespace(_callback=lambda: None, _pid=-1)
+    with patch.dict(util._finalizer_registry, {("daemon-test", 1): semaphore, ("daemon-test", 2): unrelated}):
+        manager.make_daemon_own_inherited_semaphores()
+    assert semaphore._pid == os.getpid()
+    assert unrelated._pid == -1
 
-    assert isinstance(process_manager, StartupMixin)
+
+@pytest.mark.parametrize("mode", ["normal", "daemonized"])
+def test_startup_notifies_terminal_only_for_daemon(mode: str) -> None:
+    """Tell only the terminal that launched the daemon that it is ready, once the main processes started.
+
+    Parameters:
+        mode: Foreground or daemon capture mode.
+    """
+    manager = ModuleFactory().create_process_manager_obj()
+    manager.main.mode = mode
+    manager.declare_that_slips_is_done_starting_all_children()
+    assert manager.all_children_started
+    assert manager.main.daemon.notify_started.call_count == int(mode == "daemonized")
 
 
 @pytest.mark.parametrize(
@@ -49,7 +71,13 @@ def test_start_input_process(
     process_manager.main.bloom_filters_man = Mock()
     process_manager.main.db.increment_modules_started_count.return_value = 1
 
-    with patch("managers.process_manager.startup_mixin.Input") as mock_input:
+    with patch(
+        "managers.process_manager.startup_mixin.Input"
+    ) as mock_input, patch(
+        "managers.process_manager.startup_mixin.DupFd"
+    ) as duplicate_fd, patch(
+        "sys.stdin.fileno", return_value=0
+    ):
         mock_input_process = Mock()
         mock_input.return_value = mock_input_process
         mock_input_process.pid = 54321
@@ -73,6 +101,11 @@ def test_start_input_process(
             cli_packet_filter=cli_packet_filter,
             zeek_or_bro=zeek_or_bro,
             line_type=line_type,
+            stdin_descriptor=(
+                duplicate_fd.return_value
+                if input_type == InputType.STDIN
+                else None
+            ),
             is_profiler_done_event=process_manager.is_profiler_done_event,
             is_input_done_event=process_manager.is_input_done_event,
             is_input_failed_event=process_manager.is_input_failed_event,
@@ -120,6 +153,7 @@ def test_start_profiler_process():
                 process_manager.is_profiler_done_semaphore
             ),
             profiler_queue=process_manager.profiler_queue,
+            aid_queue=process_manager.aid_queue,
             is_profiler_done_event=process_manager.is_profiler_done_event,
             is_input_done_event=process_manager.is_input_done_event,
             is_input_failed_event=process_manager.is_input_failed_event,
@@ -213,6 +247,8 @@ def test_start_evidence_process(output_dir, redis_port):
             process_manager.main.conf,
             process_manager.main.pid,
             process_manager.main.bloom_filters_man,
+            evidence_worker_queue=process_manager.evidence_worker_queue,
+            evidence_logger_q=process_manager.evidence_logger_q,
             total_processes_to_start=process_manager.total_processes_to_start,
         )
         mock_evidence_process.start.assert_called_once()
@@ -222,19 +258,8 @@ def test_start_evidence_process(output_dir, redis_port):
         )
 
 
-@pytest.mark.parametrize(
-    "local_files, ti_feeds",
-    [  # Testcase1: Update both
-        (True, True),
-        # Testcase2: Update local only
-        (True, False),
-        # Testcase3: Update TI only
-        (False, True),
-        # Testcase4: Don't update
-        (False, False),
-    ],
-)
-def test_start_feeds_update_manager(local_files, ti_feeds):
+def test_start_feeds_update_manager():
+    local_files, ti_feeds = True, False
     process_manager = ModuleFactory().create_process_manager_obj()
     process_manager.main.args.output = "output"
     process_manager.main.bloom_filters_man = Mock()

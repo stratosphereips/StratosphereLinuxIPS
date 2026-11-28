@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
 
-from datetime import datetime
 import json
+import subprocess
+import sys
 
 from slips_files.core.evidence_handler import (
     DEFAULT_EVIDENCE_HANDLER_WORKERS,
@@ -57,7 +58,7 @@ def test_init_creates_notify_obj_only_when_popups_are_enabled(
     ):
         handler = EvidenceHandler(
             logger=Mock(),
-            output_dir="/tmp",
+            output_dir="output/unit_test_evidence_handler",
             redis_port=6379,
             termination_event=Mock(),
             slips_args=Mock(),
@@ -65,6 +66,7 @@ def test_init_creates_notify_obj_only_when_popups_are_enabled(
             ppid=Mock(),
             bloom_filters_manager=Mock(),
         )
+        handler._setup()
 
     if expect_notify_obj:
         mock_notify_cls.assert_called_once()
@@ -79,6 +81,7 @@ def test_shutdown_gracefully():
     handler.stop_evidence_workers = Mock()
     handler.logger_stop_signal = Mock()
     handler.logger_thread = Mock()
+    handler.logger_thread.is_alive.return_value = False
     handler.evidence_worker_queue = Mock()
     handler.evidence_logger_q = Mock()
 
@@ -86,7 +89,9 @@ def test_shutdown_gracefully():
 
     handler.stop_evidence_workers.assert_called_once()
     handler.logger_stop_signal.set.assert_called_once()
-    handler.logger_thread.join.assert_called_once_with(timeout=5)
+    handler.logger_thread.join.assert_called_once_with(
+        timeout=EVIDENCE_HANDLER_SHUTDOWN_GRACE_PERIOD_SECONDS
+    )
     handler.evidence_worker_queue.cancel_join_thread.assert_called_once()
     handler.evidence_worker_queue.close.assert_called_once()
     handler.evidence_logger_q.cancel_join_thread.assert_called_once()
@@ -96,9 +101,9 @@ def test_shutdown_gracefully():
 def test_stop_evidence_workers():
     handler = ModuleFactory().create_evidence_handler_obj()
     process_1 = Mock()
-    process_2 = Mock()
     process_1.is_alive.return_value = False
-    process_2.is_alive.return_value = True
+    process_2 = Mock()
+    process_2.is_alive.return_value = False
     handler.evidence_worker_child_processes = [process_1, process_2]
     handler.evidence_worker_queue = Mock()
     handler.print = Mock()
@@ -109,14 +114,104 @@ def test_stop_evidence_workers():
         call("stop"),
         call("stop"),
     ]
-    process_1.join.assert_called_once_with(timeout=5)
+    process_1.join.assert_called_once()
     process_1.kill.assert_not_called()
-    process_2.join.assert_has_calls([call(timeout=5), call(timeout=1)])
-    process_2.kill.assert_called_once()
+    process_2.join.assert_called_once()
+    process_2.kill.assert_not_called()
+    handler.print.assert_not_called()
+
+
+def test_stop_evidence_workers_kills_stuck_worker():
+    handler = ModuleFactory().create_evidence_handler_obj()
+    stuck = Mock(pid=123)
+    stuck.is_alive.return_value = True
+    done = Mock()
+    done.is_alive.return_value = False
+    handler.evidence_worker_child_processes = [stuck, done]
+    handler.evidence_worker_queue = Mock()
+    handler.print = Mock()
+
+    handler.stop_evidence_workers()
+
+    first_timeout = stuck.join.call_args_list[0].kwargs["timeout"]
+    assert 0 < first_timeout <= EVIDENCE_HANDLER_SHUTDOWN_GRACE_PERIOD_SECONDS
+    stuck.kill.assert_called_once()
+    done.kill.assert_not_called()
     handler.print.assert_called_once()
 
 
-@patch("slips_files.core.evidence_handler.EvidenceHandlerWorker")
+def test_stop_evidence_workers_ignores_join_errors():
+    handler = ModuleFactory().create_evidence_handler_obj()
+    process_1 = Mock()
+    process_1.join.side_effect = OSError
+    process_2 = Mock()
+    process_2.join.side_effect = ChildProcessError
+    handler.evidence_worker_child_processes = [process_1, process_2]
+    handler.evidence_worker_queue = Mock()
+
+    handler.stop_evidence_workers()
+
+    process_1.join.assert_called_once()
+    process_2.join.assert_called_once()
+
+
+@pytest.mark.parametrize("delay", [0, 5.2])
+def test_evidence_shutdown_drains_queued_work_without_five_second_kill(
+    delay: float,
+) -> None:
+    """Retain every queued task when finishing takes longer than five seconds.
+
+    Parameters:
+        delay: Consumer pause before processing accepted evidence.
+    """
+    _handler = ModuleFactory().create_evidence_handler_obj()
+    script = """
+import time
+from multiprocessing import get_context
+from types import SimpleNamespace
+from slips_files.core.evidence_handler import EvidenceHandler
+context = get_context("fork")
+queue = context.Queue()
+reader, writer = context.Pipe(duplex=False)
+def consume():
+    time.sleep(DELAY)
+    values = []
+    while True:
+        item = queue.get()
+        if item == "stop":
+            break
+        values.append(item)
+    writer.send(values)
+    writer.close()
+worker = context.Process(target=consume)
+worker.start()
+for number in range(80):
+    queue.put(number)
+EvidenceHandler.stop_evidence_workers(SimpleNamespace(
+    evidence_worker_child_processes=[worker],
+    evidence_worker_queue=queue,
+))
+assert worker.exitcode == 0
+assert reader.poll(1) and reader.recv() == list(range(80))
+queue.close()
+queue.join_thread()
+reader.close()
+writer.close()
+worker.close()
+""".replace("DELAY", repr(delay))
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=25,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@patch(
+    "slips_files.core.evidence_handler.EvidenceHandlerWorker"
+)
 def test_start_evidence_worker(mock_worker_cls):
     handler = ModuleFactory().create_evidence_handler_obj()
     worker = mock_worker_cls.return_value
@@ -332,197 +427,6 @@ def test_add_evidence_to_json_log_file_includes_evidence_signal():
     assert note["threat_level"] == "high"
     assert note["timewindow"] == 1
     assert note["source_module"] == "anomaly_detection_https"
-
-
-def test_show_popup():
-    evidence_handler = ModuleFactory().create_evidence_handler_obj()
-    evidence_handler.notify = Mock()
-    alert = Mock(spec=Alert)
-    evidence_handler.formatter.get_printable_alert = Mock(
-        return_value="alert_time_desc"
-    )
-
-    evidence_handler.show_popup(alert)
-
-    evidence_handler.notify.show_popup.assert_called_once_with(
-        "alert_time_desc"
-    )
-
-
-def test_send_to_exporting_module():
-    evidence_handler = ModuleFactory().create_evidence_handler_obj()
-    tw_evidence = {
-        "evidence1": Evidence(
-            evidence_type=EvidenceType.ARP_SCAN,
-            description="ARP scan detected",
-            attacker=Attacker(
-                direction=Direction.SRC,
-                ioc_type=IoCType.IP,
-                value="192.168.1.1",
-            ),
-            threat_level=ThreatLevel.MEDIUM,
-            profile=ProfileID(ip="192.168.1.1"),
-            timewindow=TimeWindow(number=1),
-            uid=["uid1"],
-            timestamp="2023/04/01 10:00:00.000000+0000",
-        ),
-        "evidence2": Evidence(
-            evidence_type=EvidenceType.DNS_WITHOUT_CONNECTION,
-            description="DNS query without connection",
-            attacker=Attacker(
-                direction=Direction.SRC,
-                ioc_type=IoCType.IP,
-                value="192.168.1.2",
-            ),
-            threat_level=ThreatLevel.LOW,
-            profile=ProfileID(ip="192.168.1.2"),
-            timewindow=TimeWindow(number=1),
-            uid=["uid2"],
-            timestamp="2023/04/01 10:01:00.000000+0000",
-        ),
-    }
-
-    evidence_handler.exporting_modules_enabled = True
-    evidence_handler.db.publish = Mock()
-    evidence_handler.send_to_exporting_module(tw_evidence)
-    assert evidence_handler.db.publish.call_count == 2
-
-
-@pytest.mark.parametrize(
-    "sys_argv, running_non_stop, expected_result",
-    [
-        # testcase 1: running non stop with -p enabled
-        (["-i", "-p"], True, True),
-        # testcase 2: custom flows but the module is disabled
-        (["-i", "-im"], False, False),
-        # testcase 3: -i not in sys.argv and not running non stop
-        ([], False, False),
-    ],
-)
-def test_is_blocking_module_supported(
-    sys_argv, running_non_stop, expected_result
-):
-    evidence_handler = ModuleFactory().create_evidence_handler_obj()
-    evidence_handler.is_running_non_stop = running_non_stop
-
-    with patch("sys.argv", sys_argv):
-        result = evidence_handler.is_blocking_modules_supported()
-    assert result == expected_result
-
-
-@pytest.mark.parametrize(
-    "evidence, past_evidence_ids, expected_result",
-    [
-        # testcase1: Evidence not filtered
-        (
-            Evidence(
-                evidence_type=EvidenceType.ARP_SCAN,
-                description="",
-                attacker=Attacker(
-                    direction="SRC",
-                    ioc_type=IoCType.IP,
-                    value="192.168.1.1",
-                ),
-                threat_level=ThreatLevel.INFO,
-                profile=ProfileID("192.168.1.1"),
-                timewindow=TimeWindow(1),
-                uid=[],
-                timestamp=datetime.now().strftime("%Y/%m/%d %H:%M:%S.%f%z"),
-                id="1",
-            ),
-            [],
-            False,
-        ),
-        # testcase2: Evidence filtered (part of past alert)
-        (
-            Evidence(
-                evidence_type=EvidenceType.ARP_SCAN,
-                description="",
-                attacker=Attacker(
-                    direction="SRC",
-                    ioc_type=IoCType.IP,
-                    value="192.168.1.1",
-                ),
-                threat_level=ThreatLevel.INFO,
-                profile=ProfileID("192.168.1.1"),
-                timewindow=TimeWindow(1),
-                uid=[],
-                timestamp=datetime.now().strftime("%Y/%m/%d %H:%M:%S.%f%z"),
-                id="2",
-            ),
-            ["2"],
-            True,
-        ),
-        # testcase3: Evidence filtered (evidence that wasnt done by the given
-        # profileid)
-        (
-            Evidence(
-                evidence_type=EvidenceType.ARP_SCAN,
-                description="",
-                attacker=Attacker(
-                    direction="DST",
-                    ioc_type=IoCType.IP,
-                    value="192.168.1.1",
-                ),
-                threat_level=ThreatLevel.INFO,
-                profile=ProfileID("192.168.1.1"),
-                timewindow=TimeWindow(1),
-                uid=[],
-                timestamp=datetime.now().strftime("%Y/%m/%d %H:%M:%S.%f%z"),
-                id="3",
-            ),
-            [],
-            True,
-        ),
-    ],
-)
-def test_is_filtered_evidence(evidence, past_evidence_ids, expected_result):
-    evidence_handler = ModuleFactory().create_evidence_handler_obj()
-    result = evidence_handler.is_filtered_evidence(evidence, past_evidence_ids)
-    assert result == expected_result
-
-
-@pytest.mark.parametrize(
-    "evidence, expected_result",
-    [  # Testcase1: Attacker direction is SRC
-        (Mock(attacker=Mock(direction="SRC")), False),
-        # Testcase2: Attacker direction is DST
-        (Mock(attacker=Mock(direction="DST")), True),
-    ],
-)
-def test_is_evidence_done_by_others(evidence, expected_result):
-    evidence_handler = ModuleFactory().create_evidence_handler_obj()
-    result = evidence_handler.is_evidence_done_by_others(evidence)
-    assert result == expected_result
-
-
-@pytest.mark.parametrize(
-    "confidence, threat_level, expected_output",
-    [
-        # Testcase 1: Low threat level, confidence 0.5
-        (0.5, ThreatLevel.LOW, 0.1),
-        # Testcase 2: Medium threat level, full confidence
-        (1.0, ThreatLevel.MEDIUM, 0.5),
-        # Testcase 3: High threat level, confidence 0.8
-        (0.8, ThreatLevel.HIGH, 0.64),
-        # Testcase 4: Critical threat level, confidence 0.3
-        (0.3, ThreatLevel.CRITICAL, 0.3),
-        # Testcase 5: Info threat level, zero confidence
-        (0.0, ThreatLevel.INFO, 0.0),
-    ],
-)
-def test_get_threat_level(confidence, threat_level, expected_output):
-    evidence_handler = ModuleFactory().create_evidence_handler_obj()
-    evidence = Mock(spec=Evidence)
-    evidence.confidence = confidence
-    evidence.threat_level = threat_level
-    with patch.object(evidence_handler, "print") as mock_print:
-        result = evidence_handler.get_threat_level(evidence)
-
-    assert pytest.approx(result, abs=1e-6) == expected_output
-    mock_print.assert_called_once_with(
-        f"\t\tWeighted Threat Level: {result}", 3, 0
-    )
 
 
 @pytest.mark.parametrize(

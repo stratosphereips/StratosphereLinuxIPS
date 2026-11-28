@@ -8,6 +8,7 @@ import sqlite3
 import time
 from pathlib import Path
 from typing import (
+    Any,
     Dict,
     Iterable,
     List,
@@ -19,6 +20,10 @@ from slips_files.common.printer import Printer
 from slips_files.common.slips_utils import utils
 from slips_files.core.database.redis_db.database import RedisDB
 from slips_files.core.database.sqlite_db.database import SQLiteDB
+from slips_files.core.database.sqlite_db.host_profiles import (
+    HOST_PROFILES_DB_SUBPATH,
+    HostProfileStore,
+)
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.output_paths import (
     get_this_filepath_inside_permanent_dir,
@@ -73,6 +78,7 @@ class DBManager:
         self.source_module: str = ""
         self.regex_generator_storage = None
         self.t_cell_storage = None
+        self.host_profile_store = None
         # only the main process should ever flush the Redis DB. to avoid
         # children overwriting values set at the very start of slips
         if os.getpid() != main_pid:
@@ -85,7 +91,10 @@ class DBManager:
         self.constants = self.rdb.constants
 
         self.trust_db = None
-        if self.conf.use_local_p2p():
+        # p2p only runs on non-stop inputs (interfaces/growing dirs), file
+        # analyses must not open or create the live trust db in the
+        # permanent dir
+        if self.conf.use_local_p2p() and self.is_running_non_stop():
             # import this on demand because slips light version doesn't
             # include the P2P dir
             from modules.p2p_trust.trust.trustdb import TrustDB
@@ -117,10 +126,12 @@ class DBManager:
             self.print(f"Database error during integrity_check: {e}")
             return True
 
-    def backup_db(self, db_path: str):
+    def backup_db(self, db_path: str) -> None:
         """
-        Backs up the database file to a new file with a timestamp. and
-        deleted the file at db_path if successfully backed up.
+        Back up a SQLite database and its WAL sidecars before replacement.
+
+        Parameters:
+            db_path: Path to the SQLite database file.
         """
         try:
             # backup the DB aside (optional safety)
@@ -129,6 +140,10 @@ class DBManager:
             )
             backup_path = f"{db_path}.{date_time}.bak"
             shutil.move(db_path, backup_path)
+            for suffix in ("-wal", "-shm"):
+                sidecar_path = f"{db_path}{suffix}"
+                if os.path.exists(sidecar_path):
+                    shutil.move(sidecar_path, f"{backup_path}{suffix}")
 
             db_short = Path(db_path).parent.name + "/" + Path(db_path).name
             backup_short = (
@@ -167,14 +182,12 @@ class DBManager:
                     "trustdb.db is malformed. Backing it up and creating another one..."
                 )
                 self.backup_db(db_path)
-            if not self.has_write_access_to_sqlite(db_path):
+            elif not self.has_write_access_to_sqlite(db_path):
                 self.print(
                     "trustdb.db is not writable. Backing it up and "
                     "creating another one..."
                 )
                 self.backup_db(db_path)
-                # TODO LAST THING HERE IS WE'RE NOT CREATING A NEW DB AFTER
-                #  BACKING UP THE OLDONE??
 
         return db_path
 
@@ -313,6 +326,12 @@ class DBManager:
     def get_local_network(self, *args, **kwargs):
         return self.rdb.get_local_network(*args, **kwargs)
 
+    def get_network_state(self, *args, **kwargs):
+        return self.rdb.get_network_state(*args, **kwargs)
+
+    def replace_network_state(self, *args, **kwargs):
+        return self.rdb.replace_network_state(*args, **kwargs)
+
     def get_total_recognized_localnets(self, *args, **kwargs):
         return self.rdb.get_total_recognized_localnets(*args, **kwargs)
 
@@ -339,6 +358,15 @@ class DBManager:
 
     def get_input_type(self, *args, **kwargs):
         return self.rdb.get_input_type(*args, **kwargs)
+
+    def record_slips_own_connection(self, *args, **kwargs):
+        return self.rdb.record_slips_own_connection(*args, **kwargs)
+
+    def is_slips_own_source_ip(self, *args, **kwargs):
+        return self.rdb.is_slips_own_source_ip(*args, **kwargs)
+
+    def is_slips_own_connection(self, *args, **kwargs):
+        return self.rdb.is_slips_own_connection(*args, **kwargs)
 
     def get_interface(self, *args, **kwargs):
         return self.rdb.get_interface(*args, **kwargs)
@@ -772,7 +800,7 @@ class DBManager:
         return self.rdb.is_asn_in_org_asn(*args, **kwargs)
 
     def is_ip_in_org_ips(self, *args, **kwargs):
-        return self.rdb.is_ip_in_org_cidrs(*args, **kwargs)
+        return self.rdb.get_org_cidrs_by_first_octet(*args, **kwargs)
 
     def has_cached_whitelist(self, *args, **kwargs):
         return self.rdb.has_cached_whitelist(*args, **kwargs)
@@ -831,6 +859,14 @@ class DBManager:
     def get_evidence_causing_alert(self, *args, **kwargs):
         return self.rdb.get_evidence_causing_alert(*args, **kwargs)
 
+    def is_evidence_in_past_alert(self, *args: Any, **kwargs: Any) -> bool:
+        return self.rdb.is_evidence_in_past_alert(*args, **kwargs)
+
+    def get_unalerted_processed_evidence(
+        self, *args: Any, **kwargs: Any
+    ) -> Dict[str, str]:
+        return self.rdb.get_unalerted_processed_evidence(*args, **kwargs)
+
     def get_evidence_by_id(self, *args, **kwargs):
         return self.rdb.get_evidence_by_id(*args, **kwargs)
 
@@ -875,7 +911,7 @@ class DBManager:
             return "default" if not flow else flow["interface"]
 
     def set_evidence(self, evidence: Evidence):
-        if not self.rdb.belongs_to_run(self.output_dir):
+        if not self.rdb.belongs_to_run(self.output_dir, self.main_pid):
             return False
 
         if evidence.evidence_type in self.conf.disabled_detections():
@@ -897,9 +933,10 @@ class DBManager:
 
         interface: str | None = self._get_evidence_interface(evidence)
         setattr(evidence, "interface", interface)
-        evidence_set = self.rdb.set_evidence(evidence)
+        evidence_set = self.rdb.set_evidence(evidence, notify=False)
         if evidence_set:
             self.sqlite.add_evidence(evidence)
+            self.rdb.publish_evidence_added(evidence)
             # an evidence is generated for this profile
             # update the threat level of this profile
             self.update_threat_level(
@@ -940,6 +977,9 @@ class DBManager:
 
     def mark_evidence_as_processed(self, *args, **kwargs):
         return self.rdb.mark_evidence_as_processed(*args, **kwargs)
+
+    def set_evidence_score(self, *args: Any, **kwargs: Any) -> None:
+        return self.sqlite.set_evidence_score(*args, **kwargs)
 
     def is_evidence_processed(self, *args, **kwargs):
         return self.rdb.is_evidence_processed(*args, **kwargs)
@@ -1196,6 +1236,9 @@ class DBManager:
     def get_all_flows(self, *args, **kwargs):
         return self.sqlite.get_all_flows(*args, **kwargs)
 
+    def get_flows_after_rowid(self, *args, **kwargs):
+        return self.sqlite.get_flows_after_rowid(*args, **kwargs)
+
     def get_all_contacted_ips_in_profileid_twid(self, *args, **kwargs):
         """
         Get all the contacted IPs in a given profile and TW
@@ -1427,8 +1470,59 @@ class DBManager:
     def is_a_port_scanner(self, *args, **kwargs):
         return self.rdb.is_a_port_scanner(*args, **kwargs)
 
-    def get_hostname_from_profile(self, *args, **kwargs):
+    def _get_host_profile_store(self) -> HostProfileStore:
+        if self.host_profile_store is None:
+            # a file analysis keeps the identities it learns in its own
+            # output dir instead of the live permanent dir
+            store_root = (
+                Path(self.conf.permanent_dir())
+                if self.is_running_non_stop()
+                else Path(self.output_dir)
+            )
+            self.host_profile_store = HostProfileStore(
+                self.logger,
+                store_root / HOST_PROFILES_DB_SUBPATH,
+                self.main_pid,
+                f"{self.output_dir}:{self.main_pid}",
+                self.rdb.get_network_state,
+                self.all_interfaces,
+            )
+        return self.host_profile_store
+
+    def get_hostname_from_profile(
+        self, *args: Any, **kwargs: Any
+    ) -> str | None:
+        return self._get_host_profile_store().get_hostname_of_profile(
+            *args,
+            **kwargs,
+            network_states=[
+                self.rdb.get_network_state(interface)
+                for interface in self.all_interfaces
+            ],
+            current_mac=self.rdb.get_mac_addr_from_profile(*args, **kwargs),
+            cached_name=self.rdb.get_hostname_from_profile(*args, **kwargs),
+        )
+
+    def get_cached_hostname_from_profile(self, *args, **kwargs):
         return self.rdb.get_hostname_from_profile(*args, **kwargs)
+
+    def init_host_profile_store(self, *args, **kwargs):
+        return self._get_host_profile_store(*args, **kwargs)
+
+    def save_host_identity_from_flows(self, *args, **kwargs):
+        return self._get_host_profile_store().save_host_identity_from_flows(
+            *args, **kwargs
+        )
+
+    def save_host_identity_from_ip_info(self, *args, **kwargs):
+        return self._get_host_profile_store().save_host_identity_from_ip_info(
+            *args, **kwargs
+        )
+
+    def save_hostname_of_profile(self, *args, **kwargs):
+        return self._get_host_profile_store().save_hostname_of_profile(
+            *args, **kwargs
+        )
 
     def add_host_name_to_profile(self, *args, **kwargs):
         return self.rdb.add_host_name_to_profile(*args, **kwargs)
@@ -1453,6 +1547,7 @@ class DBManager:
                 self.conf,
                 self.output_dir,
                 self.main_pid,
+                db=self,
             )
         return self.regex_generator_storage
 
@@ -1477,6 +1572,7 @@ class DBManager:
                 self.conf,
                 self.output_dir,
                 self.main_pid,
+                db=self,
             )
         return self.t_cell_storage
 
@@ -1502,6 +1598,9 @@ class DBManager:
         """returns the raw flow as read from the log file"""
         return self.sqlite.get_flow(*args, **kwargs)
 
+    def get_flow_for_packet(self, *args, **kwargs):
+        return self.sqlite.get_flow_for_packet(*args, **kwargs)
+
     def add_flow(self, flow, profileid: str, twid: str, label="benign"):
         # stores it in the db
         self.sqlite.add_flow(flow, profileid, twid, label=label)
@@ -1509,6 +1608,10 @@ class DBManager:
         return self.rdb.add_flow(
             flow, profileid=profileid, twid=twid, label=label
         )
+
+    def add_flows(self, *args: Any, **kwargs: Any) -> None:
+        for task in self.sqlite.add_flows(*args, **kwargs):
+            self.rdb.add_flow(**task)
 
     def get_slips_start_time(self):
         return self.rdb.get_slips_start_time()
@@ -1518,6 +1621,15 @@ class DBManager:
 
     def add_altflow(self, *args, **kwargs):
         return self.sqlite.add_altflow(*args, **kwargs)
+
+    def maintain_flow_retention(self, *args, **kwargs):
+        return self.sqlite.maintain_flow_retention(*args, **kwargs)
+
+    def remove_flow_index_uids(self, *args, **kwargs):
+        return self.sqlite.remove_flow_index_uids(*args, **kwargs)
+
+    def maintain_detection_history(self, *args, **kwargs):
+        return self.sqlite.maintain_detection_history(*args, **kwargs)
 
     def insert(self, *args, **kwargs):
         return self.sqlite.insert(*args, **kwargs)
@@ -1587,6 +1699,8 @@ class DBManager:
             self.regex_generator_storage.close()
         if self.t_cell_storage:
             self.t_cell_storage.close()
+        if self.host_profile_store:
+            self.host_profile_store.close()
 
     def close_all_dbs(self):
         self.rdb.r.close()

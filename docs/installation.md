@@ -62,6 +62,60 @@ Check the alerts slips generated that are stored in the host:
 
 #### MacOS Hosts
 
+##### Native installation
+
+Run from the repository root, using **Python 3.11** in a virtual environment
+(do not use the system's default Python 3.14).
+
+```bash
+brew install python@3.11 redis zeek yara
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r install/requirements.txt
+python slips.py -h
+python slips.py -e 1 -f dataset/test7-malicious.pcap -o output/macos-test
+```
+
+**Requirements**
+
+- **Redis:** Slips starts its local cache when needed.
+- **Zeek:** needed for PCAPs and interfaces. Existing Zeek logs can be analyzed with `-f` without it.
+- **YARA:** enables the leak detector. Extracting details from a matching packet also needs Wireshark's `tshark`.
+- **Apple command-line developer tools:** needed to build `netifaces`.
+
+**Good to know**
+
+- Slips starts its processes with `spawn` on every OS. Do not force `fork` or disable Apple's fork-safety checks.
+- Use your own interface name (for example `en0`).
+- **Not tested yet:** Intel Macs and the optional integrations.
+- **Firewall Blocking (`-p`)** needs root. Slips only uses its own Packet Filter anchor, `com.apple/slips`, and leaves your other firewall rules alone.
+- Runinng slips in Access point mode is available in Linux only.
+
+**Slips Output**
+
+- Alerts: `output/macos-test/alerts/`
+- Logs: `output/macos-test/slips.log` and `output/macos-test/errors.log`
+
+##### Native global P2P (Iris)
+
+The bundled Iris executable targets Linux. Build a native executable from
+the checked-out Iris submodule and select it in your Slips configuration:
+
+```bash
+brew install go
+mkdir -p output/bin
+go -C iris build -buildvcs=false -o ../output/bin/iris cmd/peercli.go
+```
+
+```yaml
+global_p2p:
+  use_global_p2p: true
+  iris_conf: config/iris_config.yaml
+  iris_binary: output/bin/iris
+```
+
+##### Docker
+
 ###### Analyse your own traffic
     docker run --platform linux/amd64 --rm -it -p 55000:55000 --cpu-shares "700" --memory="8g" --memory-swap="8g" --net=host --cap-add=NET_ADMIN -v $(pwd)/output:/StratosphereLinuxIPS/output -v $(pwd)/dataset:/StratosphereLinuxIPS/dataset --name slips stratosphereips/slips:latest /StratosphereLinuxIPS/slips.py -i eno1
 
@@ -396,18 +450,69 @@ follow the official docker [installation instructions for Debian](https://docs.d
 ## Enabling the memory protection for Docker
 The default raspbian image disables by default the memory protection that Docker needs.
 
-To test if your rpi is correctly configured you can do 
+To test if your rpi is correctly configured you can do
 
 	grep -qw memory /sys/fs/cgroup/cgroup.controllers && echo "PASS: memory cgroups enabled" || echo "FAIL: memory cgroups disabled"
 
-If your rpi is not correctly configured, you can correctly configured it with
+If your Pi is not correctly configured, inspect `/proc/cmdline` first. If it
+contains `cgroup_disable=memory`, remove that option from
+`/boot/firmware/cmdline.txt` with administrator privileges. Add
+`cgroup_enable=memory` to that same single line, then reboot and repeat the
+check above. Adding `cgroup_enable=memory` while leaving
+`cgroup_disable=memory` in place does not enable the controller.
+
+For a Pi without `cgroup_disable=memory`, enable the controller with
 
 	sudo sed -i.bak '/cgroup_enable=memory/! s/[[:space:]]*$/ cgroup_enable=memory/' /boot/firmware/cmdline.txt
 	reboot
 
+The controller is also required for a native systemd service's `MemoryMax`
+setting. Without it, `MemoryMax` cannot protect the Pi, even if the unit
+accepts the setting. A native service can use `CPUQuota` immediately.
+
+### Resource limits and updates
+
+**Limiting CPU and memory**
+
+- Set a hard CPU cap with `--cpus=2`. ✅ This actually limits usage.
+  ❌ `--cpu-shares` does not cap anything — it only changes who wins when the
+  Pi is already busy.
+- Leave some memory for the operating system itself, don't give it all to Slips.
+  - So if you have:
+    - 8 GiB Pi → use ` --memory=6g --memory-swap=6g` (caps Slips at 6 GiB, no swap)
+    - 16 GiB Pi → use a 10 GiB cap instead
+- To confirm the limits are really applied, check these files inside the
+  running container:
+  - `/sys/fs/cgroup/memory.max`
+  - `/sys/fs/cgroup/cpu.max`
+
+This is best practice for any long-running container on limited hardware, not
+just Slips.
+
+**Safely replacing/updating a container**
+
+1. Stop the old container gracefully (don't kill it).
+2. Back up its config and the whole `permanent/` directory first — this holds
+   the whitelist, the peer's private key, the trust database, and
+   authentication files. Losing these means losing the Pi's identity.
+3. Bind mount `permanent/` and `output/` into the new container so it picks
+   up where the old one left off.
+4. Keep every Pi's `permanent/` folder separate — never copy one Pi's peer
+   key into another device. ❌ Sharing keys between devices breaks the trust
+   model.
+5. Keep the old (stopped) container around for a while in case you need to
+   roll back.
+
+**If you're keeping history from a live interface**
+
+Let's say you have a current slips run and want to update Slips, after safely updating the
+container, then, When rerunning slips, use the `--keep-history` parameter and reuse the same interface name
+ and output directory as before, so the old SQLite history is kept instead of started fresh.
+
+
 ## Running Slips' Docker in the Pi
 
-This command 
+This command
 
 	docker run --restart unless-stopped -d --cpu-shares "700" --memory="14g" --memory-swap="40g" --net=host --cap-add=NET_ADMIN -v $(pwd)/output:/StratosphereLinuxIPS/output --name slips_rpi stratosphereips/slips:latest /StratosphereLinuxIPS/slips.py -i eth0 -w -p -c config/slips.yaml -o output/slips_rpi
 
@@ -509,3 +614,5 @@ docker run --restart unless-stopped -d --cpu-shares "700" --memory="14g" --memor
 ```
 
 Now connect your devices to the rpi_wifi with "changemysecurepassword" as the password, and enjoy the protection of Slips.
+
+You can also monitoring the RPI's 2 interfaces with Slips by following the instructions [here](https://stratospherelinuxips.readthedocs.io/en/develop/immune/ids_in_the_middle_traffic_routing.html).

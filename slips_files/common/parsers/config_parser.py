@@ -15,7 +15,10 @@ from ipaddress import IPv4Network, IPv6Network, IPv4Address, IPv6Address
 
 from modules.supported_module_names import Modules
 from slips_files.common.ips import LOCALHOST_HOSTNAME
-from slips_files.common.parsers.arg_parser import ArgumentParser
+from slips_files.common.parsers.arg_parser import (
+    ArgumentParser,
+    get_web_port_override,
+)
 from slips_files.common.input_type import InputType
 from slips_files.common.slips_utils import utils
 
@@ -40,6 +43,8 @@ class ConfigParser(object):
         if self._initialized:
             return
         configfile: str = self.get_config_file()
+        # only holds what slips.yaml says. values decided at runtime (e.g.
+        # whether this is an isolated analysis) are stored in Redis
         self.config = self.read_config_file(configfile)
         self.home_network_ranges = (
             "192.168.0.0/16",
@@ -116,6 +121,10 @@ class ConfigParser(object):
 
     @property
     def web_interface_port(self) -> int:
+        """Read the web interface port, --web-port wins over slips.yaml."""
+        port = get_web_port_override()
+        if port is not None:
+            return port
         port = self.read_configuration("web_interface", "port", 55000)
         try:
             return int(port)
@@ -471,6 +480,90 @@ class ConfigParser(object):
         return self.read_configuration(
             "parameters", "delete_zeek_files", False
         )
+
+    def flow_retention_policy(self) -> dict[str, int | bool]:
+        """Read the flow retention settings, falling back to the defaults
+        for missing or out-of-range values.
+
+        Returns:
+            The enabled flag, ordinary_hours, linked_days, max_size_mb and
+            size_min_age_minutes.
+        """
+        defaults = {
+            "ordinary_hours": 24,
+            "size_min_age_minutes": 60,
+            "linked_days": 30,
+            "max_size_mb": 512,
+        }
+        policy: dict[str, int | bool] = {
+            "enabled": self.read_configuration(
+                "flow_retention", "enabled", True
+            )
+            is True
+        }
+        limits = {
+            "ordinary_hours": (1, 24 * 365),
+            "size_min_age_minutes": (1, 24 * 60),
+            "linked_days": (1, 3650),
+            "max_size_mb": (0, 1024 * 1024),
+        }
+        for key, default in defaults.items():
+            raw = self.read_configuration("flow_retention", key, default)
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                value = default
+            lower, upper = limits[key]
+            policy[key] = value if lower <= value <= upper else default
+        if policy["linked_days"] * 24 < policy["ordinary_hours"]:
+            policy["linked_days"] = (policy["ordinary_hours"] + 23) // 24
+        return policy
+
+    def detection_history_policy(
+        self, settings: dict | None = None
+    ) -> dict[str, int | bool]:
+        """Read limits for active detections, rotated archives and maintenance.
+
+        Parameters:
+            settings: Optional captured settings for a run-scoped web server.
+
+        Returns:
+            Validated retention ages, batch sizes and work budgets.
+        """
+        policy: dict[str, int | bool] = {
+            "enabled": (
+                settings.get("enabled", True)
+                if settings is not None
+                else self.read_configuration(
+                    "detection_history", "enabled", True
+                )
+            )
+            is True
+        }
+        limits = {
+            "active_days": (90, 1, 3650),
+            "max_active_size_mb": (2048, 0, 1024 * 1024),
+            "min_active_hours": (24, 1, 24 * 365),
+            "archive_retention_days": (30, 1, 3650),
+            "archive_file_size_mb": (256, 1, 65536),
+            "max_archive_size_mb": (4096, 0, 1024 * 1024),
+            "min_free_disk_mb": (1024, 0, 1024 * 1024),
+            "log_max_size_mb": (64, 1, 4096),
+            "log_backup_count": (30, 1, 1000),
+        }
+        for key, (default, minimum, maximum) in limits.items():
+            try:
+                value = int(
+                    settings.get(key, default)
+                    if settings is not None
+                    else self.read_configuration(
+                        "detection_history", key, default
+                    )
+                )
+            except (TypeError, ValueError):
+                value = default
+            policy[key] = value if minimum <= value <= maximum else default
+        return policy
 
     def store_zeek_files_copy(self):
         return self.read_configuration(
@@ -948,23 +1041,11 @@ class ConfigParser(object):
             self.read_configuration(section, "model_load_path", default)
         ).strip()
 
-    def ml_module_model_store_path(self, section: str, default: str) -> str:
-        return str(
-            self.read_configuration(section, "model_store_path", default)
-        ).strip()
-
     def ml_module_preprocess_load_path(
         self, section: str, default: str
     ) -> str:
         return str(
             self.read_configuration(section, "preprocess_load_path", default)
-        ).strip()
-
-    def ml_module_preprocess_store_path(
-        self, section: str, default: str
-    ) -> str:
-        return str(
-            self.read_configuration(section, "preprocess_store_path", default)
         ).strip()
 
     def ml_module_pca_n_components(
@@ -996,11 +1077,6 @@ class ConfigParser(object):
     def ml_module_pca_load_path(self, section: str, default: str) -> str:
         return str(
             self.read_configuration(section, "pca_load_path", default)
-        ).strip()
-
-    def ml_module_pca_store_path(self, section: str, default: str) -> str:
-        return str(
-            self.read_configuration(section, "pca_store_path", default)
         ).strip()
 
     def ml_module_benign_target_value(
@@ -1251,8 +1327,10 @@ class ConfigParser(object):
         path = self.read_configuration(
             "threatintelligence",
             "download_path_for_remote_threat_intelligence",
-            "modules/threat_intelligence/remote_data_files/",
+            "",
         )
+        if not path:
+            return os.path.join(self.permanent_dir(), "remote_data_files")
         return utils.sanitize(path)
 
     def ti_files(self):

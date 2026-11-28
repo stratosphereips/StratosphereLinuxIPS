@@ -20,6 +20,7 @@
 # Contact: eldraco@gmail.com, sebastian.garcia@agents.fel.cvut.cz,
 # stratosphere@aic.fel.cvut.cz
 
+from multiprocessing.synchronize import SEM_VALUE_MAX
 import json
 import multiprocessing
 import threading
@@ -27,6 +28,7 @@ import time
 from typing import List
 
 from multiprocessing import Process
+from multiprocessing.queues import Queue as MultiprocessingQueue
 
 from slips_files.common.idmefv2 import IDMEFv2
 from slips_files.common.abstracts.icore import ICore
@@ -43,7 +45,6 @@ from slips_files.core.text_formatters.evidence_formatter import (
     EvidenceFormatter,
 )
 from slips_files.core.evidence_handler_worker import EvidenceHandlerWorker
-
 
 DEFAULT_EVIDENCE_HANDLER_WORKERS = 3
 EVIDENCE_HANDLER_SHUTDOWN_GRACE_PERIOD_SECONDS = 30
@@ -65,7 +66,19 @@ class EvidenceHandler(ICore):
     )
     show_popup = EvidenceHandlerWorker.show_popup
 
-    def init(self, total_processes_to_start: int = 1):
+    def init(
+        self,
+        total_processes_to_start: int = 1,
+        evidence_worker_queue: MultiprocessingQueue | None = None,
+        evidence_logger_q: MultiprocessingQueue | None = None,
+    ) -> None:
+        """Set up evidence workers and their main-owned queues.
+
+        Parameters:
+            total_processes_to_start: Expected startup announcement count.
+            evidence_worker_queue: Queue shared with evidence workers.
+            evidence_logger_q: Queue shared with the evidence logger.
+        """
         # shared with every evidence worker this process starts, so
         # they all announce themselves against the same run-wide total
         self.total_processes_to_start = total_processes_to_start
@@ -82,12 +95,20 @@ class EvidenceHandler(ICore):
         # read from there, in that case all workers will process the same
         # msg. instead we use a queue, so that each worker processes a
         # unique msg.
-        self.evidence_worker_queue = multiprocessing.Queue(maxsize=30000000)
+        self.evidence_worker_queue = (
+            evidence_worker_queue
+            if evidence_worker_queue is not None
+            else multiprocessing.Queue(maxsize=min(30000000, SEM_VALUE_MAX))
+        )
         self.evidence_worker_child_processes: List[Process] = []
 
         # A thread that handing I/O to disk (writing evidence to log files)
         self.logger_stop_signal = threading.Event()
-        self.evidence_logger_q = multiprocessing.Queue(maxsize=30000000)
+        self.evidence_logger_q = (
+            evidence_logger_q
+            if evidence_logger_q is not None
+            else multiprocessing.Queue(maxsize=min(30000000, SEM_VALUE_MAX))
+        )
         self.evidence_logger = EvidenceLogger(
             logger_stop_signal=self.logger_stop_signal,
             evidence_logger_q=self.evidence_logger_q,
@@ -110,6 +131,7 @@ class EvidenceHandler(ICore):
         self.notify = None
         if self.popup_alerts:
             self.notify = Notify()
+            self.notify.prepare(self.db)
 
     def subscribe_to_channels(self):
         self.c1 = self.db.subscribe("evidence_added")
@@ -135,6 +157,11 @@ class EvidenceHandler(ICore):
         self.UID = conf.get_UID()
 
         self.popup_alerts = conf.popup_alerts()
+        self.detection_threshold_in_this_width = (
+            conf.risk_accumulated_threat_level()
+            if self.db.is_running_non_stop()
+            else self.detection_threshold * self.width / 60
+        )
         # In docker, disable alerts no matter what slips.yaml says
         # if IS_IN_A_DOCKER_CONTAINER:
         #     self.popup_alerts = False
@@ -245,7 +272,16 @@ class EvidenceHandler(ICore):
         self.logger_stop_signal.set()
         self.print("Stopping the logger thread.", log_to_logfiles_only=True)
         try:
-            self.logger_thread.join(timeout=5)
+            self.logger_thread.join(
+                timeout=EVIDENCE_HANDLER_SHUTDOWN_GRACE_PERIOD_SECONDS
+            )
+            if self.logger_thread.is_alive():
+                self.print(
+                    "Logger thread did not stop in time.",
+                    0,
+                    1,
+                    log_to_logfiles_only=True,
+                )
         except Exception:
             pass
 
@@ -260,23 +296,32 @@ class EvidenceHandler(ICore):
             q.close()
         self.print("Done shutting down gracefully.")
 
-    def stop_evidence_workers(self):
+    def stop_evidence_workers(self) -> None:
+        """Drain accepted evidence, then wait for the workers to exit.
+
+        The queue is FIFO, so each worker finishes the accepted tasks
+        before reaching its stop marker. All workers share one grace
+        period so a stuck worker can't block shutdown forever; whoever
+        is still running after it is killed.
+        """
         for _ in self.evidence_worker_child_processes:
             self.evidence_worker_queue.put("stop")
-
-        for process in self.evidence_worker_child_processes:
+        deadline = (
+            time.monotonic() + EVIDENCE_HANDLER_SHUTDOWN_GRACE_PERIOD_SECONDS
+        )
+        for worker in self.evidence_worker_child_processes:
             try:
-                process.join(timeout=5)
-                if process.is_alive():
+                worker.join(timeout=max(0.0, deadline - time.monotonic()))
+                if worker.is_alive():
                     self.print(
-                        f"Evidence worker {process.pid} did not stop in time. "
-                        "Killing it.",
+                        f"Evidence worker {worker.pid} did not stop in "
+                        "time. Killing it.",
                         0,
                         1,
                         log_to_logfiles_only=True,
                     )
-                    process.kill()
-                    process.join(timeout=1)
+                    worker.kill()
+                    worker.join(timeout=1)
             except (OSError, ChildProcessError):
                 pass
 

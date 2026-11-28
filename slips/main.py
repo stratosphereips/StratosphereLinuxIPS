@@ -9,11 +9,12 @@ import subprocess
 import sys
 import time
 from datetime import datetime
-from distutils.dir_util import copy_tree
 from typing import Set
 import logging
 
+from managers.flow_cleanup_manager import FlowCleanupManager
 from managers.host_ip_manager import HostIPManager
+from managers.log_rotation_manager import LogRotationManager
 from managers.ap_manager import APManager
 from managers.metadata_manager import MetadataManager
 from managers.process_manager.process_manager import ProcessManager
@@ -23,6 +24,10 @@ from managers.timewindow_manager import TimewindowManager
 from managers.ui_manager import UIManager
 from modules.supported_module_names import Modules
 from slips_files.common.parsers.config_parser import ConfigParser
+from slips_files.common.parsers.analysis_config import (
+    is_isolated_run,
+    validate_analysis_paths,
+)
 from slips_files.common.performance_paths import get_performance_plots_dir
 from slips_files.common.printer import Printer
 from slips_files.common.sqlite_flock import SQLiteFlock
@@ -38,7 +43,6 @@ from slips_files.common.input_type import InputType
 from slips_files.core.database.database_manager import DBManager
 from slips_files.core.helpers.bloom_filters_manager import BFManager
 from slips_files.core.helpers.checker import Checker
-
 
 logging.basicConfig(level=logging.WARNING)
 
@@ -57,6 +61,8 @@ class Main:
         self.metadata_man = MetadataManager(self)
         self.timewindow_man = TimewindowManager(self)
         self.ui_man = UIManager(self)
+        self.flow_cleanup_man = FlowCleanupManager(self)
+        self.log_rotation_man = LogRotationManager(self)
         self.version = utils.get_slips_version()
         # will be filled later
         self.commit = "None"
@@ -72,31 +78,37 @@ class Main:
             self.args = self.conf.get_args()
             self.profilers_manager = ProfilersManager(self)
             self.pid = os.getpid()
+            # isolated run: -m with -o and -f, to analyze a file while
+            # another instance analyzes an interface. Not isolated without -m.
+            # redis isn't up yet, so tell from the CLI args
+            if is_isolated_run():
+                validate_analysis_paths(
+                    self.conf.config,
+                    self.args.output,
+                    self.args.config,
+                    self.args.filepath,
+                )
             self.checker.verify_given_flags()
+            self.redis_man.reject_active_history_run()
             self.prepare_locks_dir()
-            if not self.args.stopdaemon:
-                self.input_type: InputType
-                (
-                    self.input_type,
-                    self.input_information,
-                    self.line_type,
-                ) = self.checker.get_input_type()
-                self.checker.verify_flags_that_require_an_interface(
-                    self.input_type
-                )
-                self.input_information = os.path.normpath(
-                    self.input_information
-                )
-                self.input_information = self.input_information.replace(
-                    ",", "_"
-                )
-                self.check_zeek_or_bro()
-                self.prepare_output_dir()
-                self.redis_man.start_redis_cache_if_not_running()
-                self.twid_width = self.conf.get_tw_width()
-                # should be initialised after self.input_type is set
-                self.host_ip_man = HostIPManager(self)
-                self.ap_manager = APManager(self)
+            self.input_type: InputType
+            (
+                self.input_type,
+                self.input_information,
+                self.line_type,
+            ) = self.checker.get_input_type()
+            self.checker.verify_flags_that_require_an_interface(
+                self.input_type
+            )
+            self.input_information = os.path.normpath(self.input_information)
+            self.input_information = self.input_information.replace(",", "_")
+            self.check_zeek_or_bro()
+            self.prepare_output_dir()
+            self.redis_man.start_redis_cache_if_not_running()
+            self.twid_width = self.conf.get_tw_width()
+            # should be initialised after self.input_type is set
+            self.host_ip_man = HostIPManager(self)
+            self.ap_manager = APManager(self)
 
     def check_zeek_or_bro(self):
         """
@@ -134,7 +146,8 @@ class Main:
             or self.db.get_input_type() == InputType.PCAP
         )
 
-    def store_zeek_dir_copy(self):
+    def store_zeek_dir_copy(self) -> None:
+        """Copy the Zeek logs to the output dir when they are stored somewhere else."""
         store_a_copy_of_zeek_files = self.conf.store_a_copy_of_zeek_files()
         was_running_zeek = self.was_running_zeek()
         if store_a_copy_of_zeek_files and was_running_zeek:
@@ -143,7 +156,9 @@ class Main:
                 return
             # this is where the copy will be stored
             dest_zeek_dir = os.path.join(self.args.output, "zeek_files")
-            copy_tree(zeek_dir, dest_zeek_dir)
+            if os.path.realpath(zeek_dir) == os.path.realpath(dest_zeek_dir):
+                return
+            shutil.copytree(zeek_dir, dest_zeek_dir, dirs_exist_ok=True)
             print(f"[Main] Stored a copy of zeek files to {dest_zeek_dir}")
 
     def delete_zeek_files(self):
@@ -188,6 +203,15 @@ class Main:
             # we should append to existing files in the output dir,
             # and never overwrite them.
             return
+
+        if getattr(self.args, "keep_history", False) is True:
+            if self.redis_man.validate_keep_history_and_find_saved_history():
+                os.chmod(self.args.output, 0o777)
+                return
+            print(
+                f"No detection history found in {self.args.output}; "
+                "starting a fresh run."
+            )
 
         if not self.args.output:
             # the user didnt give slips an output dir to use, construct one
@@ -674,6 +698,8 @@ class Main:
 
             self.proc_man.start_evidence_process()
             self.proc_man.start_profiler_process()
+            self.flow_cleanup_man.start()
+            self.log_rotation_man.start()
             if not (
                 self.proc_man.is_profiler_done_starting_initial_workers_event.is_set()
             ):
@@ -728,6 +754,8 @@ class Main:
                 self.db.check_tw_to_close()
                 self.db.ping()
                 self.proc_man.health_check_modules()
+                self.flow_cleanup_man.run_cleanup_if_due()
+                self.log_rotation_man.rotate_logs_if_due()
 
                 modified_profiles: Set[str] = (
                     self.metadata_man.update_slips_stats_in_the_db()[1]

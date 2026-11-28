@@ -70,6 +70,32 @@ These rules MUST be followed:
 - always use modules/supported_module_names.py instead of hardcoding module names.
 - when creating a new branch use the following format: my_name/fix_x.
 - be brief and avoid being verbose with comments in the code, .yml files, Dockerfiles etc. unless absolutely necessary.
+- Evidence descriptions must state observed facts and detection reasons. Omit recurring disclaimers about benign explanations, proof of attack or unconfirmed exploitation; document detector limitations in docs/.
+- any comments added to describe parameters in slips.yaml should be user friendly and not so technical.
+- use type hinting.
+- Each class, module, and function must have a single, clearly defined responsibility.
+- Avoid mixing unrelated concerns or introducing methods that do not directly support the component's primary responsibility.
+- If a component has multiple reasons to change, split its responsibilities into cohesive, loosely coupled components. Avoid overengineering.
+- Manager classes should be created in Main.__init__
+- if a function needs something from sqlite or redis DB, it has to a wrapper from the database manager. never read or write databases directly from a module.
+- confirm that there's nothing you can use from the database manager before adding new functions.
+- modules shouldn't create and use their own databases, instead, have all the creation/usage of databases inside the databases/ dir. so that other modules can access that db if they need to
+- module names should follow the format: X_doer. e.g http_analyzer, brute_force_detector, etc.
+- when a generated function is too long, split it into shorter helpers.
+- when a module is too long, and contains logic that can be grouped together in a helper class, do it. like exporting_alerts module, it has idmef, slack and stix exporter helpers.
+- ConfigParser() should only have value read from slips.yaml. not custom ones added and changed by slips at runtime. you can use redis for custom runtime values instead.
+- Add or modify unit tests only when they verify meaningful functionality, business logic, or non-trivial edge cases.
+- Avoid trivial, redundant, or implementation-detail tests; remove existing tests that provide no meaningful behavioral coverage.
+- .add_argument() should only be called from arg_parser. don't call it from functions somewhere else then import it in arg_parser.py. all args should be hardcoded in arg_parser.py.
+- never check for arguments using their hardcoded names e.g ""--stopdaemon"}" in self.args, always use their attributes instead e.g. self.args.stopdaemon.
+- all function names must start with a verb unless absolutely necessary
+
+### Core performance:
+- Core capture, parsing, profiling and routing throughput takes priority over detection features.
+- Keep detection, correlation and expensive processing in module workers.
+- Keep essential core integration minimal; do not add detection-specific lookups, scans or waits to the core flow path.
+- Slower modules must not block the core. Bound their memory and queued work to avoid exhausting shared resources.
+- Verify core throughput when changing core integration for a module.
 
 ### Paths:
 - NEVER use absolute paths
@@ -81,12 +107,13 @@ If a feature is added → MUST update relevant docs in docs/
 ### Functions:
 - Every new function MUST include a docstring
 Docstrings MUST include:
-- Short description
+- Short description, don't use robotic english, use a tone similar to what's used in ISQLite class docstring. document the "why" if applicable.
 - Parameters (if applicable)
 - Return value (if applicable). if the return value is None, it should not be explicitly stated in the docstring, just add it as a type annotation.
 - newly added functions in database_manager.py should never have a docstring, and should always have (*args, **kwargs) as args and should always forward these (*args, **kwargs) to the function it calls.
 - the database manager's role is a facade, which forwards code to other databases (e.g self.rdb, self.sqlite etc.). the only allowed code implementations in the database manager's functions is code that requires passing the output of one database to another, like this function set_evidence(), which uses the rdb to decide whether to use sqlite or not.
--
+- use descriptive variable names instead of generic ones, and preferably start functions' names with a verb.
+
 ## 4. Testing
 - Canonical test runner
 tests/run_all_tests.sh
