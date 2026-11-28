@@ -99,7 +99,20 @@ def test_t_cell_status_exposes_waits_and_bounded_decision_details(
     reader = object.__new__(RunDataReader)
     reader.output_dir = tmp_path
     reader._run_config = lambda: (
-        {"t_cell": {"store_dir": "output/t_cell/data"}},
+        {
+            "parameters": {"time_window_width": 600},
+            "t_cell": {
+                "store_dir": "output/t_cell/data",
+                "co_stimulation_threshold": 0.70,
+                "effector_threshold": 0.75,
+                "priming_profiles": {
+                    "DAMP": {
+                        "co_stimulation_threshold_offset": 0.20,
+                        "effector_min_related_count_offset": 2,
+                    }
+                },
+            },
+        },
         None,
     )
 
@@ -121,6 +134,12 @@ def test_t_cell_status_exposes_waits_and_bounded_decision_details(
     assert result["transitions"][0]["threshold"] == 0.65
     assert result["transitions"][0]["matched_regex"] == "^example"
     assert result["transitions"][0]["related_pamp_count"] == 4
+    assert result["rules"]["profiles"]["PAMP"]["co_stimulation"] == 0.70
+    assert result["rules"]["profiles"]["DAMP"][
+        "co_stimulation"
+    ] == pytest.approx(0.90)
+    assert result["rules"]["profiles"]["DAMP"]["effector_related"] == 6
+    assert result["rules"]["profiles"]["DAMP"]["wait_seconds"] == 300
 
 
 def test_t_cell_page_explains_live_state_and_saved_scores() -> None:
@@ -145,6 +164,39 @@ def test_t_cell_page_explains_live_state_and_saved_scores() -> None:
             {"evidence_signal": "PAMP", "count": 7},
             {"evidence_signal": "DAMP", "count": 2},
         ],
+        "rules": {
+            "profiles": {
+                "PAMP": {
+                    "co_stimulation": 0.65,
+                    "effector": 0.70,
+                    "memory": 0.60,
+                    "effector_related": 4,
+                    "memory_related": 3,
+                    "wait_seconds": 3600,
+                },
+                "DAMP": {
+                    "co_stimulation": 0.80,
+                    "effector": 0.80,
+                    "memory": 0.65,
+                    "effector_related": 5,
+                    "memory_related": 4,
+                    "wait_seconds": 1800,
+                },
+            },
+            "weights": {
+                "confidence": 0.35,
+                "related_pamps": 0.25,
+                "danger": 0.40,
+            },
+            "memory_trend_ratio_max": 0.60,
+            "anergy_ttl_seconds": 21600,
+            "related_lookback_seconds": 3600,
+            "context_recent_window_seconds": 1800,
+            "effector_cooldown_seconds": 1800,
+            "related_pamps_saturation": 5,
+            "danger_saturation": 2.5,
+            "damp_danger_weight": 1.5,
+        },
         "cells": [
             {
                 "profile_ip": "192.0.2.1",
@@ -255,14 +307,33 @@ def test_t_cell_page_explains_live_state_and_saved_scores() -> None:
                 "[object HTMLTimeElement]"
                 not in page.locator("#t-cell-now").inner_text()
             )
-            assert "Mature" in page.locator(".t-cell-state-guide").inner_text()
+            assert (
+                page.locator("#t-cell-help").evaluate(
+                    "element => element.open"
+                )
+                is False
+            )
+            recognized_hover = page.locator(
+                "#t-cell-cycle [data-t-cell-state='1'] title"
+            ).text_content()
+            assert "PAMP-primed ≥0.65; DAMP-primed ≥0.80" in recognized_hover
+            assert "35% current evidence confidence" in recognized_hover
+            activated_hover = page.locator(
+                "#t-cell-cycle [data-t-cell-state='3'] title"
+            ).text_content()
+            assert (
+                "related PAMPs ≥4 if PAMP-primed or ≥5 if DAMP-primed"
+                in activated_hover
+            )
+            assert "recent/previous danger ≤0.60" in activated_hover
             assert (
                 "Activated · 1" in page.locator("#t-cell-reasons").inner_text()
             )
-            page.locator(".t-cell-help summary").click()
+            page.locator("#t-cell-help summary").click()
+            assert "Mature" in page.locator("#t-cell-state-guide").inner_text()
             assert (
-                "The evidence that started recognition cannot also activate"
-                in page.locator(".t-cell-help").inner_text()
+                "PAMP-primed ≥0.65; DAMP-primed ≥0.80"
+                in page.locator("#t-cell-state-guide").inner_text()
             )
             page.locator("#t-cell-cells details summary").first.click()
             assert (

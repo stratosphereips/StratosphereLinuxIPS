@@ -508,6 +508,197 @@ class RunDataReader:
             ]
         return result
 
+    def _t_cell_rules(self) -> Dict[str, Any]:
+        """Read the effective T Cell gates from this run's configuration.
+
+        Returns:
+            Thresholds, counts, waits, and score weights by priming signal.
+        """
+        config, _ = self._run_config()
+        settings = config.get("t_cell", {})
+        settings = settings if isinstance(settings, dict) else {}
+        parameters = config.get("parameters", {})
+        parameters = parameters if isinstance(parameters, dict) else {}
+
+        def number(source: dict, key: str, default: float) -> float:
+            """Read one finite numeric setting with its fallback.
+
+            Parameters:
+                source: Configuration mapping.
+                key: Setting name.
+                default: Fallback value.
+
+            Returns:
+                A finite numeric value.
+            """
+            try:
+                value = float(source.get(key, default))
+            except (TypeError, ValueError):
+                return default
+            return value if math.isfinite(value) else default
+
+        def integer(source: dict, key: str, default: int) -> int:
+            """Read one integer setting with its fallback.
+
+            Parameters:
+                source: Configuration mapping.
+                key: Setting name.
+                default: Fallback value.
+
+            Returns:
+                An integer value.
+            """
+            try:
+                return int(source.get(key, default))
+            except (TypeError, ValueError):
+                return default
+
+        base = {
+            "co_stimulation": min(
+                1.0,
+                max(0.0, number(settings, "co_stimulation_threshold", 0.65)),
+            ),
+            "effector": min(
+                1.0, max(0.0, number(settings, "effector_threshold", 0.70))
+            ),
+            "memory": min(
+                1.0, max(0.0, number(settings, "memory_threshold", 0.60))
+            ),
+            "effector_related": max(
+                1, integer(settings, "effector_min_related_count", 4)
+            ),
+            "memory_related": max(
+                1, integer(settings, "memory_min_related_count", 3)
+            ),
+        }
+        raw_width = parameters.get("time_window_width", 3600)
+        wait_seconds = (
+            9999999999.0
+            if isinstance(raw_width, str) and "only_one_tw" in raw_width
+            else max(1.0, number(parameters, "time_window_width", 3600))
+        )
+        raw_profiles = settings.get("priming_profiles", {})
+        raw_profiles = raw_profiles if isinstance(raw_profiles, dict) else {}
+        profiles = {}
+        defaults = {
+            "PAMP": (0.0, 0.0, 0.0, 0, 0, 1.0),
+            "DAMP": (0.15, 0.10, 0.05, 1, 1, 0.5),
+        }
+        for signal, offsets in defaults.items():
+            profile = raw_profiles.get(signal, {})
+            profile = profile if isinstance(profile, dict) else {}
+            profiles[signal] = {
+                "co_stimulation": min(
+                    1.0,
+                    max(
+                        0.0,
+                        base["co_stimulation"]
+                        + number(
+                            profile,
+                            "co_stimulation_threshold_offset",
+                            offsets[0],
+                        ),
+                    ),
+                ),
+                "effector": min(
+                    1.0,
+                    max(
+                        0.0,
+                        base["effector"]
+                        + number(
+                            profile, "effector_threshold_offset", offsets[1]
+                        ),
+                    ),
+                ),
+                "memory": min(
+                    1.0,
+                    max(
+                        0.0,
+                        base["memory"]
+                        + number(
+                            profile, "memory_threshold_offset", offsets[2]
+                        ),
+                    ),
+                ),
+                "effector_related": max(
+                    1,
+                    base["effector_related"]
+                    + integer(
+                        profile,
+                        "effector_min_related_count_offset",
+                        offsets[3],
+                    ),
+                ),
+                "memory_related": max(
+                    1,
+                    base["memory_related"]
+                    + integer(
+                        profile, "memory_min_related_count_offset", offsets[4]
+                    ),
+                ),
+                "wait_seconds": max(
+                    1.0,
+                    wait_seconds
+                    * max(
+                        0.01,
+                        number(
+                            profile, "state_wait_timeout_factor", offsets[5]
+                        ),
+                    ),
+                ),
+            }
+        raw_weights = settings.get("co_stimulation_weights", {})
+        raw_weights = raw_weights if isinstance(raw_weights, dict) else {}
+        weights = {
+            key: max(0.0, number(raw_weights, key, default))
+            for key, default in (
+                ("confidence", 0.35),
+                ("related_pamps", 0.25),
+                ("danger", 0.40),
+            )
+        }
+        weight_total = sum(weights.values())
+        if not weight_total:
+            weights = {
+                "confidence": 0.35,
+                "related_pamps": 0.25,
+                "danger": 0.40,
+            }
+            weight_total = 1.0
+        return {
+            "profiles": profiles,
+            "weights": {
+                key: value / weight_total for key, value in weights.items()
+            },
+            "memory_trend_ratio_max": max(
+                0.0, number(settings, "memory_trend_ratio_max", 0.60)
+            ),
+            "anergy_ttl_seconds": max(
+                0, integer(settings, "anergy_ttl_seconds", 21600)
+            ),
+            "novelty_window_seconds": max(
+                1, integer(settings, "novelty_window_seconds", 86400)
+            ),
+            "related_lookback_seconds": max(
+                1, integer(settings, "related_lookback_seconds", 3600)
+            ),
+            "context_recent_window_seconds": max(
+                1, integer(settings, "context_recent_window_seconds", 1800)
+            ),
+            "effector_cooldown_seconds": max(
+                0, integer(settings, "effector_cooldown_seconds", 1800)
+            ),
+            "related_pamps_saturation": max(
+                0.01, number(settings, "related_pamps_saturation", 5.0)
+            ),
+            "danger_saturation": max(
+                0.01, number(settings, "danger_saturation", 2.5)
+            ),
+            "damp_danger_weight": max(
+                0.0, number(settings, "damp_danger_weight", 1.5)
+            ),
+        }
+
     def t_cell_status(self) -> Dict[str, Any]:
         """Read bounded T Cell lifecycle state and recent transitions.
 
@@ -529,6 +720,7 @@ class RunDataReader:
             "states": [],
             "waiting": [],
             "signals": [],
+            "rules": self._t_cell_rules(),
             "cells": [],
             "transitions": [],
         }
