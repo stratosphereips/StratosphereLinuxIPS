@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
 """Unit test for modules/blocking/blocking.py"""
+
 from tests.module_factory import ModuleFactory
 from unittest.mock import patch
 import pytest
@@ -59,7 +60,7 @@ def test_check_if_time_to_unblock():
         "modules.blocking.unblocker.utils.convert_ts_format",
         return_value=1735689600.0,
     ), patch.object(
-        unblocker, "_unblock", return_value=True
+        unblocker, "remove_firewall_block", return_value=True
     ) as mock_unblock, patch.object(
         unblocker, "_log_successful_unblock"
     ) as mock_log, patch.object(
@@ -178,7 +179,7 @@ def test_successful_unblock_without_start_time_still_completes() -> None:
         ({"from_": True}, False),
     ],
 )
-def test__unblock(flags, unblock_success):
+def test_remove_firewall_block(flags, unblock_success):
     unblocker = ModuleFactory().create_unblocker_obj()
     unblocker.db.get_timewindow.return_value = "tw-1337"
 
@@ -186,7 +187,7 @@ def test__unblock(flags, unblock_success):
     path = "modules.blocking.unblocker.delete_slips_rules_for_ip"
 
     with patch(path, return_value=unblock_success) as mock_exec:
-        result = unblocker._unblock(ip, flags)
+        result = unblocker.remove_firewall_block(ip, flags)
 
         assert result == unblock_success
         mock_exec.assert_called_once_with(unblocker.sudo, ip, flags)

@@ -4,6 +4,7 @@
 # and final cleanup for ProcessManager.
 import multiprocessing
 import os
+import platform
 import select
 import signal
 import sys
@@ -20,6 +21,7 @@ from slips_files.common.input_type import InputType
 from slips_files.common.plotter import Plotter
 from slips_files.common.slips_utils import utils
 from slips_files.common.style import print_separator
+from slips_files.core.helpers.whitelist.whitelist_backup import WhitelistBackup
 
 try:
     # the blocking module isn't shipped in every build (e.g. the light
@@ -764,6 +766,10 @@ class ShutdownMixin:
 
     def _handle_firewall_after_analysis(self) -> None:
         """Keep or remove managed firewall rules after an interactive run."""
+        if not self.main.args.blocking:
+            return
+        if platform.system() not in {"Linux", "Darwin"}:
+            return
         if has_slips_firewall_rules is None or not has_slips_firewall_rules():
             return
 
@@ -946,6 +952,24 @@ class ShutdownMixin:
             port = int(self.main.conf.web_interface_port)
             self._stop_web_interface(port)
 
+    def _save_whitelist_backup_file(self, print: Callable) -> None:
+        """
+        Saves a backup copy of the whitelist (<whitelist file>.bak), so it
+        can be restored if the whitelist is deleted.
+        Called once, after all modules have stopped.
+
+        Parameters:
+            print: used to tell the user if the backup can't be saved.
+        """
+        if not self.main.conf.enable_local_whitelist():
+            return
+        try:
+            WhitelistBackup.backup_whitelist_file(
+                self.main.conf.local_whitelist_path()
+            )
+        except (OSError, ValueError) as error:
+            print(f"Could not save the whitelist backup: {error}")
+
     def shutdown_gracefully(self) -> Optional[bool]:
         """
         Wait for modules to finish or kill them after the timeout.
@@ -998,6 +1022,7 @@ class ShutdownMixin:
             normal_completion = normal_completion and graceful_shutdown
 
             self.kill_all_children(force=not graceful_shutdown)
+            self._save_whitelist_backup_file(print)
             if self.main.mode == "daemonized":
                 self.main.daemon.delete_pidfile()
 

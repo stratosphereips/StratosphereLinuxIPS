@@ -608,9 +608,33 @@ You can add your own YARA rule in ```modules/leak_detector/yara_rules/rules``` a
 
 ### Blocking Module
 
-To enable blocking in slips, start slips with the ```-p``` flag.
+To enable blocking in slips, start slips with root and the ```-p``` flag.
 
-This feature is only supported in linux using iptables natively and using docker.
+- **Linux:** uses iptables. Works natively, and in Docker when the container has the needed network privileges.
+- **macOS:** uses the built-in Packet Filter (pf). Slips keeps its rules in its own pf anchor (`com.apple/slips`), so your other pf rules are not touched.
+
+#### How to ensure a specific IP is never blocked
+
+Add a `blocking` rule to your whitelist file (the one set in `local_whitelist_path`):
+
+```csv
+ip,192.168.1.138,both,blocking
+```
+
+- Slips still analyzes this IP's flows and still generates evidence and alerts for it.
+- Slips never blocks it in the firewall and never ARP poisons it.
+- The rule must be:
+  - one IPv4 or IPv6 address (no subnets, domains, organizations or MACs)
+  - `both` directions
+  - without a port or an evidence type
+
+Changing these rules while Slips is running:
+
+- Slips reads them at startup, then checks the whitelist file for changes every 2 seconds.
+- Adding a rule unblocks the IP if Slips had already blocked it, and stops ARP poisoning it.
+- Removing a rule does not block the IP again. It only allows Slips to block it in the future.
+- If you change an existing `flows` or `alerts` rule into a `blocking` rule by editing the file, restart Slips.
+- Rules added from the web interface use the same format.
 
 ### Exporting Alerts Module
 
@@ -1104,7 +1128,7 @@ virustotal.com -> For getting scores about downloaded files, domains, IPs and UR
 cymru.com -> For getting the range of a specific IP to cache the ASN of this range. TXT DNS queries are made to this domain.
 
 
-During live interface capture, Slips excludes its own Python module connections using the exact source IP, source port, destination IP, destination port, and transport recorded when it opens each socket. It also samples active sockets belonging to its P2P child process, so those connections are excluded in either capture direction. The match lasts for one hour in Redis and is scoped to the current run. This covers IPinfo and other HTTP lookups made by those modules without excluding unrelated applications that happen to contact the same service. The default whitelist does not exempt entire enrichment service domains or IP addresses. Another application contacting the same service remains eligible for detections, even on the Slips computer. Unattributed traffic, including external WHOIS command sockets, stays eligible rather than receiving a host-wide service-port exemption. Imported PCAPs never use the live socket exemption: their service requests remain visible. Explicit organization and other user whitelist rules still apply.
+During live interface capture, Slips excludes its own Python module connections using the exact source IP, source port, destination IP, destination port, and transport recorded when it opens each socket. It also samples active sockets belonging to its P2P child process, so those connections are excluded in either capture direction. The match lasts for one hour in Redis and is scoped to the current run. This covers IPinfo and other HTTP lookups made by those modules without excluding unrelated applications that happen to contact the same service. The default whitelist does not whitelist entire enrichment service domains or IP addresses. Another application contacting the same service remains eligible for detections, even on the Slips computer. Unattributed traffic, including external WHOIS command sockets, stays eligible rather than receiving a host-wide service-port exclusion. Imported PCAPs never use the live socket exclusion: their service requests remain visible. Explicit organization and other user whitelist rules still apply.
 
 Per-IP ASN enrichment does not use IPinfo: it checks the local GeoLite database first, then RDAP and ip-api.com if needed. Successful ASN data is reused for 30 days; failed remote lookups are retried after five minutes. IPinfo's datasets are generally updated daily, but the public-IP endpoint reports the current network address, so Slips refreshes it on a detected network change instead of on a data-update timer.
 

@@ -2,11 +2,15 @@
 # SPDX-License-Identifier: GPL-2.0-only
 import ipaddress
 import os
+from functools import lru_cache
+from pathlib import Path
 from typing import TextIO, List, Dict, Optional
 import validators
 
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
+from slips_files.core.helpers.whitelist.whitelist_backup import WhitelistBackup
+from slips_files.core.structures.evidence import EvidenceType
 
 
 class WhitelistParser:
@@ -21,6 +25,7 @@ class WhitelistParser:
         self.whitelisted_domains = {}
         self.whitelisted_orgs = {}
         self.whitelisted_mac = {}
+        self.whitelisted_uris = {}
         self.org_info_path = "slips_files/organizations_info/"
 
     def get_dict_for_storing_data(self, data_type: str):
@@ -31,7 +36,9 @@ class WhitelistParser:
             "ip": self.whitelisted_ips,
             "domain": self.whitelisted_domains,
             "org": self.whitelisted_orgs,
+            "organization": self.whitelisted_orgs,
             "mac": self.whitelisted_mac,
+            "uri": self.whitelisted_uris,
         }
         return storage[data_type]
 
@@ -39,14 +46,141 @@ class WhitelistParser:
         conf = ConfigParser()
         self.local_whitelist_path = conf.local_whitelist_path()
 
-    def open_whitelist_for_reading(self) -> TextIO:
+    @staticmethod
+    @lru_cache(maxsize=4096)
+    def normalize_whitelist_domain(value: str) -> str:
+        """
+        Cleans up a domain so that the same domain is always written the same
+        way in the whitelist, e.g. "Example.COM." becomes "example.com".
+        The domain is never shortened to its parent domain, so
+        mail.example.com stays mail.example.com.
+        Raises a ValueError if the given value isn't a valid domain.
+
+        Parameters:
+            value: a domain, without http://, a port or a path.
+
+        Returns:
+            The domain in lowercase ASCII.
+        """
+        if not isinstance(value, str):
+            raise ValueError("Enter a domain or HTTP host name")
         try:
-            return open(self.local_whitelist_path)
-        except FileNotFoundError:
-            self.manager.print(
-                f"Can't find {self.local_whitelist_path}. "
-                f"Local whitelist disabled."
+            domain = value.strip().rstrip(".").encode("idna").decode().lower()
+        except UnicodeError as error:
+            raise ValueError("Invalid domain name") from error
+
+        if len(domain) > 253 or not validators.domain(domain):
+            raise ValueError("Enter a domain without a scheme, port or path")
+        return domain
+
+    @staticmethod
+    def split_ip_destination_port(value: str) -> tuple[str, str]:
+        """
+        Splits a rule like 192.168.1.5->*:902 (this source IP connecting to
+        port 902 of any destination) into its IP and its port.
+        Values that don't have "->" are returned as they are.
+        Raises a ValueError if the IP or the port is invalid.
+
+        Parameters:
+            value: the IoCValue of an ip rule in the whitelist.
+
+        Returns:
+            The source IP and the destination port. The port is "" if the
+            value has no "->".
+        """
+        if "->" not in value:
+            return value, ""
+        source, separator, port = value.partition("->*:")
+        if (
+            not separator
+            or not port.isdecimal()
+            or not 1 <= int(port) <= 65535
+        ):
+            raise ValueError(
+                "Use source-IP->*:port with a port from 1 to 65535"
             )
+        if str(int(port)) != port:
+            raise ValueError(
+                "Destination port must be a whole number without leading zeros"
+            )
+        if source.startswith("[") and source.endswith("]"):
+            source = source[1:-1]
+        if "%" in source:
+            raise ValueError("Source IP must not include an interface zone")
+        return str(ipaddress.ip_address(source)), port
+
+    @staticmethod
+    def format_ip_destination_port(source_ip: str, dst_port: int | str) -> str:
+        """
+        Does the opposite of split_ip_destination_port().
+        The rule is always written the same way, so the value stored when
+        the whitelist is read matches the value looked up for each evidence.
+        Raises a ValueError if the IP or the port is invalid.
+
+        Parameters:
+            source_ip: one IPv4 or IPv6 address.
+            dst_port: a port from 1 to 65535.
+
+        Returns:
+            e.g. 192.168.1.5->*:902 or [2001:db8::1]->*:902
+        """
+        address = ipaddress.ip_address(source_ip)
+        port = str(dst_port)
+        if (
+            not port.isdecimal()
+            or not 1 <= int(port) <= 65535
+            or "%" in str(address)
+        ):
+            raise ValueError(
+                "Use an individual source IP and a destination port "
+                "from 1 to 65535"
+            )
+        source = f"[{address}]" if address.version == 6 else str(address)
+        return f"{source}->*:{int(port)}"
+
+    @staticmethod
+    def get_rule_key(value: str, rule: Dict[str, str]) -> str:
+        """
+        A rule that has an EvidenceType is stored as "<value>|<EvidenceType>",
+        so it doesn't replace the rule of the same IP or domain that applies
+        to all evidence types.
+
+        Parameters:
+            value: the whitelisted IP or domain.
+            rule: the details of the rule.
+
+        Returns:
+            The key this rule is stored under.
+        """
+        evidence_type = rule.get("evidence_type")
+        return f"{value}|{evidence_type}" if evidence_type else value
+
+    @staticmethod
+    def get_web_whitelist_path(local_path: str) -> Path:
+        """
+        Parameters:
+            local_path: path of the whitelist.
+
+        Returns:
+            Path of the file that has the rules added from the web
+            interface. It sits next to the whitelist,
+            e.g. config/whitelist.conf.web.conf
+        """
+        path = Path(local_path)
+        return path.with_name(path.name + ".web.conf")
+
+    def open_whitelist_for_reading(self) -> Optional[TextIO]:
+        """
+        Opens the whitelist. If the file was deleted, it's restored from
+        its backup copy first.
+
+        Returns:
+            The open whitelist file.
+        """
+        path = WhitelistBackup.restore_whitelist_file_from_backup(
+            self.local_whitelist_path
+        )
+        return path.open(encoding="utf-8")
 
     def remove_entry_from_cache_db(
         self, entry_to_remove: Dict[str, str]
@@ -61,31 +195,60 @@ class WhitelistParser:
             "from": ..
             "what_to_ignore" : ..}
         """
-        entry_type = entry_to_remove["type"]
-        cache: Dict[str, dict] = self.get_dict_for_storing_data(entry_type)
-        if entry_to_remove["data"] not in cache:
+        try:
+            cache: Dict[str, dict] = self.get_dict_for_storing_data(
+                entry_to_remove.get("type", "")
+            )
+        except KeyError:
+            return False
+        # rules are stored under their cleaned up value, so this one has
+        # to be cleaned up the same way to find it
+        key = entry_to_remove["data"]
+        if entry_to_remove.get("type") == "domain":
+            try:
+                key = self.normalize_whitelist_domain(key)
+            except ValueError:
+                return False
+        if entry_to_remove.get("type") == "ip":
+            try:
+                source, port = self.split_ip_destination_port(key)
+            except ValueError:
+                return False
+            if port:
+                key = self.format_ip_destination_port(source, port)
+        if entry_to_remove.get("evidence_type"):
+            key += f"|{entry_to_remove['evidence_type']}"
+        if key not in cache:
             return False
 
         # we do have it stored in the cache, we should remove it
-        cached_entry: Dict[str, str] = cache[entry_to_remove["data"]]
+        cached_entry: Dict[str, str] = cache[key]
         if (
             cached_entry["from"] == entry_to_remove["from"]
             and cached_entry["what_to_ignore"]
             == entry_to_remove["what_to_ignore"]
         ):
-            cache.pop(entry_to_remove["data"])
+            cache.pop(key)
         return True
 
-    def update_whitelisted_domains(self, domain: str, info: Dict[str, str]):
-        if not utils.is_valid_domain(domain):
-            return
+    def update_whitelisted_domains(
+        self, domain: str, info: Dict[str, str]
+    ) -> None:
+        """
+        Adds a domain rule. Only the given domain is stored, so
+        whitelisting mail.example.com doesn't whitelist example.com too.
+        Invalid domains are ignored.
 
-        self.whitelisted_domains[domain] = info
-        # to be able to whitelist subdomains faster
-        # the goal is to have an entry for each
-        # subdomain and its parent domain
-        hostname = utils.extract_hostname(domain)
-        self.whitelisted_domains[hostname] = info
+        Parameters:
+            domain: the domain to whitelist.
+            info: the direction, what to ignore, and the evidence type
+                of the rule if it has one.
+        """
+        try:
+            domain = self.normalize_whitelist_domain(domain)
+        except ValueError:
+            return
+        self.whitelisted_domains[self.get_rule_key(domain, info)] = info
 
     def update_whitelisted_orgs(self, org: str, info: Dict[str, str]):
         if org not in utils.supported_orgs:
@@ -104,50 +267,209 @@ class WhitelistParser:
     def update_whitelisted_mac_addresses(self, mac: str, info: Dict[str, str]):
         if not validators.mac_address(mac):
             return
-        self.whitelisted_mac[mac] = info
+        self.whitelisted_mac[mac.lower().replace("-", ":")] = info
 
-    def update_whitelisted_ips(self, ip: str, info: Dict[str, str]):
-        if not (validators.ipv6(ip) or validators.ipv4(ip)):
+    def update_whitelisted_uris(self, uri: str, info: Dict[str, str]) -> None:
+        """
+        Adds a uri rule. uri rules can only ignore flows, not alerts.
+        The uri has to start with /, be 256 characters at most, and have
+        no commas or newlines. Anything else is ignored.
+
+        Parameters:
+            uri: the path exactly as zeek logs it, e.g. /health
+            info: the direction and what to ignore.
+        """
+        if (
+            uri.startswith("/")
+            and len(uri) <= 256
+            and not any(char in uri for char in ("\r", "\n", ","))
+            and info.get("what_to_ignore") in {"flows", "both"}
+        ):
+            self.whitelisted_uris[uri] = info
+
+    def _store_src_ip_to_dst_port_rule(
+        self, source: str, dst_port: str, info: Dict[str, str]
+    ) -> None:
+        """
+        Adds a rule like 192.168.1.5->*:902, which matches a source IP
+        connecting to one destination port. These rules can only be used
+        with the src direction and to ignore alerts.
+
+        Parameters:
+            source: the source IP of the rule.
+            dst_port: the destination port of the rule.
+            info: the direction, what to ignore, and the evidence type
+                of the rule if it has one.
+        """
+        if info.get("from") != "src" or info.get("what_to_ignore") != "alerts":
+            self.manager.printer.print(
+                "Source-to-destination-port rules require src,alerts.",
+                1,
+                0,
+            )
             return
-        self.whitelisted_ips[ip] = info
+        value = self.format_ip_destination_port(source, dst_port)
+        self.whitelisted_ips[self.get_rule_key(value, info)] = {
+            **info,
+            "dst_port": dst_port,
+        }
+
+    @staticmethod
+    def _is_valid_ip_with_port(value: str) -> bool:
+        """
+        Parameters:
+            value: the IoCValue of an ip rule in the whitelist.
+
+        Returns:
+            True if the value is 1.2.3.4:80, [2001:db8::1]:80 or *:80,
+            with a port from 0 to 65535 and no leading zeros.
+        """
+        if value.startswith("["):
+            address, separator, port = value[1:].partition("]:")
+            is_valid_address = separator and validators.ipv6(address)
+        else:
+            address, separator, port = value.rpartition(":")
+            is_valid_address = separator and (
+                address == "*" or validators.ipv4(address)
+            )
+
+        if not is_valid_address or not port.isdecimal():
+            return False
+        return 0 <= int(port) <= 65535 and str(int(port)) == port
+
+    def update_whitelisted_ips(self, ip: str, info: Dict[str, str]) -> None:
+        """
+        Adds an ip rule. Invalid values are ignored.
+
+        Parameters:
+            ip: one of
+                1.2.3.4               this IP, on any port
+                1.2.3.4:80            this IP and this port together
+                *:80                  any IP on this port
+                1.2.3.4->*:80         this source IP connecting to this
+                                      destination port
+            info: the direction, what to ignore, and the evidence type
+                of the rule if it has one.
+        """
+        try:
+            source, dst_port = self.split_ip_destination_port(ip)
+        except ValueError:
+            return
+        if dst_port:
+            self._store_src_ip_to_dst_port_rule(source, dst_port, info)
+            return
+
+        is_ip_without_port = validators.ipv6(ip) or validators.ipv4(ip)
+        if is_ip_without_port or self._is_valid_ip_with_port(ip):
+            self.whitelisted_ips[self.get_rule_key(ip, info)] = info
 
     def parse_line(self, line: str) -> Dict[str, str]:
+        """
+        Splits one line of the whitelist into its columns.
+
+        Parameters:
+            line: e.g. "ip,1.2.3.4,both,alerts" or
+                "ip,1.2.3.4,both,alerts,ARP_SCAN"
+
+        Returns:
+            The columns of the rule, or {} if a column is missing.
+            evidence_type is "" for lines that don't have one.
+        """
         # line should be:
         # "type","domain/ip/organization/mac","from","what_to_ignore"
-        line: List = line.replace("\n", "").replace(" ", "").split(",")
+        line: List = [part.strip() for part in line.rstrip("\n").split(",")]
         try:
             return {
                 "type": (line[0]).lower(),
                 "data": line[1],
                 "from": line[2],
                 "what_to_ignore": line[3],
+                "evidence_type": line[4].upper() if len(line) > 4 else "",
             }
         except IndexError:
             # line is missing a column, ignore it.
             # TODO raise an exception and handle it in whitelist.py
             return {}
 
+    @staticmethod
+    def _is_valid_blocking_rule(parsed_line: Dict[str, str]) -> bool:
+        """
+        A "blocking" rule stops slips from blocking one IP. Blocking is
+        done per IP, so the rule can't have a port, a direction or an
+        evidence type, and can't be a domain, a mac or an organization.
+
+        Parameters:
+            parsed_line: output dict of self.parse_line
+
+        Returns:
+            True if the rule is one IP, in both directions, with no
+            evidence type.
+        """
+        try:
+            ipaddress.ip_address(parsed_line["data"])
+            is_ip = True
+        except ValueError:
+            is_ip = False
+        return (
+            parsed_line["type"] == "ip"
+            and is_ip
+            and parsed_line["from"] == "both"
+            and not parsed_line.get("evidence_type")
+        )
+
+    @staticmethod
+    def _is_valid_evidence_type_rule(
+        entry_type: str, evidence_type: str, what_to_ignore: str
+    ) -> bool:
+        """
+        Parameters:
+            entry_type: the IoCType column of the rule.
+            evidence_type: the EvidenceType column of the rule.
+            what_to_ignore: the IgnoreType column of the rule.
+
+        Returns:
+            True if the evidence type exists in slips and the rule is an
+            ip or domain rule that ignores alerts. Only these rules can
+            be limited to one evidence type.
+        """
+        return (
+            entry_type in {"ip", "domain"}
+            and evidence_type in EvidenceType.__members__
+            and what_to_ignore == "alerts"
+        )
+
     def call_handler(self, parsed_line: Dict[str, str]):
         """
         calls the appropriate handler based on the type of data in the
-        given line
+        given line. invalid rules are reported and skipped.
         :param parsed_line: output dict of self.parse_line
         should have the following keys {
             type": ..
             "data": ..
             "from": ..
-            "what_to_ignore" : ..}
+            "what_to_ignore" : ..
+            "evidence_type": ..}
         """
         handlers = {
             "ip": self.update_whitelisted_ips,
             "domain": self.update_whitelisted_domains,
             "organization": self.update_whitelisted_orgs,
             "mac": self.update_whitelisted_mac_addresses,
+            "uri": self.update_whitelisted_uris,
         }
 
         entry_type = parsed_line["type"]
+        is_blocking_rule = parsed_line["what_to_ignore"] == "blocking"
+        if is_blocking_rule and not self._is_valid_blocking_rule(parsed_line):
+            self.manager.printer.print(
+                "Blocking whitelist rules require an IP address, "
+                "both directions and no evidence type.",
+                1,
+                0,
+            )
+            return
         if entry_type not in handlers:
-            self.manager.print(
+            self.manager.printer.print(
                 f"{parsed_line['data']} is not a valid" f" {entry_type}.", 1, 0
             )
             return
@@ -156,6 +478,16 @@ class WhitelistParser:
             "from": parsed_line["from"],
             "what_to_ignore": parsed_line["what_to_ignore"],
         }
+        evidence_type = parsed_line.get("evidence_type", "")
+        if evidence_type:
+            if not self._is_valid_evidence_type_rule(
+                entry_type, evidence_type, entry_details["what_to_ignore"]
+            ):
+                self.manager.printer.print(
+                    "Invalid evidence-scoped whitelist rule.", 1, 0
+                )
+                return
+            entry_details["evidence_type"] = evidence_type
         handlers[entry_type](parsed_line["data"], entry_details)
 
     def load_org_asn(self, org) -> Optional[List[str]]:
@@ -252,43 +584,64 @@ class WhitelistParser:
         self.db.set_org_cidrs(org, org_subnets)
         return org_subnets
 
-    def parse(self) -> bool:
-        """parses the whitelist specified in the slips.yaml"""
-        line_number = 0
-
-        whitelist = self.open_whitelist_for_reading()
-        if not whitelist:
-            return False
-
-        while line := whitelist.readline():
-            line_number += 1
-            if line.startswith('"IoCType"'):
-                continue
-
-            if line.startswith(";"):
-                # user comment
-                continue
-
-            # check if the user commented an org, ip or domain that
-            # was whitelisted before, we need to remove it from the db
-            if line.startswith("#"):
-                self.remove_entry_from_cache_db(
-                    self.parse_line(line.replace("#", ""))
+    def _open_whitelist_files(self) -> List[Optional[TextIO]]:
+        """
+        Returns:
+            The open whitelist, followed by the open file of the rules
+            added from the web interface, if that file exists.
+        """
+        files = [self.open_whitelist_for_reading()]
+        try:
+            files.append(
+                self.get_web_whitelist_path(self.local_whitelist_path).open(
+                    encoding="utf-8"
                 )
-                continue
+            )
+        except FileNotFoundError:
+            pass
+        return files
 
-            try:
-                parsed_line: Dict[str, str] = self.parse_line(line)
-                if not parsed_line:
+    def _parse_whitelist_file(self, whitelist: TextIO) -> None:
+        """
+        Reads the rules of one whitelist file, then closes it.
+        Lines that start with ; are comments. Lines that start with #
+        are disabled rules, which are removed if they were stored before.
+
+        Parameters:
+            whitelist: an open whitelist file.
+        """
+        with whitelist:
+            for line_number, line in enumerate(whitelist, start=1):
+                line = line.strip()
+                if line.startswith(('"IoCType"', ";")):
                     continue
-            except Exception:
-                self.manager.print(
-                    f"Line {line_number} in whitelist.conf is invalid."
-                    f" Skipping."
-                )
+                if line.startswith("#"):
+                    self.remove_entry_from_cache_db(self.parse_line(line[1:]))
+                    continue
+                try:
+                    parsed_line: Dict[str, str] = self.parse_line(line)
+                    if not parsed_line:
+                        continue
+                except Exception:
+                    self.manager.printer.print(
+                        f"Line {line_number} in whitelist.conf is invalid."
+                        f" Skipping."
+                    )
+                    continue
+                self.call_handler(parsed_line)
+
+    def parse(self) -> bool:
+        """
+        Reads the rules of the whitelist given in slips.yaml, then the
+        rules that were added from the web interface.
+
+        Returns:
+            True if there was a whitelist file to read.
+        """
+        found = False
+        for whitelist in self._open_whitelist_files():
+            if not whitelist:
                 continue
-
-            self.call_handler(parsed_line)
-
-        whitelist.close()
-        return True
+            found = True
+            self._parse_whitelist_file(whitelist)
+        return found

@@ -418,9 +418,12 @@ sudo ./slips.py -d output/<run>/databases/dump.rdb
 
 ## Whitelisting
 
-- Whitelist what you don't want Slips to process: an IP, a domain, a MAC address, or a whole organization.
+- Whitelist what you don't want Slips to process: an IP, a domain, a MAC address, a whole organization, or an exact HTTP request path (`uri`).
 - Choose the direction: traffic **to** them, **from** them, or both.
-- Choose what to skip: **flows** (not processed) or **alerts** (flows still shown, no alerts).
+- Choose what to skip:
+  - **flows**: not processed.
+  - **alerts**: flows still shown, no alerts.
+  - **blocking**: everything is still detected, but the IP is never blocked in the firewall or ARP poisoned.
 - It skips communication to or from these items, not every packet that mentions them.
 - Example: whitelisting `slack.com` still shows a DNS request to 1.2.3.4 asking for `slack.com`.
 
@@ -509,6 +512,7 @@ If you whitelist some piece of data not to generate alerts, the process is the f
 - If you whitelisted an organization
     - We check that the ASN of the IP in the alert belongs to that organization.
     - We check that the range of the IP in the alert belongs to that organization.
+    - We match organization domains and their subdomains, such as `captive.apple.com` for `apple.com`.
 
 - If you whitelist a MAC address, then:
   - The source and destination MAC addresses of all flows are checked against the whitelisted mac address.
@@ -605,6 +609,7 @@ ip,192.168.1.10->*:902,src,alerts,UNKNOWN_PORT
 - It shows the host IP and name, the latest finding, and the host score. Details stay in the web interface.
 - Off by default. Turn it on with `popup_alerts: yes` in `config/slips.yaml`.
 - Linux: supported, needs root.
+  - Needs `notify-send` (the `libnotify-bin` package on Debian/Ubuntu).
 - Docker: not supported.
 - macOS: no root needed.
   - Slips builds a small **Slips** notification app in `~/Applications/Slips Notifications.app`. It needs Apple's developer tools (`swiftc`, `sips`, `codesign`).

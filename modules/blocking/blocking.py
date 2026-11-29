@@ -14,13 +14,18 @@ from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.slips_utils import utils
 from .exec_iptables_cmd import (
     LEGACY_SLIPS_COMMENT,
+    delete_slips_rules_for_ip,
     exec_iptables_command,
     format_slips_rule_comment,
     sync_slips_rule_comment,
 )
 from modules.blocking.unblocker import Unblocker
 from modules.blocking.recovery import RecoveryMixin
-
+from modules.blocking.macos_pf import MacOSPF
+from modules.blocking.catchup_helper import CatchupMixin
+from slips_files.core.helpers.whitelist.blocking_whitelist import (
+    BlockingWhitelist,
+)
 
 OUTPUT_TO_DEV_NULL = ">/dev/null 2>&1"
 
@@ -34,14 +39,22 @@ class Blocking(IModule, RecoveryMixin):
     description = "Block malicious IPs connecting to this device"
     authors = ["Sebastian Garcia, Alya Gomaa"]
 
-    def init(self):
-        if platform.system() == "Darwin":
-            self.print("Mac OS blocking is not supported yet.")
-            sys.exit()
-
-        self.firewall = self._determine_linux_firewall()
+    def init(self) -> None:
+        self.blocking_whitelist = BlockingWhitelist(self)
+        # whitelisted IPs that were already unblocked, so that
+        # _unblock_newly_whitelisted_ips() doesn't unblock them on every loop
+        self._already_unblocked_ips: set[str] = set()
         self.sudo = utils.get_sudo_according_to_env()
-        self._init_chains_in_firewall()
+        self.pf = None
+
+        if platform.system() == "Darwin":
+            self.firewall = "pf"
+            self.pf = MacOSPF(self.sudo, self.db)
+        else:
+            self.firewall = self._determine_linux_firewall()
+            if self.firewall == "iptables":
+                self._init_chains_in_firewall()
+
         self.blocking_log_path = self.get_module_specific_output_path(
             "blocking.log"
         )
@@ -147,6 +160,18 @@ class Blocking(IModule, RecoveryMixin):
         result = subprocess.run(command.split(), stdout=subprocess.PIPE)
         result = result.stdout.decode("utf-8")
         return ip in result
+
+    def _is_blocked_in_firewall(self, ip: str) -> bool:
+        """
+        Parameters:
+            ip: the IP to look for in the used firewall.
+
+        Returns:
+            True if the firewall already has a block for this IP.
+        """
+        if self.firewall == "pf":
+            return ip in self.pf.rules
+        return self.firewall == "iptables" and self._is_ip_already_blocked(ip)
 
     def _store_blocked_ip_ts_in_db(
         self, ip_to_block: str, flags: Dict[str, Any]
@@ -292,10 +317,21 @@ class Blocking(IModule, RecoveryMixin):
         returns true if the ip is successfully blocked
         """
 
-        if self.firewall != "iptables":
+        if not isinstance(
+            ip_to_block, str
+        ) or self.blocking_whitelist.is_whitelisted_from_blocking(ip_to_block):
             return False
 
-        if not isinstance(ip_to_block, str):
+        if self.firewall == "pf":
+            if not self.pf.block(ip_to_block, flags):
+                self.print(
+                    f"Unable to install PF block for {ip_to_block}.", 0, 1
+                )
+                return False
+            self._store_blocked_ip_ts_in_db(ip_to_block, flags)
+            self.log(f"Blocked {ip_to_block} with macOS PF.")
+            return True
+        if self.firewall != "iptables":
             return False
 
         if self._is_ip_already_blocked(ip_to_block):
@@ -317,15 +353,62 @@ class Blocking(IModule, RecoveryMixin):
         return True
 
     def shutdown_gracefully(self):
+        self.catchup.release_all_active_leases()
         self.unblocker.unblocker_thread.join(30)
         if self.unblocker.unblocker_thread.is_alive():
             self.print("Problem shutting down unblocker thread.")
 
-    def pre_main(self):
-        self._recover_firewall_rules()
+    def pre_main(self) -> None:
+        if self.firewall == "pf":
+            if not self.pf.restore():
+                self.print("Unable to restore macOS PF blocks.", 0, 1)
+        self._unblock_newly_whitelisted_ips()
+        if self.firewall != "pf":
+            self._recover_firewall_rules()
+
         self.unblocker = Unblocker(
-            self.db, self.sudo, self.should_stop, self.logger, self.log
+            self.db,
+            self.sudo,
+            self.should_stop,
+            self.logger,
+            self.log,
+            pf=self.pf,
         )
+        self.catchup = CatchupMixin(
+            self.db,
+            self.blocking_whitelist,
+            self.unblocker,
+            self._block_ip,
+            self._is_blocked_in_firewall,
+        )
+
+    def _unblock_newly_whitelisted_ips(self) -> None:
+        """
+        immediately unblocks the IPs that the user just whitelisted. (in
+        the blocking category is whitelist.conf)
+
+        Without this, an IP that was blocked before the user added the
+        rule would stay blocked until its time to unblock.
+        """
+        whitelisted_ips = (
+            self.blocking_whitelist.get_blocking_whitelisted_ips()
+        )
+        # only the newly whitelisted IPs need unblocking
+        for ip in whitelisted_ips - self._already_unblocked_ips:
+            removed = (
+                self.pf.unblock(ip)
+                if self.firewall == "pf"
+                else delete_slips_rules_for_ip(self.sudo, ip, {})
+            )
+
+            if not removed:
+                raise RuntimeError(f"Unable to unblock whitelisted IP: {ip}")
+
+            self.db.del_blocked_ip(ip)
+            self.db.del_firewall_block_state(ip)
+            self.unblocker.del_request(ip)
+
+        self._already_unblocked_ips = set(whitelisted_ips)
 
     def _get_timewindow_to_block_in(self, evidence_tw: int | None) -> int:
         """
@@ -345,7 +428,8 @@ class Blocking(IModule, RecoveryMixin):
             return current_twid
         return max(current_twid, int(evidence_tw))
 
-    def main(self):
+    def main(self) -> None:
+        self._unblock_newly_whitelisted_ips()
         if msg := self.get_msg("new_blocking"):
             # message['data'] in the new_blocking channel is a dictionary that contains
             # the ip and the blocking options
@@ -367,7 +451,12 @@ class Blocking(IModule, RecoveryMixin):
             #   self.db.publish('new_blocking', blocking_data )
 
             data = json.loads(msg["data"])
+            if self.catchup.is_lease_request(data):
+                self.catchup.handle_p2p_request(data)
+                return
             ip = data.get("ip")
+            if self.blocking_whitelist.is_whitelisted_from_blocking(ip):
+                return
             evidence_tw: int | None = data.get("tw")
             tw = self._get_timewindow_to_block_in(evidence_tw)
             block = data.get("block")

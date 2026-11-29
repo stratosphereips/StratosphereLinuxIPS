@@ -17,7 +17,7 @@ On macOS, run Slips with root privileges, `-i <interface> -p`, and install
 Slips keeps one fake MAC for each isolated target until its poisoning period
 ends. The module applies only to IPv4 targets on the monitored local network.
 
-To keep detections while exempting a host from both ARP poisoning and firewall
+To keep detections while whitelisting a host from both ARP poisoning and firewall
 blocking, add `ip,192.168.1.128,both,blocking` to your configured whitelist file.
 Running enforcement checks detect the rule within a few seconds and stop
 repeated poisoning. See the [blocking whitelist](../usage.md#blocking-whitelist)

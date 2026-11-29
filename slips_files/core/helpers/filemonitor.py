@@ -25,7 +25,7 @@ from watchdog.events import RegexMatchingEventHandler
 
 
 class FileEventHandler(RegexMatchingEventHandler):
-    REGEX = [r".*\.log$", r".*\.conf$"]
+    REGEX = [r".*\.log$"]
 
     def __init__(self, dir_to_monitor, db, pcap_or_interface):
         super().__init__(regexes=self.REGEX)
@@ -40,10 +40,41 @@ class FileEventHandler(RegexMatchingEventHandler):
         if "log" in ext:
             self.db.add_zeek_file(filename + ext, self.pcap_or_interface)
 
-    def on_moved(self, event):
+    def is_zeek_log_rename(self, src_path: str, dest_path: str) -> bool:
         """
-        this will be triggered everytime zeek renames all log files
+        Checks if a rename moved a .log file to another .log file, both
+        inside the zeek dir. Used to ignore renames of unrelated files.
+
+        Parameters:
+            src_path: the old path of the renamed file.
+            dest_path: the new path of the renamed file.
+
+        Return value:
+            True if both paths are .log files inside the zeek dir.
         """
+        source = os.path.abspath(src_path)
+        destination = os.path.abspath(dest_path)
+        zeek_dir = os.path.abspath(self.dir_to_monitor)
+        if not source.endswith(".log") or not destination.endswith(".log"):
+            return False
+        return (
+            os.path.commonpath((zeek_dir, source)) == zeek_dir
+            and os.path.commonpath((zeek_dir, destination)) == zeek_dir
+        )
+
+    def on_moved(self, event) -> None:
+        """
+        Called by watchdog when a file is renamed. Zeek renames its logs
+        when it rotates them, so input.py is told to switch to the new
+        files.
+        Renames of anything that isn't a zeek log inside the zeek dir are
+        ignored.
+
+        Parameters:
+            event: has the old and the new path of the renamed file.
+        """
+        if not self.is_zeek_log_rename(event.src_path, event.dest_path):
+            return
         # tell input.py to change open handles
         if event.dest_path != "True":
             to_send = {"old_file": event.dest_path, "new_file": event.src_path}

@@ -42,6 +42,7 @@ from slips_files.common.style import (
 from slips_files.common.input_type import InputType
 from slips_files.core.database.database_manager import DBManager
 from slips_files.core.helpers.bloom_filters_manager import BFManager
+from slips_files.core.helpers.whitelist.whitelist_backup import WhitelistBackup
 from slips_files.core.helpers.checker import Checker
 
 logging.basicConfig(level=logging.WARNING)
@@ -91,6 +92,12 @@ class Main:
             self.checker.verify_given_flags()
             self.redis_man.reject_active_history_run()
             self.prepare_locks_dir()
+            if self.conf.enable_local_whitelist():
+                whitelist = self.conf.local_whitelist_path()
+                # this backup may contain entries that was added by the
+                # user by the web interface.
+                WhitelistBackup.restore_whitelist_file_from_backup(whitelist)
+
             self.input_type: InputType
             (
                 self.input_type,
@@ -761,7 +768,12 @@ class Main:
                     self.metadata_man.update_slips_stats_in_the_db()[1]
                 )
 
-                self.host_ip_man.update_host_ip(host_ips, modified_profiles)
+                host_ips = (
+                    self.host_ip_man.update_host_ip(
+                        host_ips, modified_profiles
+                    )
+                    or {}
+                )
                 if self.update_man.check_for_slips_new_version_every_1_day():
                     self.update_man.update_slips()
 

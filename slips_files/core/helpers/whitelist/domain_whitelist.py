@@ -58,7 +58,7 @@ class DomainAnalyzer(IWhitelistAnalyzer):
         SSL flows have the host in the SNI field
         etc.
         """
-        domains: List[str] = self.get_domains_of_ip(flow.daddr)
+        domains: List[str] = []
         if flow.type_ == "ssl":
             domains.append(flow.server_name)
             domains.append(flow.subject.replace("CN=", ""))
@@ -66,10 +66,131 @@ class DomainAnalyzer(IWhitelistAnalyzer):
             domains.append(flow.host)
         elif flow.type_ == "dns":
             domains.append(flow.query)
-        return domains
+        domains_in_flow = [domain for domain in domains if domain]
+        # the domain named in the flow is what the user whitelists. the
+        # domains slips knows for the dst IP are only a fallback, because
+        # one IP can serve many unrelated domains
+        return domains_in_flow or self.get_domains_of_ip(flow.daddr)
+
+    @staticmethod
+    def _remove_port(domain: str) -> str:
+        """
+        The Host header of http flows can have a port, but whitelist
+        rules never do.
+
+        Parameters:
+            domain: e.g. example.com:8080
+
+        Returns:
+            The domain without its port, e.g. example.com
+        """
+        if domain.count(":") == 1 and domain.rsplit(":", 1)[1].isdecimal():
+            return domain.rsplit(":", 1)[0]
+        return domain
+
+    def _get_keys_to_look_up(
+        self, domain: str, should_ignore: str, evidence_type: str | None
+    ) -> List[str]:
+        """
+        A rule for example.com also whitelists its subdomains, so
+        mail.example.com is looked up as mail.example.com first, then as
+        example.com.
+        When checking an evidence, each of them is also looked up as
+        "<domain>|<evidence type>", for rules limited to that type.
+
+        Parameters:
+            domain: the domain to check.
+            should_ignore: 'flows' or 'alerts'.
+            evidence_type: the type of the evidence being checked, if any.
+
+        Returns:
+            The keys to look up in the db, most specific first.
+        """
+        check_evidence_type_rules = evidence_type and should_ignore == "alerts"
+        labels = domain.split(".")
+        keys = []
+        for index in range(len(labels) - 1):
+            parent = ".".join(labels[index:])
+            if check_evidence_type_rules:
+                keys.append(f"{parent}|{evidence_type}")
+            keys.append(parent)
+        return keys
+
+    def _is_in_local_whitelist(
+        self,
+        domain: str,
+        direction: Direction,
+        should_ignore: str,
+        evidence_type: str | None,
+    ) -> bool:
+        """
+        Parameters:
+            domain: the domain to check.
+            direction: is the given domain src or dst domain?
+            should_ignore: 'flows' or 'alerts'.
+            evidence_type: the type of the evidence being checked, if any.
+
+        Returns:
+            True if a domain rule in the whitelist file matches the
+            domain or one of its parent domains.
+        """
+        self.pickup_newly_added_whitelist_rules("domains", "domains")
+        keys = self._get_keys_to_look_up(domain, should_ignore, evidence_type)
+        for key in keys:
+            if key not in self.manager.bloom_filters.domains:
+                self.bf_hits += 1
+                # a rule added from the web interface is in redis before
+                # this process rebuilds its bloom filter. for evidence,
+                # check redis anyway so the new rule isn't missed until
+                # then.
+                if not evidence_type:
+                    continue
+            info = self.db.is_whitelisted(key, "domains")
+            if not info:
+                self.bf_misses += 1
+                continue
+            self.bf_hits += 1
+            rule = json.loads(info)
+            if self.match.direction(direction, rule["from"]) and (
+                self.match.what_to_ignore(
+                    should_ignore, rule["what_to_ignore"]
+                )
+            ):
+                return True
+        return False
+
+    def _is_in_tranco_whitelist(
+        self, domain: str, direction: Direction, should_ignore: str
+    ) -> bool:
+        """
+        Slips only ignores alerts to the well known domains of the
+        tranco list. their flows, and the alerts they cause as a source,
+        are kept.
+
+        Parameters:
+            domain: the domain to check.
+            direction: is the given domain src or dst domain?
+            should_ignore: 'flows' or 'alerts'.
+
+        Returns:
+            True if the online whitelist is enabled and it whitelists
+            this domain.
+        """
+        parent_domain = utils.extract_hostname(domain)
+        return bool(
+            self.enable_online_whitelist
+            and parent_domain
+            and self.is_domain_in_tranco_list(parent_domain)
+            and self.match.what_to_ignore(should_ignore, "alerts")
+            and self.match.direction(direction, "dst")
+        )
 
     def is_whitelisted(
-        self, domain: str, direction: Direction, should_ignore: str
+        self,
+        domain: str,
+        direction: Direction,
+        should_ignore: str,
+        evidence_type: str | None = None,
     ) -> bool:
         """
         Checks the whitelisted domains and tranco whitelisted domains for
@@ -77,6 +198,8 @@ class DomainAnalyzer(IWhitelistAnalyzer):
         :param domain: domain to check if whitelisted
         :param direction: is the given domain src or dst domain?
         :param should_ignore: which whitelist to check? can be flows or alerts
+        :param evidence_type: only given when checking an evidence. used to
+         match rules that are limited to one evidence type
         """
         # the reason why this function doesnt support the Attacker or
         # Victim as a parameter directly is that we may call it on other
@@ -84,64 +207,19 @@ class DomainAnalyzer(IWhitelistAnalyzer):
         if not isinstance(domain, str):
             return False
 
-        parent_domain: str = utils.extract_hostname(domain)
-        if not parent_domain:
-            return False
-
-        # is the parent domain in any of slips whitelists?? like tranco or
-        # whitelist.conf?
-        # if so we need to get extra info about that domain based on the
-        # whitelist.
-        # e.g  by default slips whitelists all evidence and alerts from and to
-        # tranco domains.
-        # but domains taken from whitelist.conf have their own direction
-        # and type
-        if self.is_domain_in_tranco_list(parent_domain):
-            if not self.enable_online_whitelist:
-                # domain is in the tranco whitelist, but the it's whitelist
-                # not enabled
-                return False
-            whitelist_should_ignore = "alerts"
-            dir_from_whitelist = "dst"
-        else:
-            if not self.enable_local_whitelist:
-                # domain is in the local whitelist, but the local whitelist
-                # not enabled
-                return False
-
-            if parent_domain not in self.manager.bloom_filters.domains:
-                # definitely not whitelisted
-                self.bf_hits += 1
-                return False
-
-            domain_info: str | None = self.db.is_whitelisted(
-                parent_domain, "domains"
+        try:
+            domain = self.manager.parser.normalize_whitelist_domain(
+                self._remove_port(domain)
             )
-            if not domain_info:
-                # bloom filter FP
-                self.bf_misses += 1
-                return False
+        except ValueError:
+            return False
 
-            self.bf_hits += 1
-            domain_info: Dict[str, str] = json.loads(domain_info)
-            # did the user say slips should ignore flows or alerts in the
-            # config file?
-            whitelist_should_ignore = domain_info["what_to_ignore"]
-            # did the user say slips should ignore flows/alerts  TO or from
-            # that domain in the config file?
-            dir_from_whitelist: str = domain_info["from"]
-
-        # match the direction and whitelist_Type of the given domain to the
-        # ones we have from the whitelist.
-        if not self.match.what_to_ignore(
-            should_ignore, whitelist_should_ignore
+        if self.enable_local_whitelist and self._is_in_local_whitelist(
+            domain, direction, should_ignore, evidence_type
         ):
-            return False
+            return True
 
-        if not self.match.direction(direction, dir_from_whitelist):
-            return False
-
-        return True
+        return self._is_in_tranco_whitelist(domain, direction, should_ignore)
 
     def is_domain_in_tranco_list(self, domain):
         """

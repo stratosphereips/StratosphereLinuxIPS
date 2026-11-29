@@ -883,6 +883,7 @@ def test_shutdown_gracefully_handles_core_module_failure() -> None:
     process_manager.main.conf.wait_for_modules_to_finish.return_value = 1
     process_manager.main.conf.export_labeled_flows.return_value = False
     process_manager.main.conf.web_interface_enabled.return_value = False
+    process_manager.main.conf.enable_local_whitelist.return_value = False
     process_manager.main.db.get_flows_count.return_value = 42
     process_manager.main.db.check_tw_to_close = Mock()
     process_manager.main.db.close_all_dbs = Mock()
@@ -930,6 +931,7 @@ def test_failed_stop_notification_always_reaps_workers(interrupted: bool) -> Non
     manager.shutdown_signal_received = True
     manager.main.conf.wait_for_modules_to_finish.return_value = 1
     manager.main.conf.export_labeled_flows.return_value = False
+    manager.main.conf.enable_local_whitelist.return_value = False
     manager._generate_plots = Mock()
     manager.get_hitlist_in_order = Mock(return_value=([], []))
     manager._set_stop_event_within_deadline = Mock(return_value=False)
@@ -1122,8 +1124,15 @@ def test_ask_to_keep_firewall_rules(
     assert result is expected_keep
 
 
-def test_firewall_shutdown_delete_removes_rules_and_local_state() -> None:
-    """Delete inherited rules and every corresponding Redis record."""
+@pytest.mark.parametrize("system", ["Linux", "Darwin"])
+def test_firewall_shutdown_delete_removes_rules_and_local_state(
+    system: str,
+) -> None:
+    """Delete inherited rules and every corresponding Redis record.
+
+    Parameters:
+        system: Operating system whose firewall rules are removed.
+    """
     process_manager = ModuleFactory().create_process_manager_obj()
     process_manager.main.mode = "interactive"
     process_manager.force_shutdown_requested = False
@@ -1135,6 +1144,10 @@ def test_firewall_shutdown_delete_removes_rules_and_local_state() -> None:
     }
 
     with (
+        patch(
+            "managers.process_manager.shutdown_mixin.platform.system",
+            return_value=system,
+        ),
         patch(
             "managers.process_manager.shutdown_mixin."
             "has_slips_firewall_rules",
@@ -1173,6 +1186,10 @@ def test_firewall_shutdown_keep_leaves_rules_installed() -> None:
 
     with (
         patch(
+            "managers.process_manager.shutdown_mixin.platform.system",
+            return_value="Linux",
+        ),
+        patch(
             "managers.process_manager.shutdown_mixin."
             "has_slips_firewall_rules",
             return_value=True,
@@ -1190,6 +1207,50 @@ def test_firewall_shutdown_keep_leaves_rules_installed() -> None:
         process_manager._handle_firewall_after_analysis()
 
     delete_chain.assert_not_called()
+
+
+@pytest.mark.parametrize("system", ["Windows"])
+def test_firewall_shutdown_skips_non_linux_systems(system: str) -> None:
+    """Avoid invoking Linux firewall commands on unsupported systems.
+
+    Parameters:
+        system: Non-Linux operating-system name reported by Python.
+    """
+    process_manager = ModuleFactory().create_process_manager_obj()
+
+    with (
+        patch(
+            "managers.process_manager.shutdown_mixin.platform.system",
+            return_value=system,
+        ),
+        patch(
+            "managers.process_manager.shutdown_mixin."
+            "has_slips_firewall_rules"
+        ) as has_rules,
+    ):
+        process_manager._handle_firewall_after_analysis()
+
+    has_rules.assert_not_called()
+
+
+def test_firewall_shutdown_skips_runs_without_blocking() -> None:
+    """Avoid privileged firewall checks when blocking was not enabled."""
+    process_manager = ModuleFactory().create_process_manager_obj()
+    process_manager.main.args.blocking = False
+
+    with (
+        patch(
+            "managers.process_manager.shutdown_mixin.platform.system",
+            return_value="Linux",
+        ),
+        patch(
+            "managers.process_manager.shutdown_mixin."
+            "has_slips_firewall_rules"
+        ) as has_rules,
+    ):
+        process_manager._handle_firewall_after_analysis()
+
+    has_rules.assert_not_called()
 
 
 @pytest.mark.parametrize("finished", [False, True])

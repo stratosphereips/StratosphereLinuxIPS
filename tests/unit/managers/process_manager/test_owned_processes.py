@@ -198,6 +198,7 @@ def run_shutdown_coordinator(connection: Any, double_interrupt: bool) -> None:
     manager.main.args.blocking = False
     manager.main.conf.wait_for_modules_to_finish.return_value = .1 / 60
     manager.main.conf.export_labeled_flows.return_value = False
+    manager.main.conf.enable_local_whitelist.return_value = False
     manager.get_hitlist_in_order = Mock(return_value=([worker], []))
     manager._generate_plots = Mock()
     manager._handle_firewall_after_analysis = Mock()
