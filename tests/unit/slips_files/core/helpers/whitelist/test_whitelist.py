@@ -13,10 +13,7 @@ from slips_files.core.structures.evidence import (
     Attacker,
     Victim,
 )
-from slips_files.core.helpers.whitelist.whitelist_parser import (
-    format_ip_destination_port,
-    split_ip_destination_port,
-)
+from slips_files.core.helpers.whitelist.whitelist_parser import WhitelistParser
 
 
 @pytest.mark.parametrize("domain,ip,port", [
@@ -65,10 +62,10 @@ def test_source_destination_port_value(value: str, source: str, port: str) -> No
         port: Parsed destination port, if present.
     """
     _factory = ModuleFactory()
-    assert split_ip_destination_port(value) == (source, port)
+    assert WhitelistParser.split_ip_destination_port(value) == (source, port)
     if port:
         expected_source = f"[{source}]" if ":" in source else source
-        assert format_ip_destination_port(source, port) == f"{expected_source}->*:{port}"
+        assert WhitelistParser.format_ip_destination_port(source, port) == f"{expected_source}->*:{port}"
 
 
 @pytest.mark.parametrize("value,side,ignored", [
@@ -127,7 +124,7 @@ def test_source_ip_destination_port_and_evidence_must_all_match(
     """
     whitelist = ModuleFactory().create_whitelist_obj()
     source = "2001:db8::10" if ":" in src_ip else "192.0.2.10"
-    rule = format_ip_destination_port(source, 902)
+    rule = WhitelistParser.format_ip_destination_port(source, 902)
     whitelist.parser.call_handler(whitelist.parser.parse_line(f"ip,{rule},src,alerts,UNKNOWN_PORT"))
     rules = whitelist.parser.whitelisted_ips
     whitelist.bloom_filters.ips = rules

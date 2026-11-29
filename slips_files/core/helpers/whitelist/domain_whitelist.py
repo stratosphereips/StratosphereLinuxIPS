@@ -11,9 +11,6 @@ from slips_files.core.structures.evidence import (
     Direction,
 )
 from slips_files.core.helpers.whitelist.ip_whitelist import IPAnalyzer
-from slips_files.core.helpers.whitelist.whitelist_parser import (
-    normalize_whitelist_domain,
-)
 
 
 class DomainAnalyzer(IWhitelistAnalyzer):
@@ -211,7 +208,9 @@ class DomainAnalyzer(IWhitelistAnalyzer):
             return False
 
         try:
-            domain = normalize_whitelist_domain(self._remove_port(domain))
+            domain = self.manager.parser.normalize_whitelist_domain(
+                self._remove_port(domain)
+            )
         except ValueError:
             return False
 

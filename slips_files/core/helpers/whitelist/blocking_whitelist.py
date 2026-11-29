@@ -8,10 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from slips_files.core.helpers.whitelist.whitelist_parser import (
-    WhitelistParser,
-    get_web_whitelist_path,
-)
+from slips_files.core.helpers.whitelist.whitelist_parser import WhitelistParser
 
 # how often to check if the whitelist files changed
 SECONDS_BETWEEN_FILE_CHECKS = 2
@@ -52,7 +49,8 @@ class BlockingWhitelist:
             files is edited or replaced.
         """
         state = []
-        for path in (Path(self.path), get_web_whitelist_path(self.path)):
+        web_path = WhitelistParser.get_web_whitelist_path(self.path)
+        for path in (Path(self.path), web_path):
             try:
                 stat = path.stat()
                 state.append((stat.st_ino, stat.st_mtime_ns, stat.st_size))

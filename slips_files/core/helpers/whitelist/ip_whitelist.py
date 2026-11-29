@@ -12,9 +12,6 @@ from slips_files.common.slips_utils import utils
 from slips_files.core.structures.evidence import (
     Direction,
 )
-from slips_files.core.helpers.whitelist.whitelist_parser import (
-    format_ip_destination_port,
-)
 
 
 class IPAnalyzer(IWhitelistAnalyzer):
@@ -64,8 +61,8 @@ class IPAnalyzer(IWhitelistAnalyzer):
         """
         return flow.answers if flow.type_ == "dns" else []
 
-    @staticmethod
     def _get_values_to_look_up(
+        self,
         ip: str,
         direction: Direction,
         what_to_ignore: str,
@@ -99,7 +96,11 @@ class IPAnalyzer(IWhitelistAnalyzer):
         is_src = direction in (Direction.SRC, Direction.SRC.name)
         if what_to_ignore == "alerts" and is_src and dst_port is not None:
             try:
-                values.append(format_ip_destination_port(ip, dst_port))
+                values.append(
+                    self.manager.parser.format_ip_destination_port(
+                        ip, dst_port
+                    )
+                )
             except ValueError:
                 pass
         return values

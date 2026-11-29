@@ -16,122 +16,6 @@ from slips_files.common.slips_utils import utils
 from slips_files.core.structures.evidence import EvidenceType
 
 
-@lru_cache(maxsize=4096)
-def normalize_whitelist_domain(value: str) -> str:
-    """
-    Cleans up a domain so that the same domain is always written the same
-    way in the whitelist, e.g. "Example.COM." becomes "example.com".
-    The domain is never shortened to its parent domain, so
-    mail.example.com stays mail.example.com.
-    Raises a ValueError if the given value isn't a valid domain.
-
-    Parameters:
-        value: a domain, without http://, a port or a path.
-
-    Returns:
-        The domain in lowercase ASCII.
-    """
-    if not isinstance(value, str):
-        raise ValueError("Enter a domain or HTTP host name")
-    try:
-        domain = value.strip().rstrip(".").encode("idna").decode().lower()
-    except UnicodeError as error:
-        raise ValueError("Invalid domain name") from error
-
-    if len(domain) > 253 or not validators.domain(domain):
-        raise ValueError("Enter a domain without a scheme, port or path")
-    return domain
-
-
-def split_ip_destination_port(value: str) -> tuple[str, str]:
-    """
-    Splits a rule like 192.168.1.5->*:902 (this source IP connecting to
-    port 902 of any destination) into its IP and its port.
-    Values that don't have "->" are returned as they are.
-    Raises a ValueError if the IP or the port is invalid.
-
-    Parameters:
-        value: the IoCValue of an ip rule in the whitelist.
-
-    Returns:
-        The source IP and the destination port. The port is "" if the
-        value has no "->".
-    """
-    if "->" not in value:
-        return value, ""
-    source, separator, port = value.partition("->*:")
-    if not separator or not port.isdecimal() or not 1 <= int(port) <= 65535:
-        raise ValueError("Use source-IP->*:port with a port from 1 to 65535")
-    if str(int(port)) != port:
-        raise ValueError(
-            "Destination port must be a whole number without leading zeros"
-        )
-    if source.startswith("[") and source.endswith("]"):
-        source = source[1:-1]
-    if "%" in source:
-        raise ValueError("Source IP must not include an interface zone")
-    return str(ipaddress.ip_address(source)), port
-
-
-def format_ip_destination_port(source_ip: str, dst_port: int | str) -> str:
-    """
-    Does the opposite of split_ip_destination_port().
-    The rule is always written the same way, so the value stored when
-    the whitelist is read matches the value looked up for each evidence.
-    Raises a ValueError if the IP or the port is invalid.
-
-    Parameters:
-        source_ip: one IPv4 or IPv6 address.
-        dst_port: a port from 1 to 65535.
-
-    Returns:
-        e.g. 192.168.1.5->*:902 or [2001:db8::1]->*:902
-    """
-    address = ipaddress.ip_address(source_ip)
-    port = str(dst_port)
-    if (
-        not port.isdecimal()
-        or not 1 <= int(port) <= 65535
-        or "%" in str(address)
-    ):
-        raise ValueError(
-            "Use an individual source IP and a destination port from 1 to 65535"
-        )
-    source = f"[{address}]" if address.version == 6 else str(address)
-    return f"{source}->*:{int(port)}"
-
-
-def get_rule_key(value: str, rule: Dict[str, str]) -> str:
-    """
-    A rule that has an EvidenceType is stored as "<value>|<EvidenceType>",
-    so it doesn't replace the rule of the same IP or domain that applies
-    to all evidence types.
-
-    Parameters:
-        value: the whitelisted IP or domain.
-        rule: the details of the rule.
-
-    Returns:
-        The key this rule is stored under.
-    """
-    evidence_type = rule.get("evidence_type")
-    return f"{value}|{evidence_type}" if evidence_type else value
-
-
-def get_web_whitelist_path(local_path: str) -> Path:
-    """
-    Parameters:
-        local_path: path of the whitelist.
-
-    Returns:
-        Path of the file that has the rules added from the web
-        interface. It sits next to the whitelist,
-        e.g. config/whitelist.conf.web.conf
-    """
-    path = Path(local_path)
-    return path.with_name(path.name + ".web.conf")
-
-
 def get_whitelist_backup_path(local_path: str) -> Path:
     """
     Parameters:
@@ -334,6 +218,129 @@ class WhitelistParser:
         conf = ConfigParser()
         self.local_whitelist_path = conf.local_whitelist_path()
 
+    @staticmethod
+    @lru_cache(maxsize=4096)
+    def normalize_whitelist_domain(value: str) -> str:
+        """
+        Cleans up a domain so that the same domain is always written the same
+        way in the whitelist, e.g. "Example.COM." becomes "example.com".
+        The domain is never shortened to its parent domain, so
+        mail.example.com stays mail.example.com.
+        Raises a ValueError if the given value isn't a valid domain.
+
+        Parameters:
+            value: a domain, without http://, a port or a path.
+
+        Returns:
+            The domain in lowercase ASCII.
+        """
+        if not isinstance(value, str):
+            raise ValueError("Enter a domain or HTTP host name")
+        try:
+            domain = value.strip().rstrip(".").encode("idna").decode().lower()
+        except UnicodeError as error:
+            raise ValueError("Invalid domain name") from error
+
+        if len(domain) > 253 or not validators.domain(domain):
+            raise ValueError("Enter a domain without a scheme, port or path")
+        return domain
+
+    @staticmethod
+    def split_ip_destination_port(value: str) -> tuple[str, str]:
+        """
+        Splits a rule like 192.168.1.5->*:902 (this source IP connecting to
+        port 902 of any destination) into its IP and its port.
+        Values that don't have "->" are returned as they are.
+        Raises a ValueError if the IP or the port is invalid.
+
+        Parameters:
+            value: the IoCValue of an ip rule in the whitelist.
+
+        Returns:
+            The source IP and the destination port. The port is "" if the
+            value has no "->".
+        """
+        if "->" not in value:
+            return value, ""
+        source, separator, port = value.partition("->*:")
+        if (
+            not separator
+            or not port.isdecimal()
+            or not 1 <= int(port) <= 65535
+        ):
+            raise ValueError(
+                "Use source-IP->*:port with a port from 1 to 65535"
+            )
+        if str(int(port)) != port:
+            raise ValueError(
+                "Destination port must be a whole number without leading zeros"
+            )
+        if source.startswith("[") and source.endswith("]"):
+            source = source[1:-1]
+        if "%" in source:
+            raise ValueError("Source IP must not include an interface zone")
+        return str(ipaddress.ip_address(source)), port
+
+    @staticmethod
+    def format_ip_destination_port(source_ip: str, dst_port: int | str) -> str:
+        """
+        Does the opposite of split_ip_destination_port().
+        The rule is always written the same way, so the value stored when
+        the whitelist is read matches the value looked up for each evidence.
+        Raises a ValueError if the IP or the port is invalid.
+
+        Parameters:
+            source_ip: one IPv4 or IPv6 address.
+            dst_port: a port from 1 to 65535.
+
+        Returns:
+            e.g. 192.168.1.5->*:902 or [2001:db8::1]->*:902
+        """
+        address = ipaddress.ip_address(source_ip)
+        port = str(dst_port)
+        if (
+            not port.isdecimal()
+            or not 1 <= int(port) <= 65535
+            or "%" in str(address)
+        ):
+            raise ValueError(
+                "Use an individual source IP and a destination port "
+                "from 1 to 65535"
+            )
+        source = f"[{address}]" if address.version == 6 else str(address)
+        return f"{source}->*:{int(port)}"
+
+    @staticmethod
+    def get_rule_key(value: str, rule: Dict[str, str]) -> str:
+        """
+        A rule that has an EvidenceType is stored as "<value>|<EvidenceType>",
+        so it doesn't replace the rule of the same IP or domain that applies
+        to all evidence types.
+
+        Parameters:
+            value: the whitelisted IP or domain.
+            rule: the details of the rule.
+
+        Returns:
+            The key this rule is stored under.
+        """
+        evidence_type = rule.get("evidence_type")
+        return f"{value}|{evidence_type}" if evidence_type else value
+
+    @staticmethod
+    def get_web_whitelist_path(local_path: str) -> Path:
+        """
+        Parameters:
+            local_path: path of the whitelist.
+
+        Returns:
+            Path of the file that has the rules added from the web
+            interface. It sits next to the whitelist,
+            e.g. config/whitelist.conf.web.conf
+        """
+        path = Path(local_path)
+        return path.with_name(path.name + ".web.conf")
+
     def open_whitelist_for_reading(self) -> Optional[TextIO]:
         """
         Opens the whitelist. If the file was deleted, it's restored from
@@ -369,16 +376,16 @@ class WhitelistParser:
         key = entry_to_remove["data"]
         if entry_to_remove.get("type") == "domain":
             try:
-                key = normalize_whitelist_domain(key)
+                key = self.normalize_whitelist_domain(key)
             except ValueError:
                 return False
         if entry_to_remove.get("type") == "ip":
             try:
-                source, port = split_ip_destination_port(key)
+                source, port = self.split_ip_destination_port(key)
             except ValueError:
                 return False
             if port:
-                key = format_ip_destination_port(source, port)
+                key = self.format_ip_destination_port(source, port)
         if entry_to_remove.get("evidence_type"):
             key += f"|{entry_to_remove['evidence_type']}"
         if key not in cache:
@@ -408,10 +415,10 @@ class WhitelistParser:
                 of the rule if it has one.
         """
         try:
-            domain = normalize_whitelist_domain(domain)
+            domain = self.normalize_whitelist_domain(domain)
         except ValueError:
             return
-        self.whitelisted_domains[get_rule_key(domain, info)] = info
+        self.whitelisted_domains[self.get_rule_key(domain, info)] = info
 
     def update_whitelisted_orgs(self, org: str, info: Dict[str, str]):
         if org not in utils.supported_orgs:
@@ -471,8 +478,8 @@ class WhitelistParser:
                 0,
             )
             return
-        value = format_ip_destination_port(source, dst_port)
-        self.whitelisted_ips[get_rule_key(value, info)] = {
+        value = self.format_ip_destination_port(source, dst_port)
+        self.whitelisted_ips[self.get_rule_key(value, info)] = {
             **info,
             "dst_port": dst_port,
         }
@@ -515,7 +522,7 @@ class WhitelistParser:
                 of the rule if it has one.
         """
         try:
-            source, dst_port = split_ip_destination_port(ip)
+            source, dst_port = self.split_ip_destination_port(ip)
         except ValueError:
             return
         if dst_port:
@@ -524,7 +531,7 @@ class WhitelistParser:
 
         is_ip_without_port = validators.ipv6(ip) or validators.ipv4(ip)
         if is_ip_without_port or self._is_valid_ip_with_port(ip):
-            self.whitelisted_ips[get_rule_key(ip, info)] = info
+            self.whitelisted_ips[self.get_rule_key(ip, info)] = info
 
     def parse_line(self, line: str) -> Dict[str, str]:
         """
@@ -756,7 +763,7 @@ class WhitelistParser:
         files = [self.open_whitelist_for_reading()]
         try:
             files.append(
-                get_web_whitelist_path(self.local_whitelist_path).open(
+                self.get_web_whitelist_path(self.local_whitelist_path).open(
                     encoding="utf-8"
                 )
             )
