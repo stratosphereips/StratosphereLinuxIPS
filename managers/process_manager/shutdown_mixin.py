@@ -22,7 +22,7 @@ from slips_files.common.plotter import Plotter
 from slips_files.common.slips_utils import utils
 from slips_files.common.style import print_separator
 from slips_files.core.helpers.whitelist.whitelist_parser import (
-    save_whitelist_recovery_copy,
+    backup_whitelist_file,
 )
 
 try:
@@ -963,7 +963,7 @@ class ShutdownMixin:
         if not self.main.conf.enable_local_whitelist():
             return
         try:
-            save_whitelist_recovery_copy(self.main.conf.local_whitelist_path())
+            backup_whitelist_file(self.main.conf.local_whitelist_path())
         except (OSError, ValueError) as error:
             print(f"Could not refresh the whitelist recovery copy: {error}")
 

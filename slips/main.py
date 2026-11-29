@@ -43,7 +43,7 @@ from slips_files.common.input_type import InputType
 from slips_files.core.database.database_manager import DBManager
 from slips_files.core.helpers.bloom_filters_manager import BFManager
 from slips_files.core.helpers.whitelist.whitelist_parser import (
-    ensure_local_whitelist,
+    restore_whitelist_file_from_backup,
 )
 from slips_files.core.helpers.checker import Checker
 
@@ -96,7 +96,7 @@ class Main:
             self.prepare_locks_dir()
             if self.conf.enable_local_whitelist():
                 whitelist = self.conf.local_whitelist_path()
-                ensure_local_whitelist(whitelist)
+                restore_whitelist_file_from_backup(whitelist)
             self.input_type: InputType
             (
                 self.input_type,

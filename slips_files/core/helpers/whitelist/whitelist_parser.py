@@ -151,10 +151,14 @@ def web_managed_lines(path: Path) -> set[str]:
     }
 
 
-def ensure_local_whitelist(local_path: str) -> Path:
-    """Restore a missing whitelist or fail before running without its rules.
+def restore_whitelist_file_from_backup(local_path: str) -> Path:
+    """Bring back a deleted whitelist so Slips never runs without it.
 
-    This never writes the recovery copy; that happens once, at shutdown.
+    Slips keeps a backup copy next to your whitelist, named
+    <whitelist file>.bak (e.g. config/whitelist.conf.bak). It is saved when
+    Slips shuts down, and used here to restore the file if it's missing.
+    Slips stops with an error if the whitelist and its backup are both gone,
+    or if the backup has web-interface rules the whitelist lost.
 
     Parameters:
         local_path: Path configured for the local whitelist.
@@ -198,18 +202,19 @@ def ensure_local_whitelist(local_path: str) -> Path:
     return path
 
 
-def save_whitelist_recovery_copy(local_path: str) -> Optional[Path]:
-    """Refresh the recovery copy of the whitelist; meant for Slips shutdown.
+def backup_whitelist_file(local_path: str) -> Optional[Path]:
+    """Save a backup copy of your whitelist, so it can be restored if deleted.
 
-    The copy is skipped, and never overwrites a copy holding web-managed
-    rules the whitelist has lost.
+    Called when Slips shuts down. The copy is saved next to the whitelist,
+    named <whitelist file>.bak (e.g. config/whitelist.conf.bak). It is not
+    saved if the whitelist file is missing, or if the existing backup holds
+    web-interface rules the whitelist lost, so those rules are never erased.
 
     Parameters:
         local_path: Path configured for the local whitelist.
 
     Returns:
-        Path of the refreshed recovery copy, or None when the whitelist
-        file does not exist.
+        Path of the backup, or None if there was no whitelist to back up.
     """
     path = Path(local_path)
     if not path.is_file():
@@ -269,7 +274,7 @@ class WhitelistParser:
         Returns:
             The open whitelist.
         """
-        path = ensure_local_whitelist(self.local_whitelist_path)
+        path = restore_whitelist_file_from_backup(self.local_whitelist_path)
         return path.open(encoding="utf-8")
 
     def remove_entry_from_cache_db(
