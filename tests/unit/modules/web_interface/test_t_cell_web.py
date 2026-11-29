@@ -316,16 +316,23 @@ def test_t_cell_page_explains_live_state_and_saved_scores() -> None:
             recognized_hover = page.locator(
                 "#t-cell-cycle [data-t-cell-state='1'] title"
             ).text_content()
-            assert "PAMP-primed ≥0.65; DAMP-primed ≥0.80" in recognized_hover
-            assert "35% current evidence confidence" in recognized_hover
+            assert (
+                "An accepted regex matched the extracted antigen"
+                in recognized_hover
+            )
+            assert "next requirement" not in recognized_hover
             activated_hover = page.locator(
                 "#t-cell-cycle [data-t-cell-state='3'] title"
             ).text_content()
+            assert "no containment has been requested yet" in activated_hover
+            effector_hover = page.locator(
+                "#t-cell-cycle [data-t-cell-state='4'] title"
+            ).text_content()
             assert (
-                "related PAMPs ≥4 if PAMP-primed or ≥5 if DAMP-primed"
-                in activated_hover
+                "requested containment for its responsible IP"
+                in effector_hover
             )
-            assert "recent/previous danger ≤0.60" in activated_hover
+            assert "next requirement" not in effector_hover
             assert (
                 "Activated · 1" in page.locator("#t-cell-reasons").inner_text()
             )

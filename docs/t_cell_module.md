@@ -246,11 +246,12 @@ and simulation settings.
 The collapsed **What does each state need next?** help states only the new
 condition needed to leave each state. It shows PAMP- and DAMP-primed thresholds,
 support counts, score weights, and wait limits from this run's configuration.
-Hover over a state circle for the same requirement. Transition details show
-the accepted regex and saved score components, thresholds, recent related PAMP
-counts, and novelty or pressure values when present in the store. An activated
-cell has passed only the co-stimulation gate; it has not yet requested
-containment.
+Hover over a state circle for a short explanation of what being in that state
+means; the hover does not repeat the next-state requirements. Transition
+details show the accepted regex and saved score components, thresholds, recent
+related PAMP counts, and novelty or pressure values when present in the store.
+An activated cell has passed only the co-stimulation gate; it has not yet
+requested containment.
 
 ## Antigen Extraction
 
