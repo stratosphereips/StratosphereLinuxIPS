@@ -371,6 +371,7 @@ class FeedsUpdateManager(
             # the whitelist. it's done before taking the lock below, which
             # another running slips may be holding.
             update_manager.update_local_whitelist()
+
         try:
             # only one instance of slips should be able to update orgs
             # at a time

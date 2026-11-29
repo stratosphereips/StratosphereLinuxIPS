@@ -10,7 +10,7 @@ from typing import IO, Optional, Tuple
 
 import ijson
 
-from modules.feeds_update_manager.feed_status import record_feed_load
+from modules.feeds_update_manager.feed_status import mark_feed_as_loaded
 
 from slips_files.common.ips import IPV4_ANY
 from slips_files.common.slips_utils import utils
@@ -38,7 +38,7 @@ class TIFeedParserMixin:
                 nodes.add(ip)
 
         self.db.store_tor_nodes(nodes)
-        record_feed_load(
+        mark_feed_as_loaded(
             self.db, self.tor_nodes_feed_link, {"tor_nodes": len(nodes)}
         )
         return True
@@ -81,7 +81,7 @@ class TIFeedParserMixin:
                     )
 
             self.db.add_ips_to_ioc(malicious_ips_dict)
-            record_feed_load(
+            mark_feed_as_loaded(
                 self.db, link_to_download, {"ips": len(malicious_ips_dict)}
             )
             return True
@@ -122,7 +122,7 @@ class TIFeedParserMixin:
                     # not a json file??
                     return False
             self.db.add_domains_to_ioc(malicious_domains_dict)
-            record_feed_load(
+            mark_feed_as_loaded(
                 self.db,
                 link_to_download,
                 {"domains": len(malicious_domains_dict)},
@@ -594,7 +594,7 @@ class TIFeedParserMixin:
         self.db.add_ips_to_ioc(malicious_ips_dict)
         self.db.add_domains_to_ioc(malicious_domains_dict)
         self.db.add_ip_range_to_ioc(malicious_ip_ranges)
-        record_feed_load(
+        mark_feed_as_loaded(
             self.db,
             feed_link,
             {

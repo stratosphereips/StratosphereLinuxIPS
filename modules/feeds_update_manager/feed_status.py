@@ -24,7 +24,7 @@ def record_feed_status(db: Any, source: str, **fields: Any) -> None:
     db.set_ti_feed_info(source, info)
 
 
-def record_feed_load(
+def mark_feed_as_loaded(
     db: Any, source: str, counts: dict[str, int], **fields: Any
 ) -> None:
     """

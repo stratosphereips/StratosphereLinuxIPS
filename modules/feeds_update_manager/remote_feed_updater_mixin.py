@@ -16,7 +16,7 @@ import traceback
 import requests
 
 from modules.feeds_update_manager.feed_status import (
-    record_feed_load,
+    mark_feed_as_loaded,
     record_feed_status,
 )
 
@@ -317,7 +317,7 @@ class RemoteFeedUpdaterMixin:
                 )
                 return False
 
-            record_feed_load(
+            mark_feed_as_loaded(
                 self.db,
                 "riskiq_domains",
                 {"domains": len(accepted_domains)},

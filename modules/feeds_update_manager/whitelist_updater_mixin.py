@@ -9,7 +9,7 @@ import time
 
 import requests
 
-from modules.feeds_update_manager.feed_status import record_feed_load
+from modules.feeds_update_manager.feed_status import mark_feed_as_loaded
 
 from modules.feeds_update_manager.remote_feed_updater_mixin import CHUNK_SIZE
 from slips_files.common.slips_utils import utils
@@ -182,7 +182,7 @@ class WhitelistUpdaterMixin:
             return
 
         self.db.store_tranco_whitelisted_domains(domains)
-        record_feed_load(
+        mark_feed_as_loaded(
             self.db,
             "tranco_whitelist",
             {"allowlisted_domains": len(set(domains))},

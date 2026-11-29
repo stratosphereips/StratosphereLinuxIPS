@@ -6,7 +6,7 @@
 import os
 
 from slips_files.common.slips_utils import utils
-from modules.feeds_update_manager.feed_status import record_feed_load
+from modules.feeds_update_manager.feed_status import mark_feed_as_loaded
 
 
 class LocalFeedUpdaterMixin:
@@ -68,7 +68,7 @@ class LocalFeedUpdaterMixin:
                     )
                     continue
         self.db.set_organizations_of_ports(entries)
-        record_feed_load(
+        mark_feed_as_loaded(
             self.db, ports_info_filepath, {"port_mappings": len(entries)}
         )
         return line_number
@@ -94,7 +94,7 @@ class LocalFeedUpdaterMixin:
                         # descr = line.split(',')[3]
                         self.db.set_port_info(f"{str(port)}/{proto}", name)
                         count += 1
-                record_feed_load(self.db, file_path, {"services": count})
+                mark_feed_as_loaded(self.db, file_path, {"services": count})
 
             # Store the new hash of file in the database
             file_info = {"hash": self.new_hash}

@@ -20,7 +20,7 @@ from ipaddress import IPv4Network, IPv6Network, IPv4Address, IPv6Address
 
 from modules.threat_intelligence.circl_lu import Circllu
 from modules.feeds_update_manager.feed_status import (
-    record_feed_load,
+    mark_feed_as_loaded,
     record_feed_status,
 )
 from modules.threat_intelligence.spamhaus import Spamhaus
@@ -636,7 +636,7 @@ class ThreatIntel(IModule, URLhaus, Spamhaus):
                     fp_hashes[hash] = description
 
         self.db.store_known_fp_md5_hashes(fp_hashes)
-        record_feed_load(
+        mark_feed_as_loaded(
             self.db, os.path.basename(fullpath), {"fp_hashes": len(fp_hashes)}
         )
 
@@ -762,7 +762,7 @@ class ThreatIntel(IModule, URLhaus, Spamhaus):
         self.db.add_domains_to_ioc(malicious_domains)
         self.db.add_ip_range_to_ioc(malicious_ip_ranges)
         self.db.add_asn_to_ioc(malicious_asns)
-        record_feed_load(
+        mark_feed_as_loaded(
             self.db,
             os.path.basename(ti_file_path),
             {
@@ -912,7 +912,7 @@ class ThreatIntel(IModule, URLhaus, Spamhaus):
                 )
         # Add all loaded JA3 to the database
         self.db.add_ja3_to_ioc(ja3_dict)
-        record_feed_load(
+        mark_feed_as_loaded(
             self.db, os.path.basename(path), {"ja3": len(ja3_dict)}
         )
         return True
@@ -979,7 +979,7 @@ class ThreatIntel(IModule, URLhaus, Spamhaus):
                     }
                 )
         self.db.add_jarm_to_ioc(jarm_dict)
-        record_feed_load(
+        mark_feed_as_loaded(
             self.db, os.path.basename(path), {"jarm": len(jarm_dict)}
         )
         return True
