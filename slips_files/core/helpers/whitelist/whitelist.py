@@ -77,7 +77,7 @@ class Whitelist:
         self.db.set_whitelist("uris", self.parser.whitelisted_uris)
         self._uri_rules_refresh_at = 0.0
 
-    def _flow_matches_whitelisted_uri(self, flow: Any) -> bool:
+    def _matches_whitelisted_uri(self, flow: Any) -> bool:
         """Match request URI rules against HTTP and tagged parent connections.
 
         Parameters:
@@ -192,7 +192,7 @@ class Whitelist:
         if self._is_slips_own_flow(flow):
             return True
 
-        if self._flow_matches_whitelisted_uri(flow):
+        if self._matches_whitelisted_uri(flow):
             return True
 
         if self._check_if_whitelisted_domains_of_flow(flow):
