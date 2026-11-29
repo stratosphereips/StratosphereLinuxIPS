@@ -750,23 +750,6 @@ class Main:
                 # Sleep some time to do routine checks and give time for
                 # more traffic to come
                 time.sleep(5)
-                if self.conf.enable_local_whitelist():
-                    whitelist_path = self.conf.local_whitelist_path()
-                    if not os.path.isfile(whitelist_path):
-                        try:
-                            ensure_local_whitelist(whitelist_path)
-                            self.print(
-                                "Restored missing local whitelist from its "
-                                f"recovery copy: {whitelist_path}",
-                                1,
-                                0,
-                            )
-                        except (OSError, ValueError) as error:
-                            self.print(
-                                f"Local whitelist is missing: {error}",
-                                1,
-                                1,
-                            )
                 self.proc_man.print_disabled_modules()
 
                 self.print_gw_info()

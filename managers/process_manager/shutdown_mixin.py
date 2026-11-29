@@ -21,6 +21,9 @@ from slips_files.common.input_type import InputType
 from slips_files.common.plotter import Plotter
 from slips_files.common.slips_utils import utils
 from slips_files.common.style import print_separator
+from slips_files.core.helpers.whitelist.whitelist_parser import (
+    save_whitelist_recovery_copy,
+)
 
 try:
     # the blocking module isn't shipped in every build (e.g. the light
@@ -951,6 +954,19 @@ class ShutdownMixin:
             port = int(self.main.conf.web_interface_port)
             self._stop_web_interface(port)
 
+    def _save_whitelist_backup_file(self, print: Callable) -> None:
+        """Refresh the whitelist .bak once, after all modules have stopped.
+
+        Parameters:
+            print: Function used to report a failure.
+        """
+        if not self.main.conf.enable_local_whitelist():
+            return
+        try:
+            save_whitelist_recovery_copy(self.main.conf.local_whitelist_path())
+        except (OSError, ValueError) as error:
+            print(f"Could not refresh the whitelist recovery copy: {error}")
+
     def shutdown_gracefully(self) -> Optional[bool]:
         """
         Wait for modules to finish or kill them after the timeout.
@@ -1003,6 +1019,7 @@ class ShutdownMixin:
             normal_completion = normal_completion and graceful_shutdown
 
             self.kill_all_children(force=not graceful_shutdown)
+            self._save_whitelist_backup_file(print)
             if self.main.mode == "daemonized":
                 self.main.daemon.delete_pidfile()
 

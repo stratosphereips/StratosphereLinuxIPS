@@ -154,6 +154,8 @@ def web_managed_lines(path: Path) -> set[str]:
 def ensure_local_whitelist(local_path: str) -> Path:
     """Restore a missing whitelist or fail before running without its rules.
 
+    This never writes the recovery copy; that happens once, at shutdown.
+
     Parameters:
         local_path: Path configured for the local whitelist.
 
@@ -193,8 +195,39 @@ def ensure_local_whitelist(local_path: str) -> Path:
                 f"rules preserved in {backup}. Restore those rules before "
                 "starting Slips; the backup has not been overwritten."
             )
-        backup_local_whitelist(path)
     return path
+
+
+def save_whitelist_recovery_copy(local_path: str) -> Optional[Path]:
+    """Refresh the recovery copy of the whitelist; meant for Slips shutdown.
+
+    The copy is skipped, and never overwrites a copy holding web-managed
+    rules the whitelist has lost.
+
+    Parameters:
+        local_path: Path configured for the local whitelist.
+
+    Returns:
+        Path of the refreshed recovery copy, or None when the whitelist
+        file does not exist.
+    """
+    path = Path(local_path)
+    if not path.is_file():
+        return None
+    backup = whitelist_backup_path(local_path)
+    lock_path = path.with_name(path.name + ".lock")
+    with lock_path.open("a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if backup.is_file() and (
+            web_managed_lines(backup) - web_managed_lines(path)
+        ):
+            raise ValueError(
+                f"Configured local whitelist {path} has lost web-managed "
+                f"rules preserved in {backup}. The backup was not "
+                "overwritten."
+            )
+        backup_local_whitelist(path)
+    return backup
 
 
 class WhitelistParser:
