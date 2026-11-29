@@ -715,16 +715,14 @@ viewing uses your normal SSH tunnel to the printed port.
 
 ## Whitelisting
 
-Slips whitelist rules can suppress flow processing, evidence and alerts, or
-only firewall blocking and ARP poisoning.
-You can whitelist an IP address, a domain, a MAC address, a supported organization,
-or an exact HTTP request path (`uri`).
-You can choose to whitelist what is going __to__ them, what is coming __from__ them, or both directions.
-You can also choose to whitelist the flows, so they are not processed, or alerts, so
-you see the flows but don't receive alerts on them. The idea of whitelisting is to avoid
-processing any communication to or from these iocs, not to avoid any packet that
-contains that ioc. For example, if you whitelist the flow of the domain slack.com, then a DNS
-request to the DNS server 1.2.3.4 asking for slack.com will still be shown.
+- Whitelist what you don't want Slips to process: an IP, a domain, a MAC address, a whole organization, or an exact HTTP request path (`uri`).
+- Choose the direction: traffic **to** them, **from** them, or both.
+- Choose what to skip:
+  - **flows**: not processed.
+  - **alerts**: flows still shown, no alerts.
+  - **blocking**: everything is still detected, but the IP is never blocked in the firewall or ARP poisoned.
+- It skips communication to or from these items, not every packet that mentions them.
+- Example: whitelisting `slack.com` still shows a DNS request to 1.2.3.4 asking for `slack.com`.
 
 
 This whitelist can be enabled or disabled by changing the ```enable_local_whitelist``` key in `config/slips.yaml`.
@@ -986,31 +984,17 @@ Adding a rule does not delete old evidence or alerts.
 
 ## Popup notifications
 
-Slips can display a desktop notification when a host crosses the alert threshold.
-The banner shows the host IP and name, the latest finding, and the host score
-with its alert threshold. Detailed evidence remains available in the web interface.
-
-This feature is disabled by default. You can enable it by changing ```popup_alerts``` to ```yes``` in ```config/slips.yaml```
-
-On Linux, install `notify-send` (the `libnotify-bin` package on Debian/Ubuntu)
-and run with access to a graphical desktop notification session. Notifications
-use the Slips logo and do not require root. If Slips runs as root for capture or prevention, it tries
-to send the notification through the logged-in desktop user's session.
-
-On macOS, Slips prepares a small native **Slips** notification app with its logo
-in `~/Applications/Slips Notifications.app`. This happens in the background,
-outside alert processing, and requires Apple's command-line developer tools
-(`swiftc`, `sips` and `codesign`). The signed app is reused across runs.
-Allow notifications for **Slips** in **System Settings → Notifications**.
-Check Focus settings if banners are hidden. Notification permission is specific
-to this app and is separate from Script Editor's permission.
-
-If the native app cannot be built, Slips logs a warning and falls back to the
-built-in `osascript` command. That fallback uses Script Editor's notification
-permission and icon. Neither macOS backend requires root. Restart Slips after
-enabling `popup_alerts` or updating the notification code.
-
-This feature is not supported in Docker
+- Slips can show a desktop notification when a host crosses the alert threshold.
+- It shows the host IP and name, the latest finding, and the host score. Details stay in the web interface.
+- Off by default. Turn it on with `popup_alerts: yes` in `config/slips.yaml`.
+- Linux: supported, needs root.
+  - Needs `notify-send` (the `libnotify-bin` package on Debian/Ubuntu).
+- Docker: not supported.
+- macOS: no root needed.
+  - Slips builds a small **Slips** notification app in `~/Applications/Slips Notifications.app`. It needs Apple's developer tools (`swiftc`, `sips`, `codesign`).
+  - Allow notifications for **Slips** in **System Settings → Notifications**. Check Focus settings if banners are hidden.
+  - If the app can't be built, Slips falls back to `osascript`. That uses Script Editor's permission and icon.
+- Restart Slips after enabling `popup_alerts` or updating the notification code.
 
 ## Slips permissions
 
