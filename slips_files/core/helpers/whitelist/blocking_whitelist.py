@@ -38,7 +38,7 @@ class BlockingWhitelist:
         self.manager = manager
         self.enabled = manager.conf.enable_local_whitelist()
         self.path = manager.conf.local_whitelist_path()
-        self._exempt_ips: set[str] = set()
+        self._blocking_whitelisted_ips: set[str] = set()
         # what the whitelist files looked like when they were last read
         self._files_state: tuple | None = None
         self._next_file_check = 0.0
@@ -60,7 +60,7 @@ class BlockingWhitelist:
                 state.append(None)
         return tuple(state)
 
-    def _read_exempt_ips(self) -> set[str]:
+    def _read_blocking_whitelisted_ips(self) -> set[str]:
         """
         Parses the whitelist files again.
 
@@ -76,7 +76,7 @@ class BlockingWhitelist:
             if rule["what_to_ignore"] == "blocking"
         }
 
-    def get_exempt_ips(self) -> set[str]:
+    def get_blocking_whitelisted_ips(self) -> set[str]:
         """
         The whitelist files are only read again if they changed, and
         they're checked for changes once every
@@ -90,16 +90,18 @@ class BlockingWhitelist:
             return set()
         now = time.monotonic()
         if now < self._next_file_check:
-            return self._exempt_ips
+            return self._blocking_whitelisted_ips
 
         files_state = self._get_files_state()
         if files_state != self._files_state:
-            self._exempt_ips = self._read_exempt_ips()
+            self._blocking_whitelisted_ips = (
+                self._read_blocking_whitelisted_ips()
+            )
             self._files_state = files_state
         self._next_file_check = now + SECONDS_BETWEEN_FILE_CHECKS
-        return self._exempt_ips
+        return self._blocking_whitelisted_ips
 
-    def is_exempt(self, ip: str) -> bool:
+    def is_whitelisted_from_blocking(self, ip: str) -> bool:
         """
         Parameters:
             ip: the IP that is about to be blocked or ARP poisoned.
@@ -111,4 +113,5 @@ class BlockingWhitelist:
             address = str(ipaddress.ip_address(ip))
         except ValueError:
             return False
-        return address in self.get_exempt_ips()
+
+        return address in self.get_blocking_whitelisted_ips()

@@ -795,7 +795,7 @@ class ModuleFactory:
         unblocker = MagicMock(requests={})
         return CatchupMixin(
             db=Mock(get_blocking_timestamp=Mock(return_value=None)),
-            blocking_whitelist=Mock(is_exempt=Mock(return_value=False)),
+            blocking_whitelist=Mock(is_whitelisted_from_blocking=Mock(return_value=False)),
             unblocker=unblocker,
             block_ip=Mock(return_value=True),
             is_blocked_in_firewall=Mock(return_value=False),
@@ -1474,7 +1474,7 @@ class ModuleFactory:
 
         def fake_read_configuration(worker):
             worker.blocking_whitelist = Mock(
-                is_exempt=Mock(return_value=False)
+                is_whitelisted_from_blocking=Mock(return_value=False)
             )
             worker.width = 3600
             worker.detection_threshold = 0.25

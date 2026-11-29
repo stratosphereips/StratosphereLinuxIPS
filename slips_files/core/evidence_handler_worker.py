@@ -397,8 +397,11 @@ class EvidenceHandlerWorker(IModule):
         profile_already_blocked: bool = self.db.is_blocked_profile_and_tw(
             str(alert.profile), str(alert.timewindow)
         )
-        if profile_already_blocked and not self.blocking_whitelist.is_exempt(
-            alert.profile.ip
+        if (
+            profile_already_blocked
+            and not self.blocking_whitelist.is_whitelisted_from_blocking(
+                alert.profile.ip
+            )
         ):
             return
 
@@ -426,8 +429,11 @@ class EvidenceHandlerWorker(IModule):
         if not self.blocking_modules_supported:
             return False
 
-        if ip_to_block in self.our_ips or self.blocking_whitelist.is_exempt(
-            ip_to_block
+        if (
+            ip_to_block in self.our_ips
+            or self.blocking_whitelist.is_whitelisted_from_blocking(
+                ip_to_block
+            )
         ):
             return False
 

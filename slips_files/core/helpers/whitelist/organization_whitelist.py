@@ -246,7 +246,7 @@ class OrgAnalyzer(IWhitelistAnalyzer):
                 return False
 
         # pick up org rules added or removed while slips is running
-        rules = self.refresh_rules("organizations")
+        rules = self.pickup_newly_added_whitelist_rules("organizations")
         if rules is not None:
             self.whitelisted_orgs = rules
         if not self.whitelisted_orgs:

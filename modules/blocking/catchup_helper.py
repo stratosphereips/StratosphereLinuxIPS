@@ -143,7 +143,7 @@ class CatchupMixin:
             and not address.is_multicast
             and not address.is_loopback
             and not address.is_unspecified
-            and not self.blocking_whitelist.is_exempt(ip)
+            and not self.blocking_whitelist.is_whitelisted_from_blocking(ip)
         )
 
     def _is_blocked_by_someone_else(self, ip: str, owner: str) -> bool:

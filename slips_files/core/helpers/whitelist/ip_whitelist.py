@@ -118,10 +118,9 @@ class IPAnalyzer(IWhitelistAnalyzer):
             evidence type, then as it is, for rules that apply to all
             types.
         """
-        evidence_types = self.get_evidence_types_to_match(evidence_type)
         keys = []
         for value in values:
-            keys.extend(f"{value}|{kind}" for kind in evidence_types)
+            keys.append(f"{value}|{evidence_type}")
             keys.append(value)
         return keys
 

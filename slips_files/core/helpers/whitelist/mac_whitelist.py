@@ -72,7 +72,7 @@ class MACAnalyzer(IWhitelistAnalyzer):
 
         # mac rules are stored in lowercase with ":" between the bytes
         mac = mac.lower().replace("-", ":")
-        self.refresh_rules("macs", "mac_addrs")
+        self.pickup_newly_added_whitelist_rules("macs", "mac_addrs")
         if mac not in self.manager.bloom_filters.mac_addrs:
             # defnitely not whitelisted
             self.bf_hits += 1

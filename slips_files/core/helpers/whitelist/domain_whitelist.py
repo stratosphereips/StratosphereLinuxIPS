@@ -115,10 +115,7 @@ class DomainAnalyzer(IWhitelistAnalyzer):
         for index in range(len(labels) - 1):
             parent = ".".join(labels[index:])
             if check_evidence_type_rules:
-                evidence_types = self.get_evidence_types_to_match(
-                    evidence_type
-                )
-                keys.extend(f"{parent}|{kind}" for kind in evidence_types)
+                keys.append(f"{parent}|{evidence_type}")
             keys.append(parent)
         return keys
 
@@ -140,7 +137,7 @@ class DomainAnalyzer(IWhitelistAnalyzer):
             True if a domain rule in the whitelist file matches the
             domain or one of its parent domains.
         """
-        self.refresh_rules("domains", "domains")
+        self.pickup_newly_added_whitelist_rules("domains", "domains")
         keys = self._get_keys_to_look_up(domain, should_ignore, evidence_type)
         for key in keys:
             if key not in self.manager.bloom_filters.domains:

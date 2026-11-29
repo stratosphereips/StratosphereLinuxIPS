@@ -96,7 +96,10 @@ class Main:
             self.prepare_locks_dir()
             if self.conf.enable_local_whitelist():
                 whitelist = self.conf.local_whitelist_path()
+                # this backup may contain entries that was added by the
+                # user by the web interface.
                 restore_whitelist_file_from_backup(whitelist)
+
             self.input_type: InputType
             (
                 self.input_type,

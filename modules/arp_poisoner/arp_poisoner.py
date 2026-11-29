@@ -133,7 +133,7 @@ class ARPPoisoner(IModule):
         ips_to_stop_poisoning = []
         # the unblocker will remove ips that should be unblocked from this dict
         for ip in self.unblocker.requests:
-            if self.blocking_whitelist.is_exempt(ip):
+            if self.blocking_whitelist.is_whitelisted_from_blocking(ip):
                 ips_to_stop_poisoning.append(ip)
                 continue
             # to keep all attackers poisoned, we re-poison every 30s,
@@ -396,7 +396,7 @@ class ARPPoisoner(IModule):
         based on a new_blocking msg, and should be false when we're
         repoisoning every x seconds.
         """
-        if self.blocking_whitelist.is_exempt(target_ip):
+        if self.blocking_whitelist.is_whitelisted_from_blocking(target_ip):
             return
         interface: str | None = self._get_interface_of_ip(target_ip)
         if not interface:
@@ -438,7 +438,10 @@ class ARPPoisoner(IModule):
         """
         Checks if the ip is in out localnet, isnt the router
         """
-        if not interface or self.blocking_whitelist.is_exempt(ip):
+        if (
+            not interface
+            or self.blocking_whitelist.is_whitelisted_from_blocking(ip)
+        ):
             return False
         try:
             target = ipaddress.IPv4Address(ip)
