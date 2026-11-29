@@ -281,7 +281,18 @@ class Unblocker(IUnblocker):
         )
 
     def release_owned(self, ip: str, owner: str) -> bool:
-        """Release ip only when its current block belongs to owner; return success."""
+        """
+        Unblocks the given IP now, but only if the given owner is the one
+        who blocked it. This way the p2p module can end its own short
+        blocks early without touching the blocks made for alerts.
+
+        Parameters:
+            ip: the IP to unblock.
+            owner: who is asking, e.g. "p2p-catchup:<id>".
+
+        Returns:
+            True if the IP was unblocked.
+        """
         with self.requests_lock:
             request = self.requests.get(ip)
             if (

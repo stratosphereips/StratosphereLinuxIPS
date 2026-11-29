@@ -62,6 +62,8 @@ class ARPPoisoner(IModule):
         self.gw_ip: Dict[str, str] = {}
         # keeps track of which interface were blocked ips attacking on
         self.ip_interface_map = {}
+        # the fake mac used for each poisoned ip. reused every time the
+        # ip is repoisoned, so the network isn't told a new mac each time
         self.fake_macs: Dict[str, str] = {}
 
     def subscribe_to_channels(self):
@@ -255,14 +257,16 @@ class ARPPoisoner(IModule):
         return pairs
 
     def _get_mac_using_arp(self, ip: str, interface: str) -> str | None:
-        """Resolve a target MAC on its monitored interface.
+        """
+        sends an arp asking for the mac of the given ip
 
         Parameters:
-            ip: Target IPv4 address.
-            interface: Interface carrying the target's local network.
+            ip: the IPv4 address to get the mac of.
+            interface: the interface to send the arp on. should be the
+                one this ip is connected to.
 
         Returns:
-            Resolved MAC address, if an ARP reply arrived.
+            The mac, or None if nobody answered.
         """
         arp = ARP(pdst=ip)
         ether = Ether(dst=BROADCAST_MAC)
