@@ -47,9 +47,8 @@ stateDiagram-v2
     state "4 - effector" as S4
     state "5 - memory" as S5
 
-    S0 --> S1 : PAMP + antigen + regex match
-    S0 --> S2 : PAMP + antigen + no regex match
-    S0 --> S0 : DAMP only or no antigen
+    S0 --> S1 : PAMP or DAMP + antigen + regex match
+    S0 --> S0 : no regex match or no antigen
     S2 --> S0 : anergy TTL expired
     S1 --> S3 : co-stimulation threshold met
     S1 --> S1 : later PAMP or DAMP re-check

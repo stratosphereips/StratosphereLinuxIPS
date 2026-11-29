@@ -123,7 +123,7 @@ stateDiagram-v2
     state "5 - memory" as S5
 
     S0 --> S1 : PAMP or DAMP + antigen extracted\n+ accepted regex match
-    S0 --> S2 : PAMP or DAMP + antigen extracted\n+ no regex match
+    S0 --> S0 : PAMP or DAMP + antigen extracted\n+ no regex match
     S0 --> S0 : no antigen extracted
 
     S2 --> S0 : anergy TTL expired
@@ -181,9 +181,9 @@ The runtime flow is:
    does nothing else.
 8. If the cell is `2 - anergic` and the TTL expired, it transitions back to
    `0 - mature`.
-9. If no accepted regex matches the antigen, the mature cell goes
-   `0 -> 2 - anergic` and stores a new `anergic_until`, regardless of whether
-   the evidence was `PAMP` or `DAMP`.
+9. If no accepted regex matches the antigen, the cell stays in its current
+   state. A mature cell can check a later PAMP or DAMP observation again. No
+   anergy timer is set.
 10. If a regex matches, the cell goes `0 -> 1`, stores the chosen regex
     metadata, and stores a priming profile snapshot derived from the signal
     (`PAMP` or `DAMP`).
@@ -252,6 +252,10 @@ details show the accepted regex and saved score components, thresholds, recent
 related PAMP counts, and novelty or pressure values when present in the store.
 An activated cell has passed only the co-stimulation gate; it has not yet
 requested containment.
+
+Older stores may contain cells sent from mature to anergic by the former
+no-regex-match behavior. The T Cell store resets those cells to mature when it
+opens; historical transitions remain available for review.
 
 ## Antigen Extraction
 
