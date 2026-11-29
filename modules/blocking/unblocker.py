@@ -144,7 +144,7 @@ class Unblocker(IUnblocker):
         """
         This method should be called in a thread that checks the timestamps
         in self.requests regularly.
-        Each time a ts is reached, it should call _unblock()
+        Each time a ts is reached, it should call remove_firewall_block()
         """
         while not self.should_stop():
             now = time.time()
@@ -163,7 +163,7 @@ class Unblocker(IUnblocker):
                     if now < deadline:
                         continue
                     flags: Dict[str, str] = request["flags"]
-                    if self._unblock(ip, flags):
+                    if self.remove_firewall_block(ip, flags):
                         self._log_successful_unblock(ip)
                         self.db.del_blocked_ip(ip)
                         self.db.del_firewall_block_state(ip)
@@ -280,40 +280,13 @@ class Unblocker(IUnblocker):
             f"Timestamp to unblock: {tw_to_unblock_at.end_time}) "
         )
 
-    def release_owned(self, ip: str, owner: str) -> bool:
-        """
-        Unblocks the given IP now, but only if the given owner is the one
-        who blocked it. This way the p2p module can end its own short
-        blocks early without touching the blocks made for alerts.
-
-        Parameters:
-            ip: the IP to unblock.
-            owner: who is asking, e.g. "p2p-catchup:<id>".
-
-        Returns:
-            True if the IP was unblocked.
-        """
-        with self.requests_lock:
-            request = self.requests.get(ip)
-            if (
-                not request
-                or request.get("flags", {}).get("lease_owner") != owner
-            ):
-                return False
-            if not self._unblock(ip, request["flags"]):
-                return False
-            self.db.del_blocked_ip(ip)
-            self.db.del_firewall_block_state(ip)
-            self.requests.pop(ip, None)
-            return True
-
     def del_request(self, ip):
         """Delete an unblocking request from self.requests"""
         if ip in self.requests:
             with self.requests_lock:
                 del self.requests[ip]
 
-    def _unblock(
+    def remove_firewall_block(
         self,
         ip_to_unblock,
         flags: Dict[str, str],
