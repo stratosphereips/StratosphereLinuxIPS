@@ -65,13 +65,16 @@ class OrgAnalyzer(IWhitelistAnalyzer):
             if not normalized_domain:
                 return False
 
-            domain_candidates = {
-                ".".join(normalized_domain.split(".")[index:])
-                for index in range(len(normalized_domain.split(".")))
+            # the org's list may only have a parent of the given domain,
+            # e.g. apple.com for captive.apple.com, so check the parents
+            # too
+            labels = normalized_domain.split(".")
+            domain_and_parents = {
+                ".".join(labels[index:]) for index in range(len(labels))
             }
             if not any(
-                candidate in self.bloom_filters[org]["domains"]
-                for candidate in domain_candidates
+                name in self.bloom_filters[org]["domains"]
+                for name in domain_and_parents
             ):
                 self.bf_hits += 1
                 return False
@@ -85,6 +88,9 @@ class OrgAnalyzer(IWhitelistAnalyzer):
                 org_domain.rstrip(".").lower() for org_domain in org_domains
             ]
             for org_domain in normalized_org_domains:
+                # match the org domain itself, its subdomains (xyz.org.com
+                # when the org has org.com), and its parent (org.com when
+                # the org has xyz.org.com)
                 if (
                     normalized_domain == org_domain
                     or normalized_domain.endswith(f".{org_domain}")
@@ -239,6 +245,7 @@ class OrgAnalyzer(IWhitelistAnalyzer):
             if utils.is_private_ip(ioc):
                 return False
 
+        # pick up org rules added or removed while slips is running
         rules = self.refresh_rules("organizations")
         if rules is not None:
             self.whitelisted_orgs = rules

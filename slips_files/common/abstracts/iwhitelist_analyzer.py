@@ -27,19 +27,46 @@ class IWhitelistAnalyzer(ABC):
         # the file that manages all analyzers
         self.manager = whitelist_manager
         self.match = WhitelistMatcher()
+        # see refresh_rules()
         self._next_rules_refresh = time.monotonic() + 2
         self._known_rules: set[str] | None = None
         self.init(**kwargs)
 
-    def refresh_rules(self, kind: str, filter_name: str = "") -> dict | None:
-        """Refresh worker-local rules at most once every two seconds.
+    @staticmethod
+    def get_evidence_types_to_match(evidence_type: str) -> tuple[str, ...]:
+        """
+        INCOMPATIBLE_CN and TLS_PROVIDER_IMPERSONATION are two names of
+        the same detection, so a rule written for one of them has to
+        match the other too.
 
         Parameters:
-            kind: Existing Redis whitelist category.
-            filter_name: Bloom filter attribute to rebuild after key changes.
+            evidence_type: the type of the evidence being checked.
 
         Returns:
-            Fresh rules, or None when no refresh is due or Redis is unavailable.
+            The evidence types whose rules apply to this evidence.
+        """
+        same_detection = ("TLS_PROVIDER_IMPERSONATION", "INCOMPATIBLE_CN")
+        if evidence_type in same_detection:
+            return same_detection
+        return (evidence_type,)
+
+    def refresh_rules(self, kind: str, filter_name: str = "") -> dict | None:
+        """
+        Reads the whitelist rules again from the db, so that rules added
+        or removed while slips is running (e.g. from the web interface)
+        are used without a restart. Each process has its own copy of
+        the rules, which is why each analyzer has to do this.
+        Does nothing if the rules were read in the last 2 seconds.
+
+        Parameters:
+            kind: which rules to read: "IPs", "domains", "macs" or
+                "organizations".
+            filter_name: name of the bloom filter to rebuild when the
+                rules change, e.g. "domains". leave empty to skip that.
+
+        Returns:
+            The rules, or None if it's too early to read them again or
+            redis can't be reached.
         """
         now = time.monotonic()
         if now < self._next_rules_refresh:
@@ -49,6 +76,7 @@ class IWhitelistAnalyzer(ABC):
             rules = self.db.get_whitelist(kind)
         except redis.RedisError:
             return None
+
         keys = set(rules)
         if filter_name and keys != self._known_rules:
             filters = self.manager.bloom_filters
