@@ -243,11 +243,9 @@ past changes and are not current-cell counts. An effector state records a
 containment request; whether traffic was blocked depends on the run's blocking
 and simulation settings.
 
-The collapsed **What does each state need next?** help states only the new
-condition needed to leave each state. It shows PAMP- and DAMP-primed thresholds,
-support counts, score weights, and wait limits from this run's configuration.
-Hover over a state circle for a short explanation of what being in that state
-means; the hover does not repeat the next-state requirements. Transition
+The collapsed **How does a cell reach each state?** help describes the event
+that moved the cell into each state, with the relevant thresholds from this
+run. Hover over a state circle for a short explanation of that state. Transition
 details show the accepted regex and saved score components, thresholds, recent
 related PAMP counts, and novelty or pressure values when present in the store.
 An activated cell has passed only the co-stimulation gate; it has not yet
