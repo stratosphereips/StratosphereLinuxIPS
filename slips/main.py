@@ -42,9 +42,7 @@ from slips_files.common.style import (
 from slips_files.common.input_type import InputType
 from slips_files.core.database.database_manager import DBManager
 from slips_files.core.helpers.bloom_filters_manager import BFManager
-from slips_files.core.helpers.whitelist.whitelist_parser import (
-    restore_whitelist_file_from_backup,
-)
+from slips_files.core.helpers.whitelist.whitelist_backup import WhitelistBackup
 from slips_files.core.helpers.checker import Checker
 
 logging.basicConfig(level=logging.WARNING)
@@ -98,7 +96,7 @@ class Main:
                 whitelist = self.conf.local_whitelist_path()
                 # this backup may contain entries that was added by the
                 # user by the web interface.
-                restore_whitelist_file_from_backup(whitelist)
+                WhitelistBackup.restore_whitelist_file_from_backup(whitelist)
 
             self.input_type: InputType
             (

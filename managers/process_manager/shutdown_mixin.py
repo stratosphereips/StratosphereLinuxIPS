@@ -21,9 +21,7 @@ from slips_files.common.input_type import InputType
 from slips_files.common.plotter import Plotter
 from slips_files.common.slips_utils import utils
 from slips_files.common.style import print_separator
-from slips_files.core.helpers.whitelist.whitelist_parser import (
-    backup_whitelist_file,
-)
+from slips_files.core.helpers.whitelist.whitelist_backup import WhitelistBackup
 
 try:
     # the blocking module isn't shipped in every build (e.g. the light
@@ -966,7 +964,9 @@ class ShutdownMixin:
         if not self.main.conf.enable_local_whitelist():
             return
         try:
-            backup_whitelist_file(self.main.conf.local_whitelist_path())
+            WhitelistBackup.backup_whitelist_file(
+                self.main.conf.local_whitelist_path()
+            )
         except (OSError, ValueError) as error:
             print(f"Could not save the whitelist backup: {error}")
 
