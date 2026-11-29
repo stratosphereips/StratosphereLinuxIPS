@@ -86,7 +86,7 @@ def format_ip_destination_port(source_ip: str, dst_port: int | str) -> str:
     return f"{source}->*:{int(port)}"
 
 
-def web_whitelist_path(local_path: str) -> Path:
+def get_web_whitelist_path(local_path: str) -> Path:
     """Locate web-managed rules beside the configured local whitelist.
 
     Parameters:
@@ -99,7 +99,7 @@ def web_whitelist_path(local_path: str) -> Path:
     return path.with_name(path.name + ".web.conf")
 
 
-def whitelist_backup_path(local_path: str) -> Path:
+def get_whitelist_backup_path(local_path: str) -> Path:
     """Return the private recovery copy beside a configured whitelist.
 
     Parameters:
@@ -118,7 +118,7 @@ def backup_local_whitelist(path: Path) -> None:
     Parameters:
         path: Existing configured whitelist file.
     """
-    backup = whitelist_backup_path(str(path))
+    backup = get_whitelist_backup_path(str(path))
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
         temporary = Path(handle.name)
     try:
@@ -128,7 +128,7 @@ def backup_local_whitelist(path: Path) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def web_managed_lines(path: Path) -> set[str]:
+def read_web_managed_lines(path: Path) -> set[str]:
     """Read non-comment web rules from a whitelist without parsing its IoCs.
 
     Parameters:
@@ -167,7 +167,7 @@ def restore_whitelist_file_from_backup(local_path: str) -> Path:
         Existing or restored whitelist path.
     """
     path = Path(local_path)
-    backup = whitelist_backup_path(local_path)
+    backup = get_whitelist_backup_path(local_path)
     lock_path = path.with_name(path.name + ".lock")
     with lock_path.open("a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -192,7 +192,7 @@ def restore_whitelist_file_from_backup(local_path: str) -> Path:
                 f"Configured local whitelist {path} is not a file"
             )
         if backup.is_file() and (
-            web_managed_lines(backup) - web_managed_lines(path)
+            read_web_managed_lines(backup) - read_web_managed_lines(path)
         ):
             raise ValueError(
                 f"Configured local whitelist {path} has lost web-managed "
@@ -219,12 +219,12 @@ def backup_whitelist_file(local_path: str) -> Optional[Path]:
     path = Path(local_path)
     if not path.is_file():
         return None
-    backup = whitelist_backup_path(local_path)
+    backup = get_whitelist_backup_path(local_path)
     lock_path = path.with_name(path.name + ".lock")
     with lock_path.open("a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if backup.is_file() and (
-            web_managed_lines(backup) - web_managed_lines(path)
+            read_web_managed_lines(backup) - read_web_managed_lines(path)
         ):
             raise ValueError(
                 f"Configured local whitelist {path} has lost web-managed "
@@ -626,7 +626,7 @@ class WhitelistParser:
         sources = [self.open_whitelist_for_reading()]
         try:
             sources.append(
-                web_whitelist_path(self.local_whitelist_path).open(
+                get_web_whitelist_path(self.local_whitelist_path).open(
                     encoding="utf-8"
                 )
             )

@@ -10,7 +10,7 @@ from typing import Any
 
 from slips_files.core.helpers.whitelist.whitelist_parser import (
     WhitelistParser,
-    web_whitelist_path,
+    get_web_whitelist_path,
 )
 
 
@@ -30,7 +30,7 @@ class BlockingWhitelist:
         self._fingerprint: tuple | None = None
         self._next_check = 0.0
 
-    def addresses(self) -> set[str]:
+    def get_exempt_ips(self) -> set[str]:
         """Refresh changed whitelist files at most once every two seconds.
 
         Returns:
@@ -42,7 +42,7 @@ class BlockingWhitelist:
         if now < self._next_check:
             return self._ips
         fingerprints = []
-        for path in (Path(self.path), web_whitelist_path(self.path)):
+        for path in (Path(self.path), get_web_whitelist_path(self.path)):
             try:
                 stat = path.stat()
                 fingerprints.append(
@@ -77,4 +77,4 @@ class BlockingWhitelist:
             address = str(ipaddress.ip_address(ip))
         except ValueError:
             return False
-        return address in self.addresses()
+        return address in self.get_exempt_ips()

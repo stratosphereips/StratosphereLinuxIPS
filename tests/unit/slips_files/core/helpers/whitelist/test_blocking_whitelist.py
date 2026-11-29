@@ -79,7 +79,7 @@ def test_other_rules_do_not_exempt_blocking(tmp_path: Path, line: str) -> None:
         str(tmp_path / "whitelist.conf")
     )
     Path(policy.path).write_text(line + "\n")
-    assert policy.addresses() == set()
+    assert policy.get_exempt_ips() == set()
 
 
 def test_file_changes_refresh_without_per_request_io(tmp_path: Path) -> None:
@@ -105,7 +105,7 @@ def test_file_changes_refresh_without_per_request_io(tmp_path: Path) -> None:
         assert policy.is_exempt("192.0.2.11")
         path.write_text("")
         now.return_value = 16
-        assert policy.addresses() == set()
+        assert policy.get_exempt_ips() == set()
 
 
 @pytest.mark.parametrize(
@@ -131,7 +131,7 @@ def test_file_comment_and_precedence(
         str(tmp_path / "whitelist.conf")
     )
     Path(policy.path).write_text(rules)
-    assert policy.addresses() == expected
+    assert policy.get_exempt_ips() == expected
 
 
 def test_disabled_local_whitelist_does_not_read_files() -> None:
