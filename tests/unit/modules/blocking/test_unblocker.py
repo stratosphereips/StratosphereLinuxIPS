@@ -60,7 +60,7 @@ def test_check_if_time_to_unblock():
         "modules.blocking.unblocker.utils.convert_ts_format",
         return_value=1735689600.0,
     ), patch.object(
-        unblocker, "_unblock", return_value=True
+        unblocker, "remove_firewall_block", return_value=True
     ) as mock_unblock, patch.object(
         unblocker, "_log_successful_unblock"
     ) as mock_log, patch.object(
@@ -179,7 +179,7 @@ def test_successful_unblock_without_start_time_still_completes() -> None:
         ({"from_": True}, False),
     ],
 )
-def test__unblock(flags, unblock_success):
+def test_remove_firewall_block(flags, unblock_success):
     unblocker = ModuleFactory().create_unblocker_obj()
     unblocker.db.get_timewindow.return_value = "tw-1337"
 
@@ -187,7 +187,7 @@ def test__unblock(flags, unblock_success):
     path = "modules.blocking.unblocker.delete_slips_rules_for_ip"
 
     with patch(path, return_value=unblock_success) as mock_exec:
-        result = unblocker._unblock(ip, flags)
+        result = unblocker.remove_firewall_block(ip, flags)
 
         assert result == unblock_success
         mock_exec.assert_called_once_with(unblocker.sudo, ip, flags)
@@ -206,24 +206,3 @@ def test__unblock(flags, unblock_success):
             unblocker.log.assert_called_once_with(
                 f"An errror occured. Unable to unblock {ip}"
             )
-
-
-@pytest.mark.parametrize(
-    "owner,matches", [("p2p-catchup:a", True), ("p2p-catchup:b", False)]
-)
-def test_release_owned_does_not_remove_another_decision(
-    owner: str, matches: bool
-) -> None:
-    """Only the decision owning an active request may revoke its firewall rules."""
-    unblocker = ModuleFactory().create_unblocker_obj()
-    from threading import Lock
-    from unittest.mock import Mock
-
-    unblocker.requests_lock = Lock()
-    unblocker.requests = {
-        "8.8.4.4": {"flags": {"lease_owner": "p2p-catchup:a"}}
-    }
-    unblocker._unblock = Mock(return_value=True)
-    assert unblocker.release_owned("8.8.4.4", owner) is matches
-    assert unblocker._unblock.called is matches
-    assert ("8.8.4.4" not in unblocker.requests) is matches

@@ -786,7 +786,20 @@ class ModuleFactory:
         blocking.print = Mock()
         blocking.blocking_log_path = Mock()
         blocking.unblocker = Mock()
+        blocking.catchup = Mock(is_lease_request=Mock(return_value=False))
         return blocking
+
+    def create_catchup_helper_obj(self):
+        from modules.blocking.catchup_helper import CatchupMixin
+
+        unblocker = MagicMock(requests={})
+        return CatchupMixin(
+            db=Mock(get_blocking_timestamp=Mock(return_value=None)),
+            blocking_whitelist=Mock(is_exempt=Mock(return_value=False)),
+            unblocker=unblocker,
+            block_ip=Mock(return_value=True),
+            is_blocked_in_firewall=Mock(return_value=False),
+        )
 
     @patch(MODULE_DB_MANAGER, name="mock_db")
     def create_unblocker_obj(self, mock_db):
