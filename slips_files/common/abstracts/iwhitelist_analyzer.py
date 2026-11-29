@@ -32,30 +32,17 @@ class IWhitelistAnalyzer(ABC):
         self._known_rules: set[str] | None = None
         self.init(**kwargs)
 
-    @staticmethod
-    def get_evidence_types_to_match(evidence_type: str) -> tuple[str, ...]:
-        """
-        INCOMPATIBLE_CN and TLS_PROVIDER_IMPERSONATION are two names of
-        the same detection, so a rule written for one of them has to
-        match the other too.
-
-        Parameters:
-            evidence_type: the type of the evidence being checked.
-
-        Returns:
-            The evidence types whose rules apply to this evidence.
-        """
-        same_detection = ("TLS_PROVIDER_IMPERSONATION", "INCOMPATIBLE_CN")
-        if evidence_type in same_detection:
-            return same_detection
-        return (evidence_type,)
-
-    def refresh_rules(self, kind: str, filter_name: str = "") -> dict | None:
+    def pickup_newly_added_whitelist_rules(
+        self, kind: str, filter_name: str = ""
+    ) -> dict | None:
         """
         Reads the whitelist rules again from the db, so that rules added
         or removed while slips is running (e.g. from the web interface)
-        are used without a restart. Each process has its own copy of
-        the rules, which is why each analyzer has to do this.
+        are used without a restart.
+
+        Each process has its own copy of the rules, which is why each
+        analyzer has to do this.
+
         Does nothing if the rules were read in the last 2 seconds.
 
         Parameters:
