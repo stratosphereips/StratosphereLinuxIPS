@@ -365,8 +365,9 @@ class FeedsUpdateManager(
         )
         update_manager._init_whitelist()
         if local_files:
-            # Every run has its own Redis database. The shared organization
-            # file lock must not prevent this run from loading its rules.
+            # each slips run has its own redis db, so each run has to load
+            # the whitelist. it's done before taking the lock below, which
+            # another running slips may be holding.
             update_manager.update_local_whitelist()
         try:
             # only one instance of slips should be able to update orgs
