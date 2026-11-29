@@ -84,7 +84,7 @@ def test_binetflow(
         )
         command = f"{command} > {output_file} 2>&1"
         # this function returns when slips is done
-        run_slips(command)
+        run_slips(command, timeout=600)
 
         assert_no_errors(output_dir)
 
@@ -137,7 +137,7 @@ def test_suricata(
         )
         command = f"{command} > {output_file} 2>&1"
         # this function returns when slips is done
-        run_slips(command)
+        run_slips(command, timeout=600)
 
         assert_no_errors(output_dir)
 
@@ -192,7 +192,7 @@ def test_nfdump(
         )
         command = f"{command} > {output_file} 2>&1"
         # this function returns when slips is done
-        run_slips(command)
+        run_slips(command, timeout=600)
 
         profiles = get_total_analyzed_ips_from_output(output_dir)
         assert_no_errors(output_dir)
