@@ -21,7 +21,7 @@ def test_block_ip_rejects_enforcement_exemption(firewall: str) -> None:
     """
     blocking = ModuleFactory().create_blocking_obj()
     blocking.blocking_whitelist = Mock(
-        addresses=Mock(return_value={"192.168.1.138"}),
+        get_exempt_ips=Mock(return_value={"192.168.1.138"}),
         is_exempt=Mock(return_value=True),
     )
     blocking.firewall = firewall
@@ -37,7 +37,7 @@ def test_main_ignores_exempt_blocking_request() -> None:
     """Do not schedule enforcement for an exempt host's visible alerts."""
     blocking = ModuleFactory().create_blocking_obj()
     blocking.blocking_whitelist = Mock(
-        addresses=Mock(return_value={"192.168.1.138"}),
+        get_exempt_ips=Mock(return_value={"192.168.1.138"}),
         is_exempt=Mock(return_value=True),
     )
     blocking._applied_exemptions = {"192.168.1.138"}
@@ -61,7 +61,7 @@ def test_pre_main_clears_exempt_block_before_recovery(firewall: str) -> None:
     """
     blocking = ModuleFactory().create_blocking_obj()
     blocking.blocking_whitelist = Mock(
-        addresses=Mock(return_value={"192.168.1.138"}),
+        get_exempt_ips=Mock(return_value={"192.168.1.138"}),
         is_exempt=Mock(return_value=True),
     )
     blocking.firewall = firewall
@@ -102,7 +102,7 @@ def test_pre_main_retains_state_when_exempt_rule_removal_fails(
     blocking.pf = Mock()
     blocking.pf.unblock.return_value = False
     blocking.blocking_whitelist = Mock(
-        addresses=Mock(return_value={"192.168.1.138"}),
+        get_exempt_ips=Mock(return_value={"192.168.1.138"}),
         is_exempt=Mock(return_value=True),
     )
     with patch(
@@ -728,7 +728,7 @@ def test_catchup_lease_is_short_and_does_not_take_other_blocks(
         requests={"8.8.4.4": {"flags": {}}} if already_owned else {}
     )
     with patch.object(blocking, "_block_ip", return_value=True) as install:
-        blocking._catchup_lease(
+        blocking._handle_catchup_lease(
             {
                 "ip": "8.8.4.4",
                 "block": True,

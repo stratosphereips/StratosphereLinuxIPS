@@ -69,7 +69,7 @@ from modules.p2p_trust.trust.report_validation import (
 from slips_files.core.helpers.whitelist.whitelist_parser import (
     backup_local_whitelist,
     ensure_local_whitelist,
-    web_whitelist_path,
+    get_web_whitelist_path,
     format_ip_destination_port,
     split_ip_destination_port,
     normalize_whitelist_domain,
@@ -777,7 +777,7 @@ class RunDataReader:
                     if WEB_RULES_START in content
                     else []
                 )
-                legacy_path = web_whitelist_path(str(managed_path))
+                legacy_path = get_web_whitelist_path(str(managed_path))
                 if legacy_path.exists():
                     managed_lines.extend(
                         legacy_path.read_text(encoding="utf-8").splitlines()
@@ -1128,7 +1128,7 @@ class RunDataReader:
             else:
                 base_lines = lines
                 managed_lines = []
-            legacy_path = web_whitelist_path(source)
+            legacy_path = get_web_whitelist_path(source)
             if legacy_path.exists():
                 managed_lines.extend(
                     legacy_path.read_text(encoding="utf-8").splitlines()

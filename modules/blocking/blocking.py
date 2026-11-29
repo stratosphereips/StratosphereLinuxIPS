@@ -369,7 +369,7 @@ class Blocking(IModule, RecoveryMixin):
 
     def _sync_blocking_whitelist(self) -> None:
         """Remove existing blocks when a blocking-only file rule is added."""
-        exempt_ips = self.blocking_whitelist.addresses()
+        exempt_ips = self.blocking_whitelist.get_exempt_ips()
         for ip in exempt_ips - self._applied_exemptions:
             removed = (
                 self.pf.unblock(ip)
@@ -402,7 +402,7 @@ class Blocking(IModule, RecoveryMixin):
             return current_twid
         return max(current_twid, int(evidence_tw))
 
-    def _catchup_lease(self, data: dict[str, Any]) -> None:
+    def _handle_catchup_lease(self, data: dict[str, Any]) -> None:
         """Apply a bounded owned firewall request from data without taking another block's ownership."""
         ip, owner = data.get("ip"), data.get("lease_owner")
         try:
@@ -485,7 +485,7 @@ class Blocking(IModule, RecoveryMixin):
 
             data = json.loads(msg["data"])
             if data.get("lease_owner"):
-                self._catchup_lease(data)
+                self._handle_catchup_lease(data)
                 return
             ip = data.get("ip")
             if self.blocking_whitelist.is_exempt(ip):

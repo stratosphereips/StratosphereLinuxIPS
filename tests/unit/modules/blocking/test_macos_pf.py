@@ -36,7 +36,7 @@ def test_pf_rule_lines(flags: dict, expected: list[str]) -> None:
     blocking = ModuleFactory().create_blocking_obj()
     pf = MacOSPF("", blocking.db)
 
-    assert pf._rule_lines("192.0.2.5", flags) == expected
+    assert pf._build_rule_lines("192.0.2.5", flags) == expected
 
 
 @pytest.mark.parametrize(

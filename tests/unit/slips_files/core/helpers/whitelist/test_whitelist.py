@@ -215,7 +215,7 @@ def test_airplay_uri_rule_matches_request_and_parent_connection(
     }
     flow = SimpleNamespace(type_=flow_type, uri=uri, appproto=service)
 
-    assert whitelist._flow_matches_whitelisted_uri(flow) is expected
+    assert whitelist._matches_whitelisted_uri(flow) is expected
 
 
 @pytest.mark.parametrize(

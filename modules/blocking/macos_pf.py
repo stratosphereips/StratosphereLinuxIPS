@@ -44,7 +44,7 @@ class MacOSPF:
         return result.returncode == 0
 
     @staticmethod
-    def _rule_lines(ip: str, flags: dict[str, Any]) -> list[str]:
+    def _build_rule_lines(ip: str, flags: dict[str, Any]) -> list[str]:
         """Render a validated address and its requested PF selectors.
 
         Parameters:
@@ -115,7 +115,7 @@ class MacOSPF:
                 "\n".join(
                     line
                     for ip, flags in rules.items()
-                    for line in self._rule_lines(ip, flags)
+                    for line in self._build_rule_lines(ip, flags)
                 )
                 + "\n"
             )
