@@ -112,7 +112,7 @@ class DomainAnalyzer(IWhitelistAnalyzer):
         for index in range(len(labels) - 1):
             parent = ".".join(labels[index:])
             if check_evidence_type_rules:
-                keys.append(f"{parent}|{evidence_type}")
+                keys.extend(f"{parent}|{kind}" for kind in self.get_evidence_types_to_match(evidence_type))
             keys.append(parent)
         return keys
 
