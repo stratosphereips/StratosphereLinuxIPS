@@ -4842,7 +4842,7 @@ const tCellReasonLabels = {
   anergy_expired: "The anergy period ended, so the antigen can be evaluated again.",
 };
 
-/** Explain current states on hover and next requirements in the help panel.
+/** Explain how cells reach each state on hover and in the help panel.
  * @param {Object} rules Effective thresholds and windows from the backend.
  * @returns {void}
  */
@@ -4850,12 +4850,12 @@ function renderTCellStateHelp(rules) {
   const guide = byId("t-cell-state-guide");
   guide.replaceChildren();
   const stateMeanings = [
-    [0, "Mature", "This antigen is tracked, but the cell has no active response. It can evaluate new evidence."],
-    [1, "Recognized", "An accepted regex matched the extracted antigen for this IP. The match is recorded; the co-stimulation threshold has not yet been met."],
-    [2, "Anergic", "This recognized cell did not receive enough co-stimulation before its wait expired. It is temporarily suppressed until its anergy period expires."],
-    [3, "Activated", "Later evidence raised co-stimulation above this cell's threshold. It is evaluating context; no containment has been requested yet."],
-    [4, "Effector", "The context passed the effector gate, so this cell requested containment for its responsible IP. Blocking may be simulated; this state does not confirm a block."],
-    [5, "Memory", "A familiar pattern with decreasing danger passed the memory gate. The regex and context were stored for later reuse."],
+    [0, "Mature", "The cell began tracking a value, or returned here after a wait ended."],
+    [1, "Recognized", "Evidence contained a value that matched an accepted pattern. The cell recorded the match."],
+    [2, "Anergic", "The recognized cell did not get enough support before its wait expired. Slips paused it temporarily."],
+    [3, "Activated", "A recognized cell received later matching evidence that raised its support score to the required level."],
+    [4, "Effector", "An activated cell received later matching evidence that met the new-pattern, related-evidence, and score requirements. Slips requested containment."],
+    [5, "Memory", "An activated or effector cell received later matching evidence that met the familiar-pattern, falling-danger, and score requirements. Slips stored the pattern."],
   ];
   stateMeanings.forEach(([stateNumber, name, meaning]) => {
     const stateNode = document.querySelector(`#t-cell-cycle [data-t-cell-state="${stateNumber}"]`);
@@ -4871,17 +4871,13 @@ function renderTCellStateHelp(rules) {
     guide.append(text("p", "Run thresholds are unavailable."));
     return;
   }
-  const coThresholds = `PAMP-primed ≥${numeric(pamp.co_stimulation).toFixed(2)}; DAMP-primed ≥${numeric(damp.co_stimulation).toFixed(2)}`;
-  const effectorGate = `novel regex, related PAMPs ≥${pamp.effector_related} if PAMP-primed or ≥${damp.effector_related} if DAMP-primed, and effector score ≥${numeric(pamp.effector).toFixed(2)} or ≥${numeric(damp.effector).toFixed(2)} respectively`;
-  const memoryGate = `familiar regex, related PAMPs ≥${pamp.memory_related} if PAMP-primed or ≥${damp.memory_related} if DAMP-primed, recent/previous danger ≤${numeric(rules.memory_trend_ratio_max).toFixed(2)}, and memory score ≥${numeric(pamp.memory).toFixed(2)} or ≥${numeric(damp.memory).toFixed(2)} respectively`;
-  const weights = rules.weights || {};
   const rows = [
-    [0, "Mature", "New PAMP or DAMP evidence must contain an extractable value matched by an accepted Regex Generator pattern. No score threshold. Without a match, the cell remains mature for later evidence."],
-    [1, "Recognized", `A later PAMP matching this antigen or regex, or a later DAMP from the same IP, must raise co-stimulation to ${coThresholds} within ${formatDuration(pamp.wait_seconds)} if PAMP-primed or ${formatDuration(damp.wait_seconds)} if DAMP-primed. Score = ${Math.round(numeric(weights.confidence) * 100)}% current evidence confidence + ${Math.round(numeric(weights.related_pamps) * 100)}% related PAMP score + ${Math.round(numeric(weights.danger) * 100)}% danger. Related PAMP score = min(1, count with same antigen or regex / ${numeric(rules.related_pamps_saturation).toFixed(2)}) over ${formatDuration(rules.related_lookback_seconds)}; danger = min(1, (PAMP + ${numeric(rules.damp_danger_weight).toFixed(2)} × DAMP threat×confidence sums) / ${numeric(rules.danger_saturation).toFixed(2)}). If the wait expires, the cell becomes anergic.`],
-    [2, "Anergic", `Wait for the ${formatDuration(rules.anergy_ttl_seconds)} suppression period to expire. The next PAMP or DAMP observation can then return the cell to mature for a new regex check; no score can bypass the timer.`],
-    [3, "Activated", `A new PAMP matching this antigen or regex, or a new DAMP from the same IP, must pass one context gate within ${formatDuration(pamp.wait_seconds)} if PAMP-primed or ${formatDuration(damp.wait_seconds)} if DAMP-primed; the activating observation cannot count again. Effector: ${effectorGate}. Memory: ${memoryGate}. Novel means no stored memory or same-regex activity in ${formatDuration(rules.novelty_window_seconds)}. The latest ${formatDuration(rules.context_recent_window_seconds)} is compared with the previous equal window. Effector score = 0.45 × recent danger + 0.25 × related PAMP score + 0.30 × novelty. Memory score = 0.60 × danger decrease + 0.25 × familiarity + 0.15 × related-count stability. If neither gate passes, the cell returns to mature. Activation alone does not block.`],
-    [4, "Effector", `A later matching observation can move this cell to memory only if the memory gate passes: ${memoryGate}. Repeat containment for this cell is limited by a ${formatDuration(rules.effector_cooldown_seconds)} cooldown; blocking may be simulated.`],
-    [5, "Memory", "No new threshold is required. Later matching evidence keeps this cell in memory; it does not create another memory record."],
+    [0, "Mature", "Slips began tracking this value, or returned the cell here after anergy expired or a context decision timed out."],
+    [1, "Recognized", "Evidence contained a value matched by an accepted pattern. Slips recorded the match for this IP; no score was needed."],
+    [2, "Anergic", `After recognition, matching evidence arrived after the wait (${formatDuration(pamp.wait_seconds)} for PAMP-started; ${formatDuration(damp.wait_seconds)} for DAMP-started). Support was still below ${numeric(pamp.co_stimulation).toFixed(2)} or ${numeric(damp.co_stimulation).toFixed(2)}, so Slips paused the cell for ${formatDuration(rules.anergy_ttl_seconds)}.`],
+    [3, "Activated", `Later matching evidence raised the recognized cell's support score to at least ${numeric(pamp.co_stimulation).toFixed(2)} for a PAMP-started cell or ${numeric(damp.co_stimulation).toFixed(2)} for a DAMP-started cell.`],
+    [4, "Effector", `After activation, later evidence matched a new pattern absent from memory and recent matches. It had at least ${pamp.effector_related} related PAMP observations and an effector score of at least ${numeric(pamp.effector).toFixed(2)} if PAMP-started, or ${damp.effector_related} and ${numeric(damp.effector).toFixed(2)} if DAMP-started. Slips requested containment.`],
+    [5, "Memory", `After activation or effector, later evidence matched a familiar pattern and danger fell to at most ${Math.round(numeric(rules.memory_trend_ratio_max) * 100)}% of the previous period. It had at least ${pamp.memory_related} related PAMP observations and a memory score of at least ${numeric(pamp.memory).toFixed(2)} if PAMP-started, or ${damp.memory_related} and ${numeric(damp.memory).toFixed(2)} if DAMP-started. Slips stored the pattern.`],
   ];
   rows.forEach(([, name, requirement]) => {
     guide.append(text("p", [text("strong", name), text("span", requirement)]));
