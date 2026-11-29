@@ -57,12 +57,6 @@ class Whitelist:
         self._own_source_cache: OrderedDict[str, tuple[bool, float]] = (
             OrderedDict()
         )
-        self._filter_slips_own_traffic = (
-            self.db.get_input_type() == InputType.INTERFACE
-        )
-        self._own_source_cache: OrderedDict[str, tuple[bool, float]] = (
-            OrderedDict()
-        )
         self._uri_rules: Dict[str, Dict[str, str]] = {}
         self._uri_rules_refresh_at = 0.0
 
@@ -195,9 +189,6 @@ class Whitelist:
         Checks if the src IP, dst IP, domain, dns answer, or organization
          of this flow is whitelisted.
         """
-        if self._is_slips_own_flow(flow):
-            return True
-
         if self._is_slips_own_flow(flow):
             return True
 

@@ -883,6 +883,7 @@ def test_shutdown_gracefully_handles_core_module_failure() -> None:
     process_manager.main.conf.wait_for_modules_to_finish.return_value = 1
     process_manager.main.conf.export_labeled_flows.return_value = False
     process_manager.main.conf.web_interface_enabled.return_value = False
+    process_manager.main.conf.enable_local_whitelist.return_value = False
     process_manager.main.db.get_flows_count.return_value = 42
     process_manager.main.db.check_tw_to_close = Mock()
     process_manager.main.db.close_all_dbs = Mock()
@@ -930,6 +931,7 @@ def test_failed_stop_notification_always_reaps_workers(interrupted: bool) -> Non
     manager.shutdown_signal_received = True
     manager.main.conf.wait_for_modules_to_finish.return_value = 1
     manager.main.conf.export_labeled_flows.return_value = False
+    manager.main.conf.enable_local_whitelist.return_value = False
     manager._generate_plots = Mock()
     manager.get_hitlist_in_order = Mock(return_value=([], []))
     manager._set_stop_event_within_deadline = Mock(return_value=False)

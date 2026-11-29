@@ -4,7 +4,8 @@ import shutil
 import importlib.util
 import sys
 from contextlib import contextmanager
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import (
     patch,
     Mock,
