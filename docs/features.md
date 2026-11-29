@@ -659,30 +659,32 @@ purpose, training requirements, examples, and limits of these checks.
 
 To enable blocking in slips, start slips with the ```-p``` flag.
 
-Linux uses iptables, either natively or in a container with the required
-network privileges. Native macOS uses the Slips-owned `com.apple/slips`
-Packet Filter anchor and requires root privileges.
+- **Linux:** uses iptables. Works natively, and in Docker when the container has the needed network privileges.
+- **macOS:** uses the built-in Packet Filter (pf). Needs root. Slips keeps its rules in its own pf anchor (`com.apple/slips`), so your other pf rules are not touched.
 
-To keep detections while preventing firewall blocking and ARP poisoning, add
-an IP rule to your copied whitelist file (the configured `local_whitelist_path`):
+#### Never block a specific IP
+
+Add a `blocking` rule to your whitelist file (the one set in `local_whitelist_path`):
 
 ```csv
 ip,192.168.1.138,both,blocking
 ```
 
-`blocking` suppresses only enforcement. It preserves flow analysis, evidence,
-scoring and alerts. These rules require an individual IPv4 or IPv6 address,
-`both` directions and no port or evidence type, since enforcement isolates an
-address. Domain, organization, MAC and subnet rules are not supported for this
-mode. Existing `flows`, `alerts` and `both` modes keep their original meaning.
-Other matching suppression rules still apply.
+- Slips still analyzes this IP's flows and still generates evidence and alerts for it.
+- Slips never blocks it in the firewall and never ARP poisons it.
+- The rule must be:
+  - one IPv4 or IPv6 address (no subnets, domains, organizations or MACs)
+  - `both` directions
+  - without a port or an evidence type
+- Your other whitelist rules (`flows`, `alerts`, `both`) work as before.
 
-Blocking-only rules are read at startup and checked for file changes at most
-once every two seconds. Adding one also removes existing Slips firewall blocks
-and stops repeated ARP poisoning. Removing one allows future enforcement; it
-does not automatically re-block the host. If replacing an existing rule that
-suppressed flows or alerts by editing the file, restart Slips to refresh those
-existing suppression rules too. The web whitelist editor saves the same syntax.
+Changing these rules while Slips is running:
+
+- Slips reads them at startup, then checks the whitelist file for changes every 2 seconds.
+- Adding a rule unblocks the IP if Slips had already blocked it, and stops ARP poisoning it.
+- Removing a rule does not block the IP again. It only allows Slips to block it in the future.
+- If you change an existing `flows` or `alerts` rule into a `blocking` rule by editing the file, restart Slips.
+- Rules added from the web interface use the same format.
 
 ### Exporting Alerts Module
 
