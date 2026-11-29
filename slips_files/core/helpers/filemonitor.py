@@ -42,10 +42,14 @@ class FileEventHandler(RegexMatchingEventHandler):
 
     def on_moved(self, event) -> None:
         """
-        Publish rotations only for Zeek logs under the monitored directory.
+        Called by watchdog when a file is renamed. Zeek renames its logs
+        when it rotates them, so input.py is told to switch to the new
+        files.
+        Renames of anything that isn't a zeek log inside the zeek dir are
+        ignored.
 
         Parameters:
-            event: Watchdog file move event.
+            event: has the old and the new path of the renamed file.
         """
         source = os.path.abspath(event.src_path)
         destination = os.path.abspath(event.dest_path)
