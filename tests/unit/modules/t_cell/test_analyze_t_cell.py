@@ -491,7 +491,7 @@ def test_build_report_payload_and_html(tmp_path):
         for row in payload["recent_cells"]
     )
     assert any(
-        row["category"] == "DAMP with extracted antigens"
+        row["category"] == "DAMP with no regex match"
         for row in payload["recent_observations"]
     )
     assert payload["top_responsible_ips"][0]["label"] == "2001:db8::5"
@@ -507,7 +507,9 @@ def test_build_report_payload_and_html(tmp_path):
     assert "T Cell Histories" in html
     assert "T Cell State Machine" in html
     assert "accepted regex match" in html
-    assert "no accepted regex match" in html
+    assert "without an accepted regex match" in html
+    assert "cell stayed in its current state" in html
+    assert "Only a recognized cell can become anergic" in html
     assert "weaker priming profile" in html
     assert "co-stimulation below threshold" in html
     assert "no co-stimulation timeout" in html
@@ -523,7 +525,7 @@ def test_build_report_payload_and_html(tmp_path):
     assert "co_stimulation_threshold_met" in html
     assert "context_memory" in html
     assert "bad.example.com" in html
-    assert "DAMP with extracted antigens" in html
+    assert "DAMP with no regex match" in html
     assert "PAMP with regex match" in html
     assert "waiting for context" in html
     assert "clamp01(x) = max(0, min(1, x))" in html

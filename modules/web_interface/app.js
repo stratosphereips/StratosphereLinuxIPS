@@ -4832,7 +4832,7 @@ const tCellReasonNames = {
 };
 
 const tCellReasonLabels = {
-  no_regex_match: "No accepted regex matched this extracted value; the cell became anergic.",
+  no_regex_match: "No accepted regex matched this extracted value.",
   antigen_recognized: "An accepted regex matched this extracted value; the cell is waiting for later evidence from the same IP.",
   co_stimulation_threshold_met: "Later evidence raised the co-stimulation score above this cell's threshold; it activated and is waiting for a context decision.",
   co_stimulation_timeout: "Later evidence did not raise co-stimulation above its threshold before the wait expired; the cell became anergic.",
@@ -4852,7 +4852,7 @@ function renderTCellStateHelp(rules) {
   const stateMeanings = [
     [0, "Mature", "This antigen is tracked, but the cell has no active response. It can evaluate new evidence."],
     [1, "Recognized", "An accepted regex matched the extracted antigen for this IP. The match is recorded; the co-stimulation threshold has not yet been met."],
-    [2, "Anergic", "This cell is temporarily suppressed after no regex match or a co-stimulation timeout. It stays quiet until its anergy period expires."],
+    [2, "Anergic", "This recognized cell did not receive enough co-stimulation before its wait expired. It is temporarily suppressed until its anergy period expires."],
     [3, "Activated", "Later evidence raised co-stimulation above this cell's threshold. It is evaluating context; no containment has been requested yet."],
     [4, "Effector", "The context passed the effector gate, so this cell requested containment for its responsible IP. Blocking may be simulated; this state does not confirm a block."],
     [5, "Memory", "A familiar pattern with decreasing danger passed the memory gate. The regex and context were stored for later reuse."],
@@ -4876,7 +4876,7 @@ function renderTCellStateHelp(rules) {
   const memoryGate = `familiar regex, related PAMPs ≥${pamp.memory_related} if PAMP-primed or ≥${damp.memory_related} if DAMP-primed, recent/previous danger ≤${numeric(rules.memory_trend_ratio_max).toFixed(2)}, and memory score ≥${numeric(pamp.memory).toFixed(2)} or ≥${numeric(damp.memory).toFixed(2)} respectively`;
   const weights = rules.weights || {};
   const rows = [
-    [0, "Mature", "New PAMP or DAMP evidence must contain an extractable value matched by an accepted Regex Generator pattern. No score threshold. A value without a match becomes anergic."],
+    [0, "Mature", "New PAMP or DAMP evidence must contain an extractable value matched by an accepted Regex Generator pattern. No score threshold. Without a match, the cell remains mature for later evidence."],
     [1, "Recognized", `A later PAMP matching this antigen or regex, or a later DAMP from the same IP, must raise co-stimulation to ${coThresholds} within ${formatDuration(pamp.wait_seconds)} if PAMP-primed or ${formatDuration(damp.wait_seconds)} if DAMP-primed. Score = ${Math.round(numeric(weights.confidence) * 100)}% current evidence confidence + ${Math.round(numeric(weights.related_pamps) * 100)}% related PAMP score + ${Math.round(numeric(weights.danger) * 100)}% danger. Related PAMP score = min(1, count with same antigen or regex / ${numeric(rules.related_pamps_saturation).toFixed(2)}) over ${formatDuration(rules.related_lookback_seconds)}; danger = min(1, (PAMP + ${numeric(rules.damp_danger_weight).toFixed(2)} × DAMP threat×confidence sums) / ${numeric(rules.danger_saturation).toFixed(2)}). If the wait expires, the cell becomes anergic.`],
     [2, "Anergic", `Wait for the ${formatDuration(rules.anergy_ttl_seconds)} suppression period to expire. The next PAMP or DAMP observation can then return the cell to mature for a new regex check; no score can bypass the timer.`],
     [3, "Activated", `A new PAMP matching this antigen or regex, or a new DAMP from the same IP, must pass one context gate within ${formatDuration(pamp.wait_seconds)} if PAMP-primed or ${formatDuration(damp.wait_seconds)} if DAMP-primed; the activating observation cannot count again. Effector: ${effectorGate}. Memory: ${memoryGate}. Novel means no stored memory or same-regex activity in ${formatDuration(rules.novelty_window_seconds)}. The latest ${formatDuration(rules.context_recent_window_seconds)} is compared with the previous equal window. Effector score = 0.45 × recent danger + 0.25 × related PAMP score + 0.30 × novelty. Memory score = 0.60 × danger decrease + 0.25 × familiarity + 0.15 × related-count stability. If neither gate passes, the cell returns to mature. Activation alone does not block.`],
