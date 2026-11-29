@@ -608,12 +608,12 @@ You can add your own YARA rule in ```modules/leak_detector/yara_rules/rules``` a
 
 ### Blocking Module
 
-To enable blocking in slips, start slips with the ```-p``` flag.
+To enable blocking in slips, start slips with root and the ```-p``` flag.
 
 - **Linux:** uses iptables. Works natively, and in Docker when the container has the needed network privileges.
-- **macOS:** uses the built-in Packet Filter (pf). Needs root. Slips keeps its rules in its own pf anchor (`com.apple/slips`), so your other pf rules are not touched.
+- **macOS:** uses the built-in Packet Filter (pf). Slips keeps its rules in its own pf anchor (`com.apple/slips`), so your other pf rules are not touched.
 
-#### Never block a specific IP
+#### How to ensure a specific IP is never blocked
 
 Add a `blocking` rule to your whitelist file (the one set in `local_whitelist_path`):
 
@@ -627,7 +627,6 @@ ip,192.168.1.138,both,blocking
   - one IPv4 or IPv6 address (no subnets, domains, organizations or MACs)
   - `both` directions
   - without a port or an evidence type
-- Your other whitelist rules (`flows`, `alerts`, `both`) work as before.
 
 Changing these rules while Slips is running:
 

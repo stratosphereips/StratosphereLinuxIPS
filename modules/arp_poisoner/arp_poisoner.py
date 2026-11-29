@@ -15,6 +15,7 @@ import random
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.ips import BROADCAST_MAC, NULL_MAC
 from modules.arp_poisoner.unblocker import ARPUnblocker
+from modules.blocking.catchup_helper import CatchupMixin
 from slips_files.common.slips_utils import utils
 from slips_files.core.helpers.whitelist.blocking_whitelist import (
     BlockingWhitelist,
@@ -469,7 +470,7 @@ class ARPPoisoner(IModule):
 
         if msg := self.get_msg("new_blocking"):
             data = json.loads(msg["data"])
-            if data.get("lease_owner"):
+            if CatchupMixin.is_lease_request(data):
                 return
             ip = data.get("ip")
             tw: int = data.get("tw")
