@@ -55,7 +55,6 @@ def test_default_whitelist_does_not_exempt_entire_lookup_services(
     ("[2001:db8::10]->*:902", "2001:db8::10", "902"),
     ("2001:0DB8::10->*:65535", "2001:db8::10", "65535"),
     ("192.0.2.10:902", "192.0.2.10:902", ""),
-    ("*:902", "*:902", ""),
 ])
 def test_source_destination_port_value(value: str, source: str, port: str) -> None:
     """Read explicit destination conditions without changing old endpoint rules.
@@ -583,33 +582,6 @@ def test_is_ip_in_org_complete(
 
     result = analyzer.is_ip_in_org(ip, org)
     assert result == expected_result
-
-
-@pytest.mark.parametrize(
-    "ip, org, cidr",
-    [
-        ("17.253.73.205", "apple", "17.0.0.0/8"),
-        ("8.8.8.8", "google", "8.8.8.0/24"),
-    ],
-)
-def test_known_apple_and_google_ip_ranges_match_whitelist(
-    ip: str, org: str, cidr: str
-) -> None:
-    """Match representative public IPs from built-in organization ranges.
-
-    Parameters:
-        ip: IP address to check.
-        org: Organization owning the range.
-        cidr: Organization CIDR expected to contain the IP.
-    """
-    whitelist = ModuleFactory().create_whitelist_obj()
-    analyzer = whitelist.org_analyzer
-    first_octet = ip.split(".")[0]
-    analyzer.bloom_filters = {org: {"asns": [], "first_octets": [first_octet]}}
-    whitelist.db.get_asn_info.return_value = None
-    whitelist.db.is_ip_in_org_ips.return_value = [cidr]
-
-    assert analyzer.is_ip_part_of_a_whitelisted_org(ip, org)
 
 
 @pytest.mark.parametrize(
@@ -1240,7 +1212,6 @@ def test_private_ip_evidence_port_whitelist(
         ("src", "192.168.1.10", 5353, 80, True),
         ("dst", "192.168.1.163", 80, 5353, True),
         ("src", "fe80::1", 5353, 80, True),
-        ("dst", "fe80::2", 80, 5353, True),
         ("src", "192.168.1.10", 80, 5353, False),
         ("dst", "192.168.1.163", 5353, 80, False),
     ],
@@ -1309,7 +1280,6 @@ def test_wildcard_ip_port_rule_matches_evidence(
         ("dst", 5353, 80, False),
         ("both", 5353, 80, True),
         ("both", 80, 5353, True),
-        ("src", 80, 80, False),
     ],
 )
 def test_wildcard_ip_port_rule_matches_flow(

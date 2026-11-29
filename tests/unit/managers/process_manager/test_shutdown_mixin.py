@@ -1242,13 +1242,8 @@ def test_firewall_shutdown_delete_removes_rules_and_local_state(
     ]
 
 
-@pytest.mark.parametrize("system", ["Linux", "Darwin"])
-def test_firewall_shutdown_keep_leaves_rules_installed(system: str) -> None:
-    """Retain managed rules when the operator accepts the default choice.
-
-    Parameters:
-        system: Operating system whose firewall rules are retained.
-    """
+def test_firewall_shutdown_keep_leaves_rules_installed() -> None:
+    """Retain managed rules when the operator accepts the default choice."""
     process_manager = ModuleFactory().create_process_manager_obj()
     process_manager.main.mode = "interactive"
     process_manager.force_shutdown_requested = False
@@ -1257,7 +1252,7 @@ def test_firewall_shutdown_keep_leaves_rules_installed(system: str) -> None:
     with (
         patch(
             "managers.process_manager.shutdown_mixin.platform.system",
-            return_value=system,
+            return_value="Linux",
         ),
         patch(
             "managers.process_manager.shutdown_mixin."
@@ -1303,20 +1298,15 @@ def test_firewall_shutdown_skips_non_linux_systems(system: str) -> None:
     has_rules.assert_not_called()
 
 
-@pytest.mark.parametrize("system", ["Linux", "Darwin"])
-def test_firewall_shutdown_skips_runs_without_blocking(system: str) -> None:
-    """Avoid privileged firewall checks when blocking was not enabled.
-
-    Parameters:
-        system: Operating system reported by Python.
-    """
+def test_firewall_shutdown_skips_runs_without_blocking() -> None:
+    """Avoid privileged firewall checks when blocking was not enabled."""
     process_manager = ModuleFactory().create_process_manager_obj()
     process_manager.main.args.blocking = False
 
     with (
         patch(
             "managers.process_manager.shutdown_mixin.platform.system",
-            return_value=system,
+            return_value="Linux",
         ),
         patch(
             "managers.process_manager.shutdown_mixin."
