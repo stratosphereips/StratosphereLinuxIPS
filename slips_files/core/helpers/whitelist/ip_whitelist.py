@@ -27,11 +27,17 @@ class IPAnalyzer(IWhitelistAnalyzer):
         # for debugging
         self.bf_hits = 0
         self.bf_misses = 0
+        # see _refresh_ip_rules()
         self._next_whitelist_refresh = time.monotonic() + 2
         self._known_ip_rules: set[str] | None = None
 
     def _refresh_ip_rules(self) -> None:
-        """Refresh the process-local IP filter after a web rule changes."""
+        """
+        Rebuilds the bloom filter of whitelisted IPs if the IP rules in
+        the db changed, so that rules added while slips is running (e.g.
+        from the web interface) are used without a restart.
+        Does nothing if the rules were checked in the last 2 seconds.
+        """
         now = time.monotonic()
         if now < self._next_whitelist_refresh:
             return
@@ -58,6 +64,67 @@ class IPAnalyzer(IWhitelistAnalyzer):
         """
         return flow.answers if flow.type_ == "dns" else []
 
+    @staticmethod
+    def _get_values_to_look_up(
+        ip: str,
+        direction: Direction,
+        what_to_ignore: str,
+        port: int | str | None,
+        dst_port: int | str | None,
+    ) -> List[str]:
+        """
+        An IP can be whitelisted by more than one kind of rule, so each
+        of them has to be looked up.
+
+        Parameters:
+            ip: the ip to check.
+            direction: is the given ip a srcip or a dstip.
+            what_to_ignore: 'flows' or 'alerts'.
+            port: the port on the same side as the ip, if known.
+            dst_port: the destination port, when the ip is the source
+                of an evidence.
+
+        Returns:
+            The rule values that would whitelist this ip, e.g.
+            ["1.2.3.4", "1.2.3.4:80", "*:80", "1.2.3.4->*:443"]
+        """
+        values = [ip]
+        if port is not None and str(port).isdecimal():
+            port_number = int(port)
+            if 0 <= port_number <= 65535:
+                address = f"[{ip}]" if ":" in ip else ip
+                values.append(f"{address}:{port_number}")
+                values.append(f"*:{port_number}")
+
+        is_src = direction in (Direction.SRC, Direction.SRC.name)
+        if what_to_ignore == "alerts" and is_src and dst_port is not None:
+            try:
+                values.append(format_ip_destination_port(ip, dst_port))
+            except ValueError:
+                pass
+        return values
+
+    def _add_evidence_type_keys(
+        self, values: List[str], evidence_type: str
+    ) -> List[str]:
+        """
+        Parameters:
+            values: the rule values to look up.
+            evidence_type: the type of the evidence being checked.
+
+        Returns:
+            The keys to look up in the db. Each value is looked up as
+            "<value>|<evidence type>" first, for rules limited to this
+            evidence type, then as it is, for rules that apply to all
+            types.
+        """
+        evidence_types = self.get_evidence_types_to_match(evidence_type)
+        keys = []
+        for value in values:
+            keys.extend(f"{value}|{kind}" for kind in evidence_types)
+            keys.append(value)
+        return keys
+
     def is_whitelisted(
         self,
         ip: str,
@@ -72,9 +139,12 @@ class IPAnalyzer(IWhitelistAnalyzer):
         :param ip: ip to check if whitelisted
         :param direction: is the given ip a srcip or a dstip
         :param what_to_ignore: can be 'flows' or 'alerts'
-        :param port: Port on the same side as the IP, if available.
-        :param evidence_type: Restrict matching to this evidence type.
-        :param dst_port: Destination port of a direct source-IP evidence entity.
+        :param port: the port on the same side as the ip, if known.
+         used to match rules like 1.2.3.4:80 and *:80
+        :param evidence_type: only given when checking an evidence. used to
+         match rules that are limited to one evidence type
+        :param dst_port: the destination port, when the ip is the source of
+         an evidence. used to match rules like 1.2.3.4->*:80
         """
         if not self.enable_local_whitelist:
             return False
@@ -84,50 +154,23 @@ class IPAnalyzer(IWhitelistAnalyzer):
 
         self._refresh_ip_rules()
 
-        candidates = [ip]
-        if port is not None and str(port).isdecimal():
-            port_number = int(port)
-            if 0 <= port_number <= 65535:
-                address = f"[{ip}]" if ":" in ip else ip
-                candidates.append(f"{address}:{port_number}")
-                candidates.append(f"*:{port_number}")
-
-        if what_to_ignore == "alerts" and direction in (
-            Direction.SRC,
-            Direction.SRC.name,
-        ):
-            if dst_port is not None:
-                try:
-                    candidates.append(format_ip_destination_port(ip, dst_port))
-                except ValueError:
-                    pass
-
+        keys = self._get_values_to_look_up(
+            ip, direction, what_to_ignore, port, dst_port
+        )
         if evidence_type:
-            types = (
-                ("TLS_PROVIDER_IMPERSONATION", "INCOMPATIBLE_CN")
-                if evidence_type
-                in {"TLS_PROVIDER_IMPERSONATION", "INCOMPATIBLE_CN"}
-                else (evidence_type,)
-            )
-            candidates = [
-                scoped
-                for candidate in candidates
-                for scoped in (
-                    *[f"{candidate}|{kind}" for kind in types],
-                    candidate,
-                )
-            ]
+            keys = self._add_evidence_type_keys(keys, evidence_type)
 
-        for candidate in candidates:
-            if candidate not in self.manager.bloom_filters.ips:
+        for key in keys:
+            if key not in self.manager.bloom_filters.ips:
                 self.bf_hits += 1
-                # A rule added in the web UI reaches Redis before every
-                # evidence worker has refreshed its process-local filter.
-                # Scoped evidence rules must not miss during that interval.
+                # a rule added from the web interface is in redis before
+                # this process rebuilds its bloom filter. for evidence,
+                # check redis anyway so the new rule isn't missed until
+                # then.
                 if not evidence_type:
                     continue
 
-            ip_info: str | None = self.db.is_whitelisted(candidate, "IPs")
+            ip_info: str | None = self.db.is_whitelisted(key, "IPs")
             if not ip_info:
                 self.bf_misses += 1
                 continue
