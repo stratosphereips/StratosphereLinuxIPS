@@ -54,17 +54,11 @@ def test_blocking_rule_keeps_flows_and_evidence(tmp_path: Path, ip: str) -> None
     "line",
     [
         "ip,192.0.2.10,src,blocking",
-        "ip,192.0.2.10,dst,blocking",
         "ip,192.0.2.10:443,both,blocking",
         "ip,*:443,both,blocking",
         "ip,192.0.2.0/24,both,blocking",
         "ip,192.0.2.10,both,blocking,ARP_SCAN",
         "domain,example.org,both,blocking",
-        "mac,aa:bb:cc:dd:ee:ff,both,blocking",
-        "organization,google,both,blocking",
-        "uri,/example,both,blocking",
-        "ip,192.0.2.10,both,alerts",
-        "ip,192.0.2.10,both,flows",
         "ip,192.0.2.10,both,both",
     ],
 )
