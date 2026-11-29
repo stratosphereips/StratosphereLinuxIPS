@@ -4842,13 +4842,29 @@ const tCellReasonLabels = {
   anergy_expired: "The anergy period ended, so the antigen can be evaluated again.",
 };
 
-/** Show the next requirement for each state using this run's T Cell rules.
+/** Explain current states on hover and next requirements in the help panel.
  * @param {Object} rules Effective thresholds and windows from the backend.
  * @returns {void}
  */
 function renderTCellStateHelp(rules) {
   const guide = byId("t-cell-state-guide");
   guide.replaceChildren();
+  const stateMeanings = [
+    [0, "Mature", "This antigen is tracked, but the cell has no active response. It can evaluate new evidence."],
+    [1, "Recognized", "An accepted regex matched the extracted antigen for this IP. The match is recorded; the co-stimulation threshold has not yet been met."],
+    [2, "Anergic", "This cell is temporarily suppressed after no regex match or a co-stimulation timeout. It stays quiet until its anergy period expires."],
+    [3, "Activated", "Later evidence raised co-stimulation above this cell's threshold. It is evaluating context; no containment has been requested yet."],
+    [4, "Effector", "The context passed the effector gate, so this cell requested containment for its responsible IP. Blocking may be simulated; this state does not confirm a block."],
+    [5, "Memory", "A familiar pattern with decreasing danger passed the memory gate. The regex and context were stored for later reuse."],
+  ];
+  stateMeanings.forEach(([stateNumber, name, meaning]) => {
+    const stateNode = document.querySelector(`#t-cell-cycle [data-t-cell-state="${stateNumber}"]`);
+    if (!stateNode) return;
+    const tooltip = document.createElementNS("http://www.w3.org/2000/svg", "title");
+    tooltip.textContent = `${name}: ${meaning}`;
+    stateNode.querySelector("title")?.remove();
+    stateNode.prepend(tooltip);
+  });
   const pamp = rules?.profiles?.PAMP;
   const damp = rules?.profiles?.DAMP;
   if (!pamp || !damp) {
@@ -4867,14 +4883,8 @@ function renderTCellStateHelp(rules) {
     [4, "Effector", `A later matching observation can move this cell to memory only if the memory gate passes: ${memoryGate}. Repeat containment for this cell is limited by a ${formatDuration(rules.effector_cooldown_seconds)} cooldown; blocking may be simulated.`],
     [5, "Memory", "No new threshold is required. Later matching evidence keeps this cell in memory; it does not create another memory record."],
   ];
-  rows.forEach(([stateNumber, name, requirement]) => {
+  rows.forEach(([, name, requirement]) => {
     guide.append(text("p", [text("strong", name), text("span", requirement)]));
-    const stateNode = document.querySelector(`#t-cell-cycle [data-t-cell-state="${stateNumber}"]`);
-    if (!stateNode) return;
-    const tooltip = document.createElementNS("http://www.w3.org/2000/svg", "title");
-    tooltip.textContent = `${name} — next requirement: ${requirement}`;
-    stateNode.querySelector("title")?.remove();
-    stateNode.prepend(tooltip);
   });
 }
 
