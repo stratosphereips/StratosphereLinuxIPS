@@ -2111,7 +2111,7 @@ def test_web_blocking_whitelist_uses_configured_file(tmp_path: Path, value: str)
     assert "ARP poisoning" in effect
     reader.save_whitelist_rule("remove", value, "both", "blocking")
     assert f"ip,{value},both,blocking" not in path.read_text()
-    policy._next_check = 0
+    policy._next_file_check = 0
     assert not policy.is_exempt(value)
 
 

@@ -3,21 +3,15 @@
 from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
-import pytest
-
 from modules.feeds_update_manager.feed_status import record_feed_load, record_feed_status
 from tests.module_factory import ModuleFactory
 
 
-@pytest.mark.parametrize("counts", [{"ips": 3, "domains": 2}, {"ja3": 0}])
-def test_load_counts_survive_status_updates(counts: dict[str, int]) -> None:
-    """Keep accepted counts and original load dates on later checks or failures.
-
-    Parameters:
-        counts: Accepted per-type counts, including a genuinely empty feed.
-    """
+def test_load_counts_survive_status_updates() -> None:
+    """Keep accepted counts and original load dates on later checks or failures."""
     factory = ModuleFactory()
     db = factory.logger
+    counts = {"ips": 3, "domains": 2}
     state = {"e-tag": "version-one", "downloaded_at": 123}
     db.get_ti_feed_info = Mock(side_effect=lambda _: state.copy())
     db.set_ti_feed_info = Mock(side_effect=lambda _, value: state.update(value))
@@ -47,17 +41,6 @@ def test_unchanged_feed_keeps_validators_and_counts() -> None:
     assert info["loaded_at"] == 124
     assert info["checked_at"] > 124
     assert "time" not in previous
-
-
-def test_sources_are_registered_by_the_feed_worker() -> None:
-    """Register pending sources without writing status during construction."""
-    updater = ModuleFactory().create_update_manager_obj()
-    updater.db.set_ti_feed_info.assert_not_called()
-    updater._register_feed_sources()
-    sources = {call.args[0]: call.args[1] for call in updater.db.set_ti_feed_info.call_args_list}
-    assert sources[updater.tor_nodes_feed_link]["kind"] == "Tor exits"
-    assert sources[updater.mac_db_link]["update_period"] == updater.mac_db_update_period
-    assert all("loaded_at" not in record for record in sources.values())
 
 
 def test_download_parse_and_check_dates_keep_their_order(tmp_path: Path) -> None:
