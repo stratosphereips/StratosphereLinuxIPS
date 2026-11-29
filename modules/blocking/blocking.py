@@ -30,6 +30,10 @@ from slips_files.core.helpers.whitelist.blocking_whitelist import (
 )
 
 OUTPUT_TO_DEV_NULL = ">/dev/null 2>&1"
+# blocks asked for by the p2p module are owned by "p2p-catchup:<id>"
+P2P_CATCHUP_OWNER_PREFIX = "p2p-catchup:"
+# the longest a block asked for by the p2p module can last
+MAX_CATCHUP_BLOCK_SECONDS = 300
 
 
 class Blocking(IModule, RecoveryMixin):
@@ -43,6 +47,8 @@ class Blocking(IModule, RecoveryMixin):
 
     def init(self) -> None:
         self.blocking_whitelist = BlockingWhitelist(self)
+        # whitelisted IPs that were already unblocked, so that
+        # _sync_blocking_whitelist() doesn't unblock them on every loop
         self._applied_exemptions: set[str] = set()
         self.sudo = utils.get_sudo_according_to_env()
         self.firewall = (
@@ -345,7 +351,11 @@ class Blocking(IModule, RecoveryMixin):
         if isinstance(requests, dict):
             for ip, request in list(requests.items()):
                 owner = request.get("flags", {}).get("lease_owner", "")
-                if isinstance(owner, str) and owner.startswith("p2p-catchup:"):
+                # blocks asked for by the p2p module shouldn't outlive
+                # this run
+                if isinstance(owner, str) and owner.startswith(
+                    P2P_CATCHUP_OWNER_PREFIX
+                ):
                     self.unblocker.release_owned(ip, owner)
         self.unblocker.unblocker_thread.join(30)
         if self.unblocker.unblocker_thread.is_alive():
@@ -368,8 +378,13 @@ class Blocking(IModule, RecoveryMixin):
         )
 
     def _sync_blocking_whitelist(self) -> None:
-        """Remove existing blocks when a blocking-only file rule is added."""
+        """
+        Unblocks the IPs that the user just whitelisted from blocking.
+        Without this, an IP that was blocked before the user added the
+        rule would stay blocked until its time to unblock.
+        """
         exempt_ips = self.blocking_whitelist.get_exempt_ips()
+        # only the newly whitelisted IPs need unblocking
         for ip in exempt_ips - self._applied_exemptions:
             removed = (
                 self.pf.unblock(ip)
@@ -402,43 +417,92 @@ class Blocking(IModule, RecoveryMixin):
             return current_twid
         return max(current_twid, int(evidence_tw))
 
-    def _handle_catchup_lease(self, data: dict[str, Any]) -> None:
-        """Apply a bounded owned firewall request from data without taking another block's ownership."""
-        ip, owner = data.get("ip"), data.get("lease_owner")
+    def _is_valid_catchup_request(self, ip: Any, owner: Any) -> bool:
+        """
+        Checks that a short block asked for by the p2p module is safe to
+        act on. The request comes from another module, so nothing in it
+        is trusted.
+
+        Parameters:
+            ip: the IP the p2p module wants blocked or unblocked.
+            owner: who asked for the block, should be "p2p-catchup:<id>".
+
+        Returns:
+            False if the owner or the IP is invalid, or if the user
+            whitelisted the IP from blocking.
+        """
         try:
             address = ipaddress.ip_address(ip)
         except (ValueError, TypeError):
-            return
-        if (
-            not isinstance(owner, str)
-            or not owner.startswith("p2p-catchup:")
-            or len(owner) > 160
-            or address.is_multicast
-            or address.is_loopback
-            or address.is_unspecified
-            or self.blocking_whitelist.is_exempt(ip)
-        ):
-            return
-        if data.get("block") is False:
-            self.unblocker.release_owned(ip, owner)
-            return
-        existing = self.unblocker.requests.get(ip)
-        if existing and existing.get("flags", {}).get("lease_owner") != owner:
-            return
-        if not existing and (
+            return False
+        return (
+            isinstance(owner, str)
+            and owner.startswith(P2P_CATCHUP_OWNER_PREFIX)
+            and len(owner) <= 160
+            and not address.is_multicast
+            and not address.is_loopback
+            and not address.is_unspecified
+            and not self.blocking_whitelist.is_exempt(ip)
+        )
+
+    def _is_blocked_by_someone_else(self, ip: str, owner: str) -> bool:
+        """
+        Parameters:
+            ip: the IP the p2p module wants blocked.
+            owner: who is asking for the block.
+
+        Returns:
+            True if the IP is already blocked by an alert or by another
+            owner. Those blocks must keep their own time to unblock.
+        """
+        existing_request = self.unblocker.requests.get(ip)
+        if existing_request:
+            current_owner = existing_request.get("flags", {}).get(
+                "lease_owner"
+            )
+            return current_owner != owner
+        return (
             self.db.get_blocking_timestamp(ip) is not None
             or (
                 self.firewall == "iptables" and self._is_ip_already_blocked(ip)
             )
             or (self.firewall == "pf" and ip in self.pf.rules)
-        ):
-            return
+        )
+
+    def _get_catchup_deadline(self, data: dict[str, Any]) -> float | None:
+        """
+        Parameters:
+            data: the block request sent by the p2p module.
+
+        Returns:
+            The time to unblock the IP at, never more than
+            MAX_CATCHUP_BLOCK_SECONDS from now. None if the requested
+            time is missing, invalid or already passed.
+        """
         try:
-            deadline = min(float(data["lease_until"]), time.time() + 300)
+            deadline = min(
+                float(data["lease_until"]),
+                time.time() + MAX_CATCHUP_BLOCK_SECONDS,
+            )
         except (KeyError, TypeError, ValueError):
-            return
+            return None
         if not math.isfinite(deadline) or deadline <= time.time():
-            return
+            return None
+        return deadline
+
+    def _build_catchup_unblock_request(
+        self, data: dict[str, Any], owner: str, deadline: float
+    ) -> dict[str, Any]:
+        """
+        Parameters:
+            data: the block request sent by the p2p module.
+            owner: who asked for the block.
+            deadline: the time to unblock the IP at.
+
+        Returns:
+            The request the unblocker needs to unblock the IP on time.
+            Its "flags" are the blocking options of the IP.
+        """
         now = time.time()
         flags = {
             "from_": True,
@@ -451,14 +515,40 @@ class Blocking(IModule, RecoveryMixin):
                 now, deadline, "p2p-catchup"
             ),
         }
-        request = {
+        return {
+            # this block ends at a fixed time, not at the end of a real
+            # timewindow, so the timewindow number is a placeholder
             "tw_to_unblock": TimeWindow(
                 number=-1, end_time=utils.convert_ts_format(deadline, "iso")
             ),
             "block_this_ip_for": 0,
             "flags": flags,
         }
-        if self._block_ip(ip, flags):
+
+    def _handle_catchup_lease(self, data: dict[str, Any]) -> None:
+        """
+        Handles a short block that the p2p module asked for. Unlike the
+        blocks made for alerts, this one has an owner and a fixed end
+        time, and only its owner can end it early.
+        It never replaces or shortens a block made by anyone else.
+
+        Parameters:
+            data: the new_blocking msg. has the ip, lease_owner,
+                lease_until, and block=False to end the block early.
+        """
+        ip, owner = data.get("ip"), data.get("lease_owner")
+        if not self._is_valid_catchup_request(ip, owner):
+            return
+        if data.get("block") is False:
+            self.unblocker.release_owned(ip, owner)
+            return
+        if self._is_blocked_by_someone_else(ip, owner):
+            return
+        deadline = self._get_catchup_deadline(data)
+        if deadline is None:
+            return
+        request = self._build_catchup_unblock_request(data, owner, deadline)
+        if self._block_ip(ip, request["flags"]):
             self.unblocker.register_unblock_request(ip, request)
 
     def main(self) -> None:
