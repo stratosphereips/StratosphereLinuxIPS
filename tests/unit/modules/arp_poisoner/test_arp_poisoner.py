@@ -5,11 +5,11 @@ from unittest.mock import patch, MagicMock
 from tests.module_factory import ModuleFactory
 
 
-def test_exempt_ip_cannot_be_poisoned() -> None:
-    """Reject both blocking requests and direct poisoning for an exempt IP."""
+def test_blocking_whitelisted_ip_cannot_be_poisoned() -> None:
+    """Reject both blocking requests and direct poisoning for a whitelisted IP."""
     poisoner = ModuleFactory().create_arp_poisoner_obj()
     poisoner.blocking_whitelist = MagicMock(
-        is_exempt=MagicMock(return_value=True)
+        is_whitelisted_from_blocking=MagicMock(return_value=True)
     )
     assert poisoner.can_poison_ip("192.168.1.138", "eth0") is False
     with (
@@ -23,12 +23,12 @@ def test_exempt_ip_cannot_be_poisoned() -> None:
     isolate.assert_not_called()
 
 
-def test_exempt_ip_is_removed_from_repeat_poisoning() -> None:
-    """Drop an exempt host's pending poison schedule before sending packets."""
+def test_blocking_whitelisted_ip_is_removed_from_repeat_poisoning() -> None:
+    """Drop a whitelisted host's pending poison schedule before sending packets."""
     poisoner = ModuleFactory().create_arp_poisoner_obj()
     ip = "192.168.1.138"
     poisoner.blocking_whitelist = MagicMock(
-        is_exempt=MagicMock(return_value=True)
+        is_whitelisted_from_blocking=MagicMock(return_value=True)
     )
     poisoner.unblocker.requests = {ip: {}}
     poisoner.fake_macs[ip] = "02:00:00:00:00:01"

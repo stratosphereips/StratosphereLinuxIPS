@@ -11,7 +11,7 @@ from tests.module_factory import ModuleFactory
 
 
 @pytest.mark.parametrize("already_owned", [False, True])
-def test_handle_request_lease_is_short_and_does_not_take_other_blocks(
+def test_handle_p2p_request_lease_is_short_and_does_not_take_other_blocks(
     already_owned: bool,
 ) -> None:
     """Clamp lease duration and preserve unrelated Slips firewall ownership."""
@@ -19,7 +19,7 @@ def test_handle_request_lease_is_short_and_does_not_take_other_blocks(
     if already_owned:
         helper.unblocker.requests = {"8.8.4.4": {"flags": {}}}
 
-    helper.handle_request(
+    helper.handle_p2p_request(
         {
             "ip": "8.8.4.4",
             "block": True,
@@ -42,7 +42,7 @@ def test_handle_request_lease_is_short_and_does_not_take_other_blocks(
 @pytest.mark.parametrize(
     "owner,matches", [("p2p-catchup:a", True), ("p2p-catchup:b", False)]
 )
-def test_handle_request_early_end_does_not_remove_another_decision(
+def test_handle_p2p_request_early_end_does_not_remove_another_decision(
     owner: str, matches: bool
 ) -> None:
     """Only the decision owning an active request may revoke its firewall rules."""
@@ -51,7 +51,7 @@ def test_handle_request_early_end_does_not_remove_another_decision(
         "8.8.4.4": {"flags": {"lease_owner": "p2p-catchup:a"}}
     }
 
-    helper.handle_request(
+    helper.handle_p2p_request(
         {"ip": "8.8.4.4", "block": False, "lease_owner": owner}
     )
 
@@ -59,7 +59,7 @@ def test_handle_request_early_end_does_not_remove_another_decision(
     assert ("8.8.4.4" not in helper.unblocker.requests) is matches
 
 
-def test_release_all_releases_only_catchup_owned_requests() -> None:
+def test_release_all_active_leases_releases_only_catchup_owned_requests() -> None:
     """Normal firewall shutdown removes temporary catch-up blocks without removing local blocks."""
     helper = ModuleFactory().create_catchup_helper_obj()
     helper.unblocker.requests = {
@@ -67,6 +67,6 @@ def test_release_all_releases_only_catchup_owned_requests() -> None:
         "8.8.8.8": {"flags": {}},
     }
 
-    helper.release_all()
+    helper.release_all_active_leases()
 
     assert list(helper.unblocker.requests) == ["8.8.8.8"]

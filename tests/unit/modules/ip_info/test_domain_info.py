@@ -8,8 +8,8 @@ import pytest
 from tests.module_factory import ModuleFactory
 
 
-def test_query_whois_does_not_exempt_other_applications() -> None:
-    """Keep enrichment without granting a host-wide TCP/43 exemption."""
+def test_query_whois_does_not_exclude_other_applications() -> None:
+    """Keep enrichment without granting a host-wide TCP/43 exclusion."""
     domain_info = ModuleFactory().create_ip_info_obj().domain_info
     result = Mock()
     with patch(

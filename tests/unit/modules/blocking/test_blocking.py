@@ -13,16 +13,16 @@ from tests.module_factory import ModuleFactory
 
 
 @pytest.mark.parametrize("firewall", ["iptables", "pf"])
-def test_block_ip_rejects_enforcement_exemption(firewall: str) -> None:
-    """Prevent direct firewall calls from enforcing an exempt host.
+def test_block_ip_rejects_blocking_whitelisted_ip(firewall: str) -> None:
+    """Prevent direct firewall calls from blocking a whitelisted host.
 
     Parameters:
         firewall: Firewall backend that must remain untouched.
     """
     blocking = ModuleFactory().create_blocking_obj()
     blocking.blocking_whitelist = Mock(
-        get_exempt_ips=Mock(return_value={"192.168.1.138"}),
-        is_exempt=Mock(return_value=True),
+        get_blocking_whitelisted_ips=Mock(return_value={"192.168.1.138"}),
+        is_whitelisted_from_blocking=Mock(return_value=True),
     )
     blocking.firewall = firewall
     blocking.pf = Mock()
@@ -33,14 +33,14 @@ def test_block_ip_rejects_enforcement_exemption(firewall: str) -> None:
     blocking.db.set_blocked_ip.assert_not_called()
 
 
-def test_main_ignores_exempt_blocking_request() -> None:
-    """Do not schedule enforcement for an exempt host's visible alerts."""
+def test_main_ignores_blocking_whitelisted_request() -> None:
+    """Do not schedule blocking for a whitelisted host's visible alerts."""
     blocking = ModuleFactory().create_blocking_obj()
     blocking.blocking_whitelist = Mock(
-        get_exempt_ips=Mock(return_value={"192.168.1.138"}),
-        is_exempt=Mock(return_value=True),
+        get_blocking_whitelisted_ips=Mock(return_value={"192.168.1.138"}),
+        is_whitelisted_from_blocking=Mock(return_value=True),
     )
-    blocking._applied_exemptions = {"192.168.1.138"}
+    blocking._already_unblocked_ips = {"192.168.1.138"}
     message = {"data": json.dumps({"ip": "192.168.1.138", "block": True})}
     with (
         patch.object(blocking, "get_msg", return_value=message),
@@ -53,16 +53,16 @@ def test_main_ignores_exempt_blocking_request() -> None:
 
 
 @pytest.mark.parametrize("firewall", ["iptables", "pf"])
-def test_pre_main_clears_exempt_block_before_recovery(firewall: str) -> None:
-    """Remove old enforcement and schedules when an exemption is enabled.
+def test_pre_main_unblocks_whitelisted_ip_before_recovery(firewall: str) -> None:
+    """Remove old enforcement and schedules when a blocking rule is added.
 
     Parameters:
         firewall: Backend containing the previous block.
     """
     blocking = ModuleFactory().create_blocking_obj()
     blocking.blocking_whitelist = Mock(
-        get_exempt_ips=Mock(return_value={"192.168.1.138"}),
-        is_exempt=Mock(return_value=True),
+        get_blocking_whitelisted_ips=Mock(return_value={"192.168.1.138"}),
+        is_whitelisted_from_blocking=Mock(return_value=True),
     )
     blocking.firewall = firewall
     blocking.pf = Mock()
@@ -89,7 +89,7 @@ def test_pre_main_clears_exempt_block_before_recovery(firewall: str) -> None:
 
 
 @pytest.mark.parametrize("firewall", ["iptables", "pf"])
-def test_pre_main_retains_state_when_exempt_rule_removal_fails(
+def test_pre_main_retains_state_when_whitelisted_ip_unblock_fails(
     firewall: str,
 ) -> None:
     """Keep recovery metadata when an old firewall block cannot be removed.
@@ -102,15 +102,15 @@ def test_pre_main_retains_state_when_exempt_rule_removal_fails(
     blocking.pf = Mock()
     blocking.pf.unblock.return_value = False
     blocking.blocking_whitelist = Mock(
-        get_exempt_ips=Mock(return_value={"192.168.1.138"}),
-        is_exempt=Mock(return_value=True),
+        get_blocking_whitelisted_ips=Mock(return_value={"192.168.1.138"}),
+        is_whitelisted_from_blocking=Mock(return_value=True),
     )
     with patch(
         "modules.blocking.blocking.delete_slips_rules_for_ip",
         return_value=False,
     ):
         with pytest.raises(
-            RuntimeError, match="Unable to remove exempt IP block"
+            RuntimeError, match="Unable to unblock whitelisted IP"
         ):
             blocking.pre_main()
     blocking.db.del_blocked_ip.assert_not_called()
@@ -121,7 +121,7 @@ def test_pre_main_retains_state_when_exempt_rule_removal_fails(
 def test_file_rule_removes_existing_block_during_capture(
     tmp_path: Path, firewall: str
 ) -> None:
-    """Apply a live file exemption once, then allow enforcement after removal.
+    """Apply a new blocking rule once, then allow blocking after removal.
 
     Parameters:
         tmp_path: Isolated whitelist directory.
@@ -147,12 +147,12 @@ def test_file_rule_removes_existing_block_during_capture(
             return_value=True,
         ) as delete,
     ):
-        blocking._sync_blocking_whitelist()
+        blocking._unblock_newly_whitelisted_ips()
         path.write_text(f"ip,{ip},both,blocking\n")
         now.return_value = 13
-        blocking._sync_blocking_whitelist()
-        blocking._sync_blocking_whitelist()
-        assert blocking.blocking_whitelist.is_exempt(ip)
+        blocking._unblock_newly_whitelisted_ips()
+        blocking._unblock_newly_whitelisted_ips()
+        assert blocking.blocking_whitelist.is_whitelisted_from_blocking(ip)
         blocking.db.del_blocked_ip.assert_called_once_with(ip)
         blocking.db.del_firewall_block_state.assert_called_once_with(ip)
         blocking.unblocker.del_request.assert_called_once_with(ip)
@@ -164,9 +164,9 @@ def test_file_rule_removes_existing_block_during_capture(
             delete.assert_not_called()
         path.write_text("")
         now.return_value = 16
-        blocking._sync_blocking_whitelist()
-        assert not blocking.blocking_whitelist.is_exempt(ip)
-        assert blocking._applied_exemptions == set()
+        blocking._unblock_newly_whitelisted_ips()
+        assert not blocking.blocking_whitelist.is_whitelisted_from_blocking(ip)
+        assert blocking._already_unblocked_ips == set()
 
 
 def test_init_chains_in_firewall():

@@ -27,8 +27,8 @@ def test_blocking_rule_keeps_flows_and_evidence(tmp_path: Path, ip: str) -> None
     path = tmp_path / "whitelist.conf"
     path.write_text(f"ip,{ip},both,blocking\n")
     policy = factory.create_blocking_whitelist_obj(str(path))
-    assert policy.is_exempt(ip)
-    assert not policy.is_exempt("192.0.2.11")
+    assert policy.is_whitelisted_from_blocking(ip)
+    assert not policy.is_whitelisted_from_blocking("192.0.2.11")
 
     whitelist = factory.create_whitelist_obj()
     whitelist.parser.local_whitelist_path = str(path)
@@ -62,7 +62,7 @@ def test_blocking_rule_keeps_flows_and_evidence(tmp_path: Path, ip: str) -> None
         "ip,192.0.2.10,both,both",
     ],
 )
-def test_other_rules_do_not_exempt_blocking(tmp_path: Path, line: str) -> None:
+def test_other_rules_do_not_whitelist_from_blocking(tmp_path: Path, line: str) -> None:
     """Reject ambiguous enforcement rules and keep old modes independent.
 
     Parameters:
@@ -73,7 +73,7 @@ def test_other_rules_do_not_exempt_blocking(tmp_path: Path, line: str) -> None:
         str(tmp_path / "whitelist.conf")
     )
     Path(policy.path).write_text(line + "\n")
-    assert policy.get_exempt_ips() == set()
+    assert policy.get_blocking_whitelisted_ips() == set()
 
 
 def test_file_changes_refresh_without_per_request_io(tmp_path: Path) -> None:
@@ -89,17 +89,17 @@ def test_file_changes_refresh_without_per_request_io(tmp_path: Path) -> None:
     path.write_text("ip,192.0.2.10,both,blocking\n")
     clock = "slips_files.core.helpers.whitelist.blocking_whitelist.time.monotonic"
     with patch(clock, return_value=10) as now:
-        assert policy.is_exempt("192.0.2.10")
+        assert policy.is_whitelisted_from_blocking("192.0.2.10")
         path.write_text("ip,192.0.2.11,both,blocking\n")
         with patch.object(Path, "stat", side_effect=AssertionError("cached")):
             for _ in range(100):
-                assert policy.is_exempt("192.0.2.10")
+                assert policy.is_whitelisted_from_blocking("192.0.2.10")
         now.return_value = 13
-        assert not policy.is_exempt("192.0.2.10")
-        assert policy.is_exempt("192.0.2.11")
+        assert not policy.is_whitelisted_from_blocking("192.0.2.10")
+        assert policy.is_whitelisted_from_blocking("192.0.2.11")
         path.write_text("")
         now.return_value = 16
-        assert policy.get_exempt_ips() == set()
+        assert policy.get_blocking_whitelisted_ips() == set()
 
 
 @pytest.mark.parametrize(
@@ -119,13 +119,13 @@ def test_file_comment_and_precedence(
     Parameters:
         tmp_path: Isolated whitelist directory.
         rules: Ordered file rules, including disabled ones.
-        expected: Final enforcement exemptions.
+        expected: Final IPs whitelisted from blocking.
     """
     policy = ModuleFactory().create_blocking_whitelist_obj(
         str(tmp_path / "whitelist.conf")
     )
     Path(policy.path).write_text(rules)
-    assert policy.get_exempt_ips() == expected
+    assert policy.get_blocking_whitelisted_ips() == expected
 
 
 def test_disabled_local_whitelist_does_not_read_files() -> None:
@@ -133,13 +133,13 @@ def test_disabled_local_whitelist_does_not_read_files() -> None:
     policy = ModuleFactory().create_blocking_whitelist_obj("missing.conf")
     policy.enabled = False
     with patch.object(Path, "stat", side_effect=AssertionError("disabled")):
-        assert not policy.is_exempt("192.0.2.10")
-        assert not policy.is_exempt("invalid")
+        assert not policy.is_whitelisted_from_blocking("192.0.2.10")
+        assert not policy.is_whitelisted_from_blocking("invalid")
     assert policy.manager.db.mock_calls == []
 
 
 def test_missing_whitelist_recovers_its_blocking_rules(tmp_path: Path) -> None:
-    """Preserve enforcement exemptions when recovering a missing rule file.
+    """Keep IPs whitelisted from blocking when recovering a missing rule file.
 
     Parameters:
         tmp_path: Isolated whitelist directory.
@@ -149,6 +149,6 @@ def test_missing_whitelist_recovers_its_blocking_rules(tmp_path: Path) -> None:
     )
     backup = tmp_path / "whitelist.conf.bak"
     backup.write_text("ip,192.0.2.10,both,blocking\n")
-    assert policy.is_exempt("192.0.2.10")
+    assert policy.is_whitelisted_from_blocking("192.0.2.10")
     assert Path(policy.path).read_text() == backup.read_text()
     assert policy.manager.db.mock_calls == []

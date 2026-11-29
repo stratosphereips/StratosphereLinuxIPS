@@ -27,13 +27,13 @@ from slips_files.core.helpers.whitelist.whitelist_parser import (
     ("whois.name.com", "165.160.32.149", 43),
     ("maclookup.app", "104.21.59.235", 443),
 ])
-def test_default_whitelist_does_not_exempt_entire_lookup_services(
+def test_default_whitelist_does_not_cover_entire_lookup_services(
     domain: str, ip: str, port: int,
 ) -> None:
     """Keep non-Slips traffic visible at enrichment service endpoints.
 
     Parameters:
-        domain: Enrichment service formerly exempted globally.
+        domain: Enrichment service formerly whitelisted globally.
         ip: Service address, including shared hosting addresses.
         port: Destination service port.
     """
@@ -1413,7 +1413,7 @@ def test_live_flow_whitelist_requires_exact_slips_socket(
 def test_slips_own_flow_requires_the_exact_source_port(
     source_port: int, registered_port: int, expected: bool,
 ) -> None:
-    """Do not exempt another application's concurrent request to the same server.
+    """Do not exclude another application's concurrent request to the same server.
 
     Parameters:
         source_port: Port of the captured connection.
@@ -1630,7 +1630,7 @@ def test_organization_rules_refresh_when_added_and_removed_live() -> None:
     assert whitelist.db.get_whitelist.call_count == 2
 
 
-def test_observed_http_host_rule_matches_without_dns_or_ip_exemption() -> None:
+def test_observed_http_host_rule_matches_without_dns_or_ip_whitelisting() -> None:
     """An HTTP host rule matches its evidence while a different CDN host stays visible."""
     whitelist = ModuleFactory().create_whitelist_obj()
     analyzer = whitelist.domain_analyzer

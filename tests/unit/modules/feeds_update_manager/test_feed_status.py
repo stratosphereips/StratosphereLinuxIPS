@@ -3,7 +3,7 @@
 from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
-from modules.feeds_update_manager.feed_status import record_feed_load, record_feed_status
+from modules.feeds_update_manager.feed_status import mark_feed_as_loaded, record_feed_status
 from tests.module_factory import ModuleFactory
 
 
@@ -15,7 +15,7 @@ def test_load_counts_survive_status_updates() -> None:
     state = {"e-tag": "version-one", "downloaded_at": 123}
     db.get_ti_feed_info = Mock(side_effect=lambda _: state.copy())
     db.set_ti_feed_info = Mock(side_effect=lambda _, value: state.update(value))
-    record_feed_load(db, "feed", counts)
+    mark_feed_as_loaded(db, "feed", counts)
     loaded_at = state["loaded_at"]
     assert state["counts"] == counts
     assert state["status"] == "ready"
