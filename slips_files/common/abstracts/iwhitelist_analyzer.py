@@ -31,6 +31,23 @@ class IWhitelistAnalyzer(ABC):
         self._known_rules: set[str] | None = None
         self.init(**kwargs)
 
+    @staticmethod
+    def get_evidence_types_to_match(evidence_type: str) -> tuple[str, ...]:
+        """
+        INCOMPATIBLE_CN is the old name of TLS_PROVIDER_IMPERSONATION, so
+        a rule written for one of them has to match the other too.
+
+        Parameters:
+            evidence_type: the type of the evidence being checked.
+
+        Returns:
+            The evidence types whose rules apply to this evidence.
+        """
+        same_detection = ("TLS_PROVIDER_IMPERSONATION", "INCOMPATIBLE_CN")
+        if evidence_type in same_detection:
+            return same_detection
+        return (evidence_type,)
+
     def refresh_rules(self, kind: str, filter_name: str = "") -> dict | None:
         """Refresh worker-local rules at most once every two seconds.
 

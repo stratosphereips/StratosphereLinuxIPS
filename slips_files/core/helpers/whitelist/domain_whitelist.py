@@ -106,12 +106,7 @@ class DomainAnalyzer(IWhitelistAnalyzer):
             labels = domain.split(".")
             for index in range(len(labels) - 1):
                 candidate = ".".join(labels[index:])
-                types = (
-                    ("TLS_PROVIDER_IMPERSONATION", "INCOMPATIBLE_CN")
-                    if evidence_type
-                    in {"TLS_PROVIDER_IMPERSONATION", "INCOMPATIBLE_CN"}
-                    else (evidence_type,)
-                )
+                types = self.get_evidence_types_to_match(evidence_type)
                 keys = [candidate]
                 if evidence_type and should_ignore == "alerts":
                     keys = [f"{candidate}|{kind}" for kind in types] + keys

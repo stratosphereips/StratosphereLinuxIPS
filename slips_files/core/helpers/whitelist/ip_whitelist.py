@@ -103,12 +103,7 @@ class IPAnalyzer(IWhitelistAnalyzer):
                     pass
 
         if evidence_type:
-            types = (
-                ("TLS_PROVIDER_IMPERSONATION", "INCOMPATIBLE_CN")
-                if evidence_type
-                in {"TLS_PROVIDER_IMPERSONATION", "INCOMPATIBLE_CN"}
-                else (evidence_type,)
-            )
+            types = self.get_evidence_types_to_match(evidence_type)
             candidates = [
                 scoped
                 for candidate in candidates
