@@ -25,6 +25,23 @@ CHUNK_SIZE = 64 * 1024
 class RemoteFeedUpdaterMixin:
     """Download, persist, and parse remote feeds."""
 
+    @staticmethod
+    def _is_blank_file(path: str) -> bool:
+        """
+        The file is read in chunks because feeds can be big.
+
+        Parameters:
+            path: path of a downloaded feed.
+
+        Returns:
+            True if the file is empty or only has whitespace.
+        """
+        with open(path, "rb") as file:
+            while chunk := file.read(CHUNK_SIZE):
+                if chunk.strip():
+                    return False
+        return True
+
     def write_file_to_disk(self, response, full_path: str) -> None:
         """
         Streams the response body to disk chunk by chunk, so the feed is
@@ -83,13 +100,9 @@ class RemoteFeedUpdaterMixin:
                 download_bytes=os.path.getsize(feed_local_path),
                 checked_at=time.time(),
             )
-            is_blank = True
-            with open(feed_local_path, "rb") as feed_file:
-                while chunk := feed_file.read(CHUNK_SIZE):
-                    if chunk.strip():
-                        is_blank = False
-                        break
-            if is_blank:
+            # an empty download is treated as a failed update, so the
+            # IoCs loaded from this feed before are kept
+            if self._is_blank_file(feed_local_path):
                 record_feed_status(
                     self.db,
                     link_to_download,

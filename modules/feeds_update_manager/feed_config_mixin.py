@@ -72,9 +72,14 @@ class FeedConfigMixin:
         self.enable_online_whitelist: bool = conf.enable_online_whitelist()
         self.enable_local_whitelist: bool = conf.enable_local_whitelist()
 
-    def _register_feed_sources(self) -> None:
-        """Record configured sources inside the feed worker before updating."""
-        sources = [
+    def _get_configured_feeds(self) -> list[tuple[dict, str, int]]:
+        """
+        Returns:
+            Each group of feeds that slips is configured to use, as
+            (the feeds and their details, what the feeds have, how often
+            they are updated in seconds).
+        """
+        feed_groups = [
             (self.url_feeds, "IP / domain", self.update_period),
             (self.ja3_feeds, "JA3", self.update_period),
             (self.ssl_feeds, "TLS certificate", self.update_period),
@@ -82,7 +87,7 @@ class FeedConfigMixin:
             ({self.mac_db_link: {}}, "MAC vendors", self.mac_db_update_period),
         ]
         if self.enable_online_whitelist:
-            sources.append(
+            feed_groups.append(
                 (
                     {"tranco_whitelist": {"url": self.online_whitelist}},
                     "Domain allowlist",
@@ -90,21 +95,29 @@ class FeedConfigMixin:
                 )
             )
         if self.riskiq_email and self.riskiq_key:
-            sources.append(
+            feed_groups.append(
                 (
                     {"riskiq_domains": {}},
                     "IP / domain",
                     self.riskiq_update_period,
                 )
             )
-        for feeds, kind, period in sources:
-            for source, settings in feeds.items():
+        return feed_groups
+
+    def _register_feed_sources(self) -> None:
+        """
+        Stores what each configured feed is and how often it's updated,
+        before any feed is downloaded. This way a feed that fails or was
+        never downloaded still has a status.
+        """
+        for feeds, kind, update_period in self._get_configured_feeds():
+            for feed, details in feeds.items():
                 record_feed_status(
                     self.db,
-                    source,
+                    feed,
                     kind=kind,
-                    update_period=period,
-                    **settings,
+                    update_period=update_period,
+                    **details,
                 )
 
     def get_feed_details(self, feeds_path) -> Dict[str, Dict[str, str]]:
