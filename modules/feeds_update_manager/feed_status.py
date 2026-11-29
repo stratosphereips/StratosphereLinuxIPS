@@ -1,16 +1,22 @@
-"""Small per-source status records written only by feed-loading workers."""
+"""
+Keeps a small status record of each TI feed: when it was last downloaded,
+how many entries were loaded from it, its last error, etc.
+"""
 
 import time
 from typing import Any
 
 
 def record_feed_status(db: Any, source: str, **fields: Any) -> None:
-    """Merge source metadata without losing counts or download validators.
+    """
+    Updates the given fields in the status of a feed. The fields that
+    aren't given keep their old values, so things like the e-tag and the
+    number of loaded entries aren't lost on every update.
 
     Parameters:
-        db: Slips database facade.
-        source: Existing TI source key.
-        fields: Status fields to replace in the source's current record.
+        db: the slips database manager.
+        source: the link or name of the feed.
+        fields: the fields to set, e.g. status="error", error="..."
     """
     previous = db.get_ti_feed_info(source)
     info = dict(previous) if isinstance(previous, dict) else {}
@@ -21,13 +27,16 @@ def record_feed_status(db: Any, source: str, **fields: Any) -> None:
 def record_feed_load(
     db: Any, source: str, counts: dict[str, int], **fields: Any
 ) -> None:
-    """Record accepted entries using counts already available to the parser.
+    """
+    Marks a feed as loaded without errors, and stores how many entries
+    were loaded from it.
 
     Parameters:
-        db: Slips database facade.
-        source: Existing TI source key.
-        counts: Accepted entries per indicator or supporting-data type.
-        fields: Additional metadata for the completed load.
+        db: the slips database manager.
+        source: the link or name of the feed.
+        counts: how many entries of each kind were loaded,
+            e.g. {"ips": 120, "domains": 30}
+        fields: any other fields to set in the status of the feed.
     """
     now = time.time()
     record_feed_status(

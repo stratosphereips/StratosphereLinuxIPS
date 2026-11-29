@@ -955,17 +955,20 @@ class ShutdownMixin:
             self._stop_web_interface(port)
 
     def _save_whitelist_backup_file(self, print: Callable) -> None:
-        """Refresh the whitelist .bak once, after all modules have stopped.
+        """
+        Saves a backup copy of the whitelist (<whitelist file>.bak), so it
+        can be restored if the whitelist is deleted.
+        Called once, after all modules have stopped.
 
         Parameters:
-            print: Function used to report a failure.
+            print: used to tell the user if the backup can't be saved.
         """
         if not self.main.conf.enable_local_whitelist():
             return
         try:
             backup_whitelist_file(self.main.conf.local_whitelist_path())
         except (OSError, ValueError) as error:
-            print(f"Could not refresh the whitelist recovery copy: {error}")
+            print(f"Could not save the whitelist backup: {error}")
 
     def shutdown_gracefully(self) -> Optional[bool]:
         """

@@ -68,7 +68,8 @@ class ThreatIntel(IModule, URLhaus, Spamhaus):
         self.get_all_blacklisted_ip_ranges()
         self.urlhaus = URLhaus(self.db)
         self.spamhaus = Spamhaus(self.db)
-        # CIRCL retries are shared only with this module's worker thread.
+        # only this module's own thread reads this queue, so it doesn't
+        # need to be a multiprocessing queue
         self.pending_queries = Queue(maxsize=min(30000000, SEM_VALUE_MAX))
         self.pending_circllu_calls_thread = threading.Thread(
             target=self.handle_pending_queries,

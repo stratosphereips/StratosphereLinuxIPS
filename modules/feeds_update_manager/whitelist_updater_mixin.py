@@ -127,10 +127,10 @@ class WhitelistUpdaterMixin:
         temp file first so a failed download never corrupts the current db.
 
         Parameters:
-            response: Streamed MAC database response.
+            response: the response of downloading the mac db.
 
         Returns:
-            Downloaded bytes before conversion to one JSON object per line.
+            The size of the download in bytes.
         """
         tmp_path = f"{self.path_to_mac_db}.tmp"
         download_bytes = 0
