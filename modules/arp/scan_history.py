@@ -40,6 +40,7 @@ class ARPHistoryStore:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.connection = sqlite3.connect(path, timeout=0)
             path.chmod(0o600)
+
             self._check_version()
             self._create_tables()
         except BaseException:
@@ -65,7 +66,8 @@ class ARPHistoryStore:
         self.connection.execute("PRAGMA wal_autocheckpoint=256")
         self.connection.execute("PRAGMA journal_size_limit=2097152")
         self.connection.execute(
-            "CREATE TABLE IF NOT EXISTS contacts (id INTEGER PRIMARY KEY, updated REAL NOT NULL, data TEXT NOT NULL)"
+            "CREATE TABLE IF NOT EXISTS contacts (id INTEGER PRIMARY KEY, "
+            "updated REAL NOT NULL, data TEXT NOT NULL)"
         )
         self.connection.execute(
             "CREATE INDEX IF NOT EXISTS contact_age ON contacts(updated)"
@@ -93,7 +95,8 @@ class ARPHistoryStore:
             timestamp - settings.scan_familiar_retention_days * SECONDS_PER_DAY
         )
         rows = self.connection.execute(
-            "SELECT data FROM contacts WHERE updated >= ? AND updated <= ? ORDER BY updated DESC LIMIT ?",
+            "SELECT data FROM contacts WHERE updated >= ? AND updated "
+            "<= ? ORDER BY updated DESC LIMIT ?",
             (oldest_allowed, timestamp, settings.scan_max_relationships),
         )
         contacts = []

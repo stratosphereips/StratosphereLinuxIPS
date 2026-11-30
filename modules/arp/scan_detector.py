@@ -27,6 +27,8 @@ MAX_UIDS_PER_EVIDENCE = 20
 MOSTLY_USED_RATIO = 0.8
 SINGLE_DEVICE_MAC_TYPES = {"universally_administered", "locally_administered"}
 SHARED_OR_BAD_MAC_TYPES = {"broadcast", "multicast", "invalid"}
+# type_ of the connection flows of zeek and suricata, argus and nfdump
+CONNECTION_FLOW_TYPES = {"conn", "argus", "nfdump"}
 
 GroupKey = tuple[str, str, str]
 
@@ -113,7 +115,8 @@ def is_network_or_broadcast_address(
 def drop_oldest_entries(cache: OrderedDict, limit: int) -> list:
     """
     Removes the entries that were used the longest ago until the cache
-    fits its limit. This is what keeps the memory use of the detector fixed.
+    fits its limit.
+    This is what keeps the memory use of the detector fixed.
 
     Parameters:
         cache: the cache to shrink.
@@ -224,18 +227,6 @@ class ARPRequest:
     scope: str
     profileid: str
     twid: str
-
-
-@dataclass(frozen=True, slots=True)
-class Connection:
-    """A finished connection where both sides sent data to each other."""
-
-    uid: str
-    src_ip: str
-    src_mac: str
-    dst_ip: str
-    dst_mac: str
-    ended_at: float
 
 
 @dataclass(slots=True)
@@ -560,65 +551,118 @@ class ARPScanDetector:
         return True
 
     @staticmethod
-    def _has_data_in_both_directions(flow: dict[str, Any]) -> bool:
+    def _has_data_in_both_directions(flow: Any) -> bool:
         """
         Checks that the flow is a TCP or UDP connection where both sides
         sent packets and bytes. Empty probes teach us nothing.
         """
-        if flow.get("type_") != "conn":
+        if flow.type_ not in CONNECTION_FLOW_TYPES:
             return False
-        if str(flow.get("proto", "")).lower() not in {"tcp", "udp"}:
+        if str(flow.proto or "").lower() not in {"tcp", "udp"}:
             return False
         return all(
-            int(flow.get(counter, 0)) > 0
+            int(getattr(flow, counter) or 0) > 0
             for counter in ("spkts", "dpkts", "sbytes", "dbytes")
         )
 
+    def _get_connection_ips(
+        self, flow: Any, scope: str, network: str
+    ) -> tuple[str, str] | None:
+        """
+        Returns the source and destination IPs of a connection, only if
+        both are different devices of the local network.
+
+        Parameters:
+            flow: the connection flow.
+            scope: the network the connection was seen on.
+            network: the local IPv4 subnet, or an empty string.
+        """
+        src = get_unicast_ip(flow.saddr)
+        dst = get_unicast_ip(flow.daddr)
+        if not src or not dst or src == dst:
+            return None
+        if not self._are_local_hosts(scope, network, (src, dst)):
+            return None
+        return src, dst
+
+    def _get_connection_macs(
+        self, flow: Any, scope: str, src: str, dst: str
+    ) -> tuple[str, str] | None:
+        """
+        Returns the source and destination MACs of a connection. Flows
+        that don't have them (argus, nfdump, suricata) get the MACs last
+        seen using their IPs.
+
+        Parameters:
+            flow: the connection flow.
+            scope: the network the connection was seen on.
+            src: the source IP.
+            dst: the destination IP.
+
+        Returns:
+            (source MAC, destination MAC), or None if one is unknown, or
+            they don't belong to two different devices.
+        """
+        # flows without MACs have "" or False here
+        given_macs = (flow.smac or "", flow.dmac or "")
+        if any(
+            classify_mac(mac) in SHARED_OR_BAD_MAC_TYPES for mac in given_macs
+        ):
+            return None
+        smac = get_unicast_mac(given_macs[0]) or self._get_known_mac(
+            scope, src
+        )
+        dmac = get_unicast_mac(given_macs[1]) or self._get_known_mac(
+            scope, dst
+        )
+        if not smac or not dmac or smac == dmac:
+            return None
+        return smac, dmac
+
+    @staticmethod
+    def _get_connection_end(flow: Any) -> float | None:
+        """
+        Returns when the connection ended, or None if its times are
+        broken. The endtime of the flow isn't used because only zeek
+        flows have it as a number.
+        """
+        start = float(flow.starttime)
+        duration = float(flow.dur or 0)
+        end = start + duration
+        if not all(is_valid_time(value) for value in (start, duration, end)):
+            return None
+        return end
+
     def _read_connection(
-        self, flow: dict[str, Any], scope: str, network: str
-    ) -> Connection | None:
+        self, flow: Any, scope: str, network: str
+    ) -> tuple[str, str, str, str, float] | None:
         """
         Picks what the detector needs out of a connection flow, and
         refuses flows that can't prove two local devices talked.
 
         Parameters:
-            flow: the connection as published in new_flow.
+            flow: the connection flow.
             scope: the network the connection was seen on.
             network: the local IPv4 subnet, or an empty string.
 
         Returns:
-            the connection, or None if it should be ignored.
+            (source IP, source MAC, destination IP, destination MAC,
+            end time), or None if the connection should be ignored.
         """
         if not self._has_data_in_both_directions(flow):
             return None
-        if any(
-            classify_mac(flow.get(mac)) in SHARED_OR_BAD_MAC_TYPES
-            for mac in ("smac", "dmac")
-        ):
+        if not is_valid_uid(flow.uid) or flow.uid in self.flow_uids:
             return None
-        src = get_unicast_ip(flow.get("saddr"))
-        dst = get_unicast_ip(flow.get("daddr"))
-        start = float(flow["starttime"])
-        duration = float(flow.get("dur", 0))
-        end = start + duration
-        uid = flow["uid"]
-        if not src or not dst or src == dst or not is_valid_uid(uid):
+        end = self._get_connection_end(flow)
+        if end is None:
             return None
-        if not all(is_valid_time(value) for value in (start, duration, end)):
+        ips = self._get_connection_ips(flow, scope, network)
+        if ips is None:
             return None
-        if uid in self.flow_uids:
+        macs = self._get_connection_macs(flow, scope, *ips)
+        if macs is None:
             return None
-        if not self._are_local_hosts(scope, network, (src, dst)):
-            return None
-        smac = get_unicast_mac(flow.get("smac")) or self._get_known_mac(
-            scope, src
-        )
-        dmac = get_unicast_mac(flow.get("dmac")) or self._get_known_mac(
-            scope, dst
-        )
-        if not smac or not dmac or smac == dmac:
-            return None
-        return Connection(uid, src, smac, dst, dmac, end)
+        return ips[0], macs[0], ips[1], macs[1], end
 
     def _mark_target_as_used(
         self,
@@ -659,31 +703,33 @@ class ARPScanDetector:
             target.familiar = False
 
     def observe_connection(
-        self, flow: dict[str, Any], scope: str, network: str = ""
+        self, flow: Any, scope: str, network: str = ""
     ) -> None:
         """
         Learns who talks to whom from a local TCP or UDP connection that
         was answered. This is how neighbours become familiar.
 
         Parameters:
-            flow: the connection as published in new_flow.
+            flow: a connection flow of any input type (zeek, suricata,
+                argus or nfdump).
             scope: the network the connection was seen on.
             network: the local IPv4 subnet if known. if not, both devices
                 must have been seen sending ARP on this network.
         """
         try:
             connection = self._read_connection(flow, scope, network)
-        except (KeyError, TypeError, ValueError, OverflowError):
+        except (AttributeError, TypeError, ValueError, OverflowError):
             return
+
         if connection is None:
             return
-        self.flow_uids[connection.uid] = None
+
+        self.flow_uids[flow.uid] = None
         drop_oldest_entries(
             self.flow_uids, self.settings.scan_max_relationships
         )
-        end = connection.ended_at
-        src, smac = connection.src_ip, connection.src_mac
-        dst, dmac = connection.dst_ip, connection.dst_mac
+
+        src, smac, dst, dmac, end = connection
         self._remember_node(scope, src, smac, end)
         self._remember_node(scope, dst, dmac, end)
         # each side is a neighbour of the other
