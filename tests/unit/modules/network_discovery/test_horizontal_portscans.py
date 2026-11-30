@@ -189,9 +189,9 @@ def test_gateway_changes_and_delayed_flow_use_correct_scope() -> None:
     new = dict(gateway_mac="bb:bb:bb:bb:bb:bb", local_network="192.168.1.0/24", changed_at=1010, history=[old])
     module.db.get_network_state.side_effect = [old, new]
     with patch("modules.network_discovery.horizontal_portscan.time.monotonic", side_effect=[0, 6, 7]):
-        first = module.scope(ScanFlow.from_flow(conn(0)))
-        second = module.scope(ScanFlow.from_flow(conn(15)))
-        delayed = module.scope(ScanFlow.from_flow(conn(1)))
+        first = module.get_scope(ScanFlow.build_from_flow(conn(0)))
+        second = module.get_scope(ScanFlow.build_from_flow(conn(15)))
+        delayed = module.get_scope(ScanFlow.build_from_flow(conn(1)))
     assert first != second
     assert delayed == first
 
