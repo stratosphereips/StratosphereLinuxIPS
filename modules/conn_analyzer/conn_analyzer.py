@@ -27,7 +27,7 @@ from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
 from slips_files.common.flow_classifier import FlowClassifier
 from slips_files.common.input_type import InputType
-from slips_files.common.flow_direction import tcp_initiator_is_known
+from slips_files.common.flow_direction import is_tcp_initiator_known
 from slips_files.common.mac import classify_mac
 from slips_files.core.helpers.whitelist.whitelist import Whitelist
 from slips_files.core.structures.evidence import is_icmp_protocol
@@ -241,7 +241,7 @@ class ConnAnalyzer(IAsyncModule):
         Returns:
             True when evidence is generated; False or None for excluded flows.
         """
-        if not tcp_initiator_is_known(
+        if not is_tcp_initiator_known(
             flow.proto, getattr(flow, "history", None)
         ):
             return False
@@ -420,7 +420,7 @@ class ConnAnalyzer(IAsyncModule):
     def check_multiple_telnet_reconnection_attempts(
         self, profileid, twid, flow
     ):
-        if not tcp_initiator_is_known(
+        if not is_tcp_initiator_known(
             flow.proto, getattr(flow, "history", None)
         ):
             return
@@ -464,7 +464,7 @@ class ConnAnalyzer(IAsyncModule):
         Alerts when 5+ reconnection attempts from the same source IP to
         the same destination IP occurs
         """
-        if not tcp_initiator_is_known(
+        if not is_tcp_initiator_known(
             flow.proto, getattr(flow, "history", None)
         ):
             return
@@ -952,7 +952,7 @@ class ConnAnalyzer(IAsyncModule):
         """
         return (
             flow.type_ != "conn"
-            or not tcp_initiator_is_known(
+            or not is_tcp_initiator_known(
                 flow.proto, getattr(flow, "history", None)
             )
             or flow.appproto in ("dns", "icmp")
@@ -1082,7 +1082,7 @@ class ConnAnalyzer(IAsyncModule):
         )
 
     def detect_connection_to_multiple_ports(self, profileid, twid, flow):
-        if not tcp_initiator_is_known(
+        if not is_tcp_initiator_known(
             flow.proto, getattr(flow, "history", None)
         ):
             return
@@ -1188,7 +1188,7 @@ class ConnAnalyzer(IAsyncModule):
             twid: Detection time window.
             flow: Connection whose source and destination are checked together.
         """
-        if not tcp_initiator_is_known(
+        if not is_tcp_initiator_known(
             flow.proto, getattr(flow, "history", None)
         ):
             return
@@ -1212,7 +1212,7 @@ class ConnAnalyzer(IAsyncModule):
         private IP except for expected discovery, DNS, and DHCP traffic.
         """
 
-        if not tcp_initiator_is_known(
+        if not is_tcp_initiator_known(
             flow.proto, getattr(flow, "history", None)
         ):
             return
@@ -1347,7 +1347,7 @@ class ConnAnalyzer(IAsyncModule):
         if not self.is_tcp_established_443_non_empty_flow(flow):
             # we're not interested in that flow
             return False
-        if not tcp_initiator_is_known(
+        if not is_tcp_initiator_known(
             flow.proto, getattr(flow, "history", None)
         ):
             return False
