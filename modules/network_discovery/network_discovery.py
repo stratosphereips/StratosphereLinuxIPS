@@ -7,7 +7,7 @@ import ipaddress
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import List
-from slips_files.common.scan_progress import ConfirmedScan, scan_confidence
+from slips_files.common.scan_progress import ConfirmedScan, get_scan_confidence
 
 from slips_files.common.flow_classifier import FlowClassifier
 from slips_files.common.slips_utils import utils
@@ -128,7 +128,7 @@ class NetworkDiscovery(IModule):
         ):
             return
         # get the confidence from 0 to 1 based on the number of hosts scanned
-        confidence = scan_confidence(
+        confidence = get_scan_confidence(
             0.65, hosts_scanned, self.pingscan_minimum_scanned_ips
         )
         settings = self.horizontal_ps.settings
@@ -264,7 +264,7 @@ class NetworkDiscovery(IModule):
             self.dhcp_groups.popitem(last=False)
         if group.progress:
             group.progress.observe(str(address), uid, ts)
-            if group.progress.due():
+            if group.progress.is_due():
                 self.set_evidence_dhcp_scan(
                     profileid,
                     twid,
@@ -274,13 +274,15 @@ class NetworkDiscovery(IModule):
                     True,
                     list(group.progress.samples.values()),
                 )
-                group.progress.reported()
+                group.progress.mark_reported()
             return
         group.addresses[str(address)] = uid
         count = len(group.addresses)
         if count < self.minimum_requested_addrs:
             return
-        confidence = scan_confidence(0.8, count, self.minimum_requested_addrs)
+        confidence = get_scan_confidence(
+            0.8, count, self.minimum_requested_addrs
+        )
         if confidence <= group.confidence:
             return
         group.confidence = confidence
