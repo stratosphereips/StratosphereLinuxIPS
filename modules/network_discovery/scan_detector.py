@@ -17,6 +17,9 @@ from slips_files.common.flow_direction import (
     get_zeek_history_in_final_direction,
 )
 from slips_files.common.scan_progress import get_scan_confidence
+from slips_files.common.flow_direction import (
+    get_zeek_history_in_final_direction,
+)
 
 from .distinct_targets import DistinctTargets
 from .scan_settings import ScanSettings
@@ -251,6 +254,8 @@ def _get_tcp_flow_kind(
     if is_ack_or_fin_only:
         return "flags"
     return "background"
+from .distinct_targets import DistinctTargets
+from slips_files.common.scan_progress import get_scan_confidence
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,6 +332,16 @@ class ScanFlow:
                 or not _are_endpoints_valid(src, dst)
             ):
                 return None
+            state = str(flow.get("state", ""))
+            # Conn.state_hist falls back to conn_state when history is missing.
+            # Only actual packet history establishes that a SYN was observed.
+            history = flow.get("history")
+            if not history:
+                history = flow.get("state_hist", "")
+                if history == state:
+                    history = ""
+            history = get_zeek_history_in_final_direction(str(history or ""))
+            kind = "background"
             if proto == "udp":
                 kind = _get_udp_flow_kind(packet_counts, interpreted_state)
             else:
