@@ -1,4 +1,7 @@
-"""Validated limits for ARP discovery and relationship history."""
+"""
+The settings of ARP scan detection: their defaults, their allowed values
+and the help text shown for each of them.
+"""
 
 import math
 from dataclasses import dataclass, fields
@@ -6,27 +9,51 @@ from typing import Any
 
 from modules.supported_module_names import Modules
 
+# shown to the user next to each setting, keep them short and plain
 ARP_SCAN_EXPLANATIONS = {
-    "scan_window_seconds": "Seconds of requests counted together. Each target expires separately, so old questions cannot inflate a fresh burst.",
-    "scan_min_targets": "Distinct targets needed before examining a burst. Repeated requests count once; this candidate count alone never produces scan evidence.",
-    "scan_min_unfamiliar_targets": "Minimum targets without prior successful source-specific use for a scan. Without source history, this many targets must also be previously unobserved on the network.",
-    "scan_min_unfamiliar_ratio": "Required unfamiliar share, from 0 to 1. For example 0.8 means 80%; a few new neighbours among familiar ones should not cause a scan finding.",
-    "scan_broad_targets": "This many unfamiliar targets can establish a large search without an ordered sequence. A burst this large lacking enough scan indicators becomes informational ARP_DISCOVERY, which does not increase scores.",
-    "scan_ordered_ratio": "Required share of successive distinct requests to adjacent IPs. Supports smaller ordered sweeps; large unfamiliar searches can be detected in random order.",
-    "scan_context_wait_seconds": "Brief wait after a burst becomes a candidate, allowing arriving replies and application traffic to add context. Missing traffic remains unknown, not a failure.",
-    "scan_alert_cooldown_seconds": "Minimum seconds between ordinary findings for one source device/address/network. Stronger scan confidence and logarithmic continuation milestones bypass it. After confirmation, this also sets the unfamiliar-probe-free gap that ends compact tracking.",
-    "scan_familiar_min_interval_seconds": "Two successful TCP/UDP contacts must be separated by this many seconds before a neighbour becomes familiar. Both directions need application bytes; ARP questions and empty probes never train history.",
-    "scan_familiar_retention_days": "Expire contact history after this many days without successful use. Live contacts survive restarts and remain separate for each source MAC, gateway and subnet.",
-    "scan_checkpoint_seconds": "Seconds between dirty contact-history saves. No disk writes occur per packet. Clean stops save immediately; a crash can lose learning since the last save.",
-    "scan_max_sources": "Maximum source device/address/network request groups in memory. At capacity, discard oldest-used groups and warn that some context has been lost.",
-    "scan_max_targets": "Maximum distinct targets and representative request IDs per source group. At capacity, discard oldest-used targets and mark evidence counts as partial.",
-    "scan_max_relationships": "Maximum source-to-neighbour records, and separate limits on observed senders, source-history and duplicate-flow caches. Higher limits preserve more history at a memory and checkpoint-space cost.",
+    "scan_window_seconds": "ARP requests sent within this many seconds are looked at together as one burst. A longer window catches slower scans but uses more memory.",
+    "scan_min_targets": "How many different IPs a device has to ask for before Slips takes a closer look. Reaching this number alone never causes an alert.",
+    "scan_min_unfamiliar_targets": "How many of the requested IPs must be new to the device, meaning it never exchanged data with them, to call the burst a scan. Raise it to get fewer alerts.",
+    "scan_min_unfamiliar_ratio": "The share of requested IPs, from 0 to 1, that must be new to the device. With 0.8, a device that mostly asks for neighbours it already uses is not reported.",
+    "scan_broad_targets": "A device asking for this many new IPs is reported as a scan even if it doesn't go through them in order. A burst this large that doesn't look like a scan is shown as an info-only ARP_DISCOVERY, which doesn't raise the threat level.",
+    "scan_ordered_ratio": "The share of requests, from 0 to 1, that must go to the IP right next to the previous one (.1, .2, .3) for a small burst to count as a scan. Large bursts don't need to be in order.",
+    "scan_context_wait_seconds": "How long Slips waits before deciding on a burst, so the replies and connections that follow it are taken into account. Raising it delays the alert.",
+    "scan_alert_cooldown_seconds": "Minimum seconds between two alerts about the same device. A scan that gets stronger or keeps growing is still reported. A confirmed scan is considered over after this many seconds without new requests.",
+    "scan_familiar_min_interval_seconds": "A neighbour becomes familiar to a device after two connections with data in both directions that are at least this many seconds apart. ARP requests alone never make a neighbour familiar.",
+    "scan_familiar_retention_days": "A familiar neighbour is forgotten after this many days without a connection. On live traffic, familiar neighbours are kept across restarts.",
+    "scan_checkpoint_seconds": "How often, in seconds, the familiar neighbours are saved to disk. They are also saved when Slips stops. After a crash, what was learned since the last save is lost.",
+    "scan_max_sources": "Maximum number of devices whose ARP requests are tracked at the same time. When it's reached, the device that was quiet the longest is dropped and Slips prints a warning.",
+    "scan_max_targets": "Maximum number of requested IPs remembered per device. When it's reached, the oldest are dropped and the counts in the alert are marked as partial.",
+    "scan_max_relationships": "Maximum number of familiar neighbours remembered, for all devices together. Higher values remember more but use more memory and disk.",
 }
+
+# setting -> (lowest allowed value, highest allowed value)
+ALLOWED_RANGES = {
+    "scan_window_seconds": (1, 3600),
+    "scan_min_targets": (2, 4096),
+    "scan_min_unfamiliar_targets": (2, 4096),
+    "scan_min_unfamiliar_ratio": (0.5, 1),
+    "scan_broad_targets": (2, 4096),
+    "scan_ordered_ratio": (0.5, 1),
+    "scan_context_wait_seconds": (0, 60),
+    "scan_alert_cooldown_seconds": (1, 86400),
+    "scan_familiar_min_interval_seconds": (1, 86400),
+    "scan_familiar_retention_days": (1, 365),
+    "scan_checkpoint_seconds": (10, 3600),
+    "scan_max_sources": (1, 4096),
+    "scan_max_targets": (2, 4096),
+    "scan_max_relationships": (1, 65536),
+}
+# settings that count things, so they can't be fractions
+WHOLE_NUMBER_SUFFIXES = ("targets", "sources", "relationships")
 
 
 @dataclass(frozen=True)
 class ARPScanSettings:
-    """Keep scan decisions and resource use bounded."""
+    """
+    The settings of ARP scan detection, read from the arp section of
+    slips.yaml. ARP_SCAN_EXPLANATIONS says what each one does.
+    """
 
     scan_window_seconds: float = 30
     scan_min_targets: int = 5
@@ -45,58 +72,57 @@ class ARPScanSettings:
 
     @classmethod
     def load_from_config(cls, conf: Any) -> "ARPScanSettings":
-        """Read and validate the arp section.
+        """
+        Reads the settings from the arp section of slips.yaml. The ones
+        that aren't there keep their default value.
 
         Parameters:
-            conf: Slips configuration reader.
+            conf: the slips ConfigParser.
 
         Returns:
-            Validated settings with defaults for omitted keys.
+            the settings, after checking that their values are allowed.
         """
         settings = cls(
             **{
-                item.name: conf.read_configuration(
-                    Modules.ARP.value, item.name, item.default
+                setting.name: conf.read_configuration(
+                    Modules.ARP.value, setting.name, setting.default
                 )
-                for item in fields(cls)
+                for setting in fields(cls)
             }
         )
         settings.validate()
         return settings
 
+    def _check_value(self, name: str, minimum: float, maximum: float) -> None:
+        """
+        Raises a ValueError if a setting isn't a number in its allowed
+        range, or is a fraction when it has to be a whole number.
+
+        Parameters:
+            name: the name of the setting.
+            minimum: the lowest allowed value.
+            maximum: the highest allowed value.
+        """
+        value = getattr(self, name)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or not minimum <= value <= maximum
+        ):
+            raise ValueError(
+                f"arp.{name} must be between {minimum} and {maximum}"
+            )
+        if name.endswith(WHOLE_NUMBER_SUFFIXES) and not isinstance(value, int):
+            raise ValueError(f"arp.{name} must be a whole number")
+
     def validate(self) -> None:
-        """Reject invalid periods, counts and memory limits."""
-        bounds = {
-            "scan_window_seconds": (1, 3600),
-            "scan_min_targets": (2, 4096),
-            "scan_min_unfamiliar_targets": (2, 4096),
-            "scan_min_unfamiliar_ratio": (0.5, 1),
-            "scan_broad_targets": (2, 4096),
-            "scan_ordered_ratio": (0.5, 1),
-            "scan_context_wait_seconds": (0, 60),
-            "scan_alert_cooldown_seconds": (1, 86400),
-            "scan_familiar_min_interval_seconds": (1, 86400),
-            "scan_familiar_retention_days": (1, 365),
-            "scan_checkpoint_seconds": (10, 3600),
-            "scan_max_sources": (1, 4096),
-            "scan_max_targets": (2, 4096),
-            "scan_max_relationships": (1, 65536),
-        }
-        for name, (minimum, maximum) in bounds.items():
-            value = getattr(self, name)
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-                or not minimum <= value <= maximum
-            ):
-                raise ValueError(
-                    f"arp.{name} must be between {minimum} and {maximum}"
-                )
-            if name.endswith(
-                ("targets", "sources", "relationships")
-            ) and not isinstance(value, int):
-                raise ValueError(f"arp.{name} must be a whole number")
+        """
+        Raises a ValueError that names the first setting with a value
+        that isn't allowed, or if the target counts contradict each other.
+        """
+        for name, (minimum, maximum) in ALLOWED_RANGES.items():
+            self._check_value(name, minimum, maximum)
         if (
             not self.scan_min_targets
             <= self.scan_min_unfamiliar_targets
