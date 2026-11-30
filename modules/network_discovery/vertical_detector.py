@@ -4,7 +4,7 @@ import math
 from collections import OrderedDict
 from dataclasses import dataclass, field
 
-from slips_files.common.scan_progress import ConfirmedScan, scan_confidence
+from slips_files.common.scan_progress import ConfirmedScan, get_scan_confidence
 from .scan_detector import ScanFlow, Finding
 from .scan_settings import ScanSettings
 
@@ -106,10 +106,10 @@ class VerticalDetector:
             < s.vertical_alert_cooldown_seconds
         ):
             group.progress.observe(str(flow.port), flow.uid, flow.start)
-            if not group.progress.due():
+            if not group.progress.is_due():
                 return None
             count = group.progress.counter.estimate()
-            group.progress.reported()
+            group.progress.mark_reported()
             return Finding(
                 (flow,),
                 "high" if flow.family in {"tcp", "udp"} else "medium",
@@ -137,7 +137,7 @@ class VerticalDetector:
         if count < s.vertical_min_ports:
             return None
         strong = flow.family in {"tcp", "udp"}
-        confidence = scan_confidence(
+        confidence = get_scan_confidence(
             (
                 0.85
                 if flow.family == "tcp"

@@ -1,7 +1,7 @@
 """Interpret Zeek direction evidence without changing recorded endpoints."""
 
 
-def zeek_history_in_final_direction(history: str) -> str:
+def get_zeek_history_in_final_direction(history: str) -> str:
     """Express packet flags relative to the endpoints in the final log record.
 
     Parameters:
@@ -20,7 +20,7 @@ def zeek_history_in_final_direction(history: str) -> str:
     )
 
 
-def tcp_initiator_is_known(proto: str, history: str | None) -> bool:
+def is_tcp_initiator_known(proto: str, history: str | None) -> bool:
     """Require TCP handshake evidence before assigning client/server roles.
 
     Parameters:
@@ -35,5 +35,5 @@ def tcp_initiator_is_known(proto: str, history: str | None) -> bool:
         return True
     if not isinstance(history, str):
         return False
-    history = zeek_history_in_final_direction(history)
+    history = get_zeek_history_in_final_direction(history)
     return "S" in history or "h" in history

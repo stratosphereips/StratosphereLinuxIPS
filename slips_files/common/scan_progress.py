@@ -44,7 +44,7 @@ class DistinctTargets:
         return round(raw)
 
 
-def scan_confidence(
+def get_scan_confidence(
     base: float,
     count: int,
     minimum: int,
@@ -124,11 +124,11 @@ class ConfirmedScan:
         if len(self.samples) > 20:
             self.samples.popitem(last=False)
 
-    def due(self) -> bool:
+    def is_due(self) -> bool:
         """Return whether the next logarithmic growth milestone was reached."""
         return self.counter.estimate() >= self.next_milestone
 
-    def reported(self) -> None:
+    def mark_reported(self) -> None:
         """Advance the milestone only after its evidence was emitted."""
         while self.next_milestone <= self.counter.estimate():
             self.next_milestone *= 10
