@@ -6,7 +6,7 @@ import math
 import ipaddress
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import List
+from typing import List, NamedTuple
 from slips_files.common.scan_progress import ConfirmedScan, get_scan_confidence
 
 from slips_files.common.flow_classifier import FlowClassifier
@@ -28,16 +28,35 @@ from slips_files.core.structures.evidence import (
     Direction,
 )
 
+# an evidence lists at most this many flow uids
+MAX_EVIDENCE_UIDS = 20
+# seconds between two warnings about a detector reaching its memory limit
+CAPACITY_WARNING_INTERVAL = 60
+
 
 @dataclass(slots=True)
 class AddressRequests:
-    """Bound DHCP address observations until a compact counter replaces them."""
+    """
+    The IPs one DHCP client asked for. They are kept one by one in
+    "addresses" until the scan is confirmed, after that only a small
+    counter (progress) is kept.
+    """
 
     started: float
-    last: float
+    last_seen: float
+    # requested IP -> uid of the flow that asked for it
     addresses: OrderedDict[str, str] = field(default_factory=OrderedDict)
+    # the confidence of the last evidence of this client
     confidence: float = 0
     progress: ConfirmedScan | None = None
+
+
+class ReportedSweep(NamedTuple):
+    """The last ICMP scan notice of a source that an evidence was set for."""
+
+    last_seen: float
+    confidence: float
+    hosts_scanned: int
 
 
 class NetworkDiscovery(IModule):
@@ -51,21 +70,26 @@ class NetworkDiscovery(IModule):
     authors = ["Sebastian Garcia", "Alya Gomaa"]
 
     def init(self) -> None:
-        """Initialize bounded horizontal analysis and the existing scan checks."""
+        """
+        Creates the port scan detectors, and what the DHCP and ICMP scan
+        checks need to remember.
+        """
+        settings = ScanSettings.load_from_config(self.conf)
+        is_live = self.db.get_input_type() == InputType.INTERFACE or bool(
+            self.args.growing
+        )
+        if isinstance(self.args.interface, str):
+            interfaces = (self.args.interface,)
+        else:
+            interfaces = tuple(self.args.interface or [])
         self.horizontal_ps = HorizontalPortscan(
-            self.db,
-            ScanSettings.from_config(self.conf),
-            live=self.db.get_input_type() == InputType.INTERFACE
-            or bool(self.args.growing),
-            interfaces=(
-                (self.args.interface,)
-                if isinstance(self.args.interface, str)
-                else tuple(self.args.interface or [])
-            ),
+            self.db, settings, live=is_live, interfaces=interfaces
         )
         self.vertical_ps = VerticalPortscan(
-            self.db, self.horizontal_ps.settings, self.horizontal_ps.scope
+            self.db, self.horizontal_ps.settings, self.horizontal_ps.get_scope
         )
+        # how many dropped groups/targets the last memory warning was
+        # about, and when the next warning is allowed
         self.horizontal_capacity_reported = 0
         self.horizontal_next_warning = 0.0
         self.vertical_capacity_reported = 0
@@ -79,8 +103,10 @@ class NetworkDiscovery(IModule):
         self.minimum_requested_addrs = (
             self.horizontal_ps.settings.dhcp_min_addresses
         )
+        # (interface, profileid, client MAC, twid) -> the requested IPs
         self.dhcp_groups: OrderedDict[tuple, AddressRequests] = OrderedDict()
-        self.notice_groups: OrderedDict[tuple, tuple] = OrderedDict()
+        # (interface, source IP, evidence type) -> the last reported notice
+        self.notice_groups: OrderedDict[tuple, ReportedSweep] = OrderedDict()
         self.classifier = FlowClassifier()
 
     def subscribe_to_channels(self):
@@ -96,11 +122,16 @@ class NetworkDiscovery(IModule):
         }
 
     def check_icmp_sweep(self, twid: str, flow: object) -> None:
-        """Report Zeek's distinct-host counts at confidence/growth milestones.
+        """
+        Sets an evidence for the ICMP scans zeek reports in notice.log.
+
+        zeek repeats its notice while the scan grows, so an evidence is
+        only set when the scan got more certain, or reached the next round
+        number of hosts (10, 100, 1000, ...).
 
         Parameters:
-            twid: Evidence attribution time window.
-            flow: Parsed scan notice containing Zeek's observed host count.
+            twid: the timewindow the evidence is set in.
+            flow: the zeek notice, its msg has the number of scanned hosts.
         """
         scan_mapping = {
             "TimestampScan": EvidenceType.ICMP_TIMESTAMP_SCAN,
@@ -116,46 +147,21 @@ class NetworkDiscovery(IModule):
             # unsupported notice type
             return
 
-        try:
-            hosts_scanned = int(flow.msg.split("on ")[1].split(" hosts")[0])
-            ts = float(flow.starttime)
-        except (ValueError, TypeError, IndexError):
+        notice = self._read_icmp_sweep_notice(flow)
+        if notice is None:
             return
-        if (
-            hosts_scanned < self.pingscan_minimum_scanned_ips
-            or not math.isfinite(ts)
-            or ts < 0
-        ):
-            return
+        hosts_scanned, ts = notice
         # get the confidence from 0 to 1 based on the number of hosts scanned
         confidence = get_scan_confidence(
             0.65, hosts_scanned, self.pingscan_minimum_scanned_ips
         )
-        settings = self.horizontal_ps.settings
         key = (
             getattr(flow, "interface", "default"),
             flow.saddr,
             evidence_type,
         )
-        previous = self.notice_groups.get(key)
-        if (
-            previous
-            and ts - previous[0] < settings.other_scan_quiet_seconds
-            and hosts_scanned >= previous[2]
-        ):
-            next_count = 10 ** (int(math.log10(max(1, previous[2]))) + 1)
-            if confidence <= previous[1] and hosts_scanned < next_count:
-                self.notice_groups[key] = (
-                    max(ts, previous[0]),
-                    previous[1],
-                    previous[2],
-                )
-                self.notice_groups.move_to_end(key)
-                return
-        self.notice_groups[key] = (ts, confidence, hosts_scanned)
-        self.notice_groups.move_to_end(key)
-        while len(self.notice_groups) > settings.other_scan_max_groups:
-            self.notice_groups.popitem(last=False)
+        if not self._record_icmp_sweep(key, ts, confidence, hosts_scanned):
+            return
         twid = int(twid.replace("timewindow", ""))
         # this one is detected by Zeek, so we can't track the UIDs causing it
         evidence = Evidence(
@@ -176,6 +182,75 @@ class NetworkDiscovery(IModule):
 
         self.db.set_evidence(evidence)
 
+    def _read_icmp_sweep_notice(
+        self, flow: object
+    ) -> tuple[int, float] | None:
+        """
+        Reads the number of scanned hosts and the time of an ICMP scan
+        notice.
+
+        Returns:
+            None if the notice can't be read or has fewer hosts than
+            pingscan_minimum_scanned_ips.
+        """
+        try:
+            hosts_scanned = int(flow.msg.split("on ")[1].split(" hosts")[0])
+            ts = float(flow.starttime)
+        except (ValueError, TypeError, IndexError):
+            return None
+        if (
+            hosts_scanned < self.pingscan_minimum_scanned_ips
+            or not math.isfinite(ts)
+            or ts < 0
+        ):
+            return None
+        return hosts_scanned, ts
+
+    def _record_icmp_sweep(
+        self, key: tuple, ts: float, confidence: float, hosts_scanned: int
+    ) -> bool:
+        """
+        Remembers an ICMP scan notice, and decides if it's worth an
+        evidence.
+
+        Parameters:
+            key: the (interface, source IP, evidence type) of the notice.
+            ts: the time of the notice.
+            confidence: the confidence an evidence of it would have.
+            hosts_scanned: how many hosts zeek says were scanned.
+
+        Returns:
+            False if the same scan was reported less than
+            other_scan_quiet_seconds ago, and since then it neither got
+            more certain nor reached the next round number of hosts.
+        """
+        settings = self.horizontal_ps.settings
+        previous = self.notice_groups.get(key)
+        if (
+            previous
+            and ts - previous.last_seen < settings.other_scan_quiet_seconds
+            and hosts_scanned >= previous.hosts_scanned
+        ):
+            next_count = 10 ** (
+                int(math.log10(max(1, previous.hosts_scanned))) + 1
+            )
+            if (
+                confidence <= previous.confidence
+                and hosts_scanned < next_count
+            ):
+                self.notice_groups[key] = ReportedSweep(
+                    max(ts, previous.last_seen),
+                    previous.confidence,
+                    previous.hosts_scanned,
+                )
+                self.notice_groups.move_to_end(key)
+                return False
+        self.notice_groups[key] = ReportedSweep(ts, confidence, hosts_scanned)
+        self.notice_groups.move_to_end(key)
+        while len(self.notice_groups) > settings.other_scan_max_groups:
+            self.notice_groups.popitem(last=False)
+        return True
+
     def set_evidence_dhcp_scan(
         self,
         profileid: str,
@@ -186,20 +261,28 @@ class NetworkDiscovery(IModule):
         approximate: bool = False,
         uids: list[str] | None = None,
     ) -> None:
-        """Store a distinct-address DHCP finding with bounded representative IDs.
+        """
+        Sets a DHCP_SCAN evidence.
 
         Parameters:
-            profileid: Requesting client's profile.
-            twid: Evidence attribution window.
-            flow: Triggering DHCP record.
-            number_of_requested_addrs: Exact initial or estimated ongoing count.
-            confidence: Support for the observed multi-address request pattern.
-            approximate: Whether compact continuation counting was used.
-            uids: Sample IDs, or the triggering record's IDs when omitted.
+            profileid: the profile of the client asking for the IPs.
+            twid: the timewindow the evidence is set in.
+            flow: the DHCP flow that triggered the evidence.
+            number_of_requested_addrs: how many different IPs the client
+                asked for.
+            confidence: the confidence of the evidence.
+            approximate: True when the scan was already confirmed and the
+                number of IPs is an estimate.
+            uids: the uids to add to the evidence. the uids of the flow
+                are used if not given.
         """
         srcip = profileid.split("_")[-1]
+        if approximate:
+            intro = "Continuing a confirmed DHCP scan: approximately "
+        else:
+            intro = "Performing a DHCP scan by requesting "
         description = (
-            f"{'Continuing a confirmed DHCP scan: approximately ' if approximate else 'Performing a DHCP scan by requesting '}"
+            f"{intro}"
             f"{number_of_requested_addrs} different IP addresses. "
             f"Confidence: {confidence}. by Slips"
         )
@@ -221,62 +304,28 @@ class NetworkDiscovery(IModule):
         self.db.set_evidence(evidence)
 
     def check_dhcp_scan(self, profileid: str, twid: str, flow: object) -> None:
-        """Count requested addresses locally and compact confirmed broad requests.
+        """
+        Detects DHCP scans: a client asking for many different IPs in the
+        same timewindow. Asking for the same IP again doesn't count.
 
         Parameters:
-            profileid: Source client profile, isolated further by client MAC.
-            twid: DHCP request time window.
-            flow: Parsed DHCP request with its original supporting IDs.
+            profileid: the profile of the client.
+            twid: the timewindow of the DHCP request.
+            flow: the DHCP flow.
         """
-        try:
-            address = ipaddress.ip_address(flow.requested_addr)
-            ts = float(flow.starttime)
-            uid = str(flow.uids[0])
-            if (
-                not math.isfinite(ts)
-                or ts < 0
-                or address.is_multicast
-                or address.is_unspecified
-                or str(address) == "255.255.255.255"
-            ):
-                return
-        except (ValueError, TypeError, IndexError):
+        request = self._read_dhcp_request(flow)
+        if request is None:
             return
-        settings = self.horizontal_ps.settings
-        key = (
-            getattr(flow, "interface", "default"),
-            profileid,
-            getattr(flow, "smac", ""),
-            twid,
-        )
-        group = self.dhcp_groups.get(key)
-        if (
-            group is None
-            or ts - group.last >= settings.other_scan_quiet_seconds
-        ):
-            group = AddressRequests(ts, ts)
-            self.dhcp_groups[key] = group
-        if ts < group.started:
+        address, ts, uid = request
+        group = self._get_dhcp_group(profileid, twid, flow, ts)
+        if group is None:
             return
-        group.last = max(group.last, ts)
-        self.dhcp_groups.move_to_end(key)
-        while len(self.dhcp_groups) > settings.other_scan_max_groups:
-            self.dhcp_groups.popitem(last=False)
         if group.progress:
-            group.progress.observe(str(address), uid, ts)
-            if group.progress.is_due():
-                self.set_evidence_dhcp_scan(
-                    profileid,
-                    twid,
-                    flow,
-                    group.progress.counter.estimate(),
-                    1.0,
-                    True,
-                    list(group.progress.samples.values()),
-                )
-                group.progress.mark_reported()
+            self._count_address_of_confirmed_dhcp_scan(
+                group, profileid, twid, flow, request
+            )
             return
-        group.addresses[str(address)] = uid
+        group.addresses[address] = uid
         count = len(group.addresses)
         if count < self.minimum_requested_addrs:
             return
@@ -293,9 +342,10 @@ class NetworkDiscovery(IModule):
             count,
             confidence,
             False,
-            list(group.addresses.values())[-20:],
+            list(group.addresses.values())[-MAX_EVIDENCE_UIDS:],
         )
         if confidence == 1.0:
+            # the scan is confirmed, from now on only count its addresses
             group.progress = ConfirmedScan.seed(
                 group.addresses.items(),
                 group.started,
@@ -303,6 +353,105 @@ class NetworkDiscovery(IModule):
                 "requested addresses",
             )
             group.addresses.clear()
+
+    @staticmethod
+    def _read_dhcp_request(flow: object) -> tuple[str, float, str] | None:
+        """
+        Reads what the DHCP scan check needs from a DHCP flow.
+
+        Returns:
+            the requested IP, the time of the request and the uid of the
+            flow. None if the flow isn't a valid request for a usable IP.
+        """
+        try:
+            address = ipaddress.ip_address(flow.requested_addr)
+            ts = float(flow.starttime)
+            uid = str(flow.uids[0])
+            if (
+                not math.isfinite(ts)
+                or ts < 0
+                or address.is_multicast
+                or address.is_unspecified
+                or str(address) == "255.255.255.255"
+            ):
+                return None
+        except (ValueError, TypeError, IndexError):
+            return None
+        return str(address), ts, uid
+
+    def _get_dhcp_group(
+        self, profileid: str, twid: str, flow: object, ts: float
+    ) -> AddressRequests | None:
+        """
+        Returns the IPs requested so far by the client of a DHCP flow in
+        this timewindow. A client that was quiet for
+        other_scan_quiet_seconds starts from zero.
+
+        Parameters:
+            profileid: the profile of the client.
+            twid: the timewindow of the DHCP request.
+            flow: the DHCP flow.
+            ts: the time of the request.
+
+        Returns:
+            the requests of the client, or None if this request is older
+            than the ones being counted.
+        """
+        settings = self.horizontal_ps.settings
+        key = (
+            getattr(flow, "interface", "default"),
+            profileid,
+            getattr(flow, "smac", ""),
+            twid,
+        )
+        group = self.dhcp_groups.get(key)
+        if (
+            group is None
+            or ts - group.last_seen >= settings.other_scan_quiet_seconds
+        ):
+            group = AddressRequests(ts, ts)
+            self.dhcp_groups[key] = group
+        if ts < group.started:
+            return None
+        group.last_seen = max(group.last_seen, ts)
+        self.dhcp_groups.move_to_end(key)
+        while len(self.dhcp_groups) > settings.other_scan_max_groups:
+            self.dhcp_groups.popitem(last=False)
+        return group
+
+    def _count_address_of_confirmed_dhcp_scan(
+        self,
+        group: AddressRequests,
+        profileid: str,
+        twid: str,
+        flow: object,
+        request: tuple[str, float, str],
+    ) -> None:
+        """
+        Counts a requested IP of a DHCP scan that was already confirmed,
+        and sets an evidence when the estimated number of IPs reaches the
+        next milestone (1000, 10000, ...).
+
+        Parameters:
+            group: the requests of the scanning client.
+            profileid: the profile of the client.
+            twid: the timewindow of the DHCP request.
+            flow: the DHCP flow.
+            request: the result of _read_dhcp_request() for this flow.
+        """
+        address, ts, uid = request
+        group.progress.observe(address, uid, ts)
+        if group.progress.is_due():
+            self.set_evidence_dhcp_scan(
+                profileid,
+                twid,
+                flow,
+                group.progress.counter.estimate(),
+                1.0,
+                True,
+                list(group.progress.samples.values()),
+            )
+            group.progress.mark_reported()
 
     def cleanup_cache_dicts(self, profile_tw: List[str]):
         """
@@ -331,7 +480,10 @@ class NetworkDiscovery(IModule):
         utils.drop_root_privs_permanently()
 
     def main(self) -> None:
-        """Consume scan events and report bounded-context capacity pressure."""
+        """
+        Runs the scan checks on each new flow, zeek notice and DHCP flow,
+        and forgets the timewindows that were closed.
+        """
         if msg := self.get_msg("new_flow"):
             msg = json.loads(msg["data"])
             profileid = msg["profileid"]
@@ -355,39 +507,14 @@ class NetworkDiscovery(IModule):
                 msg.get("flow"),
                 msg.get("interpreted_state", ""),
             )
-            evictions = self.horizontal_ps.detector.capacity_evictions
-            if evictions > self.horizontal_capacity_reported:
-                now = time.monotonic()
-                if now >= self.horizontal_next_warning:
-                    self.print(
-                        f"Horizontal scan context reached its memory limit: "
-                        f"{evictions} group/target evictions so far. "
-                        "Older context was forgotten; see network_discovery "
-                        "horizontal_max_groups and horizontal_max_targets.",
-                        1,
-                        0,
-                    )
-                    self.horizontal_capacity_reported = evictions
-                    self.horizontal_next_warning = now + 60
+            self._warn_if_horizontal_memory_is_full()
             self.vertical_ps.check(
                 profileid,
                 twid,
                 msg.get("flow"),
                 msg.get("interpreted_state", ""),
             )
-
-            evictions = self.vertical_ps.detector.evictions
-            if (
-                evictions > self.vertical_capacity_reported
-                and time.monotonic() >= self.vertical_next_warning
-            ):
-                self.print(
-                    "Vertical scan candidate memory limit reached; older multi-port context was discarded. Review network_discovery vertical_max_groups and vertical_max_ports.",
-                    1,
-                    0,
-                )
-                self.vertical_capacity_reported = evictions
-                self.vertical_next_warning = time.monotonic() + 60
+            self._warn_if_vertical_memory_is_full()
 
         if msg := self.get_msg("new_notice"):
             data = json.loads(msg["data"])
@@ -405,3 +532,47 @@ class NetworkDiscovery(IModule):
         if msg := self.get_msg("tw_closed"):
             profileid_tw: List[str] = utils.get_msg_payload(msg).split("_")
             self.cleanup_cache_dicts(profileid_tw)
+
+    def _warn_if_horizontal_memory_is_full(self) -> None:
+        """
+        Prints a warning when the horizontal scan detector had to forget
+        groups or targets to stay within its limits. At most one warning
+        a minute.
+        """
+        evictions = self.horizontal_ps.detector.capacity_evictions
+        if evictions <= self.horizontal_capacity_reported:
+            return
+        now = time.monotonic()
+        if now < self.horizontal_next_warning:
+            return
+        self.print(
+            f"Horizontal scan context reached its memory limit: "
+            f"{evictions} group/target evictions so far. "
+            "Older context was forgotten; see network_discovery "
+            "horizontal_max_groups and horizontal_max_targets.",
+            1,
+            0,
+        )
+        self.horizontal_capacity_reported = evictions
+        self.horizontal_next_warning = now + CAPACITY_WARNING_INTERVAL
+
+    def _warn_if_vertical_memory_is_full(self) -> None:
+        """
+        Prints a warning when the vertical scan detector had to forget
+        groups or ports to stay within its limits. At most one warning a
+        minute.
+        """
+        evictions = self.vertical_ps.detector.evictions
+        if (
+            evictions > self.vertical_capacity_reported
+            and time.monotonic() >= self.vertical_next_warning
+        ):
+            self.print(
+                "Vertical scan candidate memory limit reached; older multi-port context was discarded. Review network_discovery vertical_max_groups and vertical_max_ports.",
+                1,
+                0,
+            )
+            self.vertical_capacity_reported = evictions
+            self.vertical_next_warning = (
+                time.monotonic() + CAPACITY_WARNING_INTERVAL
+            )
