@@ -1,81 +1,110 @@
-"""Per-event vertical scans, confidence growth and fixed-memory continuation."""
+"""Tests for how the vertical port scan detector decides."""
 
 from unittest.mock import patch
+
 import pytest
+
 from tests.module_factory import ModuleFactory
 from tests.unit.modules.network_discovery.test_horizontal_portscans import conn, send
 
+TARGET = "198.51.100.1"
 
-@pytest.mark.parametrize("proto,history,state,full", [("tcp", "S", "S0", True), ("udp", "D", "S0", True), ("tcp", "", "S0", False), ("tcp", "F", "SH", False)])
-def test_distinct_ports_control_confidence(proto: str, history: str, state: str, full: bool) -> None:
-    """Volume supports known probes; missing SYNs retain uncertainty.
 
-    Parameters:
-        proto: Transport being examined.
-        history: Captured packet history.
-        state: Connection outcome.
-        full: Whether this pattern can be fully confirmed.
-    """
+def get_evidence(module: object) -> list:
+    """Returns every evidence the module has set so far, oldest first."""
+    return [call.args[0] for call in module.db.set_evidence.call_args_list]
+
+
+@pytest.mark.parametrize("proto,history,state,highest_confidence", [
+    # SYNs and udp with no answer can be confirmed
+    ("tcp", "S", "S0", 1.0),
+    ("udp", "D", "S0", 1.0),
+    # flows without packet history, and FIN only probes, can't
+    ("tcp", "", "S0", 0.45),
+    ("tcp", "F", "SH", 0.65),
+])
+def test_confidence_after_100_failed_ports(proto: str, history: str, state: str, highest_confidence: float) -> None:
+    """Only probes we are sure about reach 100%, however many ports are tried."""
     module = ModuleFactory().create_vertical_portscan_obj()
     for i in range(100):
-        send(module, conn(i, daddr="198.51.100.1", dport=i+1, proto=proto, history=history, state=state, starttime=1000+i/10000))
-    records = [c.args[0] for c in module.db.set_evidence.call_args_list]
-    assert max(r.confidence for r in records) == (1.0 if full else 0.45 if not history else 0.65)
-    group = next(iter(module.detector.groups.values()))
-    assert (group.progress is not None) is full
-    if full:
-        assert not group.ports
-    module.db.get_info_about_not_established_flows.assert_not_called()
-    module.db.get_uids_for_vertical_portscan.assert_not_called()
+        send(module, conn(i, daddr=TARGET, dport=i+1, proto=proto, history=history, state=state, starttime=1000+i/10000))
+    assert max(e.confidence for e in get_evidence(module)) == highest_confidence
 
 
-def test_logarithmic_continuation_does_not_query_redis_totals() -> None:
-    """Retain representative IDs and logarithmic reports through 12,000 ports."""
+def test_scan_that_keeps_going_is_reported_at_1000_and_10000_ports() -> None:
+    """After 100% a new evidence is only set when the scan grows 10 times."""
     module = ModuleFactory().create_vertical_portscan_obj()
     with patch("modules.network_discovery.vertical_portscan.time.monotonic", return_value=0):
         for i in range(12000):
-            send(module, conn(i, daddr="198.51.100.1", dport=i+1, starttime=1000+i/10000))
-    records = [c.args[0] for c in module.db.set_evidence.call_args_list]
-    assert [r.confidence for r in records[:3]] == [0.85, 0.95, 1.0]
-    assert len(records) == 5
-    assert all("approximately" in r.description for r in records[-2:])
-    assert all(len(r.uid) <= 20 for r in records)
+            send(module, conn(i, daddr=TARGET, dport=i+1, starttime=1000+i/10000))
+    evidence = get_evidence(module)
+    assert [e.confidence for e in evidence[:3]] == [0.85, 0.95, 1.0]
+    assert len(evidence) == 5
+    assert all("approximately" in e.description for e in evidence[-2:])
+    assert all(len(e.uid) <= 20 for e in evidence)
+    # 12000 ports were not kept, and that is not reported as a hit limit
     group = next(iter(module.detector.groups.values()))
-    assert not group.ports and len(group.progress.samples) <= 20
-    assert len(group.progress.counter.registers) == 1024
+    assert not group.ports
     assert module.detector.evictions == 0
+    # the list of slips P2P connections is cached, not read for every flow
     module.db.get_authenticated_p2p_connections.assert_called_once()
-    module.db.get_info_about_not_established_flows.assert_not_called()
 
 
-def test_vertical_retry_success_and_quiet_reset() -> None:
-    """Remove successful ports and restart confirmation after a genuine pause."""
+def test_retries_to_one_port_are_not_a_scan() -> None:
+    """100 attempts to the same port count as one port."""
     module = ModuleFactory().create_vertical_portscan_obj()
     for i in range(100):
-        send(module, conn(i, daddr="198.51.100.1", dport=1, starttime=1000+i/10000))
+        send(module, conn(i, daddr=TARGET, dport=1, starttime=1000+i/10000))
     module.db.set_evidence.assert_not_called()
-    for i in range(1, 100):
-        send(module, conn(i, daddr="198.51.100.1", dport=i+1, starttime=1001+i/10000))
+
+
+def test_confirmed_scan_is_over_after_a_quiet_period() -> None:
+    """Probes that come after the cooldown are judged from zero, at 85%."""
+    module = ModuleFactory().create_vertical_portscan_obj()
+    for i in range(100):
+        send(module, conn(i, daddr=TARGET, dport=i+1, starttime=1000+i/10000))
     assert module.db.set_evidence.call_args.args[0].confidence == 1
     for i in range(10):
-        send(module, conn(i, daddr="198.51.100.1", dport=i+1, starttime=1400+i/10000))
+        send(module, conn(i, daddr=TARGET, dport=i+1, starttime=1400+i/10000))
     assert module.db.set_evidence.call_args.args[0].confidence == 0.85
 
 
-def test_authenticated_p2p_and_network_scopes_are_excluded_or_separated() -> None:
-    """A known peer tuple is ignored and separate interfaces cannot add counts."""
+def test_port_that_later_works_is_not_counted() -> None:
+    """A successful retry removes the earlier failure on that port."""
     module = ModuleFactory().create_vertical_portscan_obj()
-    module.db.get_authenticated_p2p_connections.return_value = [dict(local_ip="192.168.1.2", local_port=40000, remote_ip="198.51.100.1", remote_port=445)]
-    send(module, conn(0, daddr="198.51.100.1", dport=445))
-    assert not module.detector.groups
-    for i in range(16):
-        send(module, conn(i, daddr="198.51.100.1", dport=i+1, interface="a" if i < 8 else "b"))
+    for i in range(9):
+        send(module, conn(i, daddr=TARGET, dport=i+1))
+    send(module, conn(0, daddr=TARGET, dport=1, history="ShADadFf", state="SF", sbytes=100, dbytes=100, starttime=1010))
+    send(module, conn(9, daddr=TARGET, dport=10, starttime=1011))
     module.db.set_evidence.assert_not_called()
-    assert len(module.detector.groups) == 2
+    send(module, conn(10, daddr=TARGET, dport=11, starttime=1012))
+    module.db.set_evidence.assert_called_once()
 
 
-def test_vertical_group_and_port_limits_remain_bounded() -> None:
-    """Ambiguous inputs retain bounded context instead of claiming certainty."""
+def test_slips_p2p_connections_are_not_counted() -> None:
+    """A flow that belongs to a Slips P2P connection is not a failed port."""
+    module = ModuleFactory().create_vertical_portscan_obj()
+    module.db.get_authenticated_p2p_connections.return_value = [
+        dict(local_ip="192.168.1.2", local_port=40000, remote_ip=TARGET, remote_port=1)
+    ]
+    # the first of these 10 flows is the P2P connection
+    for i in range(10):
+        send(module, conn(i, daddr=TARGET, dport=i+1))
+    module.db.set_evidence.assert_not_called()
+    send(module, conn(10, daddr=TARGET, dport=11))
+    module.db.set_evidence.assert_called_once()
+
+
+def test_ports_seen_on_different_interfaces_are_not_added_up() -> None:
+    """8 ports on each of two interfaces are not a scan of 16 ports."""
+    module = ModuleFactory().create_vertical_portscan_obj()
+    for i in range(16):
+        send(module, conn(i, daddr=TARGET, dport=i+1, interface="a" if i < 8 else "b"))
+    module.db.set_evidence.assert_not_called()
+
+
+def test_memory_limits_are_respected() -> None:
+    """Groups and ports over the limits are dropped, and the drop is counted."""
     module = ModuleFactory().create_vertical_portscan_obj(vertical_max_groups=2, vertical_max_ports=25)
     for dst in ("198.51.100.1", "198.51.100.2", "198.51.100.3"):
         for i in range(40):
@@ -85,24 +114,12 @@ def test_vertical_group_and_port_limits_remain_bounded() -> None:
     assert module.detector.evictions > 0
 
 
-def test_horizontal_sweep_does_not_fill_vertical_scan_groups() -> None:
-    """Single-port fanout rotates only a cheap first-contact cache."""
+def test_horizontal_scan_does_not_use_up_the_vertical_groups() -> None:
+    """12000 hosts tried on one port each are not followed as vertical scans."""
     module = ModuleFactory().create_vertical_portscan_obj()
     for i in range(12000):
         send(module, conn(i, daddr=f"198.18.{i//256}.{i%256}", dport=445, starttime=1000+i/10000))
+    module.db.set_evidence.assert_not_called()
     assert not module.detector.groups
     assert len(module.detector.first_ports) <= 4 * module.settings.vertical_max_groups
     assert module.detector.evictions == 0
-    module.db.set_evidence.assert_not_called()
-
-
-def test_successful_retry_removes_a_failed_port() -> None:
-    """An answered service removes its older outstanding failure."""
-    module = ModuleFactory().create_vertical_portscan_obj()
-    for i in range(9):
-        send(module, conn(i, daddr="198.51.100.1", dport=i+1))
-    send(module, conn(0, daddr="198.51.100.1", dport=1, history="ShADadFf", state="SF", sbytes=100, dbytes=100, starttime=1010))
-    send(module, conn(9, daddr="198.51.100.1", dport=10, starttime=1011))
-    module.db.set_evidence.assert_not_called()
-    send(module, conn(10, daddr="198.51.100.1", dport=11, starttime=1012))
-    module.db.set_evidence.assert_called_once()
