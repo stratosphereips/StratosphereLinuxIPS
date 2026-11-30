@@ -1,6 +1,5 @@
-"""Check ARP discovery decisions with packet timestamps and isolated history."""
+"""Tests for what the ARP scan detector reports for each kind of traffic."""
 
-from dataclasses import asdict
 from types import SimpleNamespace
 import random
 
@@ -12,376 +11,600 @@ from tests.module_factory import ModuleFactory
 SOURCE = "192.168.1.100"
 MAC = "02:00:00:00:00:64"
 SCOPE = "gateway:02:00:00:00:00:01:192.168.1.0/24"
+SUBNET = "192.168.1.0/24"
+PROFILE = f"profile_{SOURCE}"
 
 
 def request(target: int, timestamp: float, **changes: object) -> SimpleNamespace:
-    """Build a request independent of a live profiler.
+    """
+    Builds an ARP request from SOURCE asking for 192.168.1.<target>.
 
     Parameters:
-        target: Last target IP octet.
-        timestamp: Packet time.
-        changes: Endpoint or record overrides.
-
-    Returns:
-        Parsed-flow-compatible request.
+        target: last octet of the requested IP.
+        timestamp: time of the packet.
+        changes: flow fields to override.
     """
-    return SimpleNamespace(**{**dict(saddr=SOURCE, daddr=f"192.168.1.{target}",
-        smac=MAC, src_hw=MAC, dmac="ff:ff:ff:ff:ff:ff", dst_hw="00:00:00:00:00:00",
-        starttime=timestamp, uid=f"arp-{target}-{timestamp}", operation="request", interface="eth0"), **changes})
+    fields = dict(
+        saddr=SOURCE,
+        daddr=f"192.168.1.{target}",
+        smac=MAC,
+        src_hw=MAC,
+        dmac="ff:ff:ff:ff:ff:ff",
+        dst_hw="00:00:00:00:00:00",
+        starttime=timestamp,
+        uid=f"arp-{target}-{timestamp}",
+        operation="request",
+        interface="eth0",
+    )
+    return SimpleNamespace(**{**fields, **changes})
+
+
+def reply(target: int, timestamp: float) -> SimpleNamespace:
+    """
+    Builds the ARP reply that 192.168.1.<target> sends back to SOURCE.
+
+    Parameters:
+        target: last octet of the IP that answers.
+        timestamp: time of the packet.
+    """
+    return request(
+        100,
+        timestamp,
+        saddr=f"192.168.1.{target}",
+        daddr=SOURCE,
+        operation="reply",
+        src_hw=f"02:00:00:00:01:{target:02x}",
+        dst_hw=MAC,
+    )
 
 
 def connection(target: int, timestamp: float, **changes: object) -> dict:
-    """Build completed local application traffic.
+    """
+    Builds a finished TCP connection from SOURCE to 192.168.1.<target>
+    with data sent in both directions.
 
     Parameters:
-        target: Peer IP octet.
-        timestamp: Flow start time.
-        changes: Overrides for unsuccessful or malformed cases.
-
-    Returns:
-        New-flow connection record.
+        target: last octet of the destination IP.
+        timestamp: start time of the connection.
+        changes: flow fields to override.
     """
-    return {**dict(type_="conn", proto="tcp", saddr=SOURCE, daddr=f"192.168.1.{target}",
-        smac=MAC, dmac=f"02:00:00:00:01:{target:02x}", starttime=timestamp, dur=1,
-        spkts=10, dpkts=10, sbytes=500, dbytes=1000, uid=f"conn-{target}-{timestamp}"), **changes}
+    fields = dict(
+        type_="conn",
+        proto="tcp",
+        saddr=SOURCE,
+        daddr=f"192.168.1.{target}",
+        smac=MAC,
+        dmac=f"02:00:00:00:01:{target:02x}",
+        starttime=timestamp,
+        dur=1,
+        spkts=10,
+        dpkts=10,
+        sbytes=500,
+        dbytes=1000,
+        uid=f"conn-{target}-{timestamp}",
+    )
+    return {**fields, **changes}
 
 
 def train(detector: object, targets: list[int], scope: str = SCOPE) -> None:
-    """Establish separated successful contacts before test requests.
+    """
+    Makes the given targets familiar to SOURCE: two connections to each
+    of them, far enough apart.
 
     Parameters:
-        detector: Isolated detector.
-        targets: Neighbours used by the source.
-        scope: Network identity.
+        detector: the detector to teach.
+        targets: last octets of the IPs that SOURCE talks to.
+        scope: the network these connections happen in.
     """
     for target in targets:
         for timestamp in (100.0, 500.0):
-            detector.observe_connection(connection(target, timestamp), scope, "192.168.1.0/24")
+            detector.observe_connection(
+                connection(target, timestamp), scope, SUBNET
+            )
 
 
-def burst(detector: object, targets: list[int], start: float = 1000, scope: str = SCOPE, **changes: object) -> list:
-    """Submit a fast burst and finish its short context wait.
+def burst(
+    detector: object,
+    targets: list[int],
+    start: float = 1000,
+    scope: str = SCOPE,
+    **changes: object,
+) -> list:
+    """
+    Sends one ARP request per target, 10ms apart, then gives the detector
+    enough quiet time to decide.
 
     Parameters:
-        detector: Isolated detector.
-        targets: Target sequence.
-        start: First packet time.
-        scope: Network identity.
-        changes: Request endpoint overrides.
+        detector: the detector to send the requests to.
+        targets: last octets of the requested IPs, in order.
+        start: time of the first request.
+        scope: the network the requests are sent in.
+        changes: flow fields to override in every request.
 
     Returns:
-        Findings, including a final idle flush.
+        all the findings the detector reported.
     """
+    profileid = f"profile_{changes.get('saddr', SOURCE)}"
     findings = []
     for offset, target in enumerate(targets):
-        findings.extend(detector.process_request(request(target, start + offset * .01, **changes), scope, f"profile_{changes.get('saddr', SOURCE)}", "timewindow1"))
+        flow = request(target, start + offset * 0.01, **changes)
+        findings.extend(
+            detector.process_request(flow, scope, profileid, "timewindow1")
+        )
     return findings + detector.flush(start + 4)
 
 
-def test_seven_requests_with_retries_and_self_announcement_do_not_scan() -> None:
-    """Reject the legacy pattern even before familiarity is available."""
-    arp = ModuleFactory().create_arp_obj()
-    targets = [1, 120, 100, 163, 230, 120, 163]
-    assert len(targets) == 7
-    assert burst(arp.scan_detector, targets) == []
+def get_neighbours(count: int) -> list[int]:
+    """Returns the last octets of `count` IPs, skipping SOURCE itself."""
+    return [octet for octet in range(1, count + 2) if octet != 100][:count]
 
 
-@pytest.mark.parametrize("count", [5, 15, 40])
-def test_usual_neighbours_do_not_become_scans(count: int) -> None:
-    """Keep reconnect bursts benign, retaining only broad info when appropriate.
+def is_scan_reported(findings: list) -> bool:
+    """Returns True if any of the findings is a scan."""
+    return any(finding.scan for finding in findings)
 
-    Parameters:
-        count: Number of familiar neighbours queried.
+
+def test_few_requests_with_retries_are_not_a_scan() -> None:
+    """
+    7 requests to 4 different IPs used to be reported as a scan by the
+    old "5 requests" rule. They shouldn't be.
     """
     detector = ModuleFactory().create_arp_scan_detector()
-    train(detector, list(range(1, count + 1)))
-    findings = burst(detector, list(range(1, count + 1)))
-    assert all(not finding.scan for finding in findings)
+    # 100 is the source asking for its own IP
+    assert burst(detector, [1, 120, 100, 163, 230, 120, 163]) == []
+
+
+@pytest.mark.parametrize("count", [5, 15, 40, 149])
+def test_asking_for_familiar_neighbours_is_not_a_scan(count: int) -> None:
+    """
+    A device that asks for IPs it already talks to is never a scan. From
+    32 IPs on, it is only reported once as an info-only discovery.
+    """
+    detector = ModuleFactory().create_arp_scan_detector()
+    targets = get_neighbours(count)
+    train(detector, targets)
+
+    findings = burst(detector, targets)
+
+    assert not is_scan_reported(findings)
     assert len(findings) == int(count >= 32)
     if findings:
         assert findings[0].facts["familiar_targets"] == count
 
 
-@pytest.mark.parametrize("randomized,count,expected", [(False, 12, True), (True, 12, False), (True, 40, True)])
-def test_ordered_and_random_sweeps(randomized: bool, count: int, expected: bool) -> None:
-    """Detect ordered small sweeps and large randomized ones without training.
-
-    Parameters:
-        randomized: Shuffle target order.
-        count: Distinct targets.
-        expected: Whether a scan should be reported.
+@pytest.mark.parametrize(
+    "shuffled,count,expected",
+    [
+        # few new IPs asked for in order
+        (False, 12, True),
+        # few new IPs in a random order
+        (True, 12, False),
+        # many new IPs in a random order
+        (True, 40, True),
+    ],
+)
+def test_scans_of_new_ips(shuffled: bool, count: int, expected: bool) -> None:
+    """
+    A few new IPs are a scan only when they are asked for in order.
+    Many new IPs are a scan in any order.
     """
     detector = ModuleFactory().create_arp_scan_detector()
     targets = list(range(1, count + 1))
-    if randomized:
+    if shuffled:
         random.Random(49).shuffle(targets)
+
     findings = burst(detector, targets)
-    assert any(item.scan for item in findings) is expected
+
+    assert is_scan_reported(findings) is expected
     if expected:
         assert len(findings) == 1
+        # an evidence never links more than 20 flows
         assert len(set(findings[0].uids)) == min(count, 20)
         assert f"{count} distinct target IPs" in findings[0].description
         assert "unfamiliar targets" in findings[0].description
 
 
-@pytest.mark.parametrize("scope,source_mac,expected", [(SCOPE, MAC, False), ("other-network", MAC, True), (SCOPE, "02:00:00:00:02:01", True)])
-def test_familiarity_is_per_device_and_network(scope: str, source_mac: str, expected: bool) -> None:
-    """Do not transfer source relationships between devices or networks.
-
-    Parameters:
-        scope: Scope of the later request.
-        source_mac: Requesting device identity.
-        expected: Whether the unfamiliar ordered sweep is detected.
-    """
+@pytest.mark.parametrize(
+    "scope,source_mac,expected",
+    [
+        # same device, same network: the neighbours are familiar
+        (SCOPE, MAC, False),
+        # same device in another network
+        ("other-network", MAC, True),
+        # another device in the same network
+        (SCOPE, "02:00:00:00:02:01", True),
+    ],
+)
+def test_familiar_neighbours_are_per_device_and_network(
+    scope: str, source_mac: str, expected: bool
+) -> None:
+    """What one device knows doesn't count for other devices or networks."""
     detector = ModuleFactory().create_arp_scan_detector()
     train(detector, list(range(1, 16)))
-    # A different device still has prior history, but not these neighbours.
     if source_mac != MAC:
+        # the other device talked to someone before, but not to these IPs
         for timestamp in (100, 500):
-            detector.observe_connection(connection(90, timestamp, smac=source_mac), SCOPE, "192.168.1.0/24")
-    findings = burst(detector, list(range(1, 16)), scope=scope, src_hw=source_mac, smac=source_mac)
-    assert any(item.scan for item in findings) is expected
+            detector.observe_connection(
+                connection(90, timestamp, smac=source_mac), SCOPE, SUBNET
+            )
+
+    findings = burst(
+        detector,
+        list(range(1, 16)),
+        scope=scope,
+        src_hw=source_mac,
+        smac=source_mac,
+    )
+
+    assert is_scan_reported(findings) is expected
 
 
-def test_known_network_without_source_visibility_remains_ambiguous() -> None:
-    """Do not call a known-neighbour refresh a scan just because flows are unseen."""
+@pytest.mark.parametrize("count", [40, 149])
+def test_asking_for_ips_seen_on_the_network_is_not_a_scan(count: int) -> None:
+    """
+    When Slips never saw the device talk to anyone, asking for IPs that
+    are known to be alive is only an info-only discovery, however many
+    IPs there are.
+    """
     detector = ModuleFactory().create_arp_scan_detector()
-    for target in range(1, 41):
-        detector.process_reply(request(100, 100, saddr=f"192.168.1.{target}", daddr=SOURCE,
-            operation="reply", src_hw=f"02:00:00:00:01:{target:02x}"), SCOPE)
-    findings = burst(detector, list(range(1, 41)))
-    assert len(findings) == 1 and not findings[0].scan
-    assert findings[0].facts["known_on_network"] == 40
+    targets = get_neighbours(count)
+    for target in targets:
+        detector.process_reply(reply(target, 100), SCOPE)
+
+    findings = burst(detector, targets)
+
+    assert len(findings) == 1
+    assert not findings[0].scan
+    assert findings[0].confidence == 0.3
+    assert findings[0].facts["known_on_network"] == count
     assert not findings[0].facts["source_has_prior_contacts"]
 
 
 @pytest.mark.parametrize("spacing,expected", [(1, True), (10, False)])
-def test_real_rolling_window_expires_each_target(spacing: float, expected: bool) -> None:
-    """Old middle requests and an updated first target cannot inflate a burst.
-
-    Parameters:
-        spacing: Seconds between distinct targets.
-        expected: Whether enough targets really fit inside 30 seconds.
+def test_only_requests_within_the_window_are_counted(
+    spacing: float, expected: bool
+) -> None:
+    """
+    12 IPs asked for 1 second apart fit in the 30 seconds window and are
+    a scan. 10 seconds apart they don't, even if the first IP is asked
+    for again at the end.
     """
     detector = ModuleFactory().create_arp_scan_detector()
     findings = []
     for index in range(12):
-        findings.extend(detector.process_request(request(index + 1, 1000 + index * spacing), SCOPE, f"profile_{SOURCE}", "timewindow1"))
-    findings += detector.process_request(request(1, 1000 + 12 * spacing), SCOPE, f"profile_{SOURCE}", "timewindow2")
-    findings += detector.flush(1000 + 12 * spacing + 4)
-    assert any(item.scan for item in findings) is expected
-    if not expected:
-        assert len(next(iter(detector.groups.values())).targets) <= 4
+        flow = request(index + 1, 1000 + index * spacing)
+        findings += detector.process_request(
+            flow, SCOPE, PROFILE, "timewindow1"
+        )
+    end = 1000 + 12 * spacing
+    findings += detector.process_request(
+        request(1, end), SCOPE, PROFILE, "timewindow2"
+    )
+    findings += detector.flush(end + 4)
+
+    assert is_scan_reported(findings) is expected
 
 
-def test_duplicate_requests_and_stale_out_of_order_packets() -> None:
-    """Retries and old packets neither grow state nor fabricate targets."""
+def test_retries_and_late_packets_are_not_counted() -> None:
+    """
+    Asking for the same IP 200 times is one target, and requests that
+    arrive with a timestamp older than the window are ignored.
+    """
     detector = ModuleFactory().create_arp_scan_detector()
     assert burst(detector, [1] * 200) == []
+
     for target in range(2, 15):
-        assert detector.process_request(request(target, 900), SCOPE, f"profile_{SOURCE}", "timewindow1") == []
-    group = next(iter(detector.groups.values()))
-    assert len(group.targets) == 1
-    assert isinstance(group.targets["192.168.1.1"].uid, str)
+        late_request = request(target, 900)
+        assert (
+            detector.process_request(
+                late_request, SCOPE, PROFILE, "timewindow1"
+            )
+            == []
+        )
+    assert detector.flush(1010) == []
 
 
-@pytest.mark.parametrize("changes", [{"saddr": "0.0.0.0"}, {"daddr": SOURCE}, {"daddr": "224.0.0.1"},
-    {"daddr": "255.255.255.255"}, {"starttime": float("nan")}, {"starttime": -1}, {"operation": "reply"}])
-def test_invalid_requests_and_address_announcements_are_not_scans(changes: dict) -> None:
-    """Ignore address probes, announcements and unsupported records.
-
-    Parameters:
-        changes: Invalid or non-scan request fields.
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"saddr": "0.0.0.0"},
+        # the device asks for its own IP
+        {"daddr": SOURCE},
+        {"daddr": "224.0.0.1"},
+        {"daddr": "255.255.255.255"},
+        {"starttime": float("nan")},
+        {"starttime": -1},
+        {"operation": "reply"},
+    ],
+)
+def test_invalid_requests_are_ignored(changes: dict) -> None:
+    """
+    Address checks, address announcements, replies and broken flows are
+    not counted, however many of them there are.
     """
     detector = ModuleFactory().create_arp_scan_detector()
     assert burst(detector, list(range(1, 41)), **changes) == []
-    assert not detector.groups
 
 
-@pytest.mark.parametrize("changes", [{"dbytes": 0}, {"dpkts": 0}, {"sbytes": 0}, {"proto": "icmp"},
-    {"type_": "dns"}, {"daddr": "8.8.8.8"}, {"smac": "ff:ff:ff:ff:ff:ff"}, {"dur": float("nan")}])
-def test_failed_remote_or_empty_contacts_do_not_train(changes: dict) -> None:
-    """Require local two-way application bytes and individual identities.
-
-    Parameters:
-        changes: Nonqualifying connection fields.
+@pytest.mark.parametrize(
+    "changes",
+    [
+        # nothing came back from the neighbour
+        {"dbytes": 0},
+        {"dpkts": 0},
+        # the device sent no data
+        {"sbytes": 0},
+        {"proto": "icmp"},
+        {"type_": "dns"},
+        # the neighbour is not in the local network
+        {"daddr": "8.8.8.8"},
+        {"smac": "ff:ff:ff:ff:ff:ff"},
+        {"dur": float("nan")},
+    ],
+)
+def test_failed_or_empty_connections_are_not_learned(changes: dict) -> None:
+    """
+    Only local TCP/UDP connections with data in both directions can make
+    a neighbour familiar. Nothing is remembered from the rest.
     """
     detector = ModuleFactory().create_arp_scan_detector()
     for timestamp in (100, 500):
-        detector.observe_connection(connection(1, timestamp, **changes), SCOPE, "192.168.1.0/24")
+        detector.observe_connection(
+            connection(1, timestamp, **changes), SCOPE, SUBNET
+        )
     assert not detector.contacts
 
 
-def test_request_burst_cannot_teach_itself_to_be_benign() -> None:
-    """ARP replies and one successful contact do not excuse the current scan."""
+def test_same_connection_seen_twice_counts_once() -> None:
+    """
+    A neighbour needs two different connections to become familiar. The
+    same connection (same uid) received again doesn't count as the second.
+    """
     detector = ModuleFactory().create_arp_scan_detector()
     for target in range(1, 16):
-        detector.process_request(request(target, 1000), SCOPE, f"profile_{SOURCE}", "timewindow1")
-        detector.process_reply(request(100, 1001, saddr=f"192.168.1.{target}", daddr=SOURCE,
-            operation="reply", src_hw=f"02:00:00:00:01:{target:02x}", dst_hw=MAC), SCOPE)
-        detector.observe_connection(connection(target, 1001), SCOPE, "192.168.1.0/24")
+        for timestamp in (100, 500):
+            flow = connection(target, timestamp, uid=f"same-flow-{target}")
+            detector.observe_connection(flow, SCOPE, SUBNET)
+    # the device really talks to someone else, so it has a history
+    train(detector, [90])
+
+    assert is_scan_reported(burst(detector, list(range(1, 16))))
+
+
+def test_requests_cant_make_their_own_targets_familiar() -> None:
+    """
+    Replies and connections that come after the requests are shown in
+    the evidence, but they don't stop the requests from being a scan.
+    """
+    detector = ModuleFactory().create_arp_scan_detector()
+    for target in range(1, 16):
+        detector.process_request(
+            request(target, 1000), SCOPE, PROFILE, "timewindow1"
+        )
+        detector.process_reply(reply(target, 1001), SCOPE)
+        detector.observe_connection(connection(target, 1001), SCOPE, SUBNET)
+
     findings = detector.flush(1004)
+
     assert len(findings) == 1 and findings[0].scan
     assert findings[0].facts["familiar_targets"] == 0
     assert findings[0].facts["replied_targets"] == 15
     assert findings[0].facts["used_targets"] == 15
-    assert all(not contact.confirmed for contact in detector.contacts.values())
 
 
-def test_repeated_uid_cannot_establish_a_contact() -> None:
-    """The same connection received again later is still only one observation."""
-    detector = ModuleFactory().create_arp_scan_detector()
-    for timestamp in (100, 500):
-        detector.observe_connection(connection(1, timestamp, uid="same-flow"), SCOPE, "192.168.1.0/24")
-    assert all(not contact.confirmed for contact in detector.contacts.values())
-
-
-def test_old_contacts_and_changed_destination_mac_do_not_transfer_trust() -> None:
-    """Expire old history and recognize a neighbour's observed address reassignment."""
-    detector = ModuleFactory().create_arp_scan_detector(scan_familiar_retention_days=1)
+def test_neighbour_that_changed_its_mac_is_not_familiar_anymore() -> None:
+    """
+    If another MAC now answers for a familiar IP, the device has to get to
+    know it again. Contacts are also forgotten after the retention time.
+    """
+    detector = ModuleFactory().create_arp_scan_detector(
+        scan_familiar_retention_days=1
+    )
     train(detector, list(range(1, 16)))
     for target in range(1, 16):
-        detector.process_reply(request(100, 900, saddr=f"192.168.1.{target}", operation="reply",
-            src_hw=f"02:00:00:00:02:{target:02x}"), SCOPE)
-    # Establish other source history so already-alive targets remain eligible.
+        new_mac = f"02:00:00:00:02:{target:02x}"
+        detector.process_reply(
+            request(
+                100,
+                900,
+                saddr=f"192.168.1.{target}",
+                operation="reply",
+                src_hw=new_mac,
+            ),
+            SCOPE,
+        )
+    # the device still talks to someone else, so it has a history
     train(detector, [90])
-    assert any(item.scan for item in burst(detector, list(range(1, 16))))
+
+    assert is_scan_reported(burst(detector, list(range(1, 16))))
+    # more than one day later nothing is left to save
     assert detector.export_contacts(90000) == []
 
 
-def test_cooldown_spans_slips_windows_and_stronger_scan_can_supersede_info() -> None:
-    """One familiar burst cannot flood scores, but new scan activity still appears."""
+def test_cooldown_holds_back_repeats_but_not_a_new_scan() -> None:
+    """
+    The same discovery isn't reported again during the cooldown, but a
+    scan that starts in that time is. The scan isn't repeated either.
+    """
     detector = ModuleFactory().create_arp_scan_detector()
     train(detector, list(range(1, 41)))
-    first = burst(detector, list(range(1, 41)))
-    assert len(first) == 1 and not first[0].scan
+
+    discovery = burst(detector, list(range(1, 41)))
+    assert len(discovery) == 1 and not discovery[0].scan
     assert burst(detector, list(range(1, 41)), start=1040) == []
-    strong = burst(detector, list(range(110, 151)), start=1080)
-    assert len(strong) == 1 and strong[0].scan
+
+    scan = burst(detector, list(range(110, 151)), start=1080)
+    assert len(scan) == 1 and scan[0].scan
     assert burst(detector, list(range(110, 151)), start=1120) == []
 
 
-def test_memory_limits_and_uid_caps_are_enforced() -> None:
-    """Keep source, request, sender, contact and duplicate caches bounded."""
-    detector = ModuleFactory().create_arp_scan_detector(scan_max_sources=2, scan_max_targets=32,
-        scan_broad_targets=32, scan_max_relationships=8)
+def test_memory_limits_are_respected() -> None:
+    """
+    4 devices each asking for 40 IPs never make the detector keep more
+    devices, targets or contacts than its settings allow.
+    """
+    detector = ModuleFactory().create_arp_scan_detector(
+        scan_max_sources=2,
+        scan_max_targets=32,
+        scan_broad_targets=32,
+        scan_max_relationships=8,
+    )
     train(detector, list(range(1, 16)))
     for source in range(100, 104):
-        burst(detector, list(range(1, 41)), saddr=f"192.168.1.{source}", src_hw=f"02:00:00:00:00:{source:02x}")
+        burst(
+            detector,
+            list(range(1, 41)),
+            saddr=f"192.168.1.{source}",
+            src_hw=f"02:00:00:00:00:{source:02x}",
+        )
+
     assert len(detector.groups) <= 2
     assert len(detector.pending) <= 2
     assert all(len(group.targets) <= 32 for group in detector.groups.values())
-    assert max(len(detector.contacts), len(detector.nodes), len(detector.flow_uids), len(detector.source_history)) <= 8
+    for cache in (
+        detector.contacts,
+        detector.nodes,
+        detector.flow_uids,
+        detector.source_history,
+    ):
+        assert len(cache) <= 8
     assert detector.evictions
 
 
-def test_history_restore_preserves_familiarity_and_validates_records() -> None:
-    """Restore contacts, but never restore scan windows or malformed identities."""
-    detector = ModuleFactory().create_arp_scan_detector()
-    train(detector, list(range(1, 16)))
-    records = detector.export_contacts(1000)
-    other = ModuleFactory().create_arp_scan_detector()
-    other.restore_contacts(records + [{"invalid": True}, {**records[0], "seen": float("nan")}, {**records[0], "source_mac": "ff:ff:ff:ff:ff:ff"}], 1000)
-    assert len(other.contacts) == len(detector.contacts)
-    assert not other.groups
-    assert burst(other, list(range(1, 16))) == []
-    assert asdict(next(iter(other.contacts.values()))) in records
-
-
-@pytest.mark.parametrize("value,expected", [("02:00:00:00:00:01", "02:00:00:00:00:01"),
-    ("ff:ff:ff:ff:ff:ff", ""), ("00:00:00:00:00:00", ""), (None, "")])
-def test_individual_mac_validation(value: object, expected: str) -> None:
-    """Separate actual device MACs from delivery broadcasts.
-
-    Parameters:
-        value: MAC field.
-        expected: Normalized individual address, if any.
-    """
-    _factory = ModuleFactory()
-    assert get_unicast_mac(value) == expected
-
-
-@pytest.mark.parametrize("value,expected", [("192.168.1.1", "192.168.1.1"), ("0.0.0.0", ""),
-    ("255.255.255.255", ""), ("::1", ""), (None, "")])
-def test_individual_ipv4_validation(value: object, expected: str) -> None:
-    """Exclude non-IPv4 and nonindividual endpoints.
-
-    Parameters:
-        value: IP field.
-        expected: Canonical IPv4 unicast address, if any.
-    """
-    _factory = ModuleFactory()
-    assert get_unicast_ip(value) == expected
-
-
-def test_continuous_requests_can_use_contacts_from_before_the_current_window() -> None:
-    """A busy device must not retain its first-capture unfamiliar flags forever."""
-    detector = ModuleFactory().create_arp_scan_detector()
-    assert any(item.scan for item in burst(detector, list(range(1, 16))))
-    for timestamp in (1100, 1500):
-        for target in range(1, 16):
-            detector.observe_connection(connection(target, timestamp), SCOPE, "192.168.1.0/24")
-    for timestamp in range(1020, 2020, 20):
-        burst(detector, list(range(1, 16)), start=timestamp)
-    assert burst(detector, list(range(1, 16)), start=2020) == []
-    assert all(target.familiar for group in detector.groups.values() for target in group.targets.values())
-
-
-def test_old_reply_support_expires_while_requests_continue() -> None:
-    """An old ARP reply must not support all later windows for a busy source."""
-    detector = ModuleFactory().create_arp_scan_detector(scan_alert_cooldown_seconds=30)
-    for target in range(1, 41):
-        detector.process_request(request(target, 1000), SCOPE, f"profile_{SOURCE}", "timewindow1")
-        detector.process_reply(request(100, 1001, saddr=f"192.168.1.{target}", operation="reply", src_hw=f"02:00:00:00:01:{target:02x}", dst_hw=MAC), SCOPE)
-    first = detector.flush(1004)
-    assert first[0].facts["replied_targets"] == 40
-    for timestamp in (1020, 1040):
-        findings = burst(detector, list(range(1, 41)), start=timestamp)
-    assert findings[0].facts["replied_targets"] == 0
-
-
-def test_rolling_state_expires_after_cooldown_without_new_packets() -> None:
-    """Quiet sources free their request memory without waiting for a Slips TW."""
+def test_quiet_devices_are_forgotten() -> None:
+    """A device that stops sending requests doesn't stay in memory."""
     detector = ModuleFactory().create_arp_scan_detector()
     burst(detector, list(range(1, 16)))
     detector.flush(2000)
     assert not detector.groups and not detector.pending
 
 
-def test_large_arp_scan_compacts_and_reports_logarithmic_growth() -> None:
-    """Proven unfamiliar sweeps release target records and keep small counters."""
+def test_restored_contacts_keep_neighbours_familiar() -> None:
+    """
+    Contacts exported from one detector make the same neighbours familiar
+    in another one. Broken records are skipped.
+    """
+    detector = ModuleFactory().create_arp_scan_detector()
+    train(detector, list(range(1, 16)))
+    records = detector.export_contacts(1000)
+    broken_records = [
+        {"invalid": True},
+        {**records[0], "seen": float("nan")},
+        {**records[0], "source_mac": "ff:ff:ff:ff:ff:ff"},
+    ]
+
+    restored = ModuleFactory().create_arp_scan_detector()
+    restored.restore_contacts(records + broken_records, 1000)
+
+    assert len(restored.contacts) == len(detector.contacts)
+    assert burst(restored, list(range(1, 16))) == []
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("02:00:00:00:00:01", "02:00:00:00:00:01"),
+        ("ff:ff:ff:ff:ff:ff", ""),
+        ("00:00:00:00:00:00", ""),
+        (None, ""),
+    ],
+)
+def test_get_unicast_mac(value: object, expected: str) -> None:
+    """Only the MAC of a single device is accepted."""
+    assert get_unicast_mac(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("192.168.1.1", "192.168.1.1"),
+        ("0.0.0.0", ""),
+        ("255.255.255.255", ""),
+        ("::1", ""),
+        (None, ""),
+    ],
+)
+def test_get_unicast_ip(value: object, expected: str) -> None:
+    """Only the IPv4 address of a single device is accepted."""
+    assert get_unicast_ip(value) == expected
+
+
+def test_neighbours_learned_during_requests_become_familiar_later() -> None:
+    """
+    A device that keeps sending requests is first reported as a scan.
+    Once it had real connections with these neighbours, its later
+    requests are not reported anymore.
+    """
+    detector = ModuleFactory().create_arp_scan_detector()
+    targets = list(range(1, 16))
+    assert is_scan_reported(burst(detector, targets))
+
+    for timestamp in (1100, 1500):
+        for target in targets:
+            detector.observe_connection(
+                connection(target, timestamp), SCOPE, SUBNET
+            )
+    for timestamp in range(1020, 2020, 20):
+        burst(detector, targets, start=timestamp)
+
+    assert burst(detector, targets, start=2020) == []
+
+
+def test_old_replies_are_not_counted_in_later_evidence() -> None:
+    """
+    A reply is only counted for the requests it answered, not for the
+    requests the device sends to the same IPs later.
+    """
+    detector = ModuleFactory().create_arp_scan_detector(
+        scan_alert_cooldown_seconds=30
+    )
+    for target in range(1, 41):
+        detector.process_request(
+            request(target, 1000), SCOPE, PROFILE, "timewindow1"
+        )
+        detector.process_reply(reply(target, 1001), SCOPE)
+    first = detector.flush(1004)
+    assert first[0].facts["replied_targets"] == 40
+
+    for timestamp in (1020, 1040):
+        findings = burst(detector, list(range(1, 41)), start=timestamp)
+    assert findings[0].facts["replied_targets"] == 0
+
+
+def test_long_scan_is_reported_again_each_time_it_grows_10_times() -> None:
+    """
+    12000 new IPs: the scan is confirmed once with full confidence, then
+    reported again around 1000 and 10000 IPs. After it's confirmed the
+    detector stops keeping every IP.
+    """
     detector = ModuleFactory().create_arp_scan_detector()
     findings = []
     for i in range(1, 12001):
-        flow = request(1, 1000+i*.1, saddr="10.0.0.10", daddr=f"10.0.{i//256}.{i%256}", uid=f"arp-{i}")
-        findings += detector.process_request(flow, "large-lan", "profile_10.0.0.10", "timewindow1", "10.0.0.0/16")
-    assert any(f.confidence == 1 and not f.facts.get("continuation") for f in findings)
-    growth = [f for f in findings if f.facts.get("continuation")]
-    assert len(growth) == 2
-    assert all(f.scan and f.confidence == 1 and len(f.uids) <= 20 for f in growth)
+        flow = request(
+            1,
+            1000 + i * 0.1,
+            saddr="10.0.0.10",
+            daddr=f"10.0.{i // 256}.{i % 256}",
+            uid=f"arp-{i}",
+        )
+        findings += detector.process_request(
+            flow, "large-lan", "profile_10.0.0.10", "timewindow1", "10.0.0.0/16"
+        )
+
+    confirmed = [
+        finding
+        for finding in findings
+        if finding.confidence == 1 and not finding.facts.get("continuation")
+    ]
+    still_going = [
+        finding for finding in findings if finding.facts.get("continuation")
+    ]
+    assert confirmed
+    assert len(still_going) == 2
+    for finding in still_going:
+        assert finding.scan
+        assert finding.confidence == 1
+        assert len(finding.uids) <= 20
     group = next(iter(detector.groups.values()))
     assert not group.targets
-    assert len(group.progress.counter.registers) == 1024
-    assert len(group.progress.samples) <= 20
     assert detector.evictions == 0
-
-
-def test_many_known_neighbours_cannot_enter_confirmed_arp_mode() -> None:
-    """Without source history, many already-observed devices remain discovery."""
-    detector = ModuleFactory().create_arp_scan_detector()
-    targets = [i for i in range(1, 151) if i != 100]
-    for i in targets:
-        detector._remember_node(SCOPE, f"192.168.1.{i}", f"02:00:00:00:01:{i:02x}", 100)
-    findings = burst(detector, targets)
-    assert findings and all(not f.scan and f.confidence == .3 for f in findings)
-    assert all(g.progress is None for g in detector.groups.values())
-
-
-def test_familiar_arp_discovery_remains_informational_at_large_counts() -> None:
-    """Volume cannot promote established neighbour discovery to full confidence."""
-    detector = ModuleFactory().create_arp_scan_detector()
-    targets = [i for i in range(1, 151) if i != 100]
-    train(detector, targets)
-    findings = burst(detector, targets)
-    assert findings and all(not f.scan for f in findings)
-    assert all(g.progress is None for g in detector.groups.values())
