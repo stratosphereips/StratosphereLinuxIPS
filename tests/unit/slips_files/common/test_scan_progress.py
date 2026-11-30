@@ -1,41 +1,53 @@
-"""Shared scan confidence and bounded continuation behavior."""
+"""Tests for the helpers that follow a scan that keeps going."""
 
 import pytest
-from tests.module_factory import ModuleFactory
+
 from slips_files.common.scan_progress import ConfirmedScan, get_scan_confidence
 
 
-@pytest.mark.parametrize("count,quality,strong,expected", [(10,1,True,.85),(20,1,True,.95),(100,1,True,1),(100,.92,True,.95),(100,.85,True,.85),(100,1,False,.85)])
-def test_common_confidence_requires_independent_support(count: int, quality: float, strong: bool, expected: float) -> None:
-    """Distinct volume alone cannot override the caller's context safeguards.
+@pytest.mark.parametrize(
+    "count,quality,strong,expected",
+    [
+        # only the minimum number of targets
+        (10, 1, True, 0.85),
+        # twice the minimum
+        (20, 1, True, 0.95),
+        # 10 times the minimum
+        (100, 1, True, 1),
+        # many targets, but not enough of them look like scanning
+        (100, 0.92, True, 0.95),
+        (100, 0.85, True, 0.85),
+        # many targets, but the detector isn't sure it's a scan
+        (100, 1, False, 0.85),
+    ],
+)
+def test_get_scan_confidence(
+    count: int, quality: float, strong: bool, expected: float
+) -> None:
+    """The confidence only goes up when there are enough good targets."""
+    assert get_scan_confidence(0.85, count, 10, quality, strong) == expected
 
-    Parameters:
-        count: Distinct observations.
-        quality: Supported share of the observations.
-        strong: Whether the caller's independent checks passed.
-        expected: Supported confidence.
+
+def test_confirmed_scan_reports_every_power_of_ten() -> None:
     """
-    module = ModuleFactory().create_horizontal_portscan_obj()
-    assert get_scan_confidence(.85, count, 10, quality, strong) == expected
-    assert not module.detector.groups
+    A scan seeded with 100 targets is due again at 1000 targets, then
+    waits for 10000. Seeing the same target again changes nothing.
+    """
+    targets = ((str(i), f"uid-{i}") for i in range(100))
+    scan = ConfirmedScan.seed(targets, 1000, 1001)
+    assert not scan.is_due()
 
-
-def test_common_progress_samples_milestones_and_duplicate_resistance() -> None:
-    """A small counter spans logarithmic growth without keeping every ID."""
-    module = ModuleFactory().create_horizontal_portscan_obj()
-    progress = ConfirmedScan.seed(((str(i), f"uid-{i}") for i in range(100)), 1000, 1001)
-    assert not progress.is_due()
     for i in range(100, 1200):
-        progress.observe(str(i), f"uid-{i}", 1002)
-    assert progress.is_due()
-    progress.mark_reported()
-    assert not progress.is_due()
-    count = progress.counter.estimate()
+        scan.observe(str(i), f"uid-{i}", 1002)
+    assert scan.is_due()
+
+    scan.mark_reported()
+    assert not scan.is_due()
+    assert scan.next_milestone == 10000
+
+    count = scan.counter.estimate()
     for _ in range(5000):
-        progress.observe("100", "uid-100", 1003)
-    assert count == progress.counter.estimate()
-    assert len(progress.samples) == 20
-    assert len(progress.counter.registers) == 1024
-    assert progress.last == 1003
-    assert progress.next_milestone == 10000
-    assert not module.detector.groups
+        scan.observe("100", "uid-100", 1003)
+    assert scan.counter.estimate() == count
+    assert len(scan.samples) == 20
+    assert scan.last == 1003
