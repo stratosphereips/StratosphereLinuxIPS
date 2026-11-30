@@ -6,7 +6,7 @@ from collections import Counter, OrderedDict
 from dataclasses import replace
 from typing import Any
 
-from slips_files.common.flow_direction import tcp_initiator_is_known
+from slips_files.common.flow_direction import is_tcp_initiator_known
 from .detector import Observation, features
 from .settings import Settings, PacketTimingSettings
 
@@ -162,7 +162,7 @@ class PacketTimingDetector:
             and orig
             and dport in s.expected_tls_ports
             and not services
-            and tcp_initiator_is_known("tcp", flow.get("history"))
+            and is_tcp_initiator_known("tcp", flow.get("history"))
             and bool(flow.get("history"))
             and orig_bytes > 0
             and resp_bytes > 0
