@@ -546,10 +546,12 @@ class NetworkDiscovery(IModule):
         if now < self.horizontal_next_warning:
             return
         self.print(
-            f"Horizontal scan context reached its memory limit: "
-            f"{evictions} group/target evictions so far. "
-            "Older context was forgotten; see network_discovery "
-            "horizontal_max_groups and horizontal_max_targets.",
+            "The horizontal port scan detection is following too many "
+            "sources or destinations, so it dropped the oldest ones "
+            f"({evictions} dropped so far) and may miss some scans. "
+            "To follow more, raise horizontal_max_groups and "
+            "horizontal_max_targets in the network_discovery section of "
+            "slips.yaml.",
             1,
             0,
         )
@@ -568,7 +570,11 @@ class NetworkDiscovery(IModule):
             and time.monotonic() >= self.vertical_next_warning
         ):
             self.print(
-                "Vertical scan candidate memory limit reached; older multi-port context was discarded. Review network_discovery vertical_max_groups and vertical_max_ports.",
+                "The vertical port scan detection is following too many "
+                "sources or ports, so it dropped the oldest ones and may "
+                "miss some scans. To follow more, raise "
+                "vertical_max_groups and vertical_max_ports in the "
+                "network_discovery section of slips.yaml.",
                 1,
                 0,
             )
