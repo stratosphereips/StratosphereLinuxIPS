@@ -758,170 +758,154 @@ brute_force_detector:
 
 #############################
 arp:
-  # Seconds of ARP requests considered together, using packet timestamps.
-  # Each target expires separately, so old questions cannot inflate a new burst.
+  # Seconds of ARP requests that Slips looks at together when checking
+  # for an ARP scan.
   scan_window_seconds: 30
 
-  # Distinct target IPs needed before examining a burst. Retries count once.
-  # Reaching this count alone does not generate evidence.
+  # How many different IPs a device has to ask about in that time before
+  # Slips takes a closer look. Reaching this number alone is not a scan.
   scan_min_targets: 5
 
-  # Minimum targets without prior successful communication from this device.
-  # An ordered search needs this many unfamiliar targets to suggest a scan.
-  # With no prior source contacts, this many targets must also be unobserved on the network.
+  # How many of these IPs have to be ones the device never talked to
+  # before, for the requests to be reported as a scan.
   scan_min_unfamiliar_targets: 10
 
-  # Required share of unfamiliar targets: 0.8 means at least 80%.
-  # This prevents a few new neighbours among many familiar ones causing alerts.
+  # The share of the IPs that the device never talked to before.
+  # 0.8 means at least 80%. This stops a few new IPs among many known
+  # ones from being reported as a scan.
   scan_min_unfamiliar_ratio: 0.8
 
-  # This many unfamiliar targets can suggest a scan even in random order.
-  # A burst this large without enough scan indicators is informational
-  # ARP_DISCOVERY evidence instead; it adds nothing to the alert score.
+  # With this many new IPs, the requests are reported as a scan even if
+  # the IPs are asked about in a random order.
+  # This many IPs without the other signs of a scan are reported as
+  # ARP_DISCOVERY, which is for information only and never causes an alert.
   scan_broad_targets: 32
 
-  # Required share of successive distinct requests to adjacent IPs (either direction).
-  # 0.7 means 70%; this supports smaller ordered sweeps. It is not required for large scans.
+  # The share of requests that ask about the IP right before or after the
+  # previous one (e.g. .5 then .6). 0.7 means 70%.
+  # Used to catch smaller scans that go through the IPs in order.
   scan_ordered_ratio: 0.7
 
-  # Brief wait after a burst becomes a candidate, allowing observed replies
-  # and arriving connection records to add context. Missing records are unknown.
+  # Seconds to wait before deciding, so that the ARP replies and the
+  # connections that follow can be taken into account.
   scan_context_wait_seconds: 3
 
-  # Minimum seconds between findings of the same source device/address/network.
-  # A scan can still be reported during an earlier informational discovery cooldown.
-  # Stronger confidence also bypasses it: 95% needs at least twice the unfamiliar
-  # threshold (minimum 20) and 90% unfamiliar; 100% needs ten times (minimum 100)
-  # and 95% unfamiliar. Novelty/search checks must still pass; heavy normal use
-  # keeps confidence lower. At 100%, replace target records with a 1 KiB counter
-  # and 20 sample IDs, reporting near 1000, 10000, etc. Familiar neighbours never
-  # add to that counter. This value also sets the quiet gap before tracking resets.
+  # Minimum seconds between two evidence about the same device.
+  # A scan with a higher confidence is still reported right away.
+  # A confirmed scan is considered over after this many seconds without
+  # requests to new IPs.
   scan_alert_cooldown_seconds: 300
 
-  # Two successful TCP/UDP contacts must be separated by at least these seconds
-  # before a neighbour is familiar. Both directions must carry application bytes;
-  # ARP requests/replies and empty connection probes never establish familiarity.
+  # A device "knows" an IP after two connections to it (TCP or UDP, with
+  # data sent in both directions) that are at least this many seconds
+  # apart. ARP requests and empty connections don't count.
   scan_familiar_min_interval_seconds: 300
 
-  # Expire source-to-neighbour history after this many days without successful use.
-  # Live history survives restarts and is separated by gateway, subnet and source MAC.
+  # Forget that a device knows an IP after this many days without a
+  # connection between them.
   scan_familiar_retention_days: 30
 
-  # Seconds between private history checkpoints. No disk writes occur per packet.
-  # A clean stop saves immediately; a crash can lose this many seconds of learning.
+  # How often, in seconds, Slips saves to disk which devices know which
+  # IPs. If Slips crashes, what it learned since the last save is lost.
   scan_checkpoint_seconds: 120
 
-  # Maximum source device/address/network groups in memory. Oldest-used groups
-  # are discarded at capacity; a warning explains when context has been lost.
+  # Maximum number of devices followed for ARP scans at the same time.
+  # When full, the device that was quiet the longest is dropped.
   scan_max_sources: 256
 
-  # Maximum target IPs and representative request UIDs kept per source group.
-  # At capacity, discard oldest-used targets and mark evidence counts as partial.
+  # Maximum number of IPs remembered per device. When full, the oldest
+  # IPs are dropped and the evidence says that its numbers are partial.
   scan_max_targets: 512
 
-  # Maximum successful source-to-neighbour records, and separate sender/UID caches.
-  # Old contacts are discarded at capacity; increasing this preserves more history
-  # on large networks but uses more memory and checkpoint space.
+  # Maximum number of "device knows IP" records. A higher number
+  # remembers more in large networks but uses more memory and disk.
   scan_max_relationships: 8192
 
 #############################
 network_discovery:
-  # Detect horizontal scans using distinct destination IPs on the same port.
-  # Detection starts immediately; 443 and the first minutes are not exempt.
-  # See docs/horizontal_port_scans.md for packet rules and limitations.
+  # Horizontal port scans: one source trying the same port on many IPs.
+  # See docs/horizontal_port_scans.md for the details.
 
-  # Seconds covered by the fast scan check, independent of Slips time windows.
-  # A short period catches bursts without adding unrelated failures all hour.
+  # Seconds covered by the fast check, which catches quick scans.
   horizontal_fast_window_seconds: 60
 
-  # Distinct new targets needed inside the fast period. Retries count once.
-  # Higher values reduce sensitivity to small scans and reconnection bursts.
+  # How many different new IPs a source has to try within the fast check
+  # to be reported. Retries to the same IP count once.
+  # A higher number misses smaller scans but gives fewer false alarms.
   horizontal_fast_min_targets: 10
 
-  # Seconds covered by the separate slow scan check. This catches attempts
-  # spread over time, including across Slips time-window boundaries.
+  # Seconds covered by the slow check, which catches scans that are
+  # spread over time.
   horizontal_slow_window_seconds: 1800
 
-  # Distinct new targets needed inside the slow period. A larger count than
-  # the fast check avoids treating occasional failed connections as a scan.
+  # How many different new IPs a source has to try within the slow check
+  # to be reported.
   horizontal_slow_min_targets: 25
 
-  # Minimum share of recent distinct targets with failed probes. Successful traffic lowers this share. Does not gate the separate
-  # check for short connections to open services without application data.
+  # The share of the tried IPs where the connection has to fail.
+  # 0.8 means at least 80%. Connections that work lower this share.
   horizontal_min_failure_ratio: 0.8
 
-  # Remember successful use of a destination on this port for these seconds.
-  # Failed reconnections to it are excluded from NEW-target scan counts until
-  # this expires. This is bounded, in-memory context, not a permanent whitelist.
+  # After a source connects to an IP successfully, failed reconnections
+  # to it on the same port aren't counted as scanning for this many
+  # seconds.
   horizontal_success_history_seconds: 3600
 
-  # Minimum seconds between findings of the same probe kind/source/port.
-  # A stronger threat or confidence bypasses this cooldown. Strong scan patterns
-  # reach 95% at 2x the target threshold (at least 20 targets), then 100% at
-  # 10x (at least 100), with at least 90% and 95% failed targets respectively.
-  # At 100%, replace full target records with a fixed 1 KiB distinct-IP counter.
-  # Report continuing growth near 1000, 10000, 100000, etc. as approximate totals.
-  # Check batches of 32 probes, retaining at most 20 sample flows. Reset after
-  # probes pause for this many seconds; no repeated expensive scan checks.
-  # Confidence rates the observed scan pattern; it is not malware probability.
+  # Minimum seconds between two evidence about the same source and port.
+  # A scan with a higher threat level or confidence is still reported
+  # right away. A confirmed scan is considered over after this many
+  # seconds without new attempts.
   horizontal_alert_cooldown_seconds: 300
 
-  # Minimum seconds between full checks of a source/port group. New targets
-  # also trigger a check each minimum target count, so a fast burst need not
-  # wait for a later flow. Set 0 to check every flow, at higher CPU cost.
+  # Minimum seconds between two full checks of the same source and port.
+  # 0 checks on every flow, which uses more CPU.
   horizontal_evaluation_interval_seconds: 1
 
-  # Maximum network/source/protocol/port groups held in memory. At capacity,
-  # discard the least recently used group; its old context is then forgotten.
+  # Maximum number of source and port pairs followed at the same time.
+  # When full, the pair that was quiet the longest is dropped.
   horizontal_max_groups: 256
 
-  # Maximum destination IPs remembered per group, including successful ones.
-  # Must cover both target thresholds. The oldest used target is discarded
-  # at capacity. More targets improve coverage but use more memory and CPU.
+  # Maximum number of destination IPs remembered per source and port.
+  # Can't be lower than the two min_targets values above.
+  # A higher number uses more memory and CPU.
   horizontal_max_targets: 256
 
-  # Seconds in the vertical scan check: one source trying many ports of one
-  # destination. One hour also catches slow probes. Uses incoming flows only,
-  # with no Redis scan-total searches; shorter periods require a tighter burst.
+  # Vertical port scans: one source trying many ports on the same IP.
+
+  # Seconds of flows that Slips looks at together. One hour also catches
+  # slow scans.
   vertical_window_seconds: 3600
 
-  # Distinct failed destination ports needed for the initial finding. Repeated
-  # attempts to the same port count once; increasing this misses smaller scans.
+  # How many different ports have to fail before a scan is reported.
+  # Retries to the same port count once.
   vertical_min_ports: 10
 
-  # Seconds between ordinary vertical findings, and the probe-free gap that
-  # ends a continuing scan. Higher confidence bypasses the ordinary cooldown.
-  # Confirmed SYN/UDP scans reach 95% at 2x the threshold (minimum 20 ports),
-  # then 100% at 10x (minimum 100). Replace exact records with a 1 KiB counter
-  # and at most 20 IDs; report growth near 1000 and 10000 distinct ports.
-  # Missing history and ACK/FIN-only traffic retain their lower confidence.
+  # Minimum seconds between two evidence about the same source and
+  # destination. A scan with a higher confidence is still reported right
+  # away. A confirmed scan is considered over after this many seconds
+  # without new attempts.
   vertical_alert_cooldown_seconds: 300
 
-  # Maximum source/destination/protocol/probe-family/network groups in memory.
-  # Allocate a group after a second distinct port. A separate cache remembers
-  # at most four times this many single-port contacts; rotating that cache is
-  # normal during horizontal scans. Oldest-used groups are discarded at capacity.
+  # Maximum number of source and destination pairs followed at the same
+  # time. When full, the pair that was quiet the longest is dropped.
   vertical_max_groups: 256
 
-  # Maximum exact failed ports per unconfirmed group. Must cover min_ports;
-  # values below the full-confidence threshold can prevent compact tracking.
-  # Confirmed groups release this list and keep only the small counter.
+  # Maximum number of failed ports remembered per source and destination.
+  # Can't be lower than vertical_min_ports.
   vertical_max_ports: 256
 
-  # Maximum client groups for DHCP requests and, separately, ICMP notice groups.
-  # This bounds memory even when many clients scan. DHCP also separates client
-  # MACs and Slips time windows; ICMP relies on host counts supplied by Zeek.
+  # DHCP and ICMP scans.
+
+  # Maximum number of DHCP clients, and of ICMP scanners, followed at the
+  # same time.
   other_scan_max_groups: 256
 
-  # A gap this many seconds long starts fresh DHCP/ICMP tracking. Continuing
-  # confirmed DHCP requests use compact distinct-IP counting and powers-of-ten
-  # reports; duplicate ICMP notices are suppressed until their count grows.
+  # A DHCP or ICMP scan is considered over after this many seconds without
+  # activity. Anything seen after that is treated as a new scan.
   other_scan_quiet_seconds: 300
 
-  # Distinct addresses requested by one DHCP client before reporting broad
-  # requests. Renewals of the same address do not add up. Confidence starts at
-  # 80%, rises to 95% at twice this count (minimum 20), and reaches 100% at ten
-  # times (minimum 100). Range 2-100 keeps pre-confirmation memory bounded.
+  # How many different IPs one DHCP client has to request before it's
+  # reported. Requesting the same IP again counts once.
   dhcp_min_addresses: 4
 
 #############################
