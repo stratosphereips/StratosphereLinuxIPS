@@ -37,7 +37,8 @@ class ScanDetectionsHandler:
 
     Entries managed by this class:
 
-    .. vertical scan indexes (read compatibility; no longer populated) ..
+    .. vertical portscans keys (slips doesn't write them anymore, they
+    are only read from older runs) ..
     zset: profile_tw:[tcp|udp]:not_estab:ips:first_seen <ip> first_seen
     zset: profile_tw:[tcp|udp]:not_estab:ips:last_seen <ip> last_seen
     hash profile_tw:[tcp|udp]:not_estab:<ip>:dstports <port> <tot_pkts>
@@ -45,7 +46,8 @@ class ScanDetectionsHandler:
     <tot_pkts_sent_to_all_ports>
 
 
-    ..legacy horizontal indexes (read compatibility; no longer populated) ..
+    .. horizontal portscans keys (slips doesn't write them anymore, they
+    are only read from older runs) ..
     hash: profile_tw:[tcp|udp]:not_estab:dstports:total_packets <port>
     <tot_pkts>
     zset profile_tw:[tcp|udp]:not_estab:dport:[port]:dstips:timestamps  [ip, ip, .. ]
