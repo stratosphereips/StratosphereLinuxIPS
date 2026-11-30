@@ -1152,13 +1152,14 @@ of vertical port scan.
 
 ### Horizontal port scans
 
-Slips checks distinct targets in separate fast and slow rolling periods, independent
-of Slips time windows. It uses packet history to separate new TCP attempts from
-leftover connection traffic, and checks open-service, ACK/FIN and UDP probing
-separately. Recent successful use helps identify reconnections. Confidence depends
-on the observed pattern rather than packet count; there is no startup or port-443
-exemption. See [Horizontal port scans](horizontal_port_scans.md) for packet rules,
-configuration, performance bounds and limitations.
+- Slips counts the different IPs a source tries on the same port, in the last minute and in the last 30 minutes. These periods don't depend on Slips time windows.
+- It reads the TCP flags of each flow to tell new connection attempts apart from what's left of old connections.
+- Connections with no data, ACK/FIN probes and UDP with no answer are checked separately.
+- IPs that the source connected to successfully a short while ago are treated as reconnections, not as new targets.
+- The confidence depends on what the traffic looks like, not on the number of packets.
+- Detection starts right away, and no port is skipped, 443 included.
+
+See [Horizontal port scans](horizontal_port_scans.md) for the exact rules, settings and limits.
 
 
 ### PING Sweeps
