@@ -91,7 +91,7 @@ def test_horizontal_sweep_does_not_fill_vertical_scan_groups() -> None:
     for i in range(12000):
         send(module, conn(i, daddr=f"198.18.{i//256}.{i%256}", dport=445, starttime=1000+i/10000))
     assert not module.detector.groups
-    assert len(module.detector.singletons) <= 4 * module.settings.vertical_max_groups
+    assert len(module.detector.first_ports) <= 4 * module.settings.vertical_max_groups
     assert module.detector.evictions == 0
     module.db.set_evidence.assert_not_called()
 
