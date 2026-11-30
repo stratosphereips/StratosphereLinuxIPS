@@ -1,96 +1,103 @@
-# Scan confidence and continuing scans
+# Scan confidence and scans that keep going
 
-Port, SMB, ARP and DHCP scan detectors now use the same memory policy: check
-exact observations first, then replace their full lists with a small counter
-once the scan pattern is fully supported. ICMP uses counts already supplied by
-Zeek, so it needs no local target list at all.
+- Port, SMB, ARP and DHCP scan detections work the same way:
+  1. keep the exact list of targets until the scan is confirmed (100% confidence).
+  2. then drop the list and keep a small counter instead.
+- ICMP scans use the counts given by Zeek, so Slips keeps no list for them.
 
-Confidence describes support for the named behavior. A 100% scan confidence
-means its observation requirements are fully met. It does not prove infection,
-unauthorized intent or successful exploitation. Threat levels stay separate:
-for example, broad SMB share access remains medium threat, and an ARP scan
-remains low threat. Normal neighbour discovery remains informational.
+What the confidence means:
 
-## How confidence grows
+- It says how sure Slips is that the traffic is that kind of scan.
+- 100% means all the conditions of that scan were met.
+- It doesn't mean that the device is infected, that the scan was not allowed, or that an attack worked.
+- The threat level is separate. For example an ARP scan stays low, and access to SMB shares on many servers stays medium.
 
-Each detector keeps its existing independent checks. Let `N` be its configured
-minimum number of distinct observations, `C` its exact observed count, and `Q`
-the fraction satisfying its failure or unfamiliar-target requirements, where
-applicable:
+## How the confidence grows
 
-- Start with that detector's initial confidence once its rule passes.
-- Reach at least **95%** when `C >= max(20, 2 × N)` and `Q >= 90%`.
-- Reach **100%** when `C >= max(100, 10 × N)` and `Q >= 95%`.
+For each detection:
 
-The independent checks must still pass. Missing packet history, possible
-connectivity outages, small ACK/FIN-only patterns and familiar ARP neighbours
-cannot acquire certainty from volume alone. Repeated packets and retries to
-the same target or port do not increase distinct counts.
+- `N` is the minimum number of different targets in its settings.
+- `C` is how many different targets were seen.
+- `Q` is the share of the targets that look like scanning: failed connections, or unfamiliar IPs for ARP. Not every detection uses it.
 
-| Scan | Distinct observation | Additional requirements and default full-confidence count |
+| Confidence | Needs |
+| --- | --- |
+| the start value of the detection | the rule of the detection passed |
+| at least **95%** | `C >= max(20, 2 × N)` and `Q >= 90%` |
+| **100%** | `C >= max(100, 10 × N)` and `Q >= 95%` |
+
+- The other checks of the detection must still pass. A lot of traffic alone never gives 100% when:
+  - the packet history is missing.
+  - the network may be down.
+  - only a few ACK/FIN packets were seen.
+  - the ARP targets are familiar.
+- Repeated packets and retries to the same target or port count once.
+
+| Scan | What is counted | What else is needed, and the default count for 100% |
 | --- | --- | --- |
-| Horizontal SYN scan | Destination IP on one port | Fresh outgoing SYNs, failed-target share and repeated rejections or concentrated address coverage; 100 targets in the fast period, or 250 in the slow period. |
-| Horizontal empty-connect scan | Destination IP on one port | Completed handshake, no payload, source closes within three seconds, concentrated address coverage; 100 fast targets. |
-| Horizontal UDP scan | Destination IP on one port | Unanswered traffic with concentrated address coverage and failed-target share; 100 fast targets. |
-| Vertical SYN/UDP scan | Failed destination port on one host | Confirmed SYN attempts or unanswered UDP; 100 ports by default. Success on a port removes its outstanding failed observation. Missing-history/ACK/FIN cases retain lower confidence. |
-| SMB host scan | Destination host | At least 95% explicitly failed outgoing SYNs for full confidence; 200 hosts by default. Missing SYN history retains the initial confidence. |
-| SMB share sweep | Server IP or share name | Actual share mappings over the configured period; 100 servers or 100 share names by default. The finding describes broad access, which may be authorized administration. |
-| ARP scan | Unfamiliar target IP | Existing novelty, network-history and search-pattern requirements; 100 unfamiliar targets by default. At least 95% must be unfamiliar. Truncated context or heavy observed normal use prevents full-confidence promotion. |
-| DHCP scan | Requested address of one client | Distinct requested addresses, separated by client MAC, interface and Slips time window; 100 addresses by default. Renewing one address does not add up. |
-| ICMP scan | Host count in a Zeek scan notice | Zeek supplies the count and decides when notices exist. Slips normalizes confidence and reports count growth; it cannot create later milestones if Zeek sends no later notices. |
+| Horizontal SYN scan | Destination IPs on one port | New SYNs from the source, enough failed targets, and either repeated rejections or targets close to each other. 100 targets in the fast check, 250 in the slow one. |
+| Horizontal scan with empty connections | Destination IPs on one port | Completed handshake, no data, closed by the source within 3 seconds, targets close to each other. 100 targets in the fast check. |
+| Horizontal UDP scan | Destination IPs on one port | No answers, targets close to each other, enough failed targets. 100 targets in the fast check. |
+| Vertical SYN/UDP scan | Failed ports on one host | SYN attempts or UDP with no answer. 100 ports. A port that later works is not counted anymore. Missing history and ACK/FIN only traffic keep a lower confidence. |
+| SMB host scan | Destination hosts | At least 95% failed SYNs from the source. 200 hosts. Without SYN history the confidence stays at its start value. |
+| SMB share sweep | Server IPs or share names | Shares that were really opened, in the configured time. 100 servers or 100 share names. This can be normal admin work. |
+| ARP scan | Unfamiliar target IPs | The usual ARP scan checks. 100 unfamiliar IPs, and at least 95% of the IPs unfamiliar. Not raised when the limit of IPs was reached or the device had normal connections with most targets. |
+| DHCP scan | IPs requested by one client | Different requested IPs, per client MAC, interface and Slips time window. 100 IPs. Renewing the same IP counts once. |
+| ICMP scan | Number of hosts in a Zeek scan notice | Zeek counts the hosts and decides when to send a notice. Slips can't report growth if Zeek sends no more notices. |
 
-A configured memory limit below the full-confidence count can prevent reaching
-that count. A limit warning means observation context was discarded; it does
-not mean retained distinct observations are invalid.
+- If a memory limit in the settings is lower than the count needed for 100%, the scan can't reach 100%.
+- A warning about a limit means that older records were dropped. The records that are still there are valid.
 
-## What happens while the scan continues
+## What happens while a scan keeps going
 
-At full confidence the detector releases the exact scan list. It keeps a fixed
-**1 KiB distinct-value counter** and at most **20 representative flow IDs**.
-Horizontal port scans additionally hold at most 31 unprocessed probes so Slips
-P2P exclusions can be checked in batches. Other detectors update directly from
-their validated events.
+At 100% the detection drops its list of targets and keeps:
 
-Continuing scans produce new evidence near **1,000 → 10,000 → 100,000** distinct
-observations, rather than every few packets or every cooldown period. These
-growth reports keep the confirmation's confidence and threat level. Their
-counts are explicitly marked **approximate**, and their period covers the
-continuing scan, rather than a new rolling-window check. A vertical scan has at
-most 65,535 possible destination ports; repeats cannot generate ever larger
-port-count milestones.
+- a counter of different values that always takes **1 KB**.
+- at most **20 flow IDs** to link to the evidence.
+- for horizontal port scans, up to 31 flows that wait to be checked. They are checked 32 at a time against Slips P2P connections.
 
-The shared counter uses HyperLogLog with 1,024 registers. Typical relative
-standard error is about 3.25%, not a guaranteed bound. The counter is used for
-continuation totals, not to make initial exact confirmation decisions. Updates
-and estimates take constant work; the implementation maintains its register
-sum incrementally. See the [algorithm paper](https://dmtcs.episciences.org/en/articles/3545).
+New evidence for a scan that keeps going:
 
-After a qualifying-probe-free gap of the relevant cooldown, fresh observations
-must qualify again. For ARP, familiar neighbours do not extend the unfamiliar
-scan or increase its counter. DHCP also starts fresh in a new Slips time window.
-ICMP notices with a smaller host count start a fresh notice episode.
+- is set when the count reaches around **1,000**, then **10,000**, **100,000** and so on, not every few packets.
+- keeps the confidence and the threat level of the confirmed scan.
+- says that its count is **approximate**, and its time covers the whole scan so far.
+- A vertical scan can't count more than 65,535 ports, and retries don't count.
 
-SMB retains the other bounded metadata needed for transfer, authentication,
-share-path and file-operation correlations. Confirming a host scan releases
-its probe category; confirming a share sweep releases its share category. This
-does not delete unrelated correlation data or raw records in the run database.
-An ongoing confirmed SMB scan still supports subsequent suspicious-transfer and
-propagation checks. The configured confidence is the **initial confidence** for
-`SMB_SCAN` and `SMB_SHARE_SWEEP`; it remains fixed for other SMB rules.
+The counter:
 
-All counters and samples live inside module workers. No detection work is added
-to capture, parsing, profiling or routing. The profiler stops writing obsolete
-vertical-scan indexes and skips established-service lookups for failed/non-TCP
-connections. Established unknown-service aggregation is retained. Old index
-readers remain for saved data, but fresh detections use incoming events. No new
-Redis scan keys are added, and vertical/DHCP detection no longer queries Redis
-scan totals.
-All group collections have hard limits. The vertical detector allocates a
-multi-port group only after a second distinct port: single-port horizontal
-fanout rotates a separate bounded first-contact cache without displacing all
-active vertical scans or causing misleading scan-context warnings.
+- uses HyperLogLog with 1,024 registers. See the [algorithm paper](https://dmtcs.episciences.org/en/articles/3545).
+- is usually off by around 3.25%. This is not a guaranteed limit.
+- is only used after a scan is confirmed, never to decide if something is a scan.
+- takes the same small amount of work for each update and each read.
 
-For settings and detector-specific limitations, see [port scans](horizontal_port_scans.md),
-[SMB detection](smb_detection.md) and [ARP scans](arp_scans.md). Restart or rerun an
-analysis to load changed code and configuration. Saved evidence retains the
-confidence it had when generated; `--view` does not recalculate it.
+When a scan is over:
+
+- After the cooldown of the detection without new probes, the next probes are checked from zero.
+- ARP: familiar IPs don't make the scan longer or bigger.
+- DHCP: a new Slips time window also starts from zero.
+- ICMP: a notice with a lower number of hosts than the previous one starts from zero.
+
+SMB:
+
+- The SMB module still keeps what it needs to link scans to file transfers, logins, share paths and file operations.
+- Confirming a host scan drops its list of probes. Confirming a share sweep drops its list of shares. Nothing else is deleted.
+- A confirmed SMB scan is still used by the suspicious transfer and spreading checks.
+- The confidence in the SMB settings is the start value of `SMB_SCAN` and `SMB_SHARE_SWEEP`. It doesn't change for the other SMB detections.
+
+## Performance
+
+- All counters live inside the detection modules. Nothing was added to capturing, parsing, profiling or passing flows to the modules.
+- No new Redis keys are added.
+- Slips doesn't write the old vertical port scan keys to Redis anymore. The code that reads them is kept for older runs.
+- Vertical port scan and DHCP detections don't ask Redis for totals anymore.
+- Slips doesn't look up the service name of failed and non-TCP connections anymore. The check for connections to several unknown ports works as before.
+- Everything kept in memory has a maximum size.
+- The vertical port scan detection only starts following a source and destination pair after a second different port.
+  - Contacts on one port only go to a separate small list.
+  - So a large horizontal scan can't push out the vertical scans being followed, or cause wrong warnings about limits.
+
+## See also
+
+- [Port scans](horizontal_port_scans.md), [SMB detection](smb_detection.md) and [ARP scans](arp_scans.md) for the settings and limits of each detection.
+- Restart Slips, or run the analysis again, after changing the code or the settings.
+- Stored evidence keeps the confidence it had when it was set. `--view` doesn't compute it again.
