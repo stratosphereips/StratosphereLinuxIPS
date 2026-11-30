@@ -13,7 +13,7 @@ from slips_files.common.scan_progress import ConfirmedScan, get_scan_confidence
 from .scan_settings import ARPScanSettings
 
 
-def unicast_mac(value: Any) -> str:
+def get_unicast_mac(value: Any) -> str:
     """Return a normalized individual MAC, or an empty string.
 
     Parameters:
@@ -30,7 +30,7 @@ def unicast_mac(value: Any) -> str:
     )
 
 
-def unicast_ip(value: Any) -> str:
+def get_unicast_ip(value: Any) -> str:
     """Validate an IPv4 endpoint without treating ARP type/code fields as ports.
 
     Parameters:
@@ -148,7 +148,9 @@ class ARPScanDetector:
         self.dirty = False
         self.evictions = 0
 
-    def _node(self, scope: str, ip: str, mac: str, timestamp: float) -> None:
+    def _remember_node(
+        self, scope: str, ip: str, mac: str, timestamp: float
+    ) -> None:
         """Remember an observed sender, never merely an ARP question's target.
 
         Parameters:
@@ -174,7 +176,7 @@ class ARPScanDetector:
         while len(self.nodes) > self.settings.scan_max_relationships:
             self.nodes.popitem(last=False)
 
-    def _familiar(
+    def _is_familiar(
         self, scope: str, source_mac: str, peer: str, before: float
     ) -> bool:
         """Check source-specific history that existed before this burst.
@@ -199,7 +201,7 @@ class ARPScanDetector:
         node = self.nodes.get((scope, peer))
         return not node or node[1] == saved.peer_mac
 
-    def _contact(
+    def _record_contact(
         self,
         scope: str,
         src: str,
@@ -287,7 +289,7 @@ class ARPScanDetector:
                 for key in ("smac", "dmac")
             ):
                 return
-            src, dst = unicast_ip(flow.get("saddr")), unicast_ip(
+            src, dst = get_unicast_ip(flow.get("saddr")), get_unicast_ip(
                 flow.get("daddr")
             )
             start, duration = float(flow["starttime"]), float(
@@ -325,11 +327,11 @@ class ARPScanDetector:
             elif any((scope, ip) not in self.nodes for ip in (src, dst)):
                 return
             smac = (
-                unicast_mac(flow.get("smac"))
+                get_unicast_mac(flow.get("smac"))
                 or self.nodes.get((scope, src), (0, ""))[1]
             )
             dmac = (
-                unicast_mac(flow.get("dmac"))
+                get_unicast_mac(flow.get("dmac"))
                 or self.nodes.get((scope, dst), (0, ""))[1]
             )
             if not smac or not dmac or smac == dmac:
@@ -339,8 +341,8 @@ class ARPScanDetector:
         self.flow_uids[uid] = None
         while len(self.flow_uids) > self.settings.scan_max_relationships:
             self.flow_uids.popitem(last=False)
-        self._node(scope, src, smac, end)
-        self._node(scope, dst, dmac, end)
+        self._remember_node(scope, src, smac, end)
+        self._remember_node(scope, dst, dmac, end)
         for source, mac, peer, peer_mac in (
             (src, smac, dst, dmac),
             (dst, dmac, src, smac),
@@ -357,9 +359,9 @@ class ARPScanDetector:
                 previous = self.contacts.get(json.dumps([scope, mac, peer]))
                 if previous and previous.peer_mac != peer_mac:
                     target.familiar = False
-            self._contact(scope, source, mac, peer, peer_mac, end)
+            self._record_contact(scope, source, mac, peer, peer_mac, end)
 
-    def request(
+    def process_request(
         self,
         flow: Any,
         scope: str,
@@ -381,8 +383,8 @@ class ARPScanDetector:
         """
         try:
             timestamp = float(flow.starttime)
-            src, dst = unicast_ip(flow.saddr), unicast_ip(flow.daddr)
-            mac = unicast_mac(flow.src_hw) or unicast_mac(flow.smac)
+            src, dst = get_unicast_ip(flow.saddr), get_unicast_ip(flow.daddr)
+            mac = get_unicast_mac(flow.src_hw) or get_unicast_mac(flow.smac)
             if (
                 "request" not in flow.operation
                 or not src
@@ -424,7 +426,7 @@ class ARPScanDetector:
                 group.profileid, group.twid = profileid, twid
                 self.groups.move_to_end(key)
                 self.clock = max(self.clock, timestamp)
-                if not self._familiar(scope, mac, dst, progress.started):
+                if not self._is_familiar(scope, mac, dst, progress.started):
                     progress.observe(dst, flow.uid, timestamp)
                 if progress.is_due():
                     count = progress.counter.estimate()
@@ -503,7 +505,7 @@ class ARPScanDetector:
         group.profileid, group.twid = profileid, twid
         self.groups.move_to_end(key)
         self.clock = max(self.clock, timestamp)
-        self._node(scope, src, mac, timestamp)
+        self._remember_node(scope, src, mac, timestamp)
         previous = group.targets.get(dst)
         before = max(
             group.started, group.seen - self.settings.scan_window_seconds
@@ -514,7 +516,7 @@ class ARPScanDetector:
                 timestamp,
                 timestamp,
                 flow.uid,
-                self._familiar(scope, mac, dst, before),
+                self._is_familiar(scope, mac, dst, before),
                 bool(
                     known
                     and known[0]
@@ -549,7 +551,7 @@ class ARPScanDetector:
                     findings.append(finding)
         return findings
 
-    def reply(self, flow: Any, scope: str) -> None:
+    def process_reply(self, flow: Any, scope: str) -> None:
         """Record positive reply support; a missing reply is never a failure.
 
         Parameters:
@@ -558,13 +560,13 @@ class ARPScanDetector:
         """
         try:
             timestamp = float(flow.starttime)
-            src, dst = unicast_ip(flow.saddr), unicast_ip(flow.daddr)
-            smac = unicast_mac(flow.src_hw) or unicast_mac(flow.smac)
-            dmac = unicast_mac(flow.dst_hw) or unicast_mac(flow.dmac)
+            src, dst = get_unicast_ip(flow.saddr), get_unicast_ip(flow.daddr)
+            smac = get_unicast_mac(flow.src_hw) or get_unicast_mac(flow.smac)
+            dmac = get_unicast_mac(flow.dst_hw) or get_unicast_mac(flow.dmac)
             if not src or not math.isfinite(timestamp) or timestamp < 0:
                 return
             self.clock = max(self.clock, timestamp)
-            self._node(scope, src, smac, timestamp)
+            self._remember_node(scope, src, smac, timestamp)
             group = self.groups.get((scope, dmac, dst))
             target = group.targets.get(src) if group else None
             if (
@@ -608,7 +610,7 @@ class ARPScanDetector:
         for peer, target in group.targets.items():
             if target.first < before:
                 target.first = target.seen
-                target.familiar = self._familiar(
+                target.familiar = self._is_familiar(
                     group.scope, group.source_mac, peer, before
                 )
                 node = self.nodes.get((group.scope, peer))
@@ -793,7 +795,7 @@ class ARPScanDetector:
                 self.pending.discard(key)
         return findings
 
-    def history(self, timestamp: float) -> list[dict[str, Any]]:
+    def export_contacts(self, timestamp: float) -> list[dict[str, Any]]:
         """Export only bounded, recent contacts, excluding transient scan windows.
 
         Parameters:
@@ -809,7 +811,9 @@ class ARPScanDetector:
                 self.dirty = True
         return [asdict(contact) for contact in self.contacts.values()]
 
-    def restore(self, records: list[dict[str, Any]], timestamp: float) -> None:
+    def restore_contacts(
+        self, records: list[dict[str, Any]], timestamp: float
+    ) -> None:
         """Restore validated contacts without importing another run's requests.
 
         Parameters:
@@ -822,10 +826,10 @@ class ARPScanDetector:
                 if (
                     not isinstance(contact.scope, str)
                     or not 0 < len(contact.scope) <= 512
-                    or not unicast_mac(contact.source_mac)
-                    or not unicast_mac(contact.peer_mac)
-                    or not unicast_ip(contact.peer_ip)
-                    or not unicast_ip(contact.source_ip)
+                    or not get_unicast_mac(contact.source_mac)
+                    or not get_unicast_mac(contact.peer_mac)
+                    or not get_unicast_ip(contact.peer_ip)
+                    or not get_unicast_ip(contact.source_ip)
                 ):
                     continue
                 if (
@@ -865,13 +869,13 @@ class ARPScanDetector:
                     self.source_history[source] = min(
                         old[0], contact.confirmed
                     ), max(old[1], contact.seen)
-                self._node(
+                self._remember_node(
                     contact.scope,
                     contact.source_ip,
                     contact.source_mac,
                     contact.seen,
                 )
-                self._node(
+                self._remember_node(
                     contact.scope,
                     contact.peer_ip,
                     contact.peer_mac,
