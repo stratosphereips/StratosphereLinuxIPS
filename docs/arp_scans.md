@@ -1,191 +1,186 @@
 # ARP scan detection
 
-ARP is how a computer asks which MAC address owns a local IP. A computer that
-reconnects and resumes communication with many neighbours can send many normal
-ARP requests. The number of requests alone does not prove a scan.
+- ARP is how a computer asks which MAC address has a given IP in the local network.
+- A computer that reconnects to the network and goes back to talking to its neighbours sends many normal ARP requests.
+- So the number of ARP requests alone doesn't prove a scan.
+- The `arp` module tells normal requests apart from scans using:
+  - which IPs the device already talked to before.
+  - how the IPs are asked about: in order, or a lot of them.
+- No training or machine learning is used.
 
-Slips separates normal neighbour resolution from possible scanning using
-source-specific history and the shape of the search. This improves the existing
-`arp` module; it does not add a separately trained machine-learning module.
+## When is an evidence set
 
-## What causes evidence
+With the default settings of the `arp` section in `config/slips.yaml`:
 
-With the default `arp` settings:
+1. Slips counts the different IPs a device asks about in the last **30 seconds**.
+   - Asking about the same IP again counts once.
+   - **5** different IPs make Slips take a closer look.
+2. Slips waits **3 seconds** for ARP replies and connections to show up, then decides.
+   - It doesn't need another ARP packet to decide.
+3. A low threat level `ARP_SCAN` evidence is set when all of these are true:
+   - at least **10** of the IPs are unfamiliar to the device. See [what "familiar" means](#what-familiar-means).
+   - at least **80%** of all the IPs are unfamiliar.
+   - either **70%** of the requests ask about the IP right before or after the previous one, or at least **32** of the IPs are unfamiliar. So a large scan is detected even when it goes through the IPs in a random order.
+   - if Slips never saw this device have a successful connection before, at least 10 of the IPs must also be IPs that Slips never saw sending traffic in this network.
+4. If the device asked about **32** IPs or more and the conditions above are not met, an info `ARP_DISCOVERY` evidence is set.
+   - Info evidence adds nothing to the alert score and can't cause an alert.
+   - Fewer requests that don't look like a scan set no evidence.
 
-1. Consider distinct target IPs in the last **30 seconds**. Retries count once;
-   each target expires according to its own most recent request. Five targets
-   make a candidate for examination.
-2. Wait briefly, normally **3 seconds** from the candidate, for additional
-   context. The detector can finish a quiet burst without another ARP packet.
-3. Produce low-threat `ARP_SCAN` evidence when **at least 10 targets are
-   unfamiliar to this source**, **at least 80% of all targets are unfamiliar**,
-   and either at least **70% of successive distinct requests visit adjacent
-   addresses**, or at least **32 unfamiliar targets** are requested. Thus a
-   larger search can be detected even when the target order is randomized.
-   If this source has no prior successful-contact history, at least 10 targets
-   must also be addresses not previously observed sending traffic on this
-   network. Otherwise questions about already-observed devices remain ambiguous;
-   missing unicast visibility does not establish a new scan.
-4. If a burst has at least **32 targets** but does not meet the scan conditions,
-   keep it as **info-threat `ARP_DISCOVERY`**, describing broad neighbour
-   discovery. Info evidence adds nothing to the alert score and cannot trigger
-   an alert by itself. Smaller ambiguous bursts produce no scan evidence.
+Requests that are not counted:
 
-Requests with an unspecified source, a multicast/broadcast target, or equal
-source and target IPs are not scan requests. Address-conflict probes and address
-announcements therefore do not count. The existing live gateway exemption is
-retained when the interface's gateway IP is available.
+- the source IP is `0.0.0.0`.
+- the target is a multicast or broadcast IP.
+- the source and the target IPs are the same.
+- so address conflict checks and address announcements are not counted.
+- requests from the gateway, when Slips runs on an interface and knows the gateway IP.
 
-The window spans Slips time-window boundaries. One source device/address/network
-normally produces at most one finding every 300 seconds, including repeated
-sweeps. A scan finding can supersede an earlier informational discovery during
-that interval. Evidence links up to 20 representative requests;
-retries do not inflate the count or add unbounded flow IDs.
+How often an evidence is set:
+
+- The 30 seconds don't depend on Slips time windows. They can cover the end of one and the start of the next.
+- One device gets at most one evidence every 300 seconds, even if it keeps scanning.
+- An `ARP_SCAN` can still be set during these 300 seconds if only an `ARP_DISCOVERY` was set before.
+- Each evidence links to at most 20 of the requests.
 
 | Example | Result |
 | --- | --- |
-| 15 previously used neighbours queried after reconnecting | No scan evidence |
-| 12 unfamiliar consecutive addresses, with few familiar targets | Possible ARP scan |
-| 40 unfamiliar addresses in random order | Possible ARP scan |
-| 40 familiar neighbours | Informational broad discovery, not a scan alert |
-| One familiar device repeatedly queried 200 times | One target, not a scan |
-| A device is known globally, but has never been contacted by this source | Still unfamiliar to this source |
+| A device asks about 15 IPs it used before, after reconnecting | No evidence |
+| 12 unfamiliar IPs in a row, with few familiar ones | `ARP_SCAN` |
+| 40 unfamiliar IPs in a random order | `ARP_SCAN` |
+| 40 familiar IPs | `ARP_DISCOVERY` (info) |
+| The same familiar IP asked about 200 times | One target, no evidence |
+| An IP that other devices use, but this device never did | Still unfamiliar to this device |
 
-## What “familiar” means
+## What "familiar" means
 
-A neighbour must have **two completed TCP/UDP contacts carrying application
-bytes in both directions**, separated by at least `scan_familiar_min_interval_seconds`
-(300 seconds by default). An empty TCP connect probe, unanswered flow, ARP
-question, or ARP reply cannot establish familiarity. Repeated copies of the same
-connection UID are ignored. This is evidence of prior use, not a declaration
-that the computer or its traffic is safe.
+An IP is familiar to a device when the device had **two TCP or UDP connections** to it, with data sent in both directions, at least `scan_familiar_min_interval_seconds` (300 seconds) apart.
 
-The successful contacts must predate the burst's first request, or the beginning
-of the current rolling window when a source sends continuously. Familiarity
-within that window cannot be established by its own traffic. As old requests
-expire, confirmed use from before a later window can help that later decision;
-a busy source does not keep its first-capture unfamiliar flags forever.
-Only local IPv4 contacts are learned: both endpoints must belong to the recorded
-local subnet, or, when that subnet is unavailable, both must already have been
-observed sending ARP on the link. Both endpoints need individual MAC identities;
-missing MACs can be filled from previously observed senders. An IP asked about
-in an ARP request is not thereby recorded as alive.
+- These don't make an IP familiar:
+  - an empty TCP connection.
+  - a connection that got no answer.
+  - an ARP request or an ARP reply.
+- The same connection seen twice counts once.
+- Familiar means "this device used this IP before". It doesn't mean the device or its traffic is safe.
+- The two connections must have happened before the ARP requests being checked. Requests can't make their own targets familiar.
+- Only connections inside the local IPv4 network are learned:
+  - both IPs must be in the local subnet.
+  - if Slips doesn't know the subnet, both IPs must have been seen sending ARP before.
+  - both sides need a MAC address. A missing MAC is filled from what Slips saw before.
+- Asking about an IP in an ARP request doesn't prove that the IP exists.
+- What a device knows is kept per source MAC, destination IP and MAC, gateway MAC and subnet.
+  - Another device, another network, or a destination that changed its MAC starts from zero.
+- A familiar IP can still be part of a scan. A device can't hide a scan by adding a few familiar IPs to it.
 
-History is specific to the source MAC and destination IP/MAC, within the gateway
-MAC and subnet. A different source, different network, or observed change in the
-neighbour's MAC does not inherit an exception. A known neighbour can still be
-part of a scan; a source cannot bypass detection of its unfamiliar targets simply
-by including a few familiar neighbours.
+What the evidence says about replies and connections:
 
-Observed ARP replies and subsequent two-way application traffic appear in the
-finding. Sufficient observed application traffic reduces scan confidence, but a
-reply alone does not prove the requester is benign. Missing replies or traffic
-are treated as **unknown**, never as failures: a passive capture may see broadcast
-ARP but miss another device's unicast exchanges, and Zeek may log a connection
-only after it ends. Initial discovery on a new network and authorized inventory
-tools can still resemble scanning. The evidence explains the observed pattern;
-ARP alone cannot establish the requester's intent.
+- It shows how many targets sent an ARP reply, and how many the device then had a normal connection with.
+- Normal connections to most of the targets lower the confidence. Replies alone don't.
+- Missing replies or connections are treated as unknown, not as a failure:
+  - Slips may see the broadcast ARP request but not the traffic between two other devices.
+  - Zeek logs a connection only when it ends.
 
-## Checking which rule created an evidence record
+Limits:
 
-New ARP records save the target counts, the configured minimum unfamiliar
-count, and the other conditions used for that decision. The web displays these
-saved values. By default the minimum is **10 target IPs**, not ten minutes.
-Seven linked requests alone cannot satisfy that minimum.
+- A device joining a new network, and inventory tools, can still look like a scan.
+- The evidence explains what was seen. ARP alone can't tell why the device did it.
 
-Older records without this assessment are labeled **Legacy ARP scan evidence**.
-Their linked flow count does not show how many neighbours were unfamiliar.
-They are preserved as historical records, not presented as a decision made by
-the current detector.
+## Checking which rule set an evidence
 
-A worker must belong to the currently running Slips coordinator, even when
-the same output directory is reused with `--keep-history`. Evidence writes
-check that coordinator's PID. Module and profiler-worker processes also watch
-their actual spawning parent's death sentinel. If that parent dies abruptly,
-the worker exits within about one second instead of consuming a later run's
-traffic. Normal shutdown still performs its regular checkpoint and cleanup.
-The watcher waits locally; it does not poll Redis or scan the process table.
+- Each new ARP evidence stores the numbers it is based on: how many targets, how many were unfamiliar, and the settings used.
+  - The default minimum is **10 unfamiliar IPs**. 7 linked requests alone can't reach it.
+- The web interface shows these numbers.
+- Evidence from older Slips versions doesn't have them and is labeled **Legacy ARP scan evidence**.
+  - It is kept as is. The number of flows linked to it doesn't say how many IPs were unfamiliar.
 
-## Restarting, changing networks and storage
+Workers and reused output directories:
 
-Live capture keeps its bounded contact checkpoint in
-`<permanent_dir>/arp/contacts.sqlite`. Restarting Slips restores contacts for the
-same verified network and devices. No blanket startup grace period is used.
-Without a verified gateway/subnet, context belongs to this run/interface and is
-not reused by another run. Imported PCAP/Zeek logs always start with independent
-history, checkpointed under `<output_dir>/arp/contacts.sqlite`; they never load or
-alter live contacts, even when they reuse private IP addresses.
+- A Slips worker only handles the traffic of the Slips run that started it, even when the same output directory is used again with `--keep-history`.
+- If the main Slips process dies suddenly, its workers exit within about a second.
+- A normal shutdown still saves and cleans up as usual.
 
-No existing host names or host-history data are deleted. Relationships expire
-after the configured number of days without successful use. All request,
-relationship, sender and duplicate-flow caches have explicit size limits. At
-capacity old context is discarded and a rate-limited warning reports this;
-forgotten neighbours may be considered unfamiliar again. Target-limit findings
-explicitly mark their counts as partial.
+## Restarts, changing networks and storage
 
-The ARP worker consumes the existing connection channel to learn context. It
-uses bounded in-memory operations, caches network state for five seconds and
-does no database queries or disk writes for each contact. Its separate,
-single-writer SQLite checkpoint cannot lock the main detection database. A dirty
-snapshot is saved periodically and on clean shutdown. A busy checkpoint is
-retried later without blocking the profiler. A crash can lose learning since the
-last checkpoint. The former ARP evidence-combining timer thread is no longer
-needed.
+Where the learned connections are saved:
+
+- On an interface: `<permanent_dir>/arp/contacts.sqlite`.
+  - After a restart they are loaded again for the same network (same gateway and subnet) and the same devices.
+  - So Slips doesn't need a quiet period after starting.
+  - If Slips can't tell which network it's on, what it learns is only used in the current run.
+- PCAPs and Zeek logs: `<output_dir>/arp/contacts.sqlite`.
+  - They always start from zero.
+  - They never read or change what was learned on an interface, even if they use the same private IPs.
+
+What is forgotten, and when:
+
+- A record is dropped after `scan_familiar_retention_days` without a connection.
+- Everything kept in memory has a maximum size. When it's full:
+  - the oldest records are dropped and Slips prints a warning.
+  - a forgotten IP may be treated as unfamiliar again.
+  - an evidence that reached the limit of IPs per device says that its numbers are partial.
+- Host names and the history of hosts stored by Slips are never deleted by this.
+
+Performance:
+
+- Nothing is read from or written to disk for each packet.
+- The gateway and subnet are looked up at most once every 5 seconds.
+- The file is saved every `scan_checkpoint_seconds` if something changed, and when Slips stops normally.
+- It's a separate file, so saving it never locks the main Slips database. If the file is busy, Slips tries again later.
+- If Slips crashes, what it learned since the last save is lost.
 
 ## Configuration
 
-Put these options in the **`arp:` section** of your Slips YAML. They are also
-shown by the web Configuration tab; the main configuration template includes
-short explanations for every option. Restart Slips after changing them.
+- Put these options in the `arp:` section of your Slips YAML config file.
+- Restart Slips after changing them.
+- They are also shown in the Configuration tab of the web interface.
 
-| Option | Default | What it does and why |
+| Option | Default | What it does |
 | --- | --- | --- |
-| `scan_window_seconds` | 30 | Seconds of requests considered together. Old target requests expire independently. |
-| `scan_min_targets` | 5 | Minimum distinct targets before examining a candidate. This count alone does not produce evidence. |
-| `scan_min_unfamiliar_targets` | 10 | Minimum targets without prior source-specific use for a scan. Allows smaller ordinary discovery bursts. |
-| `scan_min_unfamiliar_ratio` | 0.8 | Required unfamiliar share. Avoids treating a few new neighbours among familiar ones as a scan. |
-| `scan_broad_targets` | 32 | This many unfamiliar targets can establish a large search without ordered addresses. Bursts of this size lacking enough scan indicators become informational discovery. |
-| `scan_ordered_ratio` | 0.7 | Share of consecutive distinct targets whose IPs differ by one, in either direction. Supports smaller ordered sweeps. |
-| `scan_context_wait_seconds` | 3 | Short wait after candidate creation for context. Zero decides immediately; it does not create a startup blind period. |
-| `scan_alert_cooldown_seconds` | 300 | Gap between ordinary findings and the unfamiliar-probe-free gap ending compact tracking. Stronger confidence and logarithmic continuations bypass reporting cooldown. |
-| `scan_familiar_min_interval_seconds` | 300 | Minimum separation between two successful contacts before a neighbour is familiar. Stops a single short discovery burst from creating its own benign history. |
-| `scan_familiar_retention_days` | 30 | Days since last successful use before contact history expires. Handles changes while keeping history bounded. |
-| `scan_checkpoint_seconds` | 120 | Minimum interval between dirty history saves. Larger values reduce writes but risk more lost learning on a crash. |
-| `scan_max_sources` | 256 | Maximum device/address/network request groups. Oldest-used context is evicted at capacity. |
-| `scan_max_targets` | 512 | Maximum distinct targets and representative UIDs per group. Counts become partial at capacity. |
-| `scan_max_relationships` | 8192 | Maximum source-to-neighbour history records; separately caps observed senders and recently seen connection UIDs. Higher limits retain more context at a memory/disk cost. |
+| `scan_window_seconds` | 30 | Seconds of ARP requests that Slips looks at together. |
+| `scan_min_targets` | 5 | Different IPs a device has to ask about before Slips takes a closer look. This number alone sets no evidence. |
+| `scan_min_unfamiliar_targets` | 10 | How many of the IPs have to be unfamiliar for a scan. |
+| `scan_min_unfamiliar_ratio` | 0.8 | Share of the IPs that has to be unfamiliar. Stops a few new IPs among many familiar ones from being reported. |
+| `scan_broad_targets` | 32 | With this many unfamiliar IPs, the order of the requests doesn't matter. This many IPs without the other signs of a scan set an `ARP_DISCOVERY`. |
+| `scan_ordered_ratio` | 0.7 | Share of requests that ask about the IP right before or after the previous one. Catches smaller scans that go in order. |
+| `scan_context_wait_seconds` | 3 | Seconds to wait for replies and connections before deciding. 0 decides right away. |
+| `scan_alert_cooldown_seconds` | 300 | Minimum seconds between two evidence about the same device. A scan with a higher confidence is still reported right away. A confirmed scan is over after this many seconds without requests to unfamiliar IPs. |
+| `scan_familiar_min_interval_seconds` | 300 | Minimum seconds between the two connections that make an IP familiar. Stops one short burst from making its own targets familiar. |
+| `scan_familiar_retention_days` | 30 | Days without a connection before a familiar IP is forgotten. |
+| `scan_checkpoint_seconds` | 120 | Seconds between saves to disk. A higher number writes less, and loses more if Slips crashes. |
+| `scan_max_sources` | 256 | Maximum devices followed at the same time. The one that was quiet the longest is dropped first. |
+| `scan_max_targets` | 512 | Maximum IPs remembered per device. When reached, the evidence says its numbers are partial. |
+| `scan_max_relationships` | 8192 | Maximum "device knows IP" records. A higher number remembers more and uses more memory and disk. |
 
-Counts must satisfy `scan_min_targets ≤ scan_min_unfamiliar_targets ≤
-scan_broad_targets ≤ scan_max_targets`. Invalid settings stop this module's
-initialization with an explanatory error instead of silently changing the rule.
+- The numbers must follow `scan_min_targets ≤ scan_min_unfamiliar_targets ≤ scan_broad_targets ≤ scan_max_targets`.
+- With invalid settings the `arp` module doesn't start, and prints an error that says which setting is wrong.
 
 ## Evidence in the web interface
 
-Evidence and Hosts show either **ARP_SCAN** or **ARP_DISCOVERY** with its actual
-threat, confidence, explanation and triggering requests. The investigation pane
-shows target counts, prior familiar/unfamiliar counts, observed replies and
-observed application traffic. Structured decision details are retained in
-`detection_details.arp_scan`, including the thresholds used by that run. These
-details are separate from P2P report provenance and survive P2P annotation.
-Old evidence without these details retains its legacy five-target rule
-explanation; upgrading never rewrites historical findings or scores.
+- Evidence and Hosts show `ARP_SCAN` or `ARP_DISCOVERY` with its threat level, confidence, description and the requests that caused it.
+- The investigation pane shows how many targets there were, how many were familiar and unfamiliar, how many replied, and how many had normal connections.
+- These numbers, and the settings used in that run, are stored in `detection_details.arp_scan` of the evidence.
+- Old evidence without these numbers keeps its old description (5 targets rule). Upgrading Slips never changes old evidence or scores.
 
-## Fully supported and continuing ARP scans
+## Scans that keep going
 
-ARP uses the shared [scan progress policy](scan_progress.md) only after its
-novelty and search-pattern checks pass. At least twice
-`scan_min_unfamiliar_targets` (minimum 20) with 90% unfamiliar targets can raise
-confidence to 95%. At least ten times the threshold (minimum 100) with 95%
-unfamiliar targets can reach 100%. A missing source MAC, truncated target context or observed ordinary
-application use of at least 80% of the targets prevents this promotion. Missing
-replies remain unknown. Broad known/familiar-neighbour discovery remains info
-evidence; its count cannot turn it into a certain scan.
+ARP scans use the same rules as the other scans, see [scan confidence and scans that keep going](scan_progress.md).
 
-At 100%, full request-target records are released and a fixed 1 KiB counter
-with at most 20 sample request IDs tracks **unfamiliar targets**. Familiar
-neighbours never increase this count or extend the scan. New evidence appears
-near 1,000, 10,000, and larger powers of ten, clearly marked approximate. The
-web pane labels these as continuations and does not present the original
-confirmation's familiar/reply/use counts as fresh measurements. The threat
-remains low. A gap of `scan_alert_cooldown_seconds` without unfamiliar requests
-starts fresh detection; the persistent successful-contact history is preserved.
+The confidence goes up with the number of unfamiliar IPs (default settings):
+
+| Confidence | Needs |
+| --- | --- |
+| 95% | at least 20 unfamiliar IPs (twice `scan_min_unfamiliar_targets`), and 90% of the IPs unfamiliar |
+| 100% | at least 100 unfamiliar IPs (10 times `scan_min_unfamiliar_targets`), and 95% of the IPs unfamiliar |
+
+- The confidence is not raised when:
+  - the source MAC is missing.
+  - the limit of IPs per device was reached.
+  - the device had normal connections with 80% or more of the targets.
+- `ARP_DISCOVERY` stays info, however many IPs are asked about.
+
+Once a scan reaches 100%:
+
+- Slips stops keeping every target, and keeps a small counter (1 KB) and at most 20 request IDs instead.
+- Only unfamiliar IPs are counted. Familiar IPs don't make the scan bigger or longer.
+- A new evidence is set when the count reaches around 1,000, then 10,000 and so on. Its count is marked as approximate.
+- The web interface labels this evidence as a continuing scan, and doesn't show the reply and connection numbers of the first evidence as if they were new.
+- The threat level stays low.
+- After `scan_alert_cooldown_seconds` without requests to unfamiliar IPs the scan is over, and the next requests are checked from zero. What Slips learned about familiar IPs is kept.
