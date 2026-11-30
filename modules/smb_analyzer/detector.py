@@ -6,7 +6,7 @@ from collections import OrderedDict
 from itertools import islice
 from dataclasses import dataclass, field
 from typing import Any
-from slips_files.common.scan_progress import ConfirmedScan, scan_confidence
+from slips_files.common.scan_progress import ConfirmedScan, get_scan_confidence
 
 from .settings import Settings
 
@@ -242,10 +242,10 @@ class Detector:
             context.scan_seen = max(context.scan_seen, ts)
         output: list[Finding] = []
         if not self.settings.rule(kind)[0]:
-            if progress.due():
-                progress.reported()
+            if progress.is_due():
+                progress.mark_reported()
             return output
-        if progress.due():
+        if progress.is_due():
             count = progress.counter.estimate()
             self._emit(
                 output,
@@ -261,7 +261,7 @@ class Detector:
                 count_unit=progress.unit,
             )
             if output:
-                progress.reported()
+                progress.mark_reported()
         return output
 
     def _analyze(
@@ -287,7 +287,7 @@ class Detector:
             verified_ratio = sum(v[2] == "failed" for v in probes) / len(
                 probes
             )
-            confidence = scan_confidence(
+            confidence = get_scan_confidence(
                 self.settings.rule("SMB_SCAN")[2],
                 len(probes),
                 self.settings.scan_min_hosts,
@@ -328,12 +328,12 @@ class Detector:
             len(hosts) >= self.settings.share_min_hosts
             or len(share_names) >= self.settings.share_min_names
         ):
-            host_confidence = scan_confidence(
+            host_confidence = get_scan_confidence(
                 self.settings.rule("SMB_SHARE_SWEEP")[2],
                 len(hosts),
                 self.settings.share_min_hosts,
             )
-            name_confidence = scan_confidence(
+            name_confidence = get_scan_confidence(
                 self.settings.rule("SMB_SHARE_SWEEP")[2],
                 len(share_names),
                 self.settings.share_min_names,
