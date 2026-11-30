@@ -44,7 +44,7 @@ class ARPScanSettings:
     scan_max_relationships: int = 8192
 
     @classmethod
-    def from_config(cls, conf: Any) -> "ARPScanSettings":
+    def load_from_config(cls, conf: Any) -> "ARPScanSettings":
         """Read and validate the arp section.
 
         Parameters:
