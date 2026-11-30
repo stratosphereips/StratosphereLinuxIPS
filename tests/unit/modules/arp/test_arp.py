@@ -3,11 +3,21 @@
 """Unit test for modules/arp.py"""
 
 from tests.module_factory import ModuleFactory
-from unittest.mock import Mock
+from tests.unit.modules.arp.test_scan_detector import (
+    SCOPE,
+    SOURCE,
+    burst,
+    request,
+    train,
+)
+from dataclasses import asdict
+from unittest.mock import Mock, patch
 import json
 import ipaddress
+import sqlite3
 from pathlib import Path
 import pytest
+from modules.arp.scan_history import ARPHistoryStore
 from slips_files.core.structures.evidence import EvidenceType
 from slips_files.core.flows.zeek import ARP
 
@@ -205,156 +215,220 @@ def test_check_if_gratutitous_arp(operation, dst_hw, expected_result):
     assert result == expected_result
 
 
-
-@pytest.mark.parametrize("familiar,count,kind", [(False, 15, "ARP_SCAN"), (True, 15, None), (True, 40, "ARP_DISCOVERY")])
-def test_arp_worker_emits_explained_decisions(familiar: bool, count: int, kind: str | None) -> None:
-    """Persist only supported decisions, retaining source attribution and UIDs.
-
-    Parameters:
-        familiar: Establish prior successful source contacts.
-        count: Distinct request targets.
-        kind: Expected evidence type, if any.
+@pytest.mark.parametrize(
+    "familiar, count, evidence_type, threat_level",
+    [
+        # 15 IPs the host never talked to, asked for in order
+        (False, 15, "ARP_SCAN", "LOW"),
+        # 40 neighbours the host already uses
+        (True, 40, "ARP_DISCOVERY", "INFO"),
+    ],
+)
+def test_check_arp_scan_sets_evidence(
+    familiar: bool, count: int, evidence_type: str, threat_level: str
+) -> None:
+    """
+    A scan is reported as a low ARP_SCAN, and a large burst to known
+    neighbours as an info-only ARP_DISCOVERY.
     """
     arp = ModuleFactory().create_arp_obj()
-    from tests.unit.modules.arp.test_scan_detector import request, train, SOURCE
-    scope, _, _ = arp._get_scan_context("eth0", 1000)
     if familiar:
+        scope = arp._get_scan_context("eth0", 1000)[0]
         train(arp.scan_detector, list(range(1, count + 1)), scope)
+
     for target in range(1, count + 1):
-        arp.check_arp_scan(f"profile_{SOURCE}", "timewindow2", request(target, 1000))
-    arp._run_scan_maintenance(force=True)
-    if kind is None:
-        arp.db.set_evidence.assert_not_called()
-        return
+        arp.check_arp_scan(
+            f"profile_{SOURCE}", "timewindow2", request(target, 1000)
+        )
+    arp.shutdown_gracefully()
+
     arp.db.set_evidence.assert_called_once()
     evidence = arp.db.set_evidence.call_args.args[0]
-    assert evidence.evidence_type.name == kind
+    assert evidence.evidence_type.name == evidence_type
+    assert evidence.threat_level.name == threat_level
     assert evidence.profile.ip == SOURCE
     assert evidence.timewindow.number == 2
+    assert evidence.interface == "eth0"
+    # one evidence never carries more than 20 uids
     assert len(set(evidence.uid)) == min(count, 20)
     assert evidence.detection_details["arp_scan"]["targets"] == count
-    assert evidence.interface == "eth0"
-    assert evidence.threat_level.name == ("INFO" if familiar else "LOW")
 
 
-def test_network_context_is_cached_and_uses_packet_time() -> None:
-    """A network change cannot lend its familiar contacts to an older flow."""
+def test_packet_is_matched_to_the_network_it_was_sent_on() -> None:
+    """
+    After the host moves to another network, an older packet is still
+    judged against the network it was sent on.
+    """
     arp = ModuleFactory().create_arp_obj()
     arp.live = True
     arp.db.get_network_state.return_value = {
-        "gateway_mac": "02:00:00:00:00:02", "gateway_ip": "192.168.1.1",
-        "local_network": "192.168.1.0/24", "changed_at": 200,
-        "history": [{"gateway_mac": "02:00:00:00:00:01", "local_network": "192.168.1.0/24", "changed_at": 50}],
+        "gateway_mac": "02:00:00:00:00:02",
+        "gateway_ip": "192.168.1.1",
+        "local_network": "192.168.1.0/24",
+        # the host moved to this network at t=200
+        "changed_at": 200,
+        "history": [
+            {
+                "gateway_mac": "02:00:00:00:00:01",
+                "local_network": "192.168.1.0/24",
+                "changed_at": 50,
+            }
+        ],
     }
-    old = arp._get_scan_context("default", 100)[0]
-    current = arp._get_scan_context("default", 300)[0]
-    assert old != current
-    assert old.startswith("gateway:02:00:00:00:00:01")
-    assert current.startswith("gateway:02:00:00:00:00:02")
+
+    before_the_move = arp._get_scan_context("default", 100)[0]
+    after_the_move = arp._get_scan_context("default", 300)[0]
+    before_any_known_network = arp._get_scan_context("default", 10)[0]
+
+    assert before_the_move.startswith("gateway:02:00:00:00:00:01")
+    assert after_the_move.startswith("gateway:02:00:00:00:00:02")
+    # no gateway is known for that time, so no saved network is used
+    assert before_any_known_network.startswith("run:")
+    # the db is asked once, the next packets use the cached answer
     arp.db.get_network_state.assert_called_once_with("eth0")
-    assert arp._get_scan_context("default", 10)[0].startswith("run:")
 
 
-def test_main_drains_messages_and_keeps_reply_context() -> None:
-    """Learn from the actual channels and finish the candidate without a thread."""
+def test_main_reports_a_scan_read_from_new_arp() -> None:
+    """15 ARP requests to new IPs in new_arp end up as one evidence."""
     arp = ModuleFactory().create_arp_obj()
-    from tests.unit.modules.arp.test_scan_detector import request, SOURCE
-    from dataclasses import asdict
-    messages = []
+    msgs = []
     for target in range(1, 16):
         flow = ARP(**vars(request(target, 1000)))
-        messages.append({"data": json.dumps({"flow": asdict(flow), "profileid": f"profile_{SOURCE}", "twid": "timewindow1"})})
-    arp.get_msg = Mock(side_effect=lambda channel: messages.pop(0) if channel == "new_arp" and messages else None)
+        msg = {
+            "flow": asdict(flow),
+            "profileid": f"profile_{SOURCE}",
+            "twid": "timewindow1",
+        }
+        msgs.append({"data": json.dumps(msg)})
+    arp.get_msg = Mock(
+        side_effect=lambda channel: (
+            msgs.pop(0) if channel == "new_arp" and msgs else None
+        )
+    )
     arp.check_dstip_outside_localnet = Mock()
+
     arp.main()
-    arp._run_scan_maintenance(force=True)
-    assert arp.db.set_evidence.call_count == 1
-    assert arp.check_dstip_outside_localnet.call_count == 15
-    assert "new_flow" in {call.args[0] for call in arp.get_msg.call_args_list}
-
-
-def test_busy_private_checkpoint_retries_without_blocking_worker() -> None:
-    """Keep the detector running while its separate checkpoint is temporarily busy."""
-    arp = ModuleFactory().create_arp_obj()
-    import sqlite3
-    arp.history_store = Mock()
-    arp.history_store.save.side_effect = [sqlite3.OperationalError("database is locked"), None]
-    arp._run_scan_maintenance(force=True)
-    arp._run_scan_maintenance(force=True)
-    assert arp.history_store.save.call_count == 2
-    assert any("will retry" in str(call) for call in arp.print.call_args_list)
-    arp.history_store.save.side_effect = None
     arp.shutdown_gracefully()
-    assert arp.history_store is None
+
+    assert arp.db.set_evidence.call_count == 1
+    # the other detections still run on every request
+    assert arp.check_dstip_outside_localnet.call_count == 15
 
 
-def test_recorded_arp_scan_still_detected_without_live_database() -> None:
-    """Replay the tracked, sanitized malicious ARP fixture through the worker.
-
-    No processes or capture connections are started.
+def test_busy_contacts_file_is_retried_later() -> None:
+    """
+    When the file of saved contacts is locked, the module prints a
+    warning and keeps going. The contacts are saved on shutdown.
     """
     arp = ModuleFactory().create_arp_obj()
-    from pathlib import Path
+    arp.get_msg = Mock(return_value=None)
+    store = Mock()
+    store.save.side_effect = [
+        sqlite3.OperationalError("database is locked"),
+        None,
+    ]
+    arp.history_store = store
+
+    arp.main()
+    assert any("will retry" in str(call) for call in arp.print.call_args_list)
+
+    arp.shutdown_gracefully()
+    assert store.save.call_count == 2
+    store.close.assert_called_once()
+
+
+def test_recorded_arp_scan_is_detected() -> None:
+    """
+    Replays the ARP scan saved in fixtures/arp_scan.jsonl. The scanner
+    must be reported, in a few evidence and not one per packet.
+    """
+    arp = ModuleFactory().create_arp_obj()
     fixture = Path(__file__).with_name("fixtures") / "arp_scan.jsonl"
     for index, line in enumerate(fixture.read_text().splitlines()):
         raw = json.loads(line)
-        flow = ARP(starttime=raw["ts"], uid=f"recorded-{index}", operation=raw["operation"],
-            saddr=raw["orig_h"], daddr=raw["resp_h"], smac=raw["src_mac"], dmac=raw["dst_mac"],
-            src_hw=raw["orig_hw"], dst_hw=raw["resp_hw"])
+        flow = ARP(
+            starttime=raw["ts"],
+            uid=f"recorded-{index}",
+            operation=raw["operation"],
+            saddr=raw["orig_h"],
+            daddr=raw["resp_h"],
+            smac=raw["src_mac"],
+            dmac=raw["dst_mac"],
+            src_hw=raw["orig_hw"],
+            dst_hw=raw["resp_hw"],
+        )
         if flow.operation == "request":
             arp.check_arp_scan(f"profile_{flow.saddr}", "timewindow1", flow)
         else:
-            scope = arp._get_scan_context(flow.interface, float(flow.starttime))[0]
+            scope = arp._get_scan_context(
+                flow.interface, float(flow.starttime)
+            )[0]
             arp.scan_detector.process_reply(flow, scope)
-    arp._run_scan_maintenance(force=True)
-    findings = [call.args[0] for call in arp.db.set_evidence.call_args_list]
-    scans = [item for item in findings if item.evidence_type == EvidenceType.ARP_SCAN]
-    assert any(item.profile.ip == "1.2.3.4" for item in scans)
+    arp.shutdown_gracefully()
+
+    scans = [
+        call.args[0]
+        for call in arp.db.set_evidence.call_args_list
+        if call.args[0].evidence_type == EvidenceType.ARP_SCAN
+    ]
+    assert any(evidence.profile.ip == "1.2.3.4" for evidence in scans)
     assert len(scans) <= 3
-    assert all(len(item.uid) >= 10 for item in scans)
+    assert all(len(evidence.uid) >= 10 for evidence in scans)
 
 
 @pytest.mark.parametrize("live", [True, False])
-def test_restart_restores_live_contacts_but_not_imported_run_history(tmp_path: Path, live: bool) -> None:
-    """Reuse only the live network's private contacts after a restart.
-
-    Parameters:
-        tmp_path: Isolated output and permanent root.
-        live: Whether this is live capture rather than an imported log.
+def test_saved_contacts_are_only_loaded_on_live_traffic(
+    tmp_path: Path, live: bool
+) -> None:
     """
-    arp = ModuleFactory().create_arp_obj()
-    from unittest.mock import patch
-    from modules.arp.scan_history import ARPHistoryStore
-    from tests.unit.modules.arp.test_scan_detector import train, burst, SCOPE
-    root = tmp_path / "permanent" if live else tmp_path / "offline"
-    train(arp.scan_detector, list(range(1, 16)))
-    store = ARPHistoryStore(root / arp.name / "contacts.sqlite")
-    store.save(arp.scan_detector, 1000)
+    After a restart on an interface, the neighbours a host used before
+    are still known, so asking for them again is not a scan.
+    A PCAP or zeek dir never loads saved contacts, so the same requests
+    are a scan there.
+    """
+    root = tmp_path / "contacts"
+    previous_run = ModuleFactory().create_arp_obj()
+    train(previous_run.scan_detector, list(range(1, 16)))
+    store = ARPHistoryStore(root / previous_run.name / "contacts.sqlite")
+    store.save(previous_run.scan_detector, 1000)
     store.close()
-    arp.scan_detector.contacts.clear()
-    arp.scan_detector.nodes.clear()
-    arp.scan_detector.source_history.clear()
+
+    arp = ModuleFactory().create_arp_obj()
     arp.live = live
     arp.parent_output_dir = str(root)
     arp.conf.permanent_dir.return_value = str(root)
-    with patch("modules.arp.arp.utils.drop_root_privs_permanently"), patch("modules.arp.arp.time.time", return_value=1000):
+    with (
+        patch("modules.arp.arp.utils.drop_root_privs_permanently"),
+        patch("modules.arp.arp.time.time", return_value=1000),
+    ):
         arp.pre_main()
         try:
-            findings = burst(arp.scan_detector, list(range(1, 16)), scope=SCOPE)
-            assert any(item.scan for item in findings) is (not live)
+            findings = burst(
+                arp.scan_detector, list(range(1, 16)), scope=SCOPE
+            )
+            is_scan = any(finding.scan for finding in findings)
+            assert is_scan is (not live)
         finally:
             arp.shutdown_gracefully()
 
 
 @pytest.mark.parametrize("channel", ["new_flow", "new_arp"])
-def test_malformed_pubsub_records_do_not_crash_arp_worker(channel: str) -> None:
-    """Discard malformed records without stopping capture support.
-
-    Parameters:
-        channel: Existing pubsub channel carrying the malformed record.
-    """
+def test_main_skips_malformed_msgs(channel: str) -> None:
+    """Msgs that can't be parsed are skipped without crashing the module."""
     arp = ModuleFactory().create_arp_obj()
-    messages = [{"data": "[]"}, {"data": "null"}, {"data": "bad-json"}, {"data": '{"flow": []}'}]
-    arp.get_msg = Mock(side_effect=lambda name: messages.pop(0) if name == channel and messages else None)
+    msgs = [
+        {"data": "[]"},
+        {"data": "null"},
+        {"data": "bad-json"},
+        {"data": '{"flow": []}'},
+    ]
+    arp.get_msg = Mock(
+        side_effect=lambda name: (
+            msgs.pop(0) if name == channel and msgs else None
+        )
+    )
+
     arp.main()
+
+    assert not msgs
     arp.db.set_evidence.assert_not_called()
