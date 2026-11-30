@@ -9,7 +9,7 @@ from statistics import median
 from typing import Any
 
 from slips_files.common.anomaly_detection import robust_location_scale
-from slips_files.common.flow_direction import tcp_initiator_is_known
+from slips_files.common.flow_direction import is_tcp_initiator_known
 from .settings import Settings
 
 
@@ -47,7 +47,7 @@ class Observation:
                 flow.get("proto", "")
             ).lower() not in {"tcp", "udp"}:
                 return None
-            if not tcp_initiator_is_known(
+            if not is_tcp_initiator_known(
                 str(flow["proto"]), flow.get("history")
             ):
                 return None
