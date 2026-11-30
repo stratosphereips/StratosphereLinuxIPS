@@ -5,7 +5,7 @@ from slips_files.common.slips_utils import utils
 from collections.abc import Callable
 import time
 
-from .scan_detector import ScanFlow
+from .scan_detector import Finding, ScanFlow
 from .scan_settings import ScanSettings
 from .vertical_detector import VerticalDetector
 from slips_files.core.structures.evidence import (
@@ -25,32 +25,42 @@ from slips_files.core.structures.flow_attributes import (
     Protocol,
 )
 
+# how often slips' own P2P connections are read from the database again
+P2P_REFRESH_SECONDS = 5
+MAX_P2P_TUPLES = 8192
+# an evidence lists at most this many flow uids
+MAX_EVIDENCE_UIDS = 20
+
 
 class VerticalPortscan:
     """
-    Check distinct failed destination ports for the arriving flow's host.
-    Report logarithmic port-count milestones to avoid repeated evidence.
-    Counts are scoped to a source profile, destination and time window.
+    Gives each flow to the VerticalDetector once, and sets a
+    VERTICAL_PORT_SCAN evidence when a source fails to reach many ports of
+    the same host.
     """
 
     def __init__(
         self,
         db: object,
         settings: ScanSettings | None = None,
-        scope: Callable | None = None,
+        get_scope: Callable | None = None,
     ) -> None:
-        """Initialize bounded scan state and optional shared network resolution.
-
+        """
         Parameters:
-            db: Existing database facade used only for evidence and P2P context.
-            settings: Validated limits, or defaults.
-            scope: Cached network identity resolver supplied by the module.
+            db: the slips database manager.
+            settings: the network_discovery settings. the defaults are
+                used if not given.
+            get_scope: HorizontalPortscan.get_scope(), to tell which
+                network a flow was seen in. the interface of the flow is
+                used if not given.
         """
         self.db = db
         self.settings = settings or ScanSettings()
         self.settings.validate()
         self.detector = VerticalDetector(self.settings)
-        self.scope = scope
+        self.get_scope = get_scope
+        # slips' own P2P connections in both directions, as
+        # (src ip, src port, dst ip, dst port)
         self.p2p_tuples: set[tuple] = set()
         self.next_p2p_refresh = 0.0
         # to keep track of the max dports reported per timewindow
@@ -148,15 +158,18 @@ class VerticalPortscan:
         flow: dict | None = None,
         summary_state: str = "",
     ) -> None:
-        """Check the arriving flow's destination instead of rescanning all hosts.
+        """
+        Checks for vertical port scans by the given profile.
 
         Parameters:
-            profileid: Original source profile receiving the event.
-            twid: Time window containing the failed-port counters.
-            flow: Current connection metadata; omit for an explicit full check.
-            summary_state: Profiler fallback for inputs without packet history.
+            profileid: the profile of the source IP.
+            twid: the timewindow the evidence is set in.
+            flow: the flow as sent in the new_flow channel. only this flow
+                is checked. when not given, all the destinations of the
+                profile are checked using the database instead.
+            summary_state: "Established" or "Not Established" as decided by
+                the profiler. used for flows without packet history.
         """
-        protocols = (Protocol.TCP, Protocol.UDP)
         if flow is not None:
             self.check_flow(profileid, twid, flow, summary_state)
             return
@@ -167,18 +180,14 @@ class VerticalPortscan:
         # it misses scans hitting open ports, but in practice this is
         # negligible. Focusing on non-ESTABLISHED states significantly
         # reduces false positives while preserving the port-scan signal.
-        for protocol in protocols:
+        for protocol in (Protocol.TCP, Protocol.UDP):
             # For each dstip, see if the amount of ports
             # connections is over the threshold
             for (
                 dstip,
                 first_seen_ts,
-            ) in (
-                ((flow["daddr"], flow["starttime"]),)
-                if flow is not None
-                else self.db.get_dstips_with_not_established_flows(
-                    profileid, twid, protocol
-                )
+            ) in self.db.get_dstips_with_not_established_flows(
+                profileid, twid, protocol
             ):
                 if not (
                     utils.are_detection_modules_interested_in_this_ip(dstip)
@@ -250,58 +259,103 @@ class VerticalPortscan:
         raw: dict,
         summary_state: str = "",
     ) -> None:
-        """Detect from the event without reading accumulated Redis scan totals.
+        """
+        Checks if a flow makes its source a vertical port scanner, using
+        only what the detector remembers (nothing is read from redis).
 
         Parameters:
-            profileid: Source profile of the event.
-            twid: Evidence attribution time window.
-            raw: Original-direction connection metadata.
-            summary_state: Profiler fallback for incomplete legacy summaries.
+            profileid: the profile of the source IP of the flow.
+            twid: the timewindow the evidence is set in.
+            raw: the flow as sent in the new_flow channel.
+            summary_state: "Established" or "Not Established" as decided by
+                the profiler. used for flows without packet history.
         """
         if not isinstance(raw, dict) or raw.get("saddr") != profileid.ip:
             return
-        flow = ScanFlow.from_flow(
+        flow = ScanFlow.build_from_flow(
             raw, summary_state or raw.get("interpreted_state", "")
         )
         if flow is None:
             return
-        scope = self.scope(flow) if self.scope else flow.interface
+        if self.get_scope:
+            scope = self.get_scope(flow)
+        else:
+            scope = flow.interface
         if scope is None:
             return
-        now = time.monotonic()
-        if flow.proto == "tcp" and now >= self.next_p2p_refresh:
-            self.next_p2p_refresh = now + 5
-            self.p2p_tuples.clear()
-            for item in self.db.get_authenticated_p2p_connections():
-                try:
-                    entry = (
-                        str(item["local_ip"]),
-                        int(item["local_port"]),
-                        str(item["remote_ip"]),
-                        int(item["remote_port"]),
-                    )
-                except (KeyError, TypeError, ValueError):
-                    continue
-                self.p2p_tuples.add(entry)
-                self.p2p_tuples.add((entry[2], entry[3], entry[0], entry[1]))
-                if len(self.p2p_tuples) >= 8192:
-                    break
-        if (
-            flow.proto == "tcp"
-            and (flow.src, flow.sport, flow.dst, flow.port) in self.p2p_tuples
-        ):
+        if self._is_p2p_flow(flow):
             return
-        finding = self.detector.process(flow, scope)
+        finding = self.detector.process_flow(flow, scope)
         if finding is None:
             return
+        self._set_evidence_of_finding(profileid, twid, flow, finding)
+        if finding.threat in {"medium", "high"}:
+            self.db.mark_ip_as_port_scanner(flow.src, str(twid))
+
+    def _is_p2p_flow(self, flow: ScanFlow) -> bool:
+        """
+        Checks if a TCP flow is one of slips' own P2P connections, those
+        aren't port scans.
+        """
+        if flow.proto != "tcp":
+            return False
+        now = time.monotonic()
+        if now >= self.next_p2p_refresh:
+            self.next_p2p_refresh = now + P2P_REFRESH_SECONDS
+            self._refresh_p2p_connections()
+        return (flow.src, flow.sport, flow.dst, flow.port) in self.p2p_tuples
+
+    def _refresh_p2p_connections(self) -> None:
+        """
+        Reads slips' own P2P connections from the database again. It's
+        done every few seconds instead of on every flow to keep the checks
+        cheap.
+        """
+        self.p2p_tuples.clear()
+        for connection in self.db.get_authenticated_p2p_connections():
+            try:
+                local_ip = str(connection["local_ip"])
+                local_port = int(connection["local_port"])
+                remote_ip = str(connection["remote_ip"])
+                remote_port = int(connection["remote_port"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            self.p2p_tuples.add((local_ip, local_port, remote_ip, remote_port))
+            self.p2p_tuples.add((remote_ip, remote_port, local_ip, local_port))
+            if len(self.p2p_tuples) >= MAX_P2P_TUPLES:
+                break
+
+    def _set_evidence_of_finding(
+        self,
+        profileid: ProfileID,
+        twid: TimeWindow,
+        flow: ScanFlow,
+        finding: Finding,
+    ) -> None:
+        """
+        Sets a VERTICAL_PORT_SCAN evidence for a scan found by the detector.
+
+        Parameters:
+            profileid: the profile of the scanning IP.
+            twid: the timewindow the evidence is set in.
+            flow: the flow that triggered the finding.
+            finding: the scan to report.
+        """
         count = finding.target_count or len(finding.flows)
         uids = list(
-            finding.sample_uids or tuple(p.uid for p in finding.flows[-20:])
+            finding.sample_uids
+            or tuple(p.uid for p in finding.flows[-MAX_EVIDENCE_UIDS:])
         )
+        if finding.approximate:
+            count_label = "approximately "
+            period_label = "over the continuing scan"
+        else:
+            count_label = ""
+            period_label = "within"
         description = (
             f"Vertical port scan from {flow.src} to {flow.dst}: "
-            f"{'approximately ' if finding.approximate else ''}{count} distinct {flow.proto.upper()} destination ports "
-            f"{'over the continuing scan' if finding.approximate else 'within'} {finding.window:g} seconds. "
+            f"{count_label}{count} distinct {flow.proto.upper()} destination ports "
+            f"{period_label} {finding.window:g} seconds. "
             f"{finding.reason}. Confidence: {finding.confidence:g}."
         )
         self.db.set_evidence(
@@ -319,5 +373,3 @@ class VerticalPortscan:
                 proto=Proto(flow.proto),
             )
         )
-        if finding.threat in {"medium", "high"}:
-            self.db.mark_ip_as_port_scanner(flow.src, str(twid))
