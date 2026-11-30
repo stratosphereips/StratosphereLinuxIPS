@@ -68,7 +68,7 @@ class ARPHistoryStore:
                     records.append(value)
             except (ValueError, TypeError):
                 continue
-        detector.restore(list(reversed(records)), timestamp)
+        detector.restore_contacts(list(reversed(records)), timestamp)
         total = self.connection.execute(
             "SELECT COUNT(*) FROM contacts"
         ).fetchone()[0]
@@ -81,7 +81,7 @@ class ARPHistoryStore:
             detector: Learned contacts, with no transient request state.
             timestamp: Clock used for retention cleanup.
         """
-        records = detector.history(timestamp)
+        records = detector.export_contacts(timestamp)
         if not detector.dirty:
             return
         rows = [

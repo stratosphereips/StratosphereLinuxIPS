@@ -28,7 +28,7 @@ def test_configuration_reads_arp_section_and_defaults() -> None:
     _factory = ModuleFactory()
     conf = Mock()
     conf.read_configuration.side_effect = lambda section, name, default: 60 if name == "scan_window_seconds" else default
-    settings = ARPScanSettings.from_config(conf)
+    settings = ARPScanSettings.load_from_config(conf)
     assert settings.scan_window_seconds == 60
     assert settings.scan_min_unfamiliar_targets == 10
     assert all(call.args[0] == "arp" for call in conf.read_configuration.call_args_list)
