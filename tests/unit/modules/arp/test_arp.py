@@ -306,12 +306,12 @@ def test_arp_worker_emits_explained_decisions(familiar: bool, count: int, kind: 
     """
     arp = ModuleFactory().create_arp_obj()
     from tests.unit.modules.arp.test_scan_detector import request, train, SOURCE
-    scope, _, _ = arp._scan_context("eth0", 1000)
+    scope, _, _ = arp._get_scan_context("eth0", 1000)
     if familiar:
         train(arp.scan_detector, list(range(1, count + 1)), scope)
     for target in range(1, count + 1):
         arp.check_arp_scan(f"profile_{SOURCE}", "timewindow2", request(target, 1000))
-    arp._scan_maintenance(force=True)
+    arp._run_scan_maintenance(force=True)
     if kind is None:
         arp.db.set_evidence.assert_not_called()
         return
@@ -335,13 +335,13 @@ def test_network_context_is_cached_and_uses_packet_time() -> None:
         "local_network": "192.168.1.0/24", "changed_at": 200,
         "history": [{"gateway_mac": "02:00:00:00:00:01", "local_network": "192.168.1.0/24", "changed_at": 50}],
     }
-    old = arp._scan_context("default", 100)[0]
-    current = arp._scan_context("default", 300)[0]
+    old = arp._get_scan_context("default", 100)[0]
+    current = arp._get_scan_context("default", 300)[0]
     assert old != current
     assert old.startswith("gateway:02:00:00:00:00:01")
     assert current.startswith("gateway:02:00:00:00:00:02")
     arp.db.get_network_state.assert_called_once_with("eth0")
-    assert arp._scan_context("default", 10)[0].startswith("run:")
+    assert arp._get_scan_context("default", 10)[0].startswith("run:")
 
 
 def test_main_drains_messages_and_keeps_reply_context() -> None:
@@ -356,7 +356,7 @@ def test_main_drains_messages_and_keeps_reply_context() -> None:
     arp.get_msg = Mock(side_effect=lambda channel: messages.pop(0) if channel == "new_arp" and messages else None)
     arp.check_dstip_outside_localnet = Mock()
     arp.main()
-    arp._scan_maintenance(force=True)
+    arp._run_scan_maintenance(force=True)
     assert arp.db.set_evidence.call_count == 1
     assert arp.check_dstip_outside_localnet.call_count == 15
     assert "new_flow" in {call.args[0] for call in arp.get_msg.call_args_list}
@@ -368,8 +368,8 @@ def test_busy_private_checkpoint_retries_without_blocking_worker() -> None:
     import sqlite3
     arp.history_store = Mock()
     arp.history_store.save.side_effect = [sqlite3.OperationalError("database is locked"), None]
-    arp._scan_maintenance(force=True)
-    arp._scan_maintenance(force=True)
+    arp._run_scan_maintenance(force=True)
+    arp._run_scan_maintenance(force=True)
     assert arp.history_store.save.call_count == 2
     assert any("will retry" in str(call) for call in arp.print.call_args_list)
     arp.history_store.save.side_effect = None
@@ -393,9 +393,9 @@ def test_recorded_arp_scan_still_detected_without_live_database() -> None:
         if flow.operation == "request":
             arp.check_arp_scan(f"profile_{flow.saddr}", "timewindow1", flow)
         else:
-            scope = arp._scan_context(flow.interface, float(flow.starttime))[0]
-            arp.scan_detector.reply(flow, scope)
-    arp._scan_maintenance(force=True)
+            scope = arp._get_scan_context(flow.interface, float(flow.starttime))[0]
+            arp.scan_detector.process_reply(flow, scope)
+    arp._run_scan_maintenance(force=True)
     findings = [call.args[0] for call in arp.db.set_evidence.call_args_list]
     scans = [item for item in findings if item.evidence_type == EvidenceType.ARP_SCAN]
     assert any(item.profile.ip == "1.2.3.4" for item in scans)
