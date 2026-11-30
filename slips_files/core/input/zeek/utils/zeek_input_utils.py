@@ -13,6 +13,7 @@ from pathlib import Path
 from re import split
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from slips_files.common.parsers.run_profiles import LITE_LIVE
 from slips_files.common.slips_utils import utils
 from modules.supported_module_names import Modules
 from slips_files.core.input.zeek.utils.dos_protector import DoSProtector
@@ -561,6 +562,7 @@ class ZeekInputUtils:
         constructs the zeek command based on the user given
         pcap/interface/packet filter/etc.
         """
+        lite_live = self.input.conf.run_profile == LITE_LIVE
         builder = ZeekCommandBuilder(
             zeek_or_bro=self.input.zeek_or_bro,
             input_type=self.input.input_type,
@@ -568,9 +570,13 @@ class ZeekInputUtils:
             enable_rotation=self.input.enable_rotation,
             tcp_inactivity_timeout=int(self.input.tcp_inactivity_timeout),
             packet_filter=self.input.packet_filter,
+            lite_live=lite_live,
         )
 
         cmd = builder.build(pcap_or_interface, tcpdump_filter=tcpdump_filter)
+        if lite_live:
+            return cmd
+
         packet_options = self.input.conf.read_configuration(
             Modules.BEACONING.value, "packet_timing", {}
         )

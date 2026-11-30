@@ -23,6 +23,10 @@ from slips_files.common.parsers.analysis_config import (
     isolated_analysis_config,
     isolated_analysis_output,
 )
+from slips_files.common.parsers.run_profiles import (
+    apply_run_profile,
+    get_run_profile,
+)
 from slips_files.common.input_type import InputType
 from slips_files.common.slips_utils import utils
 
@@ -49,6 +53,9 @@ class ConfigParser(object):
         configfile: str = self.get_config_file()
         self.config = self.read_config_file(configfile)
         self.source_config = self.config
+        self.run_profile = get_run_profile()
+        if self.run_profile:
+            self.config = apply_run_profile(self.config, self.run_profile)
         analysis_output = isolated_analysis_output()
         self.isolated_analysis = analysis_output is not None
         if self.isolated_analysis:
