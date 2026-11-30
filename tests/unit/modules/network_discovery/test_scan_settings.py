@@ -39,7 +39,7 @@ def test_config_defaults_and_overrides() -> None:
     module = ModuleFactory().create_horizontal_portscan_obj()
     conf = Mock()
     conf.read_configuration.side_effect = lambda section, name, default: 50 if name == "horizontal_fast_min_targets" else default
-    settings = ScanSettings.from_config(conf)
+    settings = ScanSettings.load_from_config(conf)
     assert settings.horizontal_fast_min_targets == 50
     assert settings.horizontal_slow_min_targets == module.settings.horizontal_slow_min_targets
     assert all(c.args[0] == "network_discovery" for c in conf.read_configuration.call_args_list)
