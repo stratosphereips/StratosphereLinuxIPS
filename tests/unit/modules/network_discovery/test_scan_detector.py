@@ -34,7 +34,7 @@ def test_flow_classification(change: object, kind: object) -> None:
         kind: Parameterized scenario value.
     """
     module = ModuleFactory().create_horizontal_portscan_obj()
-    assert ScanFlow.from_flow(conn(0, **change)).kind == kind
+    assert ScanFlow.build_from_flow(conn(0, **change)).kind == kind
     assert not module.detector.groups
 
 
@@ -55,7 +55,7 @@ def test_invalid_and_nonunicast_flows_are_ignored(change: object) -> None:
     module = ModuleFactory().create_horizontal_portscan_obj()
     if change.get("saddr") != "bad":
         send(module, conn(0, **change))
-    assert ScanFlow.from_flow(conn(0, **change)) is None
+    assert ScanFlow.build_from_flow(conn(0, **change)) is None
     assert not module.detector.groups
 
 
@@ -227,7 +227,7 @@ def test_cached_counts_stay_correct_after_success_and_p2p_removal() -> None:
     for i in range(9):
         send(module, conn(i))
     group = next(iter(module.detector.groups.values()))
-    module.detector.forget(group, "10.0.0.1")
+    module.detector.forget_target(group, "10.0.0.1")
     send(module, conn(1, starttime=1010, state="SF", history="ShADadFf", sbytes=4, dbytes=4))
     assert group.counts[("fast", "tcp")] == 7
     for i in range(9, 12):

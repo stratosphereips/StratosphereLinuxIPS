@@ -1,23 +1,258 @@
-"""Bounded, packet-time horizontal scan analysis independent of databases."""
+"""
+Detects horizontal port scans (one source trying the same port on many
+hosts) from the flows as they arrive.
+
+Everything is kept in memory, nothing is read from the database here. How
+much is remembered is capped by the network_discovery settings, so a busy
+network can't make it grow forever.
+"""
 
 import ipaddress
 import math
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from slips_files.common.flow_direction import (
     get_zeek_history_in_final_direction,
 )
-
-from .scan_settings import ScanSettings
-from .distinct_targets import DistinctTargets
 from slips_files.common.scan_progress import get_scan_confidence
+
+from .distinct_targets import DistinctTargets
+from .scan_settings import ScanSettings
+
+THREAT_RANKS = {"low": 1, "medium": 2, "high": 3}
+# the flow kinds that count as a failed attempt to reach a destination
+FAILED_KINDS = {"syn", "rejected", "flags", "udp", "unknown"}
+# each probe family, and the flow kinds that belong to it
+FAMILY_KINDS = (
+    ("tcp", {"syn", "rejected"}),
+    ("connect", {"connect"}),
+    ("flags", {"flags"}),
+    ("udp", {"udp"}),
+    ("unknown", {"unknown"}),
+)
+# zeek conn states of a TCP connection that was answered by the destination
+ANSWERED_CONN_STATES = {"SF", "S1", "S2", "S3", "RSTO"}
+# zeek conn states of a TCP connection that failed
+FAILED_CONN_STATES = {"S0", "REJ", "INT", "S_", "S_R", "S_RA"}
+# the probes of a confirmed scan are checked in batches of this size
+PROGRESS_BATCH_SIZE = 32
+# how many example flows are kept for a confirmed scan that is still going
+MAX_SAMPLE_FLOWS = 20
+
+
+class FlowCounters(NamedTuple):
+    """The packet and byte counts of a flow, and how long it lasted."""
+
+    spkts: int
+    dpkts: int
+    sbytes: int
+    dbytes: int
+    duration: float
+    # False when the input only has the total number of packets, not how
+    # many were sent by each side
+    has_pkts_per_direction: bool
+
+
+def _read_flow_counters(flow: dict[str, Any]) -> FlowCounters:
+    """
+    Reads the packet and byte counts of a flow.
+
+    Parameters:
+        flow: the flow as sent by the profiler.
+
+    Returns:
+        the counts. argus and nfdump flows only have a total number of
+        packets, which is used as the packets sent by the source.
+    """
+    duration = float(flow.get("dur", 0))
+    spkts, dpkts = int(flow.get("spkts", 0)), int(flow.get("dpkts", 0))
+    has_pkts_per_direction = spkts + dpkts > 0
+    if not has_pkts_per_direction and flow.get("type_") in {
+        "argus",
+        "nfdump",
+    }:
+        spkts = int(flow.get("pkts", 0))
+    return FlowCounters(
+        spkts,
+        dpkts,
+        int(flow.get("sbytes", 0)),
+        int(flow.get("dbytes", 0)),
+        duration,
+        has_pkts_per_direction,
+    )
+
+
+def _are_flow_values_valid(
+    proto: str, dport: int, sport: int, start: float, counters: FlowCounters
+) -> bool:
+    """
+    Checks that a flow is TCP or UDP, has valid ports and times, and that
+    the source sent at least one packet.
+    """
+    return not (
+        proto not in {"tcp", "udp"}
+        or not 0 < dport <= 65535
+        or not 0 <= sport <= 65535
+        or not math.isfinite(start)
+        or not math.isfinite(counters.duration)
+        or not math.isfinite(start + counters.duration)
+        or min(
+            start,
+            counters.duration,
+            counters.spkts,
+            counters.dpkts,
+            counters.sbytes,
+            counters.dbytes,
+        )
+        < 0
+        or counters.spkts == 0
+    )
+
+
+def _are_endpoints_valid(
+    src: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    dst: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> bool:
+    """
+    Checks that the flow is between two different hosts, and that neither
+    of them is a multicast, broadcast, loopback or unspecified address.
+    """
+    if src.version != dst.version or src == dst:
+        return False
+    return not any(
+        ip.is_multicast
+        or ip.is_unspecified
+        or ip.is_loopback
+        or str(ip) == "255.255.255.255"
+        for ip in (src, dst)
+    )
+
+
+def _get_packet_history(flow: dict[str, Any], state: str) -> str:
+    """
+    Returns the zeek history of a flow (the letters that say which packets
+    were seen), or "" if the flow doesn't have a real one.
+
+    zeek's state_hist falls back to the conn state when there's no
+    history. A conn state doesn't prove that a SYN was seen, so it's
+    not used as a history.
+
+    Parameters:
+        flow: the flow as sent by the profiler.
+        state: the zeek conn state of the flow.
+    """
+    history = flow.get("history")
+    if not history:
+        history = flow.get("state_hist", "")
+        if history == state:
+            history = ""
+    return get_zeek_history_in_final_direction(str(history or ""))
+
+
+def _get_udp_kind(counters: FlowCounters, summary_state: str) -> str:
+    """
+    Decides the kind of a UDP flow, see ScanFlow for the kinds.
+
+    Parameters:
+        counters: the packet and byte counts of the flow.
+        summary_state: "Established" or "Not Established" as decided by
+            the profiler.
+    """
+    if counters.has_pkts_per_direction:
+        if counters.dpkts:
+            return "success"
+        return "udp"
+    if summary_state == "Established":
+        return "success"
+    return "unknown"
+
+
+def _get_kind_of_new_tcp_connection(
+    history: str, state: str, counters: FlowCounters
+) -> str:
+    """
+    Decides the kind of a TCP flow that started with a SYN.
+
+    Parameters:
+        history: the zeek history of the flow.
+        state: the zeek conn state of the flow.
+        counters: the packet and byte counts of the flow.
+    """
+    was_answered = "h" in history or state in ANSWERED_CONN_STATES
+    if was_answered:
+        was_closed_without_data = (
+            counters.sbytes == counters.dbytes == 0
+            and counters.duration <= 3
+            and ("F" in history or "R" in history)
+        )
+        if was_closed_without_data:
+            return "connect"
+        return "success"
+    if state == "REJ" or "r" in history:
+        return "rejected"
+    return "syn"
+
+
+def _get_tcp_kind(
+    history: str, state: str, summary_state: str, counters: FlowCounters
+) -> str:
+    """
+    Decides the kind of a TCP flow, see ScanFlow for the kinds.
+
+    Parameters:
+        history: the zeek history of the flow, "" if it doesn't have one.
+        state: the zeek conn state of the flow.
+        summary_state: "Established" or "Not Established" as decided by
+            the profiler. only used when there's no history.
+        counters: the packet and byte counts of the flow.
+    """
+    if "S" in history:
+        return _get_kind_of_new_tcp_connection(history, state, counters)
+    if not history:
+        if state in FAILED_CONN_STATES or summary_state == "Not Established":
+            return "unknown"
+        if summary_state == "Established":
+            return "success"
+        return "background"
+    # the SYN wasn't seen, so this is a connection that started before
+    # slips did, or a few stray packets
+    has_data = (
+        counters.sbytes or counters.dbytes or "D" in history or "d" in history
+    )
+    if has_data:
+        if counters.sbytes and counters.dbytes and "h" in history:
+            return "success"
+        return "background"
+    is_ack_or_fin_only = (
+        set(history) <= {"A", "F"}
+        and counters.spkts <= 2
+        and counters.dpkts == 0
+        and counters.duration <= 1
+    )
+    if is_ack_or_fin_only:
+        return "flags"
+    return "background"
 
 
 @dataclass(frozen=True, slots=True)
 class ScanFlow:
-    """Only the connection attributes needed for scan analysis."""
+    """
+    The few fields of a connection that scan detection needs.
+
+    "kind" says what the flow looks like:
+        syn: a TCP SYN that got no answer.
+        rejected: a TCP SYN that was refused.
+        connect: a TCP connection that was opened and closed right away
+            without sending data. this is how an open port looks in a scan.
+        flags: one or two ACK/FIN-only packets that got no answer.
+        udp: UDP packets that got no answer.
+        unknown: a failed flow without enough details to tell which of
+            the above it is.
+        success: the destination answered, so this is normal use.
+        background: anything else. the detectors ignore it.
+    """
 
     uid: str
     src: str
@@ -31,129 +266,68 @@ class ScanFlow:
     interface: str
     sport: int
 
-    @property
-    def family(self) -> str:
-        """Return the probe family, grouping rejected and unanswered SYNs."""
-        return "tcp" if self.kind in {"syn", "rejected"} else self.kind
+    def get_family(self) -> str:
+        """
+        Returns the probe family of this flow. Unanswered and refused SYNs
+        are both "tcp" so they're counted together, every other kind is
+        its own family.
+        """
+        if self.kind in {"syn", "rejected"}:
+            return "tcp"
+        return self.kind
 
     @classmethod
-    def from_flow(
+    def build_from_flow(
         cls, flow: dict[str, Any], summary_state: str = ""
     ) -> "ScanFlow | None":
-        """Validate a connection and identify observed probes or successful use.
+        """
+        Builds a ScanFlow from a flow of the new_flow channel.
 
         Parameters:
-            flow: Original-direction flow summary from the profiler.
-            summary_state: Coarse profiler state for legacy summaries.
+            flow: the flow as sent by the profiler, with the source and
+                destination of the original connection.
+            summary_state: "Established" or "Not Established" as decided by
+                the profiler. only used for flows without packet history.
 
         Returns:
-            Compact observation, or None for unsupported or malformed traffic.
+            the ScanFlow, or None if the flow is broken or isn't a TCP/UDP
+            flow between two different hosts.
         """
         try:
             src = ipaddress.ip_address(flow["saddr"])
             dst = ipaddress.ip_address(flow["daddr"])
             proto = str(flow["proto"]).lower()
-            port, sport = int(flow["dport"]), int(flow["sport"])
-            start, duration = float(flow["starttime"]), float(
-                flow.get("dur", 0)
-            )
-            spkts, dpkts = int(flow.get("spkts", 0)), int(flow.get("dpkts", 0))
-            directional_counts = spkts + dpkts > 0
-            if not directional_counts and flow.get("type_") in {
-                "argus",
-                "nfdump",
-            }:
-                spkts = int(flow.get("pkts", 0))
-            sent, received = int(flow.get("sbytes", 0)), int(
-                flow.get("dbytes", 0)
-            )
+            dport, sport = int(flow["dport"]), int(flow["sport"])
+            start = float(flow["starttime"])
+            counters = _read_flow_counters(flow)
+            uid = flow["uid"]
             if (
-                proto not in {"tcp", "udp"}
-                or not 0 < port <= 65535
-                or not 0 <= sport <= 65535
-                or not math.isfinite(start)
-                or not math.isfinite(duration)
-                or not math.isfinite(start + duration)
-                or min(start, duration, spkts, dpkts, sent, received) < 0
-                or spkts == 0
-                or not isinstance(flow["uid"], str)
-                or not flow["uid"]
-                or src.version != dst.version
-                or src == dst
-                or any(
-                    ip.is_multicast
-                    or ip.is_unspecified
-                    or ip.is_loopback
-                    or str(ip) == "255.255.255.255"
-                    for ip in (src, dst)
+                not _are_flow_values_valid(
+                    proto, dport, sport, start, counters
                 )
+                or not isinstance(uid, str)
+                or not uid
+                or not _are_endpoints_valid(src, dst)
             ):
                 return None
-            state = str(flow.get("state", ""))
-            # Conn.state_hist falls back to conn_state when history is missing.
-            # Only actual packet history establishes that a SYN was observed.
-            history = flow.get("history")
-            if not history:
-                history = flow.get("state_hist", "")
-                if history == state:
-                    history = ""
-            history = get_zeek_history_in_final_direction(str(history or ""))
-            kind = "background"
             if proto == "udp":
-                if directional_counts:
-                    kind = "success" if dpkts else "udp"
-                else:
-                    kind = (
-                        "success"
-                        if summary_state == "Established"
-                        else "unknown"
-                    )
-            elif "S" in history:
-                if "h" in history or state in {"SF", "S1", "S2", "S3", "RSTO"}:
-                    kind = (
-                        "connect"
-                        if sent == received == 0
-                        and duration <= 3
-                        and ("F" in history or "R" in history)
-                        else "success"
-                    )
-                elif state == "REJ" or "r" in history:
-                    kind = "rejected"
-                else:
-                    kind = "syn"
-            elif not history and (
-                state in {"S0", "REJ", "INT", "S_", "S_R", "S_RA"}
-                or summary_state == "Not Established"
-            ):
-                kind = "unknown"
-            elif not history and summary_state == "Established":
-                kind = "success"
-            elif sent or received or "D" in history or "d" in history:
-                kind = (
-                    "success"
-                    if sent and received and "h" in history
-                    else "background"
-                )
-            elif (
-                history
-                and set(history) <= {"A", "F"}
-                and spkts <= 2
-                and dpkts == 0
-                and duration <= 1
-            ):
-                kind = "flags"
+                kind = _get_udp_kind(counters, summary_state)
+            else:
+                state = str(flow.get("state", ""))
+                history = _get_packet_history(flow, state)
+                kind = _get_tcp_kind(history, state, summary_state, counters)
             return cls(
-                flow["uid"],
-                str(src),
-                str(dst),
-                port,
-                proto,
-                start,
-                start + duration,
-                spkts,
-                kind,
-                str(flow.get("interface") or "default"),
-                sport,
+                uid=uid,
+                src=str(src),
+                dst=str(dst),
+                port=dport,
+                proto=proto,
+                start=start,
+                end=start + counters.duration,
+                packets=counters.spkts,
+                kind=kind,
+                interface=str(flow.get("interface") or "default"),
+                sport=sport,
             )
         except (KeyError, TypeError, ValueError, OverflowError):
             return None
@@ -161,50 +335,94 @@ class ScanFlow:
 
 @dataclass(slots=True)
 class Target:
-    """Retain one probe and the latest successful use per destination."""
+    """
+    What a source did with one destination IP: its latest failed attempt,
+    and the last time the destination answered it.
+    """
 
-    seen: float
-    success: float = -math.inf
+    last_seen: float
+    last_success: float = -math.inf
+    # the latest failed attempt. None if the destination answered after it
     probe: ScanFlow | None = None
-    familiar: bool = False
+    # True if the source used this destination successfully a short while
+    # before the probe. such a probe is probably a failed reconnection, so
+    # it isn't counted as a scanned target
+    was_recently_used: bool = False
 
 
 @dataclass(slots=True)
 class ScanProgress:
-    """Keep a fixed-size counter and small samples after scan confirmation."""
+    """
+    Follows a scan after it was confirmed. Instead of remembering every
+    target, it keeps a small fixed-size counter and a few example flows,
+    so a huge scan doesn't use more memory than a small one.
+    """
 
     started: float
     last_probe: float
     family: str = "tcp"
     threat: str = "high"
     counter: DistinctTargets = field(default_factory=DistinctTargets)
+    # probes waiting to be checked against slips' own P2P connections
     pending: list[ScanFlow] = field(default_factory=list)
     samples: OrderedDict[str, ScanFlow] = field(default_factory=OrderedDict)
+    # the number of targets that triggers the next evidence
     next_milestone: int = 1000
 
 
 @dataclass(frozen=True, slots=True)
 class ProgressBatch:
-    """Probes awaiting a single batched P2P exclusion check."""
+    """
+    New probes of a confirmed scan. They are handed out together so slips'
+    own P2P connections can be filtered out with one database call.
+    """
 
     flows: tuple[ScanFlow, ...]
 
 
+class ScanPeriod(NamedTuple):
+    """One of the two time periods a scan is looked for in (fast or slow)."""
+
+    name: str
+    seconds: float
+    min_targets: int
+
+
+class LastReport(NamedTuple):
+    """The last finding that was reported for one probe family of a group."""
+
+    time: float
+    threat_rank: int
+    confidence: float
+
+
 @dataclass(slots=True)
 class Group:
-    """Bound targets for one network, source, protocol and destination port."""
+    """
+    Everything remembered about one source trying one destination port, in
+    one network and one protocol.
+    """
 
-    seen: float
+    last_seen: float
     targets: OrderedDict[str, Target] = field(default_factory=OrderedDict)
-    evaluated: float = -math.inf
+    last_evaluated: float = -math.inf
+    # how many targets count as scanned, per (period name, probe family).
+    # kept up to date on every flow so the targets don't need recounting
     counts: Counter[tuple[str, str]] = field(default_factory=Counter)
-    reports: dict[str, tuple[float, int, float]] = field(default_factory=dict)
+    last_reports: dict[str, LastReport] = field(default_factory=dict)
+    # only set once the scan is confirmed
     progress: ScanProgress | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Finding:
-    """An explained scan candidate whose UIDs refer to actual contributing probes."""
+    """
+    A detected scan and why it was detected.
+
+    flows are the probes that make up the scan. For a confirmed scan that
+    is still going only a few example flows are kept, and target_count is
+    an estimate of how many targets were scanned so far (approximate=True).
+    """
 
     flows: tuple[ScanFlow, ...]
     threat: str
@@ -217,413 +435,726 @@ class Finding:
     sample_uids: tuple[str, ...] = ()
 
 
+def _are_targets_close_together(probes: list[ScanFlow]) -> bool:
+    """
+    Checks if most of the probed IPs are neighbours, the way a scanner
+    walks through a subnet.
+
+    Parameters:
+        probes: the probes to check, at least one.
+
+    Returns:
+        True if 80% or more of the IPs are in the same /24 (/64 for IPv6),
+        and they fill at least half of the range between the lowest and the
+        highest of them.
+    """
+    ips_per_subnet: dict[int, list[int]] = {}
+    for probe in probes:
+        ip = ipaddress.ip_address(probe.dst)
+        host_bits = 8 if ip.version == 4 else 64
+        ips_per_subnet.setdefault(int(ip) >> host_bits, []).append(int(ip))
+    biggest_subnet = max(ips_per_subnet.values(), key=len)
+    covered_range = max(biggest_subnet) - min(biggest_subnet) + 1
+    return (
+        len(biggest_subnet) / len(probes) >= 0.8
+        and len(biggest_subnet) / covered_range >= 0.5
+    )
+
+
 class ScanDetector:
-    """Analyze rolling target counts with bounded memory and no database queries."""
+    """
+    Looks for horizontal port scans in the flows it's given.
+
+    Flows are grouped by (network, source IP, protocol, destination port).
+    For each group it remembers the destinations tried lately and whether
+    they answered, then checks how many new destinations failed within a
+    fast and a slow period.
+    """
 
     def __init__(self, settings: ScanSettings) -> None:
-        """Initialize analysis limits and empty state.
-
+        """
         Parameters:
-            settings: Validated observation and resource limits.
+            settings: the network_discovery settings, already validated.
         """
         self.settings = settings
         self.groups: OrderedDict[tuple[str, str, str, int], Group] = (
             OrderedDict()
         )
-        self.clock = -math.inf
+        # start time of the newest flow seen so far. it's used as "now"
+        # instead of the wall clock, so a pcap is analyzed the same way no
+        # matter how fast it's read
+        self.now = -math.inf
+        # how many groups and targets were dropped to stay within the limits
         self.capacity_evictions = 0
-        self._periods = (
-            (
+        self.periods = (
+            ScanPeriod(
                 "fast",
                 settings.horizontal_fast_window_seconds,
                 settings.horizontal_fast_min_targets,
             ),
-            (
+            ScanPeriod(
                 "slow",
                 settings.horizontal_slow_window_seconds,
                 settings.horizontal_slow_min_targets,
             ),
         )
 
-    def process(
+    def process_flow(
         self, flow: ScanFlow, scope: str
     ) -> tuple[Group, Finding | ProgressBatch] | None:
-        """Update one target and evaluate eligible groups at a bounded cadence.
+        """
+        Adds a flow to what's known about its source and port, then checks
+        if that source is scanning.
 
         Parameters:
-            flow: Validated original-direction connection.
-            scope: Capture interface and observed network identity.
+            flow: the flow to add.
+            scope: the network the flow was seen in, so the same IP in
+                two networks isn't mixed up.
 
         Returns:
-            Group and finding or P2P-check batch, or None without a candidate.
+            None when there's nothing to report. otherwise the group and
+            either a Finding, or a ProgressBatch if the scan was already
+            confirmed and its new probes still need the P2P check.
         """
-        s = self.settings
-        # Failed attempts may be logged only after long retransmission timeouts.
-        # Their start times, rather than timeout duration, define the scan burst.
-        self.clock = max(self.clock, flow.start)
-        retention = max(
-            s.horizontal_slow_window_seconds,
-            s.horizontal_success_history_seconds,
+        # failed attempts are often logged late, after their retries time
+        # out. so the start of the flow is what says when the probe happened
+        self.now = max(self.now, flow.start)
+        oldest_kept = self.now - max(
+            self.settings.horizontal_slow_window_seconds,
+            self.settings.horizontal_success_history_seconds,
         )
-        cutoff = self.clock - retention
-        while self.groups and next(iter(self.groups.values())).seen < cutoff:
-            self.groups.popitem(last=False)
-        if flow.end < cutoff or flow.kind == "background":
+        self._drop_idle_groups(oldest_kept)
+        if flow.end < oldest_kept or flow.kind == "background":
             return None
-        key = (scope, flow.src, flow.proto, flow.port)
-        group = self.groups.get(key)
-        if group is None:
-            group = Group(self.clock)
-            self.groups[key] = group
-        group.seen = self.clock
-        self.groups.move_to_end(key)
+        group = self._get_or_create_group(
+            (scope, flow.src, flow.proto, flow.port)
+        )
         if group.progress:
-            progress = group.progress
-            if (
-                self.clock - progress.last_probe
-                < s.horizontal_alert_cooldown_seconds
-            ):
-                if (
-                    flow.family != progress.family
-                    or flow.start < progress.started
-                ):
+            if self._is_confirmed_scan_still_going(group.progress):
+                batch = self._queue_probe_of_confirmed_scan(
+                    group.progress, flow
+                )
+                if batch is None:
                     return None
-                progress.last_probe = max(progress.last_probe, flow.start)
-                progress.pending.append(flow)
-                if len(progress.pending) < 32:
-                    return None
-                batch = ProgressBatch(tuple(progress.pending))
-                progress.pending.clear()
                 return group, batch
             group.progress = None
-        if len(self.groups) > s.horizontal_max_groups:
+        self._drop_oldest_group_if_full()
+        family = flow.get_family()
+        multiples_before = self._get_threshold_multiples(group, family)
+        self._record_flow(group, flow)
+        if flow.kind == "success":
+            return None
+        if not self._should_evaluate(group, family, multiples_before):
+            return None
+        self._recount_group(group, oldest_kept)
+        finding = self.get_finding(group, scope, flow.src)
+        if finding is None:
+            return None
+        return group, finding
+
+    def _drop_idle_groups(self, oldest_kept: float) -> None:
+        """
+        Forgets the groups that had no flows for longer than what's worth
+        remembering.
+
+        Parameters:
+            oldest_kept: groups last seen before this time are dropped.
+        """
+        while (
+            self.groups
+            and next(iter(self.groups.values())).last_seen < oldest_kept
+        ):
+            self.groups.popitem(last=False)
+
+    def _get_or_create_group(self, key: tuple[str, str, str, int]) -> Group:
+        """
+        Returns the group of this (network, source, protocol, port), and
+        marks it as the most recently used one.
+        """
+        group = self.groups.get(key)
+        if group is None:
+            group = Group(self.now)
+            self.groups[key] = group
+        group.last_seen = self.now
+        self.groups.move_to_end(key)
+        return group
+
+    def _drop_oldest_group_if_full(self) -> None:
+        """Drops the least recently used group when there are too many."""
+        if len(self.groups) > self.settings.horizontal_max_groups:
             self.groups.popitem(last=False)
             self.capacity_evictions += 1
-        target = group.targets.get(flow.dst)
-        before = {
-            name: group.counts[(name, flow.family)] // minimum
-            for name, _, minimum in self.periods()
+
+    def _is_confirmed_scan_still_going(self, progress: ScanProgress) -> bool:
+        """
+        Checks if the confirmed scan had a probe recently. Once it's quiet
+        for horizontal_alert_cooldown_seconds, it's considered over.
+        """
+        return (
+            self.now - progress.last_probe
+            < self.settings.horizontal_alert_cooldown_seconds
+        )
+
+    def _queue_probe_of_confirmed_scan(
+        self, progress: ScanProgress, flow: ScanFlow
+    ) -> ProgressBatch | None:
+        """
+        Adds a flow to the waiting probes of a confirmed scan.
+
+        Parameters:
+            progress: the confirmed scan.
+            flow: the new flow of the scanning source.
+
+        Returns:
+            the waiting probes once there are enough of them for a P2P
+            check, otherwise None. flows of another probe family, or older
+            than the scan, are ignored.
+        """
+        if (
+            flow.get_family() != progress.family
+            or flow.start < progress.started
+        ):
+            return None
+        progress.last_probe = max(progress.last_probe, flow.start)
+        progress.pending.append(flow)
+        if len(progress.pending) < PROGRESS_BATCH_SIZE:
+            return None
+        batch = ProgressBatch(tuple(progress.pending))
+        progress.pending.clear()
+        return batch
+
+    def _get_threshold_multiples(
+        self, group: Group, family: str
+    ) -> dict[str, int]:
+        """
+        Returns how many times the counted targets of a probe family reached
+        the minimum of each period, e.g. 25 targets with a minimum of 10
+        is 2. Comparing it before and after a flow tells if the flow made
+        the count reach the minimum, or another multiple of it.
+        """
+        return {
+            period.name: group.counts[(period.name, family)]
+            // period.min_targets
+            for period in self.periods
         }
+
+    def _record_flow(self, group: Group, flow: ScanFlow) -> None:
+        """
+        Updates the destination of a flow in its group, and the counts of
+        the group with it.
+
+        Parameters:
+            group: the group the flow belongs to.
+            flow: the flow to record.
+        """
+        target = group.targets.get(flow.dst)
         if target is None:
             target = Target(flow.start)
             group.targets[flow.dst] = target
         self.adjust_counts(group, target, -1)
-        target.seen = max(target.seen, flow.start)
+        target.last_seen = max(target.last_seen, flow.start)
         group.targets.move_to_end(flow.dst)
-        if flow.kind == "success":
-            target.success = max(target.success, flow.end)
-            if target.probe and flow.end >= target.probe.start:
-                target.probe = None
-        elif flow.start > target.success and (
-            target.probe is None or flow.start >= target.probe.start
-        ):
-            target.probe = flow
-            target.familiar = (
-                flow.start - target.success
-                <= s.horizontal_success_history_seconds
-            )
-        if len(group.targets) > s.horizontal_max_targets:
+        self._update_target(target, flow)
+        if len(group.targets) > self.settings.horizontal_max_targets:
             _, evicted = group.targets.popitem(last=False)
             self.adjust_counts(group, evicted, -1)
             self.capacity_evictions += 1
         self.adjust_counts(group, target, 1)
+
+    def _update_target(self, target: Target, flow: ScanFlow) -> None:
+        """
+        Stores the flow as the last success or as the latest failed attempt
+        of its destination. A success cancels the failed attempts before
+        it, and failed attempts older than the last success are ignored.
+        """
         if flow.kind == "success":
-            return None
-        crossed = any(
-            group.counts[(name, flow.family)] // minimum > before[name]
-            for name, _, minimum in self.periods()
+            target.last_success = max(target.last_success, flow.end)
+            if target.probe and flow.end >= target.probe.start:
+                target.probe = None
+            return
+        is_newest_probe = (
+            target.probe is None or flow.start >= target.probe.start
         )
-        if (
-            not crossed
-            and self.clock - group.evaluated
-            < s.horizontal_evaluation_interval_seconds
-        ):
-            return None
-        group.evaluated = self.clock
-        for dst in [
-            dst for dst, t in group.targets.items() if t.seen < cutoff
-        ]:
+        if flow.start > target.last_success and is_newest_probe:
+            target.probe = flow
+            target.was_recently_used = (
+                flow.start - target.last_success
+                <= self.settings.horizontal_success_history_seconds
+            )
+
+    def _should_evaluate(
+        self, group: Group, family: str, multiples_before: dict[str, int]
+    ) -> bool:
+        """
+        Decides if the group is worth a full check now. That's when the
+        last flow made the count reach the minimum of a period (or another
+        multiple of it), or when the group wasn't checked for
+        horizontal_evaluation_interval_seconds.
+
+        Parameters:
+            group: the group the last flow was recorded in.
+            family: the probe family of the last flow.
+            multiples_before: the result of _get_threshold_multiples()
+                before the flow was recorded.
+        """
+        multiples_now = self._get_threshold_multiples(group, family)
+        reached_new_multiple = any(
+            multiples_now[period.name] > multiples_before[period.name]
+            for period in self.periods
+        )
+        if reached_new_multiple:
+            return True
+        return (
+            self.now - group.last_evaluated
+            >= self.settings.horizontal_evaluation_interval_seconds
+        )
+
+    def _recount_group(self, group: Group, oldest_kept: float) -> None:
+        """
+        Drops the targets of a group that are too old, and counts the rest
+        again from scratch.
+
+        Parameters:
+            group: the group that is about to be evaluated.
+            oldest_kept: targets last seen before this time are dropped.
+        """
+        group.last_evaluated = self.now
+        old_targets = [
+            dst
+            for dst, target in group.targets.items()
+            if target.last_seen < oldest_kept
+        ]
+        for dst in old_targets:
             del group.targets[dst]
         group.counts.clear()
         for target in group.targets.values():
             self.adjust_counts(group, target, 1)
-        finding = self.candidate(group, scope, flow.src)
-        return (group, finding) if finding else None
-
-    def periods(self) -> tuple[tuple[str, float, int], ...]:
-        """Return the fast and slow period names, seconds and target thresholds."""
-        return self._periods
 
     def adjust_counts(self, group: Group, target: Target, delta: int) -> None:
-        """Update cached target counts relative to the last full evaluation.
-
-        Parameters:
-            group: Group owning the cached counts.
-            target: Target being inserted, updated or removed.
-            delta: One to add the target, minus one to remove it.
         """
-        if target.probe is None or target.familiar:
-            return
-        for name, window, _ in self.periods():
-            if target.probe.start >= group.evaluated - window:
-                group.counts[(name, target.probe.family)] += delta
-
-    def forget(self, group: Group, dst: str) -> None:
-        """Remove an excluded destination from both state and cached counts.
+        Adds a target to the counts of its group, or removes it from them.
+        Only targets with a failed attempt that isn't a reconnection count.
 
         Parameters:
-            group: Group holding a known Slips P2P connection.
-            dst: Destination to exclude from all probe families.
+            group: the group that has the target.
+            target: the target to add or remove.
+            delta: 1 to add the target, -1 to remove it.
+        """
+        if target.probe is None or target.was_recently_used:
+            return
+        for period in self.periods:
+            if target.probe.start >= group.last_evaluated - period.seconds:
+                group.counts[(period.name, target.probe.get_family())] += delta
+
+    def forget_target(self, group: Group, dst: str) -> None:
+        """
+        Removes a destination from a group, used when the flow to it turns
+        out to be one of slips' own P2P connections.
+
+        Parameters:
+            group: the group that has the destination.
+            dst: the destination IP to remove.
         """
         target = group.targets.pop(dst, None)
         if target:
             self.adjust_counts(group, target, -1)
 
-    def candidate(self, group: Group, scope: str, src: str) -> Finding | None:
-        """Include simultaneous multi-service failures in candidate confidence.
+    def get_finding(
+        self, group: Group, scope: str, src: str
+    ) -> Finding | None:
+        """
+        Returns the scan this group should report now, if any.
 
         Parameters:
-            group: Source and port under consideration.
-            scope: Interface and network identity.
-            src: Original source address.
+            group: the group to check.
+            scope: the network the source was seen in.
+            src: the source IP of the group.
 
         Returns:
-            Finding with connectivity context, or None below thresholds.
+            the finding, or None if the group doesn't look like a scan or
+            the same finding was already reported lately.
         """
-        s = self.settings
-        finding = self.evaluate(group)
-        if (
-            finding
-            and finding.threat == "high"
-            and all(p.kind == "syn" for p in finding.flows)
+        finding = self.evaluate_group(group)
+        if finding is None:
+            return None
+        is_unanswered_syns_only = finding.threat == "high" and all(
+            probe.kind == "syn" for probe in finding.flows
+        )
+        if is_unanswered_syns_only and self._is_source_failing_everywhere(
+            scope, src
         ):
-            ports = set()
-            successful = False
-            for (other_scope, source, _, port), other in self.groups.items():
-                if other_scope != scope or src != source:
-                    continue
-                for t in other.targets.values():
-                    if (
-                        t.success
-                        >= self.clock - s.horizontal_fast_window_seconds
-                    ):
-                        successful = True
-                    if (
-                        t.probe
-                        and t.probe.kind == "syn"
-                        and t.probe.start
-                        >= self.clock - s.horizontal_fast_window_seconds
-                    ):
-                        ports.add(port)
-            if len(ports) >= 3 and not successful:
-                finding = Finding(
-                    finding.flows,
-                    "low",
-                    0.4,
-                    "unanswered attempts across several services",
-                    finding.window,
-                    finding.failure_ratio,
-                )
-        if finding:
-            previous = group.reports.get(finding.flows[0].family)
-            rank = {"low": 1, "medium": 2, "high": 3}[finding.threat]
-            if (
-                previous
-                and self.clock - previous[0]
-                < s.horizontal_alert_cooldown_seconds
-                and rank <= previous[1]
-                and finding.confidence <= previous[2]
-            ):
-                return None
+            finding = Finding(
+                finding.flows,
+                "low",
+                0.4,
+                "unanswered attempts across several services",
+                finding.window,
+                finding.failure_ratio,
+            )
+        if self._was_already_reported(
+            group,
+            finding.flows[0].get_family(),
+            finding.threat,
+            finding.confidence,
+        ):
+            return None
         return finding
 
-    def evaluate(self, group: Group) -> Finding | None:
-        """Compare distinct recent targets in fast and slow rolling periods.
+    def _is_source_failing_everywhere(self, scope: str, src: str) -> bool:
+        """
+        Checks if the source has unanswered SYNs to 3 or more ports and
+        nothing it tried lately was answered. That's also what a host that
+        lost its connection looks like, so such a scan is reported with a
+        low threat level.
 
         Parameters:
-            group: One bounded source/port group.
+            scope: the network the source was seen in.
+            src: the source IP.
+        """
+        recent = self.now - self.settings.horizontal_fast_window_seconds
+        unanswered_ports = set()
+        for (group_scope, group_src, _, port), group in self.groups.items():
+            if group_scope != scope or group_src != src:
+                continue
+            for target in group.targets.values():
+                if target.last_success >= recent:
+                    return False
+                probe = target.probe
+                if probe and probe.kind == "syn" and probe.start >= recent:
+                    unanswered_ports.add(port)
+        return len(unanswered_ports) >= 3
+
+    def _was_already_reported(
+        self, group: Group, family: str, threat: str, confidence: float
+    ) -> bool:
+        """
+        Checks if a finding of this probe family was reported within the
+        last horizontal_alert_cooldown_seconds with the same or a higher
+        threat level and confidence. If so, reporting it again adds nothing.
+        """
+        last_report = group.last_reports.get(family)
+        if not last_report:
+            return False
+        return (
+            self.now - last_report.time
+            < self.settings.horizontal_alert_cooldown_seconds
+            and THREAT_RANKS[threat] <= last_report.threat_rank
+            and confidence <= last_report.confidence
+        )
+
+    def _is_family_fully_reported(self, group: Group, family: str) -> bool:
+        """
+        Checks if a probe family was reported lately at the highest threat
+        level and confidence it can get, so there's no point in checking
+        it again until the cooldown is over.
+        """
+        last_report = group.last_reports.get(family)
+        if not last_report:
+            return False
+        if (
+            self.now - last_report.time
+            >= self.settings.horizontal_alert_cooldown_seconds
+        ):
+            return False
+        if family == "tcp":
+            highest_rank = THREAT_RANKS["high"]
+        elif family == "unknown":
+            highest_rank = THREAT_RANKS["low"]
+        else:
+            highest_rank = THREAT_RANKS["medium"]
+        if last_report.threat_rank < highest_rank:
+            return False
+        # the confidence of these families grows with the number of targets
+        if family in {"tcp", "connect", "udp"}:
+            return last_report.confidence >= 1.0
+        return True
+
+    def evaluate_group(self, group: Group) -> Finding | None:
+        """
+        Checks every probe family of a group in the fast and in the slow
+        period.
+
+        Parameters:
+            group: the group to check.
 
         Returns:
-            Strongest supported finding, or None for ordinary reconnections.
+            the strongest scan found, or None if there isn't one.
         """
-        s = self.settings
         best = None
-        ranks = {"low": 1, "medium": 2, "high": 3}
-        for window, minimum in (
-            (s.horizontal_fast_window_seconds, s.horizontal_fast_min_targets),
-            (s.horizontal_slow_window_seconds, s.horizontal_slow_min_targets),
-        ):
-            recent = [
-                t
-                for t in group.targets.values()
-                if t.seen >= self.clock - window
+        for period in self.periods:
+            oldest = self.now - period.seconds
+            recent_targets = [
+                target
+                for target in group.targets.values()
+                if target.last_seen >= oldest
             ]
             probes = [
-                t.probe
-                for t in recent
-                if t.probe
-                and t.probe.start >= self.clock - window
-                and not t.familiar
+                target.probe
+                for target in recent_targets
+                if target.probe
+                and target.probe.start >= oldest
+                and not target.was_recently_used
             ]
-            for family, kinds in (
-                ("tcp", {"syn", "rejected"}),
-                ("connect", {"connect"}),
-                ("flags", {"flags"}),
-                ("udp", {"udp"}),
-                ("unknown", {"unknown"}),
-            ):
-                previous = group.reports.get(family)
-                maximum_rank = (
-                    3 if family == "tcp" else (1 if family == "unknown" else 2)
+            for family, kinds in FAMILY_KINDS:
+                finding = self._evaluate_family(
+                    group,
+                    family,
+                    [probe for probe in probes if probe.kind in kinds],
+                    recent_targets,
+                    period,
                 )
-                if (
-                    previous
-                    and self.clock - previous[0]
-                    < s.horizontal_alert_cooldown_seconds
-                    and previous[1] >= maximum_rank
-                    and (
-                        family not in {"tcp", "connect", "udp"}
-                        or previous[2] >= 1.0
-                    )
-                ):
-                    continue
-                candidates = [p for p in probes if p.kind in kinds]
-                if len(candidates) < minimum:
-                    continue
-                failed = sum(
-                    bool(
-                        t.probe
-                        and t.probe.kind
-                        in {"syn", "rejected", "flags", "udp", "unknown"}
-                        and t.probe.start >= self.clock - window
-                    )
-                    for t in recent
-                )
-                ratio = (
-                    len(candidates) if family == "connect" else failed
-                ) / max(1, len(recent))
-                addresses: dict[int, list[int]] = {}
-                for p in candidates:
-                    ip = ipaddress.ip_address(p.dst)
-                    number = int(ip)
-                    prefix = number >> (8 if ip.version == 4 else 64)
-                    addresses.setdefault(prefix, []).append(number)
-                nearby = max(addresses.values(), key=len)
-                structured = (
-                    len(nearby) / len(candidates) >= 0.8
-                    and len(nearby) / (max(nearby) - min(nearby) + 1) >= 0.5
-                )
-                rejections = sum(p.kind == "rejected" for p in candidates)
-                threat, confidence = "low", 0.45
-                reason = "unanswered attempts to many new targets"
-                if family == "tcp":
-                    if ratio < s.horizontal_min_failure_ratio:
-                        continue
-                    if rejections >= minimum / 2 or structured:
-                        threat, confidence = "high", 0.85
-                        reason = "new SYN attempts with repeated rejection or concentrated address coverage"
-                        confidence = get_scan_confidence(
-                            confidence, len(candidates), minimum, ratio
-                        )
-                        if confidence == 1.0 and not (
-                            structured or rejections >= minimum
-                        ):
-                            confidence = 0.95
-                elif family == "connect":
-                    if not structured:
-                        continue
-                    threat, confidence = "medium", get_scan_confidence(
-                        0.7, len(candidates), minimum
-                    )
-                    reason = "short connections to many nearby addresses, closed without application data"
-                elif family in {"flags", "udp"}:
-                    if (
-                        not structured
-                        or ratio < s.horizontal_min_failure_ratio
-                    ):
-                        continue
-                    threat, confidence = "medium", 0.65
-                    if family == "udp":
-                        confidence = get_scan_confidence(
-                            confidence, len(candidates), minimum, ratio
-                        )
-                    reason = (
-                        "small ACK/FIN-only probes to many nearby addresses"
-                        if family == "flags"
-                        else "unanswered UDP traffic to many nearby addresses"
-                    )
-                else:
-                    if ratio < s.horizontal_min_failure_ratio:
-                        continue
-                    reason = "failed-flow summaries without packet history"
-                previous = group.reports.get(family)
-                if (
-                    previous
-                    and self.clock - previous[0]
-                    < s.horizontal_alert_cooldown_seconds
-                    and ranks[threat] <= previous[1]
-                    and confidence <= previous[2]
-                ):
-                    continue
-                finding = Finding(
-                    tuple(candidates),
-                    threat,
-                    confidence,
-                    reason,
-                    window,
-                    ratio,
-                )
-                if best is None or (
-                    ranks[threat],
-                    confidence,
-                    len(candidates),
-                ) > (ranks[best.threat], best.confidence, len(best.flows)):
+                if finding and self._is_stronger(finding, best):
                     best = finding
         return best
 
-    def reported(self, group: Group, finding: Finding) -> None:
-        """Start cooldown and release target state for a fully supported scan.
+    @staticmethod
+    def _is_stronger(finding: Finding, other: Finding | None) -> bool:
+        """
+        Compares two findings by threat level, then confidence, then number
+        of probes.
+        """
+        if other is None:
+            return True
+        return (
+            THREAT_RANKS[finding.threat],
+            finding.confidence,
+            len(finding.flows),
+        ) > (THREAT_RANKS[other.threat], other.confidence, len(other.flows))
+
+    def _evaluate_family(
+        self,
+        group: Group,
+        family: str,
+        probes: list[ScanFlow],
+        recent_targets: list[Target],
+        period: ScanPeriod,
+    ) -> Finding | None:
+        """
+        Checks if the probes of one family, within one period, are a scan.
 
         Parameters:
-            group: Group that supplied the evidence.
-            finding: Emitted finding, after P2P exclusions.
+            group: the group the probes belong to.
+            family: the probe family, one of FAMILY_KINDS.
+            probes: the failed attempts of this family within the period,
+                without the reconnections.
+            recent_targets: every target of the group seen within the period.
+            period: the fast or the slow period.
+
+        Returns:
+            the finding, or None if it's not a scan or was reported already.
         """
-        kind = finding.flows[0].kind
-        family = "tcp" if kind in {"syn", "rejected"} else kind
-        group.reports[family] = (
-            self.clock,
-            {"low": 1, "medium": 2, "high": 3}[finding.threat],
-            finding.confidence,
+        if self._is_family_fully_reported(group, family):
+            return None
+        if len(probes) < period.min_targets:
+            return None
+        failure_ratio = self._get_failure_ratio(
+            family, probes, recent_targets, period
+        )
+        verdict = self._judge_probes(
+            family, probes, period.min_targets, failure_ratio
+        )
+        if verdict is None:
+            return None
+        threat, confidence, reason = verdict
+        if self._was_already_reported(group, family, threat, confidence):
+            return None
+        return Finding(
+            tuple(probes),
+            threat,
+            confidence,
+            reason,
+            period.seconds,
+            failure_ratio,
+        )
+
+    def _get_failure_ratio(
+        self,
+        family: str,
+        probes: list[ScanFlow],
+        recent_targets: list[Target],
+        period: ScanPeriod,
+    ) -> float:
+        """
+        Returns the share of the recent targets that failed, from 0 to 1.
+        Connect probes don't fail (the port was open), so for them it's the
+        share of the recent targets that were probed that way.
+        """
+        if family == "connect":
+            failed = len(probes)
+        else:
+            oldest = self.now - period.seconds
+            failed = sum(
+                bool(
+                    target.probe
+                    and target.probe.kind in FAILED_KINDS
+                    and target.probe.start >= oldest
+                )
+                for target in recent_targets
+            )
+        return failed / max(1, len(recent_targets))
+
+    def _judge_probes(
+        self,
+        family: str,
+        probes: list[ScanFlow],
+        min_targets: int,
+        failure_ratio: float,
+    ) -> tuple[str, float, str] | None:
+        """
+        Applies the rule of a probe family to its probes.
+
+        Parameters:
+            family: the probe family, one of FAMILY_KINDS.
+            probes: the probes of that family, at least min_targets.
+            min_targets: the minimum number of targets of the period.
+            failure_ratio: the share of the recent targets that failed.
+
+        Returns:
+            the threat level, confidence and reason of the scan, or None
+            if the probes don't look like one.
+        """
+        are_close = _are_targets_close_together(probes)
+        has_enough_failures = (
+            failure_ratio >= self.settings.horizontal_min_failure_ratio
+        )
+        if family == "tcp":
+            if not has_enough_failures:
+                return None
+            return self._judge_syn_probes(
+                probes, min_targets, failure_ratio, are_close
+            )
+        if family == "connect":
+            if not are_close:
+                return None
+            confidence = get_scan_confidence(0.7, len(probes), min_targets)
+            return (
+                "medium",
+                confidence,
+                "short connections to many nearby addresses, closed without application data",
+            )
+        if family in {"flags", "udp"}:
+            if not are_close or not has_enough_failures:
+                return None
+            return self._judge_flags_or_udp_probes(
+                family, probes, min_targets, failure_ratio
+            )
+        if not has_enough_failures:
+            return None
+        return "low", 0.45, "failed-flow summaries without packet history"
+
+    @staticmethod
+    def _judge_syn_probes(
+        probes: list[ScanFlow],
+        min_targets: int,
+        failure_ratio: float,
+        are_close: bool,
+    ) -> tuple[str, float, str]:
+        """
+        Rates SYN probes. They are a high threat when many were refused or
+        the targets are neighbours. Unanswered SYNs to scattered targets
+        can also be a connection problem, so they stay low.
+
+        Returns:
+            the threat level, confidence and reason.
+        """
+        rejections = sum(probe.kind == "rejected" for probe in probes)
+        if rejections < min_targets / 2 and not are_close:
+            return "low", 0.45, "unanswered attempts to many new targets"
+        confidence = get_scan_confidence(
+            0.85, len(probes), min_targets, failure_ratio
+        )
+        if confidence == 1.0 and not (are_close or rejections >= min_targets):
+            confidence = 0.95
+        return (
+            "high",
+            confidence,
+            "new SYN attempts with repeated rejection or concentrated address coverage",
+        )
+
+    @staticmethod
+    def _judge_flags_or_udp_probes(
+        family: str,
+        probes: list[ScanFlow],
+        min_targets: int,
+        failure_ratio: float,
+    ) -> tuple[str, float, str]:
+        """
+        Rates ACK/FIN-only probes or unanswered UDP probes to neighbouring
+        targets.
+
+        Returns:
+            the threat level, confidence and reason.
+        """
+        if family == "flags":
+            return (
+                "medium",
+                0.65,
+                "small ACK/FIN-only probes to many nearby addresses",
+            )
+        confidence = get_scan_confidence(
+            0.65, len(probes), min_targets, failure_ratio
+        )
+        return (
+            "medium",
+            confidence,
+            "unanswered UDP traffic to many nearby addresses",
+        )
+
+    def mark_reported(self, group: Group, finding: Finding) -> None:
+        """
+        Remembers that a finding was reported, so the same scan isn't
+        reported again during the cooldown. A scan reported with full
+        confidence is followed with a ScanProgress from now on.
+
+        Parameters:
+            group: the group the finding came from.
+            finding: the finding that was just reported.
+        """
+        family = finding.flows[0].get_family()
+        group.last_reports[family] = LastReport(
+            self.now, THREAT_RANKS[finding.threat], finding.confidence
         )
         if finding.approximate:
             while group.progress.next_milestone <= finding.target_count:
                 group.progress.next_milestone *= 10
         elif finding.confidence == 1.0:
-            progress = ScanProgress(
-                min(p.start for p in finding.flows),
-                self.clock,
-                finding.flows[0].family,
-                finding.threat,
-            )
-            for probe in finding.flows:
-                progress.counter.add(probe.dst)
-            while progress.next_milestone <= len(finding.flows):
-                progress.next_milestone *= 10
-            group.progress = progress
-            group.targets.clear()
-            group.counts.clear()
+            self._start_following_confirmed_scan(group, finding, family)
 
-    def progress_candidate(
+    def _start_following_confirmed_scan(
+        self, group: Group, finding: Finding, family: str
+    ) -> None:
+        """
+        Replaces the targets of a group with a ScanProgress. From here on
+        the scan is only reported when its number of targets reaches the
+        next milestone (1000, 10000, ...).
+        """
+        progress = ScanProgress(
+            min(probe.start for probe in finding.flows),
+            self.now,
+            family,
+            finding.threat,
+        )
+        for probe in finding.flows:
+            progress.counter.add(probe.dst)
+        while progress.next_milestone <= len(finding.flows):
+            progress.next_milestone *= 10
+        group.progress = progress
+        group.targets.clear()
+        group.counts.clear()
+
+    def update_scan_progress(
         self, group: Group, probes: list[ScanFlow]
     ) -> Finding | None:
-        """Count eligible probes cheaply and report only powers-of-ten growth.
+        """
+        Counts the new probes of a confirmed scan.
 
         Parameters:
-            group: Confirmed scan holding only compact progress state.
-            probes: Batch after authenticated Slips P2P flows were removed.
+            group: the group of the confirmed scan.
+            probes: its new probes, without slips' own P2P connections.
 
         Returns:
-            Approximate continuing-scan finding, or None below the next decade.
+            a finding when the estimated number of targets reached the next
+            milestone, otherwise None.
         """
         progress = group.progress
         for probe in probes:
@@ -631,7 +1162,7 @@ class ScanDetector:
             progress.last_probe = max(progress.last_probe, probe.start)
             progress.samples[probe.dst] = probe
             progress.samples.move_to_end(probe.dst)
-            if len(progress.samples) > 20:
+            if len(progress.samples) > MAX_SAMPLE_FLOWS:
                 progress.samples.popitem(last=False)
         count = progress.counter.estimate()
         if probes and count >= progress.next_milestone:
@@ -640,7 +1171,7 @@ class ScanDetector:
                 progress.threat,
                 1.0,
                 "continuing previously confirmed horizontal scan; approximate distinct-target count, with sampled probe flows",
-                self.clock - progress.started,
+                self.now - progress.started,
                 None,
                 count,
                 True,
