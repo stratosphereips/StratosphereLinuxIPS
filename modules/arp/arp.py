@@ -11,7 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from modules.arp.filter import ARPEvidenceFilter
-from modules.arp.scan_detector import ARPFinding, ARPScanDetector, unicast_mac
+from modules.arp.scan_detector import (
+    ARPFinding,
+    ARPScanDetector,
+    get_unicast_mac,
+)
 from modules.arp.scan_history import ARPHistoryStore
 from modules.arp.scan_settings import ARPScanSettings
 from modules.supported_module_names import Modules
@@ -98,7 +102,7 @@ class ARP(IModule):
                 "delete_zeek_files in the config file."
             )
         self.store_zeek_files_copy = conf.store_zeek_files_copy()
-        self.scan_settings = ARPScanSettings.from_config(conf)
+        self.scan_settings = ARPScanSettings.load_from_config(conf)
 
     def is_running_zeek(self) -> bool:
         return (
@@ -106,7 +110,7 @@ class ARP(IModule):
             or self.db.is_running_non_stop()
         )
 
-    def _scan_context(
+    def _get_scan_context(
         self, interface: str, timestamp: float
     ) -> tuple[str, str, str]:
         """Resolve packet-time network identity using a bounded five-second cache.
@@ -146,7 +150,7 @@ class ARP(IModule):
                 key=lambda item: float(item.get("changed_at") or 0),
                 default={},
             )
-        gateway_mac = unicast_mac(state.get("gateway_mac"))
+        gateway_mac = get_unicast_mac(state.get("gateway_mac"))
         network = str(state.get("local_network") or "")
         fallback = f"{fallback}:epoch:{state.get('changed_at') or 0}"
         scope = (
@@ -177,10 +181,12 @@ class ARP(IModule):
         self.last_arp_received = time.monotonic()
         if profileid.removeprefix("profile_") != flow.saddr:
             return False
-        scope, network, gateway = self._scan_context(flow.interface, timestamp)
+        scope, network, gateway = self._get_scan_context(
+            flow.interface, timestamp
+        )
         if gateway and gateway == flow.saddr:
             return False
-        findings = self.scan_detector.request(
+        findings = self.scan_detector.process_request(
             flow, scope, profileid, twid, network
         )
         self.last_arp_received = time.monotonic()
@@ -221,7 +227,7 @@ class ARP(IModule):
             )
         )
 
-    def _scan_maintenance(self, force: bool = False) -> None:
+    def _run_scan_maintenance(self, force: bool = False) -> None:
         """Finish quiet candidates and periodically checkpoint outside profiling.
 
         Parameters:
@@ -569,7 +575,7 @@ class ARP(IModule):
                     != f"profile_{flow.get('saddr')}"
                 ):
                     continue
-                scope, network, _ = self._scan_context(
+                scope, network, _ = self._get_scan_context(
                     str(flow.get("interface") or "default"),
                     float(flow["starttime"]),
                 )
@@ -594,21 +600,21 @@ class ARP(IModule):
                     )
                     self.check_dstip_outside_localnet(payload["twid"], flow)
                 elif "reply" in flow.operation:
-                    scope, _, _ = self._scan_context(
+                    scope, _, _ = self._get_scan_context(
                         flow.interface, float(flow.starttime)
                     )
-                    self.scan_detector.reply(flow, scope)
+                    self.scan_detector.process_reply(flow, scope)
                     if self.check_if_gratutitous_arp(flow):
                         self.detect_mitm_arp_attack(payload["twid"], flow)
                     self.detect_unsolicited_arp(payload["twid"], flow)
             except (KeyError, ValueError, TypeError):
                 continue
-        self._scan_maintenance()
+        self._run_scan_maintenance()
 
     def shutdown_gracefully(self) -> None:
         """Finish pending decisions and close the module's own history writer."""
         try:
-            self._scan_maintenance(force=True)
+            self._run_scan_maintenance(force=True)
         finally:
             if self.history_store is not None:
                 self.history_store.close()
