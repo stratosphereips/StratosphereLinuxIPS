@@ -6,11 +6,13 @@ from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
 
-from slips_files.common.flow_direction import zeek_history_in_final_direction
+from slips_files.common.flow_direction import (
+    get_zeek_history_in_final_direction,
+)
 
 from .scan_settings import ScanSettings
 from .distinct_targets import DistinctTargets
-from slips_files.common.scan_progress import scan_confidence
+from slips_files.common.scan_progress import get_scan_confidence
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,7 +97,7 @@ class ScanFlow:
                 history = flow.get("state_hist", "")
                 if history == state:
                     history = ""
-            history = zeek_history_in_final_direction(str(history or ""))
+            history = get_zeek_history_in_final_direction(str(history or ""))
             kind = "background"
             if proto == "udp":
                 if directional_counts:
@@ -520,7 +522,7 @@ class ScanDetector:
                     if rejections >= minimum / 2 or structured:
                         threat, confidence = "high", 0.85
                         reason = "new SYN attempts with repeated rejection or concentrated address coverage"
-                        confidence = scan_confidence(
+                        confidence = get_scan_confidence(
                             confidence, len(candidates), minimum, ratio
                         )
                         if confidence == 1.0 and not (
@@ -530,7 +532,7 @@ class ScanDetector:
                 elif family == "connect":
                     if not structured:
                         continue
-                    threat, confidence = "medium", scan_confidence(
+                    threat, confidence = "medium", get_scan_confidence(
                         0.7, len(candidates), minimum
                     )
                     reason = "short connections to many nearby addresses, closed without application data"
@@ -542,7 +544,7 @@ class ScanDetector:
                         continue
                     threat, confidence = "medium", 0.65
                     if family == "udp":
-                        confidence = scan_confidence(
+                        confidence = get_scan_confidence(
                             confidence, len(candidates), minimum, ratio
                         )
                     reason = (
