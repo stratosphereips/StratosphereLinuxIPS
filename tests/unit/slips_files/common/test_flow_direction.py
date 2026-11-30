@@ -3,8 +3,8 @@
 import pytest
 
 from slips_files.common.flow_direction import (
-    tcp_initiator_is_known,
-    zeek_history_in_final_direction,
+    is_tcp_initiator_known,
+    get_zeek_history_in_final_direction,
 )
 from tests.module_factory import ModuleFactory
 
@@ -26,7 +26,7 @@ def test_history_uses_final_roles(history: str, normalized: str) -> None:
         normalized: Flags expressed relative to the final endpoints.
     """
     _factory = ModuleFactory()
-    assert zeek_history_in_final_direction(history) == normalized
+    assert get_zeek_history_in_final_direction(history) == normalized
 
 
 @pytest.mark.parametrize("proto,history,known", [
@@ -56,4 +56,4 @@ def test_tcp_initiator_evidence(proto: str, history: str | None, known: bool) ->
         known: Whether the final originator has supported client direction.
     """
     _factory = ModuleFactory()
-    assert tcp_initiator_is_known(proto, history) is known
+    assert is_tcp_initiator_known(proto, history) is known
