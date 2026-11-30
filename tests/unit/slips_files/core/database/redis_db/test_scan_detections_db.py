@@ -1,5 +1,5 @@
 import json
-from types import MethodType
+from types import MethodType, SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 from slips_files.core.database.redis_db.ioc_handler import IoCHandler
@@ -161,3 +161,25 @@ def test_get_final_state_from_flags(flags, packet_count, expected_state):
 
     final_state = handler.get_final_state_from_flags(flags, packet_count)
     assert final_state == expected_state
+
+
+@pytest.mark.parametrize(
+    "proto,state",
+    [
+        (Protocol.TCP, "Not Established"),
+        (Protocol.UDP, "Established"),
+        (None, "Established"),
+    ],
+)
+def test_conn_to_multiple_ports_only_needs_established_tcp(
+    proto: object, state: str
+) -> None:
+    """Failed and non-TCP flows are skipped without looking up the port."""
+    handler = ModuleFactory().create_scan_detections_db()
+    handler.get_port_info = Mock()
+    flow = SimpleNamespace(appproto="", dport=445, proto="tcp")
+
+    assert not handler._is_info_needed_by_the_conn_to_multiple_ports_detector(
+        flow, proto, handler.convert_str_to_state(state)
+    )
+    handler.get_port_info.assert_not_called()

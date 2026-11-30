@@ -4,8 +4,16 @@ import pytest
 from unittest.mock import Mock
 
 from slips_files.common.slips_utils import utils
-from slips_files.core.structures.evidence import ProfileID, TimeWindow
+from slips_files.core.structures.evidence import (
+    EvidenceType,
+    ProfileID,
+    TimeWindow,
+)
 from tests.module_factory import ModuleFactory
+from tests.unit.modules.network_discovery.test_horizontal_portscans import (
+    conn,
+    send,
+)
 
 
 def test_check_includes_contributing_flow_uids():
@@ -107,3 +115,58 @@ def test_check_if_enough_dports_to_trigger_an_evidence(
     )
 
     assert result is expected
+
+
+@pytest.mark.parametrize(
+    "proto,history,confidence",
+    [("tcp", "S", 0.85), ("udp", "D", 0.65)],
+)
+def test_failed_ports_of_one_host_set_one_evidence(
+    proto: str, history: str, confidence: float
+) -> None:
+    """10 ports of the same host that don't answer are a vertical scan."""
+    module = ModuleFactory().create_vertical_portscan_obj()
+    for i in range(10):
+        send(
+            module,
+            conn(
+                i,
+                daddr="8.8.8.8",
+                dport=1000 + i,
+                proto=proto,
+                history=history,
+            ),
+        )
+
+    module.db.set_evidence.assert_called_once()
+    evidence = module.db.set_evidence.call_args.args[0]
+    assert evidence.evidence_type == EvidenceType.VERTICAL_PORT_SCAN
+    assert evidence.attacker.value == "192.168.1.2"
+    assert evidence.victim.value == "8.8.8.8"
+    assert evidence.proto.value == proto
+    assert evidence.confidence == confidence
+    assert len(evidence.uid) == 10
+    assert (
+        f"10 distinct {proto.upper()} destination ports"
+        in evidence.description
+    )
+
+
+@pytest.mark.parametrize(
+    "profile_ip,proto",
+    [
+        # the flows are given in the profile of their destination
+        ("8.8.8.8", "tcp"),
+        # port scans are only looked for in TCP and UDP
+        ("192.168.1.2", "icmp"),
+    ],
+)
+def test_flows_that_are_not_counted_set_no_evidence(
+    profile_ip: str, proto: str
+) -> None:
+    """A flow is only counted in the profile of its source, if TCP or UDP."""
+    module = ModuleFactory().create_vertical_portscan_obj()
+    for i in range(10):
+        flow = conn(i, daddr="8.8.8.8", dport=1000 + i, proto=proto)
+        module.check(ProfileID(ip=profile_ip), TimeWindow(number=0), flow)
+    module.db.set_evidence.assert_not_called()

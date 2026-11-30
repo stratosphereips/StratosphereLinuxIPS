@@ -901,8 +901,13 @@ The detection techniques are:
 
 #### ARP Scans
 
-Slips considers an IP performing an ARP scan if it sends 5
-or more non-gratuitous ARP to different destination addresses in 30 seconds or less.
+- Slips counts how many different IPs a device asks about using ARP in 30 seconds.
+- 5 different IPs make Slips take a closer look. That alone is not a scan.
+- The requests are reported as `ARP_SCAN` when most of the IPs are ones the device never talked to before, and the IPs are either asked about in order or there are many of them.
+- A device asking about many IPs it already talks to (e.g. after reconnecting to the wifi) is not a scan.
+- Many requests that don't look like a scan are reported as `ARP_DISCOVERY`. It's for information only and never causes an alert.
+
+See [ARP scan detection](arp_scans.md) for the exact rules, settings, examples and limits.
 
 #### ARP to a destination IP outside of local network
 
@@ -1087,15 +1092,14 @@ This avoids generating one port scan alert per flow in a long scan.
 
 #### Horizontal port scans
 
-Slips checks both TCP and UDP connections for horizontal port scans.
+- Slips checks TCP and UDP flows for one source trying the same port on many IPs.
+- It counts the different destination IPs in the last minute and in the last 30 minutes.
+- New connection attempts (SYN), short connections with no data, small ACK/FIN probes and UDP with no answer are each checked on their own.
+- Packets that only close old connections are not counted as new attempts.
+- An IP that the source connected to successfully in the last hour isn't counted as a new target.
+- When it's not clear that the traffic is a scan, the evidence gets a lower confidence.
 
-Slips considers an IP performing a horizontal port scan if it contacted more than 3
-destination IPs on a specific port with not established connections.
-
-
-Slips reports evidence of a horizontal portscan based on a log scale.
-meaning every 10, 100, 1000 ports scanned will generate an evidence.
-This avoids generating one port scan alert per flow in a long scan.
+See [Horizontal port scans](horizontal_port_scans.md) for the settings and limits.
 
 
 #### PING Sweeps

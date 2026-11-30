@@ -3,11 +3,21 @@
 """Unit test for modules/arp.py"""
 
 from tests.module_factory import ModuleFactory
-from unittest.mock import Mock
+from tests.unit.modules.arp.test_scan_detector import (
+    SCOPE,
+    SOURCE,
+    burst,
+    request,
+    train,
+)
+from dataclasses import asdict
+from unittest.mock import Mock, patch
 import json
 import ipaddress
-import queue
+import sqlite3
+from pathlib import Path
 import pytest
+from modules.arp.scan_history import ARPHistoryStore
 from slips_files.core.structures.evidence import EvidenceType
 from slips_files.core.flows.zeek import ARP
 
@@ -173,23 +183,6 @@ def test_detect_mitm_arp_attack(
     assert result is expected_result
 
 
-def test_set_evidence_arp_scan():
-    """Tests set_evidence_arp_scan function"""
-
-    ARP = ModuleFactory().create_arp_obj()
-    ts = "1632214645.783595"
-    uids = ["5678", "1234"]
-
-    ARP.set_evidence_arp_scan(ts, profileid, twid, uids)
-
-    ARP.db.set_evidence.assert_called_once()
-    call_args = ARP.db.set_evidence.call_args[0]
-    evidence = call_args[0]
-    assert evidence.evidence_type == EvidenceType.ARP_SCAN
-    assert evidence.attacker.value == "192.168.1.1"
-    assert set(evidence.uid) == set(uids)
-
-
 @pytest.mark.parametrize(
     "operation, dst_hw, expected_result",
     [
@@ -222,272 +215,220 @@ def test_check_if_gratutitous_arp(operation, dst_hw, expected_result):
     assert result == expected_result
 
 
-def _make_arp_request_flow(uid, saddr, daddr, ts):
-    return ARP(
-        starttime=ts,
-        uid=uid,
-        saddr=saddr,
-        daddr=daddr,
-        smac="44:11:44:11:44:11",
-        dmac="ff:ff:ff:ff:ff:ff",
-        src_hw="44:11:44:11:44:11",
-        dst_hw="00:00:00:00:00:00",
-        operation="request",
-    )
-
-
-def _trigger_arp_scan_threshold(arp, profileid, twid, base_ts=1726238443.0):
+@pytest.mark.parametrize(
+    "familiar, count, evidence_type, threat_level",
+    [
+        # 15 IPs the host never talked to, asked for in order
+        (False, 15, "ARP_SCAN", "LOW"),
+        # 40 neighbours the host already uses
+        (True, 40, "ARP_DISCOVERY", "INFO"),
+    ],
+)
+def test_check_arp_scan_sets_evidence(
+    familiar: bool, count: int, evidence_type: str, threat_level: str
+) -> None:
     """
-    Sends enough different-daddr arp requests from the same
-    profileid_twid to cross arp_scan_threshold, returns the flow
-    that crossed the threshold.
+    A scan is reported as a low ARP_SCAN, and a large burst to known
+    neighbours as an info-only ARP_DISCOVERY.
     """
-    result = False
-    flow = None
-    for i in range(arp.arp_scan_threshold):
-        flow = _make_arp_request_flow(
-            uid=f"uid{i}",
-            saddr=profileid.replace("profile_", ""),
-            daddr=f"1.1.1.{i}",
-            ts=str(base_ts + i),
+    arp = ModuleFactory().create_arp_obj()
+    if familiar:
+        scope = arp._get_scan_context("eth0", 1000)[0]
+        train(arp.scan_detector, list(range(1, count + 1)), scope)
+
+    for target in range(1, count + 1):
+        arp.check_arp_scan(
+            f"profile_{SOURCE}", "timewindow2", request(target, 1000)
         )
-        result = arp.check_arp_scan(profileid, twid, flow)
-    assert result is True
-    return flow
+    arp.shutdown_gracefully()
+
+    arp.db.set_evidence.assert_called_once()
+    evidence = arp.db.set_evidence.call_args.args[0]
+    assert evidence.evidence_type.name == evidence_type
+    assert evidence.threat_level.name == threat_level
+    assert evidence.profile.ip == SOURCE
+    assert evidence.timewindow.number == 2
+    assert evidence.interface == "eth0"
+    # one evidence never carries more than 20 uids
+    assert len(set(evidence.uid)) == min(count, 20)
+    assert evidence.detection_details["arp_scan"]["targets"] == count
 
 
-def _seed_cache_near_threshold(arp, profileid, twid, base_ts=1726238500.0):
+def test_packet_is_matched_to_the_network_it_was_sent_on() -> None:
     """
-    Directly seeds cache_arp_requests with threshold-1 daddrs so the
-    next check_arp_scan() call for a new daddr crosses the threshold,
-    without going through the (evidence-clearing) alert path again.
+    After the host moves to another network, an older packet is still
+    judged against the network it was sent on.
     """
-    key = f"{profileid}_{twid}"
-    arp.cache_arp_requests[key] = {
-        f"2.2.2.{i}": {"uids": [f"seed_uid{i}"], "ts": str(base_ts + i)}
-        for i in range(arp.arp_scan_threshold - 1)
+    arp = ModuleFactory().create_arp_obj()
+    arp.live = True
+    arp.db.get_network_state.return_value = {
+        "gateway_mac": "02:00:00:00:00:02",
+        "gateway_ip": "192.168.1.1",
+        "local_network": "192.168.1.0/24",
+        # the host moved to this network at t=200
+        "changed_at": 200,
+        "history": [
+            {
+                "gateway_mac": "02:00:00:00:00:01",
+                "local_network": "192.168.1.0/24",
+                "changed_at": 50,
+            }
+        ],
     }
 
+    before_the_move = arp._get_scan_context("default", 100)[0]
+    after_the_move = arp._get_scan_context("default", 300)[0]
+    before_any_known_network = arp._get_scan_context("default", 10)[0]
 
-def test_check_arp_scan_alerts_once_per_profileid_twid():
-    """
-    first time a profileid_twid crosses the threshold, evidence is set
-    immediately. the second time (same profileid_twid), it should be
-    queued instead of alerting again right away.
-    """
+    assert before_the_move.startswith("gateway:02:00:00:00:00:01")
+    assert after_the_move.startswith("gateway:02:00:00:00:00:02")
+    # no gateway is known for that time, so no saved network is used
+    assert before_any_known_network.startswith("run:")
+    # the db is asked once, the next packets use the cached answer
+    arp.db.get_network_state.assert_called_once_with("eth0")
+
+
+def test_main_reports_a_scan_read_from_new_arp() -> None:
+    """15 ARP requests to new IPs in new_arp end up as one evidence."""
     arp = ModuleFactory().create_arp_obj()
-    arp.db.get_gateway_ip.return_value = "10.0.0.1"
-
-    _trigger_arp_scan_threshold(arp, profileid, twid)
-    assert arp.db.set_evidence.call_count == 1
-    evidence = arp.db.set_evidence.call_args.args[0]
-    assert len(evidence.uid) == arp.arp_scan_threshold
-    assert arp.alerted_once_arp_scan[f"{profileid}_{twid}"] is True
-
-    # more requests for the same profileid_twid after already alerting,
-    # should be queued, not alerted immediately
-    _seed_cache_near_threshold(arp, profileid, twid)
-    flow = _make_arp_request_flow(
-        uid="uid_extra",
-        saddr="192.168.1.1",
-        daddr="1.1.1.99",
-        ts="1726238500.5",
-    )
-    result = arp.check_arp_scan(profileid, twid, flow)
-    assert result is True
-    assert arp.db.set_evidence.call_count == 1
-    assert arp.pending_arp_scan_evidence.qsize() == 1
-
-
-def test_check_arp_scan_different_twid_alerts_independently():
-    """each profileid_twid should be tracked and alerted separately."""
-    arp = ModuleFactory().create_arp_obj()
-    arp.db.get_gateway_ip.return_value = "10.0.0.1"
-
-    _trigger_arp_scan_threshold(arp, profileid, "timewindow1")
-    _trigger_arp_scan_threshold(arp, profileid, "timewindow2")
-
-    assert arp.db.set_evidence.call_count == 2
-    assert arp.alerted_once_arp_scan[f"{profileid}_timewindow1"] is True
-    assert arp.alerted_once_arp_scan[f"{profileid}_timewindow2"] is True
-
-
-def test_check_arp_scan_sets_evidence_immediately_when_queue_is_full():
-    """
-    once alerted_once_arp_scan is set and the pending evidence queue is
-    full, new evidence should be set immediately instead of blocking or
-    growing the queue.
-    """
-    arp = ModuleFactory().create_arp_obj()
-    arp.db.get_gateway_ip.return_value = "10.0.0.1"
-
-    _trigger_arp_scan_threshold(arp, profileid, twid)
-    assert arp.db.set_evidence.call_count == 1
-
-    # fill up the queue
-    for i in range(arp.pending_arp_scan_evidence.maxsize):
-        arp.pending_arp_scan_evidence.put_nowait(
-            ("ts", profileid, twid, [f"uid{i}"])
-        )
-    assert arp.pending_arp_scan_evidence.full()
-
-    _seed_cache_near_threshold(arp, profileid, twid)
-    flow = _make_arp_request_flow(
-        uid="uid_overflow",
-        saddr="192.168.1.1",
-        daddr="1.1.1.200",
-        ts="1726238500.5",
-    )
-    result = arp.check_arp_scan(profileid, twid, flow)
-    assert result is True
-
-    # evidence was set immediately since the queue had no room
-    assert arp.db.set_evidence.call_count == 2
-
-
-def test_main_tw_closed_cleans_up_existing_entries():
-    """when a tw closes, its entries in both cache dicts are removed."""
-    arp = ModuleFactory().create_arp_obj()
-    profileid_tw = f"{profileid}_{twid}"
-    arp.cache_arp_requests[profileid_tw] = {"1.1.1.1": {}}
-    arp.alerted_once_arp_scan[profileid_tw] = True
-
+    msgs = []
+    for target in range(1, 16):
+        flow = ARP(**vars(request(target, 1000)))
+        msg = {
+            "flow": asdict(flow),
+            "profileid": f"profile_{SOURCE}",
+            "twid": "timewindow1",
+        }
+        msgs.append({"data": json.dumps(msg)})
     arp.get_msg = Mock(
         side_effect=lambda channel: (
-            {"data": profileid_tw} if channel == "tw_closed" else None
+            msgs.pop(0) if channel == "new_arp" and msgs else None
+        )
+    )
+    arp.check_dstip_outside_localnet = Mock()
+
+    arp.main()
+    arp.shutdown_gracefully()
+
+    assert arp.db.set_evidence.call_count == 1
+    # the other detections still run on every request
+    assert arp.check_dstip_outside_localnet.call_count == 15
+
+
+def test_busy_contacts_file_is_retried_later() -> None:
+    """
+    When the file of saved contacts is locked, the module prints a
+    warning and keeps going. The contacts are saved on shutdown.
+    """
+    arp = ModuleFactory().create_arp_obj()
+    arp.get_msg = Mock(return_value=None)
+    store = Mock()
+    store.save.side_effect = [
+        sqlite3.OperationalError("database is locked"),
+        None,
+    ]
+    arp.history_store = store
+
+    arp.main()
+    assert any("will retry" in str(call) for call in arp.print.call_args_list)
+
+    arp.shutdown_gracefully()
+    assert store.save.call_count == 2
+    store.close.assert_called_once()
+
+
+def test_recorded_arp_scan_is_detected() -> None:
+    """
+    Replays the ARP scan saved in fixtures/arp_scan.jsonl. The scanner
+    must be reported, in a few evidence and not one per packet.
+    """
+    arp = ModuleFactory().create_arp_obj()
+    fixture = Path(__file__).with_name("fixtures") / "arp_scan.jsonl"
+    for index, line in enumerate(fixture.read_text().splitlines()):
+        raw = json.loads(line)
+        flow = ARP(
+            starttime=raw["ts"],
+            uid=f"recorded-{index}",
+            operation=raw["operation"],
+            saddr=raw["orig_h"],
+            daddr=raw["resp_h"],
+            smac=raw["src_mac"],
+            dmac=raw["dst_mac"],
+            src_hw=raw["orig_hw"],
+            dst_hw=raw["resp_hw"],
+        )
+        if flow.operation == "request":
+            arp.check_arp_scan(f"profile_{flow.saddr}", "timewindow1", flow)
+        else:
+            scope = arp._get_scan_context(
+                flow.interface, float(flow.starttime)
+            )[0]
+            arp.scan_detector.process_reply(flow, scope)
+    arp.shutdown_gracefully()
+
+    scans = [
+        call.args[0]
+        for call in arp.db.set_evidence.call_args_list
+        if call.args[0].evidence_type == EvidenceType.ARP_SCAN
+    ]
+    assert any(evidence.profile.ip == "1.2.3.4" for evidence in scans)
+    assert len(scans) <= 3
+    assert all(len(evidence.uid) >= 10 for evidence in scans)
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_saved_contacts_are_only_loaded_on_live_traffic(
+    tmp_path: Path, live: bool
+) -> None:
+    """
+    After a restart on an interface, the neighbours a host used before
+    are still known, so asking for them again is not a scan.
+    A PCAP or zeek dir never loads saved contacts, so the same requests
+    are a scan there.
+    """
+    root = tmp_path / "contacts"
+    previous_run = ModuleFactory().create_arp_obj()
+    train(previous_run.scan_detector, list(range(1, 16)))
+    store = ARPHistoryStore(root / previous_run.name / "contacts.sqlite")
+    store.save(previous_run.scan_detector, 1000)
+    store.close()
+
+    arp = ModuleFactory().create_arp_obj()
+    arp.live = live
+    arp.parent_output_dir = str(root)
+    arp.conf.permanent_dir.return_value = str(root)
+    with (
+        patch("modules.arp.arp.utils.drop_root_privs_permanently"),
+        patch("modules.arp.arp.time.time", return_value=1000),
+    ):
+        arp.pre_main()
+        try:
+            findings = burst(
+                arp.scan_detector, list(range(1, 16)), scope=SCOPE
+            )
+            is_scan = any(finding.scan for finding in findings)
+            assert is_scan is (not live)
+        finally:
+            arp.shutdown_gracefully()
+
+
+@pytest.mark.parametrize("channel", ["new_flow", "new_arp"])
+def test_main_skips_malformed_msgs(channel: str) -> None:
+    """Msgs that can't be parsed are skipped without crashing the module."""
+    arp = ModuleFactory().create_arp_obj()
+    msgs = [
+        {"data": "[]"},
+        {"data": "null"},
+        {"data": "bad-json"},
+        {"data": '{"flow": []}'},
+    ]
+    arp.get_msg = Mock(
+        side_effect=lambda name: (
+            msgs.pop(0) if name == channel and msgs else None
         )
     )
 
     arp.main()
 
-    assert profileid_tw not in arp.cache_arp_requests
-    assert profileid_tw not in arp.alerted_once_arp_scan
-
-
-def test_main_tw_closed_with_no_matching_entries_does_not_raise():
-    """
-    closing a tw that never triggered an arp scan (so it has no entry in
-    either cache dict) should not raise a KeyError.
-    """
-    arp = ModuleFactory().create_arp_obj()
-    profileid_tw = f"{profileid}_{twid}"
-    assert profileid_tw not in arp.cache_arp_requests
-    assert profileid_tw not in arp.alerted_once_arp_scan
-
-    arp.get_msg = Mock(
-        side_effect=lambda channel: (
-            {"data": profileid_tw} if channel == "tw_closed" else None
-        )
-    )
-
-    arp.main()
-
-
-def test_wait_for_arp_scans_combines_evidence_for_same_profileid_twid():
-    """
-    two pending evidence entries for the same profileid_twid should be
-    combined (uids merged, latest ts kept) into a single
-    set_evidence_arp_scan() call.
-    """
-    arp = ModuleFactory().create_arp_obj()
-    arp.time_to_wait = 0.1
-    arp.set_evidence_arp_scan = Mock()
-
-    evidence1 = ("1636305825.755132", profileid, twid, ["uid1"])
-    evidence2 = ("1636305826.755132", profileid, twid, ["uid2"])
-    arp.pending_arp_scan_evidence.put(evidence1)
-    arp.pending_arp_scan_evidence.put(evidence2)
-
-    arp.should_stop = Mock(side_effect=[False, True])
-    arp.wait_for_arp_scans()
-
-    arp.set_evidence_arp_scan.assert_called_once_with(
-        "1636305826.755132", profileid, twid, ["uid1", "uid2"]
-    )
-
-
-def test_wait_for_arp_scans_keeps_different_profileid_twid_separate():
-    """
-    evidence belonging to a different profileid_twid than the one that
-    triggered the thread should be put back and not combined with it.
-    """
-    arp = ModuleFactory().create_arp_obj()
-    arp.time_to_wait = 0.1
-    arp.set_evidence_arp_scan = Mock()
-
-    evidence1 = ("1636305825.755132", profileid, "timewindow1", ["uid1"])
-    evidence2 = (
-        "1636305827.755132",
-        "profile_192.168.1.2",
-        "timewindow1",
-        ["uid2"],
-    )
-    arp.pending_arp_scan_evidence.put(evidence1)
-    arp.pending_arp_scan_evidence.put(evidence2)
-
-    arp.should_stop = Mock(side_effect=[False, True])
-    arp.wait_for_arp_scans()
-
-    arp.set_evidence_arp_scan.assert_called_once_with(
-        "1636305825.755132", profileid, "timewindow1", ["uid1"]
-    )
-    # the unrelated evidence was put back in the queue, not dropped
-    assert arp.pending_arp_scan_evidence.get_nowait() == evidence2
-
-
-def test_wait_for_arp_scans_sets_evidence_for_unrelated_item_when_queue_full():
-    """
-    when draining, if a different profileid_twid's evidence can't be put
-    back because the queue is full, it should get its own
-    set_evidence_arp_scan() call instead of being silently dropped.
-    """
-    arp = ModuleFactory().create_arp_obj()
-    arp.time_to_wait = 0.1
-    arp.set_evidence_arp_scan = Mock()
-
-    evidence1 = ("1636305825.755132", profileid, "timewindow1", ["uid1"])
-    evidence2 = (
-        "1636305827.755132",
-        "profile_192.168.1.2",
-        "timewindow1",
-        ["uid2"],
-    )
-    arp.pending_arp_scan_evidence.put(evidence1)
-    arp.pending_arp_scan_evidence.put(evidence2)
-    # simulate the queue being full at the moment we try to put the
-    # unrelated evidence back
-    arp.pending_arp_scan_evidence.put_nowait = Mock(side_effect=queue.Full)
-
-    arp.should_stop = Mock(side_effect=[False, True])
-    arp.wait_for_arp_scans()
-
-    arp.set_evidence_arp_scan.assert_any_call(
-        "1636305825.755132", profileid, "timewindow1", ["uid1"]
-    )
-    arp.set_evidence_arp_scan.assert_any_call(
-        "1636305827.755132", "profile_192.168.1.2", "timewindow1", ["uid2"]
-    )
-    assert arp.set_evidence_arp_scan.call_count == 2
-
-
-def test_wait_for_arp_scans_survives_exception_and_continues():
-    """
-    an unexpected exception while processing one pending evidence should
-    be caught and logged, not kill the thread, so the next pending
-    evidence still gets processed.
-    """
-    arp = ModuleFactory().create_arp_obj()
-    arp.time_to_wait = 0.1
-    arp.print = Mock()
-    arp.set_evidence_arp_scan = Mock(side_effect=[Exception("boom"), None])
-
-    evidence1 = ("ts1", profileid, "timewindow1", ["uid1"])
-    evidence2 = ("ts2", profileid, "timewindow2", ["uid2"])
-    arp.pending_arp_scan_evidence.put(evidence1)
-    arp.pending_arp_scan_evidence.put(evidence2)
-
-    arp.should_stop = Mock(side_effect=[False, False, True])
-    arp.wait_for_arp_scans()
-
-    assert arp.set_evidence_arp_scan.call_count == 2
-    arp.print.assert_called_once()
+    assert not msgs
+    arp.db.set_evidence.assert_not_called()
