@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from slips_files.common.mac import classify_mac, normalize_mac
-from slips_files.common.scan_progress import ConfirmedScan, scan_confidence
+from slips_files.common.scan_progress import ConfirmedScan, get_scan_confidence
 
 from .scan_settings import ARPScanSettings
 
@@ -426,9 +426,9 @@ class ARPScanDetector:
                 self.clock = max(self.clock, timestamp)
                 if not self._familiar(scope, mac, dst, progress.started):
                     progress.observe(dst, flow.uid, timestamp)
-                if progress.due():
+                if progress.is_due():
                     count = progress.counter.estimate()
-                    progress.reported()
+                    progress.mark_reported()
                     return [
                         ARPFinding(
                             profileid,
@@ -674,7 +674,7 @@ class ARPScanDetector:
         if scan and used / count >= 0.8:
             confidence -= 0.1
         if scan:
-            confidence = scan_confidence(
+            confidence = get_scan_confidence(
                 confidence,
                 unfamiliar,
                 self.settings.scan_min_unfamiliar_targets,
