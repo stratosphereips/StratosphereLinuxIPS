@@ -1,0 +1,10 @@
+@load ./slips-conf.zeek
+@load ./arp.zeek
+@load ./icmp-scans.zeek
+@load ./log_gw.zeek
+@load ./mdns-identity.zeek
+@load protocols/conn/mac-logging
+@load protocols/ssh/software
+@load protocols/ssh/detect-bruteforcing
+@load misc/capture-loss
+@load misc/stats

@@ -56,6 +56,43 @@ All the input flows are converted to an internal format. So once read, Slips wor
 - The commands below work the same in [Docker](https://stratospherelinuxips.readthedocs.io/en/develop/installation.html#slips-in-docker) and [native installs](https://stratospherelinuxips.readthedocs.io/en/develop/installation.html#installing-slips-natively).
 
 
+## Lite profiles
+
+Use the same Slips executable and add `--profile`. Running without the flag
+uses your normal configuration.
+
+```bash
+# Isolated analysis of a PCAP or PCAPNG file
+./slips.py --profile lite-pcap -m -f capture.pcap -o output/lite-pcap
+
+# Live capture with LAN P2P (use eth0 or wlan0 as appropriate on Linux)
+./slips.py --profile lite-live -i en0 -o output/lite-live --keep-history
+```
+
+- **Lite PCAP** keeps network and ARP scan detection, SSH, DNS, HTTP and SMB
+  rules, connection checks, YARA leak detection, and periodic connection
+  detection. It disables P2P, the beaconing classifier, and packet timing.
+- **Lite Live** monitors one interface. It keeps network and ARP scans and
+  flow rules including SSH and DNS. It loads a smaller Zeek policy and starts
+  with one profiler and one evidence worker. The profiler can add workers
+  under load. It keeps ordinary flows for one hour and linked flows for
+  three days, with a 128 MiB size target for the flow database.
+- **LAN P2P** in Lite Live needs the native Pigeon binary at
+  `p2p4slips/p2p4slips`. Live reports still go to and from peers. Automatic
+  per-flow queries, history catch-up, agreement-based trust rewards, global
+  P2P, and firewall blocking are disabled.
+
+Both profiles skip ML, LLM and immune modules, baseline learning, and
+online enrichment. The web interface starts only if you add `-w`. You can
+still pass `-c config/my-config.yaml` for custom settings such as the
+whitelist, permanent directory, or P2P listen port and discovery group.
+The profile takes precedence for its module and resource settings and honors
+additional modules you disable. It never writes changes to the config file.
+
+For a live daemon, add `-D` to the launch command. `--restart` reuses the
+original arguments, including the profile. To switch an existing daemon to
+a different profile, stop it and start it with the new command.
+
 ## Reading the input
 
 The table below shows the different parameter Slips uses for different inputs.

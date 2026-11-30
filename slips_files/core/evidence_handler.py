@@ -34,6 +34,10 @@ from slips_files.common.idmefv2 import IDMEFv2
 from slips_files.common.abstracts.icore import ICore
 from slips_files.common.output_paths import get_alerts_path_inside_output_dir
 from slips_files.common.parsers.config_parser import ConfigParser
+from slips_files.common.parsers.run_profiles import (
+    LITE_LIVE,
+    LITE_LIVE_WORKERS_PER_STAGE,
+)
 from slips_files.common.slips_utils import utils
 from slips_files.common.style import (
     green,
@@ -403,7 +407,12 @@ class EvidenceHandler(ICore):
     def pre_main(self):
         if not self.db.is_running_non_stop():
             self.print(f"Using threshold: {green(self.detection_threshold)}")
-        for worker_id in range(DEFAULT_EVIDENCE_HANDLER_WORKERS):
+        count = (
+            LITE_LIVE_WORKERS_PER_STAGE
+            if self.conf.run_profile == LITE_LIVE
+            else DEFAULT_EVIDENCE_HANDLER_WORKERS
+        )
+        for worker_id in range(count):
             self.start_evidence_worker(worker_id)
 
     def main(self):

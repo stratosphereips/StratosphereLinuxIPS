@@ -445,3 +445,64 @@ def test_packet_and_service_anomaly_defaults(enabled: bool | None) -> None:
     }
     assert parser.service_anomaly_enabled() is (enabled is not False)
     assert PacketTimingSettings.from_config(parser).enabled is (enabled is not False)
+
+
+@pytest.mark.parametrize(
+    "profile,input_args,p2p,enabled", [
+        ("lite-pcap", ["-f", __file__], False, Modules.LEAK_DETECTOR),
+        ("lite-live", ["-i", "en0"], True, Modules.P2P_TRUST),
+    ],
+)
+def test_profile_uses_lite_defaults_and_keeps_user_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str,
+    input_args: list[str], p2p: bool, enabled: Modules,
+) -> None:
+    """Check that the CLI selects the expected modules without saving changes."""
+    _factory = ModuleFactory()
+    config = tmp_path / "slips.yaml"
+    original = """
+parameters:
+  permanent_dir: private-state
+local_p2p:
+  listen_port: 16668
+  catch_up:
+    enabled: true
+modules:
+  disable: [arp]
+"""
+    config.write_text(original)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["slips.py", "-c", str(config), "--profile", profile, *input_args],
+    )
+    monkeypatch.setattr(ConfigParser, "_instance", None)
+    parser = ConfigParser()
+
+    disabled = parser.read_configuration("modules", "disable", [])
+    assert parser.get_args().profile == profile
+    assert parser.permanent_dir() == "private-state"
+    assert parser.use_local_p2p() is p2p
+    assert parser.read_configuration("local_p2p", "listen_port", 0) == 16668
+    assert not parser.read_configuration("local_p2p", "catch_up", {})["enabled"]
+    assert Modules.ARP.value in disabled
+    assert Modules.ML_LINEAR_MODEL.value in disabled
+    assert (Modules.P2P_TRUST.value not in disabled) is p2p
+    assert enabled.value not in disabled
+    assert config.read_text() == original
+
+
+@pytest.mark.parametrize("arguments", [
+    ["--profile", "lite-pcap", "-i", "en0"],
+    ["--profile", "lite-live", "-ap", "wlan0,eth0"],
+    ["--profile", "lite-live", "-i", "en0", "-p"],
+    ["--profile", "lite-live", "-i", "en0", "-g", "zeek"],
+])
+def test_profile_rejects_incompatible_flags(
+    monkeypatch: pytest.MonkeyPatch, arguments: list[str]
+) -> None:
+    """Reject incompatible profiles before Slips prepares the run."""
+    _factory = ModuleFactory()
+    monkeypatch.setattr(sys, "argv", ["slips.py", *arguments])
+    with pytest.raises(SystemExit) as error:
+        ArgumentParser().parse_arguments()
+    assert error.value.code == 2

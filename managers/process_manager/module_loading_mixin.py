@@ -12,6 +12,10 @@ from typing import List, Any, Dict, Iterator, Optional
 import modules
 from modules.supported_module_names import Modules
 from slips_files.common.abstracts.imodule import IModule
+from slips_files.common.parsers.run_profiles import (
+    LITE_LIVE,
+    LITE_LIVE_WORKERS_PER_STAGE,
+)
 from slips_files.core.evidence_handler import DEFAULT_EVIDENCE_HANDLER_WORKERS
 from slips_files.core.worker_manager_mixin import (
     NUM_INITIAL_PROFILER_WORKERS,
@@ -256,11 +260,14 @@ class ModuleLoadingMixin:
         module_count = (
             len(self.get_enabled_module_names()) if will_load_modules else 0
         )
-        self.total_processes_to_start = (
-            module_count
-            + self.NUM_CORE_PROCESSES
-            + NUM_INITIAL_PROFILER_WORKERS
+        worker_count = (
+            2 * LITE_LIVE_WORKERS_PER_STAGE
+            if self.main.conf.run_profile == LITE_LIVE
+            else NUM_INITIAL_PROFILER_WORKERS
             + DEFAULT_EVIDENCE_HANDLER_WORKERS
+        )
+        self.total_processes_to_start = (
+            module_count + self.NUM_CORE_PROCESSES + worker_count
         )
         # from here until the last process/module announces itself,
         # queue every other printed message instead of letting it

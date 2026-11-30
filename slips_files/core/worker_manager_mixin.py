@@ -5,6 +5,10 @@ import threading
 from multiprocessing import Process
 from typing import List, Optional
 
+from slips_files.common.parsers.run_profiles import (
+    LITE_LIVE,
+    LITE_LIVE_WORKERS_PER_STAGE,
+)
 from slips_files.core.profiler_worker import ProfilerWorker
 from slips_files.core.aid_manager import AIDManager
 
@@ -35,7 +39,11 @@ class WorkerManagerMixin:
         self.did_all_workers_stop = threading.Event()
         self.last_worker_id = -1
         self.active_profiler_workers = 0
-        self.num_of_initial_profiler_workers = NUM_INITIAL_PROFILER_WORKERS
+        self.num_of_initial_profiler_workers = (
+            LITE_LIVE_WORKERS_PER_STAGE
+            if self.conf.run_profile == LITE_LIVE
+            else NUM_INITIAL_PROFILER_WORKERS
+        )
         # max parallel profiler workers to start when high throughput is
         # detected
         self.max_workers = 6

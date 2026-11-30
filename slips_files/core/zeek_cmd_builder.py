@@ -18,6 +18,7 @@ class ZeekCommandBuilder:
         enable_rotation: bool,
         tcp_inactivity_timeout: int,
         packet_filter: Optional[str] = None,
+        lite_live: bool = False,
     ):
         self.zeek_or_bro = utils.sanitize(zeek_or_bro)
         self.input_type = input_type
@@ -28,6 +29,7 @@ class ZeekCommandBuilder:
         self.enable_rotation = enable_rotation
         self.tcp_inactivity_timeout = tcp_inactivity_timeout
         self.packet_filter = self._sanitize_packet_filter(packet_filter)
+        self.lite_live = lite_live
 
     def _sanitize_zeek_target(self, pcap_or_interface: str) -> str:
         """
@@ -132,7 +134,9 @@ class ZeekCommandBuilder:
         bro_parameter = self._get_input_parameter(safe_target)
         rotation = self._get_rotation_args()
         packet_filter = self._build_packet_filter(safe_filter)
-        zeek_scripts_dir = os.path.join(os.getcwd(), "zeek-scripts")
+        zeek_policy = os.path.join(os.getcwd(), "zeek-scripts")
+        if self.lite_live:
+            zeek_policy = os.path.join(zeek_policy, "lite-live.zeek")
 
         # 'local' is removed from the command because it
         # loads policy/protocols/ssl/expiring-certs and
@@ -147,7 +151,7 @@ class ZeekCommandBuilder:
             "-e",
             f"redef tcp_inactivity_timeout={self.tcp_inactivity_timeout}mins;",
             *rotation,
-            zeek_scripts_dir,
+            zeek_policy,
             *packet_filter,
         ]
         return command
