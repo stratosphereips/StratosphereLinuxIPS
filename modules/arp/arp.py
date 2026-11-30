@@ -100,7 +100,7 @@ class ARP(IModule):
             OrderedDict()
         )
         # tells networks apart when their gateway isn't known
-        self.scan_run_scope = f"run:{self.parent_output_dir}:{self.ppid}"
+        self.scan_run_network_id = f"run:{self.parent_output_dir}:{self.ppid}"
         self.next_scan_flush = 0.0
         self.next_contacts_save = 0.0
         self.next_scan_warning = 0.0
@@ -218,7 +218,7 @@ class ARP(IModule):
         if interface == "default" and len(self.scan_interfaces) == 1:
             interface = self.scan_interfaces[0]
 
-        fallback = f"{self.scan_run_scope}:{interface}"
+        fallback = f"{self.scan_run_network_id}:{interface}"
         if not self.live:
             return fallback, "", ""
 
@@ -262,9 +262,11 @@ class ARP(IModule):
         )
         if gateway and gateway == flow.saddr:
             return False
+
         findings = self.scan_detector.process_request(
             flow, network_id, profileid, twid, network
         )
+
         self.last_arp_received = time.monotonic()
         for finding in findings:
             self.set_evidence_arp_scan(finding)

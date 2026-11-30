@@ -4,9 +4,11 @@
 
 from tests.module_factory import ModuleFactory
 from tests.unit.modules.arp.test_scan_detector import (
-    SCOPE,
+    NETWORK_ID,
     SOURCE,
     burst,
+    connection,
+    reply,
     request,
     train,
 )
@@ -233,8 +235,8 @@ def test_check_arp_scan_sets_evidence(
     """
     arp = ModuleFactory().create_arp_obj()
     if familiar:
-        scope = arp._get_scan_context("eth0", 1000)[0]
-        train(arp.scan_detector, list(range(1, count + 1)), scope)
+        network_id = arp._get_scan_context("eth0", 1000)[0]
+        train(arp.scan_detector, list(range(1, count + 1)), network_id)
 
     for target in range(1, count + 1):
         arp.check_arp_scan(
@@ -360,10 +362,10 @@ def test_recorded_arp_scan_is_detected() -> None:
         if flow.operation == "request":
             arp.check_arp_scan(f"profile_{flow.saddr}", "timewindow1", flow)
         else:
-            scope = arp._get_scan_context(
+            network_id = arp._get_scan_context(
                 flow.interface, float(flow.starttime)
             )[0]
-            arp.scan_detector.process_reply(flow, scope)
+            arp.scan_detector.process_reply(flow, network_id)
     arp.shutdown_gracefully()
 
     scans = [
@@ -404,7 +406,7 @@ def test_saved_contacts_are_only_loaded_on_live_traffic(
         arp.pre_main()
         try:
             findings = burst(
-                arp.scan_detector, list(range(1, 16)), scope=SCOPE
+                arp.scan_detector, list(range(1, 16)), network_id=NETWORK_ID
             )
             is_scan = any(finding.scan for finding in findings)
             assert is_scan is (not live)
@@ -421,6 +423,15 @@ def test_main_skips_malformed_msgs(channel: str) -> None:
         {"data": "null"},
         {"data": "bad-json"},
         {"data": '{"flow": []}'},
+        # a connection with missing fields
+        {
+            "data": json.dumps(
+                {
+                    "profileid": f"profile_{SOURCE}",
+                    "flow": {"type_": "conn", "saddr": SOURCE},
+                }
+            )
+        },
     ]
     arp.get_msg = Mock(
         side_effect=lambda name: (
@@ -432,3 +443,20 @@ def test_main_skips_malformed_msgs(channel: str) -> None:
 
     assert not msgs
     arp.db.set_evidence.assert_not_called()
+
+
+def test_connections_from_new_flow_are_learned() -> None:
+    """
+    A connection received in new_flow as a dict reaches the scan detector
+    and is remembered as a contact of both devices.
+    """
+    arp = ModuleFactory().create_arp_obj()
+    network_id, _, _ = arp._get_network_info("default", 100)
+    detector = arp.scan_detector
+    detector.process_request(request(1, 50), network_id, f"profile_{SOURCE}", twid)
+    detector.process_reply(reply(1, 51), network_id)
+    msg = {"profileid": f"profile_{SOURCE}", "flow": asdict(connection(1, 100))}
+
+    arp._learn_from_new_flow({"data": json.dumps(msg)})
+
+    assert len(detector.contacts) == 2

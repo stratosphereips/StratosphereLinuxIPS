@@ -77,9 +77,9 @@ def get_unicast_ip(value: Any) -> str:
     return str(address)
 
 
-def get_contact_key(scope: str, source_mac: str, peer_ip: str) -> str:
+def get_contact_key(network_id: str, source_mac: str, neighbor_ip: str) -> str:
     """Returns the key of a device and one of its neighbours in contacts."""
-    return json.dumps([scope, source_mac, peer_ip])
+    return json.dumps([network_id, source_mac, neighbor_ip])
 
 
 def is_valid_time(value: float) -> bool:
@@ -166,11 +166,11 @@ class Contact:
     and only then the neighbour counts as familiar.
     """
 
-    scope: str
+    network_id: str
     source_mac: str
     source_ip: str
-    peer_ip: str
-    peer_mac: str
+    neighbor_ip: str
+    neighbor_mac: str
     first: float
     seen: float
     confirmed: float = 0
@@ -224,7 +224,7 @@ class ARPRequest:
     src_mac: str
     uid: str
     interface: str
-    scope: str
+    network_id: str
     profileid: str
     twid: str
 
@@ -244,7 +244,7 @@ class RequestGroup:
         the scanned IPs is kept instead of every target.
     """
 
-    scope: str
+    network_id: str
     source_mac: str
     source_ip: str
     profileid: str
@@ -320,11 +320,11 @@ class ARPScanDetector:
         self.groups: OrderedDict[GroupKey, RequestGroup] = OrderedDict()
         # who each device really talked to. this is what gets saved to disk
         self.contacts: OrderedDict[str, Contact] = OrderedDict()
-        # which MAC was last seen using each (scope, ip)
+        # which MAC was last seen using each (network_id, ip)
         self.nodes: OrderedDict[tuple[str, str], Node] = OrderedDict()
         # uids of the connections we already learned from
         self.flow_uids: OrderedDict[str, None] = OrderedDict()
-        # (scope, mac) of the devices that have familiar neighbours
+        # (network_id, mac) of the devices that have familiar neighbours
         self.source_history: OrderedDict[tuple[str, str], SourceHistory] = (
             OrderedDict()
         )
@@ -360,15 +360,15 @@ class ARPScanDetector:
             group.last_seen - self.settings.scan_window_seconds,
         )
 
-    def _get_known_mac(self, scope: str, ip: str) -> str:
+    def _get_known_mac(self, network_id: str, ip: str) -> str:
         """Returns the MAC last seen using the IP, or an empty string."""
-        node = self.nodes.get((scope, ip))
+        node = self.nodes.get((network_id, ip))
         if node is None:
             return ""
         return node.mac
 
     def _remember_node(
-        self, scope: str, ip: str, mac: str, timestamp: float
+        self, network_id: str, ip: str, mac: str, timestamp: float
     ) -> None:
         """
         Remembers which MAC is using an IP. Only called for devices that
@@ -376,39 +376,41 @@ class ARPScanDetector:
         about, because that IP may not exist.
 
         Parameters:
-            scope: the network the device is on.
+            network_id: the network the device is on.
             ip: the IP of the device.
             mac: the MAC of the device. nothing is stored if it's empty.
             timestamp: when the device was seen.
         """
         if not mac:
             return
-        key = (scope, ip)
+        key = (network_id, ip)
         previous = self.nodes.get(key)
         if previous is not None and previous.mac == mac:
             previous.first_seen = min(previous.first_seen, timestamp)
             previous.last_seen = max(previous.last_seen, timestamp)
+
         elif previous is not None and previous.last_seen > timestamp:
             # a late packet must not replace the MAC we saw more recently
             return
         else:
             self.nodes[key] = Node(mac, timestamp, timestamp)
+
         self.nodes.move_to_end(key)
         drop_oldest_entries(self.nodes, self.settings.scan_max_relationships)
 
     def _is_known_on_network(
-        self, scope: str, ip: str, burst_start: float
+        self, network_id: str, ip: str, burst_start: float
     ) -> bool:
         """
         Checks if slips saw this IP alive on the network before the burst,
         and not too long ago.
 
         Parameters:
-            scope: the network the IP is on.
+            network_id: the network the IP is on.
             ip: the requested IP.
             burst_start: when the burst started.
         """
-        node = self.nodes.get((scope, ip))
+        node = self.nodes.get((network_id, ip))
         if node is None:
             return False
         return (
@@ -417,7 +419,11 @@ class ARPScanDetector:
         )
 
     def _is_familiar(
-        self, scope: str, source_mac: str, peer: str, before: float
+        self,
+        network_id: str,
+        source_mac: str,
+        neighbor_ip: str,
+        before: float,
     ) -> bool:
         """
         Checks if the device really talked to this IP before the burst.
@@ -426,18 +432,20 @@ class ARPScanDetector:
         recently, and the IP must still belong to the same MAC.
 
         Parameters:
-            scope: the network the device is on.
+            network_id: the network the device is on.
             source_mac: the MAC of the device sending the requests.
-            peer: the requested IP.
+            neighbor_ip: the requested IP.
             before: when the burst started.
         """
-        saved = self.contacts.get(get_contact_key(scope, source_mac, peer))
+        saved = self.contacts.get(
+            get_contact_key(network_id, source_mac, neighbor_ip)
+        )
         if saved is None or not saved.confirmed or saved.confirmed >= before:
             return False
         if saved.seen < self._get_oldest_useful_time(before):
             return False
-        known_mac = self._get_known_mac(scope, peer)
-        return not known_mac or known_mac == saved.peer_mac
+        known_mac = self._get_known_mac(network_id, neighbor_ip)
+        return not known_mac or known_mac == saved.neighbor_mac
 
     def _update_contact(
         self, contact: Contact, source_ip: str, timestamp: float
@@ -467,7 +475,7 @@ class ARPScanDetector:
         Notes that the device of this confirmed contact has familiar
         neighbours. A device without any gets judged more carefully.
         """
-        source = (contact.scope, contact.source_mac)
+        source = (contact.network_id, contact.source_mac)
         history = self.source_history.get(source)
         if history is None:
             self.source_history[source] = SourceHistory(
@@ -481,7 +489,7 @@ class ARPScanDetector:
 
     def _record_contact(
         self,
-        scope: str,
+        network_id: str,
         src: str,
         smac: str,
         dst: str,
@@ -493,21 +501,21 @@ class ARPScanDetector:
         neighbour's IP now belongs to another MAC, the contact starts over.
 
         Parameters:
-            scope: the network both devices are on.
+            network_id: the network both devices are on.
             src: the IP of the device.
             smac: the MAC of the device.
             dst: the IP of the neighbour.
             dmac: the MAC of the neighbour.
             timestamp: when the connection ended.
         """
-        key = get_contact_key(scope, smac, dst)
+        key = get_contact_key(network_id, smac, dst)
         saved = self.contacts.get(key)
-        if saved is None or saved.peer_mac != dmac:
+        if saved is None or saved.neighbor_mac != dmac:
             if saved is not None and timestamp < saved.seen:
                 # a late flow must not replace the newer MAC of this IP
                 return
             self.contacts[key] = Contact(
-                scope, smac, src, dst, dmac, timestamp, timestamp
+                network_id, smac, src, dst, dmac, timestamp, timestamp
             )
         else:
             self._update_contact(saved, src, timestamp)
@@ -515,7 +523,7 @@ class ARPScanDetector:
         contact = self.contacts[key]
         if contact.confirmed:
             self._merge_into_source_history(contact)
-            self.source_history.move_to_end((scope, smac))
+            self.source_history.move_to_end((network_id, smac))
             drop_oldest_entries(
                 self.source_history, self.settings.scan_max_relationships
             )
@@ -526,7 +534,7 @@ class ARPScanDetector:
         self.dirty = True
 
     def _are_local_hosts(
-        self, scope: str, network: str, ips: tuple[str, str]
+        self, network_id: str, network: str, ips: tuple[str, str]
     ) -> bool:
         """
         Checks that both ends of a connection are devices on the local
@@ -534,12 +542,12 @@ class ARPScanDetector:
         ARP on this network.
 
         Parameters:
-            scope: the network the connection was seen on.
+            network_id: the network the connection was seen on.
             network: the local IPv4 subnet, or an empty string.
             ips: the source and destination IPs.
         """
         if not network:
-            return all((scope, ip) in self.nodes for ip in ips)
+            return all((network_id, ip) in self.nodes for ip in ips)
         subnet = ipaddress.ip_network(network, strict=False)
         if subnet.version != 4:
             return False
@@ -566,7 +574,7 @@ class ARPScanDetector:
         )
 
     def _get_connection_ips(
-        self, flow: Any, scope: str, network: str
+        self, flow: Any, network_id: str, network: str
     ) -> tuple[str, str] | None:
         """
         Returns the source and destination IPs of a connection, only if
@@ -574,19 +582,19 @@ class ARPScanDetector:
 
         Parameters:
             flow: the connection flow.
-            scope: the network the connection was seen on.
+            network_id: the network the connection was seen on.
             network: the local IPv4 subnet, or an empty string.
         """
         src = get_unicast_ip(flow.saddr)
         dst = get_unicast_ip(flow.daddr)
         if not src or not dst or src == dst:
             return None
-        if not self._are_local_hosts(scope, network, (src, dst)):
+        if not self._are_local_hosts(network_id, network, (src, dst)):
             return None
         return src, dst
 
     def _get_connection_macs(
-        self, flow: Any, scope: str, src: str, dst: str
+        self, flow: Any, network_id: str, src: str, dst: str
     ) -> tuple[str, str] | None:
         """
         Returns the source and destination MACs of a connection. Flows
@@ -595,7 +603,7 @@ class ARPScanDetector:
 
         Parameters:
             flow: the connection flow.
-            scope: the network the connection was seen on.
+            network_id: the network the connection was seen on.
             src: the source IP.
             dst: the destination IP.
 
@@ -610,10 +618,10 @@ class ARPScanDetector:
         ):
             return None
         smac = get_unicast_mac(given_macs[0]) or self._get_known_mac(
-            scope, src
+            network_id, src
         )
         dmac = get_unicast_mac(given_macs[1]) or self._get_known_mac(
-            scope, dst
+            network_id, dst
         )
         if not smac or not dmac or smac == dmac:
             return None
@@ -634,7 +642,7 @@ class ARPScanDetector:
         return end
 
     def _read_connection(
-        self, flow: Any, scope: str, network: str
+        self, flow: Any, network_id: str, network: str
     ) -> tuple[str, str, str, str, float] | None:
         """
         Picks what the detector needs out of a connection flow, and
@@ -642,7 +650,7 @@ class ARPScanDetector:
 
         Parameters:
             flow: the connection flow.
-            scope: the network the connection was seen on.
+            network_id: the network the connection was seen on.
             network: the local IPv4 subnet, or an empty string.
 
         Returns:
@@ -656,39 +664,46 @@ class ARPScanDetector:
         end = self._get_connection_end(flow)
         if end is None:
             return None
-        ips = self._get_connection_ips(flow, scope, network)
+        ips = self._get_connection_ips(flow, network_id, network)
         if ips is None:
             return None
-        macs = self._get_connection_macs(flow, scope, *ips)
+        macs = self._get_connection_macs(flow, network_id, *ips)
         if macs is None:
             return None
         return ips[0], macs[0], ips[1], macs[1], end
 
     def _mark_target_as_used(
         self,
-        scope: str,
+        network_id: str,
         source_ip: str,
         source_mac: str,
-        peer_ip: str,
-        peer_mac: str,
+        neighbor_ip: str,
+        neighbor_mac: str,
         timestamp: float,
     ) -> None:
         """
         If the device recently sent an ARP request for this neighbour,
         notes that it really went on to use it.
 
+        It answers one question: "Did this device send an ARP request for
+        this IP shortly before, and has it now actually talked to that IP?"
+        — If yes, it records that the ARP request was followed by real use.
+        A scan looks up many IPs and uses few of them. A normal device looks
+        up an IP and then uses it.
+
+
         Parameters:
-            scope: the network both devices are on.
+            network_id: the network both devices are on.
             source_ip: the IP of the device that sent the ARP request.
             source_mac: the MAC of that device.
-            peer_ip: the IP of the neighbour.
-            peer_mac: the MAC the neighbour used in this connection.
+            neighbor_ip: the IP of the neighbour.
+            neighbor_mac: the MAC the neighbour used in this connection.
             timestamp: when the connection ended.
         """
-        group = self.groups.get((scope, source_mac, source_ip))
+        group = self.groups.get((network_id, source_mac, source_ip))
         if group is None:
             return
-        target = group.targets.get(peer_ip)
+        target = group.targets.get(neighbor_ip)
         if target is None:
             return
         latest_allowed = group.last_seen + self.settings.scan_window_seconds
@@ -696,14 +711,14 @@ class ARPScanDetector:
             return
         target.used_at = max(target.used_at, timestamp)
         previous = self.contacts.get(
-            get_contact_key(scope, source_mac, peer_ip)
+            get_contact_key(network_id, source_mac, neighbor_ip)
         )
-        if previous and previous.peer_mac != peer_mac:
+        if previous and previous.neighbor_mac != neighbor_mac:
             # the IP moved to another MAC, so it's a new neighbour
             target.familiar = False
 
     def observe_connection(
-        self, flow: Any, scope: str, network: str = ""
+        self, flow: Any, network_id: str, network: str = ""
     ) -> None:
         """
         Learns who talks to whom from a local TCP or UDP connection that
@@ -712,12 +727,12 @@ class ARPScanDetector:
         Parameters:
             flow: a connection flow of any input type (zeek, suricata,
                 argus or nfdump).
-            scope: the network the connection was seen on.
+            network_id: the network the connection was seen on.
             network: the local IPv4 subnet if known. if not, both devices
                 must have been seen sending ARP on this network.
         """
         try:
-            connection = self._read_connection(flow, scope, network)
+            connection = self._read_connection(flow, network_id, network)
         except (AttributeError, TypeError, ValueError, OverflowError):
             return
 
@@ -730,19 +745,24 @@ class ARPScanDetector:
         )
 
         src, smac, dst, dmac, end = connection
-        self._remember_node(scope, src, smac, end)
-        self._remember_node(scope, dst, dmac, end)
+        self._remember_node(network_id, src, smac, end)
+        self._remember_node(network_id, dst, dmac, end)
+
         # each side is a neighbour of the other
-        for source, mac, peer, peer_mac in (
+        for source, mac, neighbor_ip, neighbor_mac in (
             (src, smac, dst, dmac),
             (dst, dmac, src, smac),
         ):
-            self._mark_target_as_used(scope, source, mac, peer, peer_mac, end)
-            self._record_contact(scope, source, mac, peer, peer_mac, end)
+            self._mark_target_as_used(
+                network_id, source, mac, neighbor_ip, neighbor_mac, end
+            )
+            self._record_contact(
+                network_id, source, mac, neighbor_ip, neighbor_mac, end
+            )
 
     @staticmethod
     def _read_request(
-        flow: Any, scope: str, profileid: str, twid: str, network: str
+        flow: Any, network_id: str, profileid: str, twid: str, network: str
     ) -> ARPRequest | None:
         """
         Picks what the detector needs out of an ARP request, and refuses
@@ -750,7 +770,7 @@ class ARPScanDetector:
 
         Parameters:
             flow: the ARP flow.
-            scope: the network the request was seen on.
+            network_id: the network the request was seen on.
             profileid: the profile of the device sending the request.
             twid: the timewindow of the request.
             network: the local subnet, or an empty string.
@@ -784,7 +804,7 @@ class ARPScanDetector:
             mac,
             flow.uid,
             flow.interface,
-            scope,
+            network_id,
             profileid,
             twid,
         )
@@ -831,7 +851,7 @@ class ARPScanDetector:
                 "targets": count,
                 "window_seconds": duration,
                 "source_mac": request.src_mac,
-                "network_scope": request.scope,
+                "network_id": request.network_id,
             },
         )
 
@@ -855,7 +875,10 @@ class ARPScanDetector:
         progress = group.progress
         self._mark_group_as_used(key, group, request)
         if not self._is_familiar(
-            request.scope, request.src_mac, request.dst_ip, progress.started
+            request.network_id,
+            request.src_mac,
+            request.dst_ip,
+            progress.started,
         ):
             progress.observe(request.dst_ip, request.uid, request.timestamp)
         if not progress.is_due():
@@ -905,7 +928,7 @@ class ARPScanDetector:
     ) -> RequestGroup:
         """Starts tracking the requests of a device we have no group for."""
         group = RequestGroup(
-            request.scope,
+            request.network_id,
             request.src_mac,
             request.src_ip,
             request.profileid,
@@ -931,9 +954,11 @@ class ARPScanDetector:
                 request.timestamp,
                 request.uid,
                 self._is_familiar(
-                    request.scope, request.src_mac, dst, burst_start
+                    request.network_id, request.src_mac, dst, burst_start
                 ),
-                self._is_known_on_network(request.scope, dst, burst_start),
+                self._is_known_on_network(
+                    request.network_id, dst, burst_start
+                ),
             )
         elif request.timestamp >= previous.last_seen:
             previous.last_seen, previous.uid = request.timestamp, request.uid
@@ -1010,7 +1035,7 @@ class ARPScanDetector:
     def process_request(
         self,
         flow: Any,
-        scope: str,
+        network_id: str,
         profileid: str,
         twid: str,
         network: str = "",
@@ -1021,7 +1046,7 @@ class ARPScanDetector:
 
         Parameters:
             flow: the ARP flow.
-            scope: the network the request was seen on.
+            network_id: the network the request was seen on.
             profileid: the profile of the sender, the evidence goes to it.
             twid: the timewindow of the request, the evidence goes to it.
             network: the local subnet, used to skip its broadcast address.
@@ -1029,12 +1054,14 @@ class ARPScanDetector:
         Returns:
             the findings to set evidence for. most requests give none.
         """
-        request = self._read_request(flow, scope, profileid, twid, network)
+        request = self._read_request(
+            flow, network_id, profileid, twid, network
+        )
         if request is None:
             return []
         timestamp = request.timestamp
         sender = request.src_mac or f"ip:{request.src_ip}"
-        key = (scope, sender, request.src_ip)
+        key = (network_id, sender, request.src_ip)
         group = self.groups.get(key)
         if group is not None and group.progress:
             if timestamp < group.progress.started:
@@ -1055,7 +1082,9 @@ class ARPScanDetector:
                 self._prepare_group_for_new_request(key, group, timestamp)
             )
         self._mark_group_as_used(key, group, request)
-        self._remember_node(scope, request.src_ip, request.src_mac, timestamp)
+        self._remember_node(
+            network_id, request.src_ip, request.src_mac, timestamp
+        )
         self._add_target(group, request)
         self._drop_oldest_groups()
         findings.append(self._evaluate_if_enough_targets(key, group))
@@ -1063,7 +1092,7 @@ class ARPScanDetector:
 
     def _mark_target_as_replied(
         self,
-        scope: str,
+        network_id: str,
         requester_ip: str,
         requester_mac: str,
         target_ip: str,
@@ -1075,14 +1104,14 @@ class ARPScanDetector:
         came.
 
         Parameters:
-            scope: the network the reply was seen on.
+            network_id: the network the reply was seen on.
             requester_ip: the IP of the device that sent the request.
             requester_mac: the MAC of that device.
             target_ip: the IP that answered.
             target_mac: the MAC that answered.
             timestamp: when the reply was seen.
         """
-        group = self.groups.get((scope, requester_mac, requester_ip))
+        group = self.groups.get((network_id, requester_mac, requester_ip))
         if group is None:
             return
         target = group.targets.get(target_ip)
@@ -1093,20 +1122,20 @@ class ARPScanDetector:
             return
         target.replied_at = max(target.replied_at, timestamp)
         previous = self.contacts.get(
-            get_contact_key(scope, group.source_mac, target_ip)
+            get_contact_key(network_id, group.source_mac, target_ip)
         )
-        if previous and target_mac and previous.peer_mac != target_mac:
+        if previous and target_mac and previous.neighbor_mac != target_mac:
             # the IP moved to another MAC, so it's a new neighbour
             target.familiar = False
 
-    def process_reply(self, flow: Any, scope: str) -> None:
+    def process_reply(self, flow: Any, network_id: str) -> None:
         """
         Notes that a requested IP answered. A missing reply is never held
         against the sender, slips may simply not have seen it.
 
         Parameters:
             flow: the ARP reply flow.
-            scope: the network the reply was seen on.
+            network_id: the network the reply was seen on.
         """
         try:
             timestamp = float(flow.starttime)
@@ -1117,9 +1146,9 @@ class ARPScanDetector:
             if not src or not is_valid_time(timestamp):
                 return
             self.clock = max(self.clock, timestamp)
-            self._remember_node(scope, src, smac, timestamp)
+            self._remember_node(network_id, src, smac, timestamp)
             self._mark_target_as_replied(
-                scope, dst, dmac, src, smac, timestamp
+                network_id, dst, dmac, src, smac, timestamp
             )
         except (ValueError, TypeError, AttributeError):
             return
@@ -1136,10 +1165,10 @@ class ARPScanDetector:
                 continue
             target.first_seen = target.last_seen
             target.familiar = self._is_familiar(
-                group.scope, group.source_mac, ip, burst_start
+                group.network_id, group.source_mac, ip, burst_start
             )
             target.known_on_network = self._is_known_on_network(
-                group.scope, ip, burst_start
+                group.network_id, ip, burst_start
             )
 
     def _has_source_history(
@@ -1149,7 +1178,7 @@ class ARPScanDetector:
         Checks if the device already had familiar neighbours before the
         burst. If it had none, "unfamiliar" means little for it.
         """
-        history = self.source_history.get((group.scope, group.source_mac))
+        history = self.source_history.get((group.network_id, group.source_mac))
         if history is None:
             return False
         return (
@@ -1265,7 +1294,7 @@ class ARPScanDetector:
             "used_targets": stats.used,
             "ordered_ratio": round(stats.adjacent_step_ratio, 3),
             "source_mac": group.source_mac,
-            "network_scope": group.scope,
+            "network_id": group.network_id,
             "truncated": group.truncated,
             "min_unfamiliar_targets": settings.scan_min_unfamiliar_targets,
             "min_unfamiliar_ratio": settings.scan_min_unfamiliar_ratio,
@@ -1441,15 +1470,15 @@ class ARPScanDetector:
 
     @staticmethod
     def _has_valid_addresses(contact: Contact) -> bool:
-        """Checks the scope, MACs and IPs of a contact read from disk."""
-        if not isinstance(contact.scope, str):
+        """Checks the network_id, MACs and IPs of a contact read from disk."""
+        if not isinstance(contact.network_id, str):
             return False
-        if not 0 < len(contact.scope) <= 512:
+        if not 0 < len(contact.network_id) <= 512:
             return False
         return bool(
             get_unicast_mac(contact.source_mac)
-            and get_unicast_mac(contact.peer_mac)
-            and get_unicast_ip(contact.peer_ip)
+            and get_unicast_mac(contact.neighbor_mac)
+            and get_unicast_ip(contact.neighbor_ip)
             and get_unicast_ip(contact.source_ip)
         )
 
@@ -1497,16 +1526,22 @@ class ARPScanDetector:
             # the minimum interval was raised since this contact was saved
             contact.confirmed = 0
         key = get_contact_key(
-            contact.scope, contact.source_mac, contact.peer_ip
+            contact.network_id, contact.source_mac, contact.neighbor_ip
         )
         self.contacts[key] = contact
         if contact.confirmed:
             self._merge_into_source_history(contact)
         self._remember_node(
-            contact.scope, contact.source_ip, contact.source_mac, contact.seen
+            contact.network_id,
+            contact.source_ip,
+            contact.source_mac,
+            contact.seen,
         )
         self._remember_node(
-            contact.scope, contact.peer_ip, contact.peer_mac, contact.seen
+            contact.network_id,
+            contact.neighbor_ip,
+            contact.neighbor_mac,
+            contact.seen,
         )
 
     def restore_contacts(
