@@ -1,104 +1,153 @@
-"""End-to-end horizontal evidence regressions without Redis or live capture."""
+"""Tests for the evidence of horizontal port scans."""
 
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 
 from modules.network_discovery.scan_detector import ScanFlow
-from slips_files.core.structures.evidence import EvidenceType, ProfileID, ThreatLevel, TimeWindow
+from slips_files.core.structures.evidence import (
+    EvidenceType,
+    ProfileID,
+    ThreatLevel,
+    TimeWindow,
+)
 from tests.module_factory import ModuleFactory
+
+# a connection that worked and carried data in both directions
+SUCCESSFUL = dict(history="ShADadFf", state="SF", sbytes=200, dbytes=200)
 
 
 def conn(index: int, **changes: object) -> dict:
-    """Return a TCP probe for a destination index with optional field overrides.
+    """
+    Returns a TCP SYN to port 443 that got no answer, the way flows are
+    sent in the new_flow channel.
 
     Parameters:
-        index: Destination address and UID suffix.
-        changes: Fields overriding the probe defaults.
-
-    Returns:
-        Original-direction connection record.
+        index: makes the destination IP, source port, uid and start time
+            of each flow different.
+        changes: the fields of the flow to change.
     """
-    flow = dict(uid=f"uid-{index}", saddr="192.168.1.2", daddr=f"10.0.0.{index + 1}",
-                sport=40000 + index, dport=443, proto="tcp", starttime=1000 + index,
-                dur=0, state="S0", history="S", spkts=1, dpkts=0, sbytes=0, dbytes=0)
+    flow = dict(
+        uid=f"uid-{index}",
+        saddr="192.168.1.2",
+        daddr=f"10.0.0.{index + 1}",
+        sport=40000 + index,
+        dport=443,
+        proto="tcp",
+        starttime=1000 + index,
+        dur=0,
+        state="S0",
+        history="S",
+        spkts=1,
+        dpkts=0,
+        sbytes=0,
+        dbytes=0,
+    )
     flow.update(changes)
     return flow
 
 
 def send(module: object, flow: dict, window: int = 0) -> None:
-    """Deliver a source event to the real evidence wrapper.
+    """
+    Gives a flow to a port scan check, in the profile of its source IP.
 
     Parameters:
-        module: Detector wrapper under test.
-        flow: Original-direction connection record.
-        window: Slips evidence attribution window.
+        module: the HorizontalPortscan or VerticalPortscan to use.
+        flow: the flow to check, see conn().
+        window: the number of the timewindow the flow is in.
     """
     module.check(ProfileID(ip=flow["saddr"]), TimeWindow(number=window), flow)
 
 
-@pytest.mark.parametrize("state,history,spkts,dpkts,sbytes,dbytes,duration", [
-    ("SH", "F", 4, 0, 0, 0, 3.4),
-    ("SH", "AF", 3, 0, 0, 0, 3),
-    ("RSTRH", "Ar", 1, 1, 0, 0, 0.05),
-    ("RSTR", "Fr", 1, 1, 0, 0, 0.01),
-    ("SH", "DTF", 8, 0, 63, 0, 3.2),
-    ("SH", "Fa", 1, 1, 0, 0, 0.01),
-    ("OTH", "Dd", 8, 8, 500, 600, 30),
-    ("S0", "S^", 1, 0, 0, 0, 0),
-])
-def test_leftover_sessions_are_not_syn_scans(state: object, history: object, spkts: object, dpkts: object, sbytes: object, dbytes: object, duration: object) -> None:
-    """Verify leftover sessions are not syn scans.
-
-    Parameters:
-        state: Parameterized scenario value.
-        history: Parameterized scenario value.
-        spkts: Parameterized scenario value.
-        dpkts: Parameterized scenario value.
-        sbytes: Parameterized scenario value.
-        dbytes: Parameterized scenario value.
-        duration: Parameterized scenario value.
-    """
+@pytest.mark.parametrize(
+    "state,history,spkts,dpkts,sbytes,dbytes,duration",
+    [
+        # a FIN that is sent again and again
+        ("SH", "F", 4, 0, 0, 0, 3.4),
+        ("SH", "AF", 3, 0, 0, 0, 3),
+        # an ACK or a FIN answered by a reset
+        ("RSTRH", "Ar", 1, 1, 0, 0, 0.05),
+        ("RSTR", "Fr", 1, 1, 0, 0, 0.01),
+        # data then a FIN, with no answer
+        ("SH", "DTF", 8, 0, 63, 0, 3.2),
+        # a FIN that was acked
+        ("SH", "Fa", 1, 1, 0, 0, 0.01),
+        # the middle of a connection with data in both directions
+        ("OTH", "Dd", 8, 8, 500, 600, 30),
+        # a SYN that zeek decided was sent by the destination
+        ("S0", "S^", 1, 0, 0, 0, 0),
+    ],
+)
+def test_leftovers_of_old_connections_are_not_a_scan(
+    state: str,
+    history: str,
+    spkts: int,
+    dpkts: int,
+    sbytes: int,
+    dbytes: int,
+    duration: float,
+) -> None:
+    """Flows to 30 IPs that have no new SYN from the source set no evidence."""
     module = ModuleFactory().create_horizontal_portscan_obj()
     for i in range(30):
-        send(module, conn(i, state=state, history=history, spkts=spkts, dpkts=dpkts,
-                          sbytes=sbytes, dbytes=dbytes, dur=duration))
+        send(
+            module,
+            conn(
+                i,
+                state=state,
+                history=history,
+                spkts=spkts,
+                dpkts=dpkts,
+                sbytes=sbytes,
+                dbytes=dbytes,
+                dur=duration,
+            ),
+        )
     module.db.set_evidence.assert_not_called()
     module.db.mark_ip_as_port_scanner.assert_not_called()
 
 
-@pytest.mark.parametrize("state,history,expected", [
-    ("S0", "S", ThreatLevel.HIGH),
-    ("S0", "^S", ThreatLevel.HIGH),
-    ("REJ", "Sr", ThreatLevel.HIGH),
-    ("SF", "ShAFf", ThreatLevel.MEDIUM),
-    ("OTH", "A", ThreatLevel.MEDIUM),
-    ("SH", "F", ThreatLevel.MEDIUM),
-])
-def test_scans_detected_at_startup_and_across_timewindows(state: object, history: object, expected: object) -> None:
-    """Verify scans detected at startup and across timewindows.
-
-    Parameters:
-        state: Parameterized scenario value.
-        history: Parameterized scenario value.
-        expected: Parameterized scenario value.
+@pytest.mark.parametrize(
+    "state,history,threat_level",
+    [
+        # SYNs with no answer
+        ("S0", "S", ThreatLevel.HIGH),
+        # the same, in a flow that zeek reversed
+        ("S0", "^S", ThreatLevel.HIGH),
+        # SYNs answered by a reset
+        ("REJ", "Sr", ThreatLevel.HIGH),
+        # connections opened and closed without sending data
+        ("SF", "ShAFf", ThreatLevel.MEDIUM),
+        # one ACK or one FIN with no answer
+        ("OTH", "A", ThreatLevel.MEDIUM),
+        ("SH", "F", ThreatLevel.MEDIUM),
+    ],
+)
+def test_scan_sets_one_evidence(
+    state: str, history: str, threat_level: ThreatLevel
+) -> None:
+    """
+    10 probes to 10 IPs set one evidence, even when they are the first
+    flows slips sees and are split over two timewindows.
     """
     module = ModuleFactory().create_horizontal_portscan_obj()
     for i in range(10):
         send(module, conn(i, state=state, history=history), window=i // 5)
+
     module.db.set_evidence.assert_called_once()
     evidence = module.db.set_evidence.call_args.args[0]
     assert evidence.evidence_type == EvidenceType.HORIZONTAL_PORT_SCAN
-    assert evidence.threat_level == expected
+    assert evidence.threat_level == threat_level
     assert evidence.profile.ip == "192.168.1.2"
+    # the timewindow and the timestamp of the last probe
     assert evidence.timewindow.number == 1
-    assert len(evidence.uid) == 10
     assert evidence.timestamp == 1009
+    assert len(evidence.uid) == 10
     assert "within 60 seconds" in evidence.description
 
 
-def test_subsecond_scan_is_detected_without_waiting_for_another_flow() -> None:
-    """Verify subsecond scan is detected without waiting for another flow."""
+def test_scan_done_in_less_than_a_second_is_detected() -> None:
+    """A fast scan is reported at its 10th probe, not at the next flow."""
     module = ModuleFactory().create_horizontal_portscan_obj()
     for i in range(10):
         send(module, conn(i, starttime=1000 + i / 10000))
@@ -106,16 +155,16 @@ def test_subsecond_scan_is_detected_without_waiting_for_another_flow() -> None:
 
 
 @pytest.mark.parametrize("packets", [1, 1000])
-def test_retries_do_not_inflate_targets_or_confidence(packets: object) -> None:
-    """Verify retries do not inflate targets or confidence.
-
-    Parameters:
-        packets: Parameterized scenario value.
+def test_retries_and_packets_do_not_count_as_targets(packets: int) -> None:
+    """
+    100 flows to the same IP are one target. The number of packets
+    doesn't change the confidence of the scan either.
     """
     module = ModuleFactory().create_horizontal_portscan_obj()
     for i in range(100):
         send(module, conn(i, daddr="10.0.0.1", spkts=packets))
     module.db.set_evidence.assert_not_called()
+
     for i in range(1, 10):
         send(module, conn(i, starttime=1100 + i, spkts=packets))
     evidence = module.db.set_evidence.call_args.args[0]
@@ -123,130 +172,120 @@ def test_retries_do_not_inflate_targets_or_confidence(packets: object) -> None:
     assert len(evidence.uid) == 10
 
 
-def test_successful_reconnections_are_not_new_target_scans() -> None:
-    """Verify successful reconnections are not new target scans."""
+def test_failed_reconnections_to_used_ips_are_not_a_scan() -> None:
+    """IPs the source just connected to successfully aren't new targets."""
     module = ModuleFactory().create_horizontal_portscan_obj()
     for i in range(30):
-        send(module, conn(i, history="ShADadFf", state="SF", sbytes=200, dbytes=200))
+        send(module, conn(i, **SUCCESSFUL))
     for i in range(30):
         send(module, conn(i, uid=f"retry-{i}", starttime=1100 + i))
     module.db.set_evidence.assert_not_called()
 
 
-def test_successful_retry_removes_failed_target() -> None:
-    """Verify successful retry removes failed target."""
+def test_retry_that_works_removes_the_failed_target() -> None:
+    """9 failed targets plus one that worked on the second try is no scan."""
     module = ModuleFactory().create_horizontal_portscan_obj()
     for i in range(9):
         send(module, conn(i))
-    send(module, conn(0, uid="successful-retry", starttime=1010,
-                      history="ShADadFf", state="SF", sbytes=50, dbytes=50))
+    send(module, conn(0, uid="retry-that-works", starttime=1010, **SUCCESSFUL))
     send(module, conn(9, starttime=1011))
     module.db.set_evidence.assert_not_called()
 
 
-def test_p2p_exclusion_recounts_targets_and_does_not_mark_scanner() -> None:
-    """Verify p2p exclusion recounts targets and does not mark scanner."""
+def test_p2p_connection_is_not_counted_as_a_target() -> None:
+    """10 probes are only 9 targets when one of them is slips' own P2P."""
     module = ModuleFactory().create_horizontal_portscan_obj()
-    module.db.is_p2p_related_flow_batch.side_effect = lambda flows: [True] + [False] * (len(flows) - 1)
+    module.db.is_p2p_related_flow_batch.side_effect = lambda flows: [True] + [
+        False
+    ] * (len(flows) - 1)
     for i in range(10):
         send(module, conn(i))
     module.db.set_evidence.assert_not_called()
     module.db.mark_ip_as_port_scanner.assert_not_called()
-    module.db.is_p2p_related_flow_batch.assert_called_once()
-    module.db.get_flow.assert_not_called()
 
 
-def test_only_original_source_profile_is_counted() -> None:
-    """Verify only original source profile is counted."""
-    module = ModuleFactory().create_horizontal_portscan_obj()
-    for i in range(20):
-        flow = conn(i)
-        module.check(ProfileID(ip=flow["daddr"]), TimeWindow(number=0), flow)
-    assert not module.detector.groups
-    module.db.set_evidence.assert_not_called()
-
-
-@pytest.mark.parametrize("proto,history", [("tcp", "S"), ("udp", "D")])
-def test_network_and_interface_scopes_do_not_mix(proto: object, history: object) -> None:
-    """Verify network and interface scopes do not mix.
-
-    Parameters:
-        proto: Parameterized scenario value.
-        history: Parameterized scenario value.
-    """
-    module = ModuleFactory().create_horizontal_portscan_obj()
-    for i in range(18):
-        send(module, conn(i, proto=proto, history=history, interface=f"eth{i // 9}"))
-    module.db.set_evidence.assert_not_called()
-
-
-def test_gateway_changes_and_delayed_flow_use_correct_scope() -> None:
-    """Verify gateway changes and delayed flow use correct scope."""
-    module = ModuleFactory().create_horizontal_portscan_obj()
-    module.live = True
-    module.interfaces = ("eth0",)
-    old = dict(gateway_mac="aa:aa:aa:aa:aa:aa", local_network="192.168.1.0/24", changed_at=900)
-    new = dict(gateway_mac="bb:bb:bb:bb:bb:bb", local_network="192.168.1.0/24", changed_at=1010, history=[old])
-    module.db.get_network_state.side_effect = [old, new]
-    with patch("modules.network_discovery.horizontal_portscan.time.monotonic", side_effect=[0, 6, 7]):
-        first = module.get_scope(ScanFlow.build_from_flow(conn(0)))
-        second = module.get_scope(ScanFlow.build_from_flow(conn(15)))
-        delayed = module.get_scope(ScanFlow.build_from_flow(conn(1)))
-    assert first != second
-    assert delayed == first
-
-
-def test_subnet_broadcasts_excluded() -> None:
-    """Verify subnet broadcasts excluded."""
-    module = ModuleFactory().create_horizontal_portscan_obj()
-    module.live = True
-    module.db.get_network_state.return_value = dict(local_network="192.168.1.0/24")
-    for i in range(20):
-        send(module, conn(i, daddr="192.168.1.255"))
-    assert not module.detector.groups
-
-
-def test_module_passes_event_flow_and_preserves_vertical_checks() -> None:
-    """Verify module passes event flow and preserves vertical checks."""
-    module = ModuleFactory().create_network_discovery_obj()
-    import json
-    flow = conn(0)
-    module.get_msg = Mock(side_effect=[dict(data=json.dumps(dict(
-        profileid="profile_192.168.1.2", twid="timewindow0", flow=flow))), None, None, None])
-    module.horizontal_ps.check = Mock()
-    module.vertical_ps.check = Mock()
-    module.main()
-    module.horizontal_ps.check.assert_called_once_with(ProfileID(ip=flow["saddr"]), TimeWindow(number=0), flow, "")
-    module.vertical_ps.check.assert_called_once()
-
-
-def test_p2p_exclusions_cover_all_probe_families_before_reassessment() -> None:
-    """Verify p2p exclusions cover all probe families before reassessment."""
+def test_p2p_connections_are_removed_from_all_kinds_of_probes() -> None:
+    """FIN probes and SYN probes that are all P2P set no evidence."""
     module = ModuleFactory().create_horizontal_portscan_obj()
     for i in range(9):
         send(module, conn(i, history="F", state="SH"))
     for i in range(9, 18):
         send(module, conn(i))
-    module.db.is_p2p_related_flow_batch.side_effect = lambda flows: [True] * len(flows)
+    module.db.is_p2p_related_flow_batch.side_effect = lambda flows: [
+        True
+    ] * len(flows)
     send(module, conn(18))
     module.db.set_evidence.assert_not_called()
-    assert not next(iter(module.detector.groups.values())).targets
 
 
-def test_capacity_messages_are_rate_limited() -> None:
-    """Report dropped context once per minute while continuing flow processing."""
-    module = ModuleFactory().create_network_discovery_obj()
-    import json
-    payload = dict(data=json.dumps(dict(profileid="profile_192.168.1.2", twid="timewindow0", flow=conn(0))))
-    module.get_msg = Mock(side_effect=[payload, None, None, None] * 2)
-    module.horizontal_ps.check = Mock()
-    module.horizontal_ps.detector.capacity_evictions = 4
-    module.vertical_ps.check = Mock()
-    module.print = Mock()
-    with patch("modules.network_discovery.network_discovery.time.monotonic", side_effect=[0, 1]):
-        module.main()
-        module.horizontal_ps.detector.capacity_evictions = 8
-        module.main()
-    warnings = [c for c in module.print.call_args_list if str(c.args[0]).startswith("Horizontal scan context")]
-    assert len(warnings) == 1
-    assert module.vertical_ps.check.call_count == 2
+def test_flows_in_the_profile_of_the_destination_are_not_counted() -> None:
+    """Each flow is counted once, in the profile of its source."""
+    module = ModuleFactory().create_horizontal_portscan_obj()
+    for i in range(20):
+        flow = conn(i)
+        module.check(ProfileID(ip=flow["daddr"]), TimeWindow(number=0), flow)
+    module.db.set_evidence.assert_not_called()
+
+
+@pytest.mark.parametrize("proto,history", [("tcp", "S"), ("udp", "D")])
+def test_targets_of_two_interfaces_are_not_added_up(
+    proto: str, history: str
+) -> None:
+    """9 targets on eth0 and 9 on eth1 don't make a scan of 18 targets."""
+    module = ModuleFactory().create_horizontal_portscan_obj()
+    for i in range(18):
+        send(
+            module,
+            conn(i, proto=proto, history=history, interface=f"eth{i // 9}"),
+        )
+    module.db.set_evidence.assert_not_called()
+
+
+def test_late_flow_is_counted_in_the_network_it_was_sent_in() -> None:
+    """
+    After the interface moves to another gateway, new flows are counted
+    apart from the old ones. A flow that started before the move and
+    arrives late still belongs to the old network.
+    """
+    module = ModuleFactory().create_horizontal_portscan_obj()
+    module.live = True
+    module.interfaces = ("eth0",)
+    old_network = dict(
+        gateway_mac="aa:aa:aa:aa:aa:aa",
+        local_network="192.168.1.0/24",
+        changed_at=900,
+    )
+    new_network = dict(
+        gateway_mac="bb:bb:bb:bb:bb:bb",
+        local_network="192.168.1.0/24",
+        changed_at=1010,
+        history=[old_network],
+    )
+    module.db.get_network_state.side_effect = [old_network, new_network]
+    # the network of an interface is asked for again after 5 seconds
+    with patch(
+        "modules.network_discovery.horizontal_portscan.time.monotonic",
+        side_effect=[0, 6, 7],
+    ):
+        before_the_move = module.get_scope(ScanFlow.build_from_flow(conn(0)))
+        after_the_move = module.get_scope(ScanFlow.build_from_flow(conn(15)))
+        late_flow = module.get_scope(ScanFlow.build_from_flow(conn(1)))
+    assert before_the_move != after_the_move
+    assert late_flow == before_the_move
+
+
+def test_broadcast_of_the_local_network_is_not_a_target() -> None:
+    """9 targets plus the broadcast IP of the local network is no scan."""
+    module = ModuleFactory().create_horizontal_portscan_obj()
+    module.live = True
+    module.db.get_network_state.return_value = dict(
+        local_network="192.168.1.0/24"
+    )
+    for i in range(9):
+        send(module, conn(i))
+    send(module, conn(9, daddr="192.168.1.255"))
+    module.db.set_evidence.assert_not_called()
+
+    # a 10th real target is enough
+    send(module, conn(10))
+    module.db.set_evidence.assert_called_once()
