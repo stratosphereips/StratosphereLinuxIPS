@@ -235,7 +235,7 @@ def test_check_arp_scan_sets_evidence(
     """
     arp = ModuleFactory().create_arp_obj()
     if familiar:
-        network_id = arp._get_scan_context("eth0", 1000)[0]
+        network_id = arp._get_network_info("eth0", 1000)[0]
         train(arp.scan_detector, list(range(1, count + 1)), network_id)
 
     for target in range(1, count + 1):
@@ -278,9 +278,9 @@ def test_packet_is_matched_to_the_network_it_was_sent_on() -> None:
         ],
     }
 
-    before_the_move = arp._get_scan_context("default", 100)[0]
-    after_the_move = arp._get_scan_context("default", 300)[0]
-    before_any_known_network = arp._get_scan_context("default", 10)[0]
+    before_the_move = arp._get_network_info("default", 100)[0]
+    after_the_move = arp._get_network_info("default", 300)[0]
+    before_any_known_network = arp._get_network_info("default", 10)[0]
 
     assert before_the_move.startswith("gateway:02:00:00:00:00:01")
     assert after_the_move.startswith("gateway:02:00:00:00:00:02")
@@ -362,7 +362,7 @@ def test_recorded_arp_scan_is_detected() -> None:
         if flow.operation == "request":
             arp.check_arp_scan(f"profile_{flow.saddr}", "timewindow1", flow)
         else:
-            network_id = arp._get_scan_context(
+            network_id = arp._get_network_info(
                 flow.interface, float(flow.starttime)
             )[0]
             arp.scan_detector.process_reply(flow, network_id)

@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from modules.arp.scan_detector import get_unicast_ip, get_unicast_mac
+from modules.arp.scan_helpers import get_unicast_ip, get_unicast_mac
 from slips_files.common.flow_classifier import FlowClassifier
 from slips_files.core.flows.argus import ArgusConn
 from slips_files.core.flows.nfdump import NfdumpConn
