@@ -8,7 +8,7 @@ from typing import Any
 from slips_files.common.scan_progress import ConfirmedScan
 
 # (network id, sender MAC or IP, sender IP)
-GroupKey = tuple[str, str, str]
+SenderKey = tuple[str, str, str]
 
 
 @dataclass(slots=True)
@@ -90,15 +90,15 @@ class ARPRequest:
 
 
 @dataclass(slots=True)
-class RequestGroup:
+class SenderRecentRequests:
     """
     The recent ARP requests of one device on one network.
 
-    enough_targets_at: when the group first had enough targets to be
-        checked. None means it doesn't have enough yet.
+    enough_targets_at: when there were first enough targets to be
+        checked. None means there aren't enough yet.
     reported_at, reported_scan, reported_confidence: the last evidence
-        set for this group, used to avoid repeating it.
-    truncated: some targets were dropped because the group was full.
+        set for this sender, used to avoid repeating it.
+    truncated: some targets were dropped for lack of room.
     next_expiry_at: the earliest time one of the targets gets too old.
     progress: set once a scan is confirmed. From then on only a count of
         the scanned IPs is kept instead of every target.

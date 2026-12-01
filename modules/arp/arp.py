@@ -668,7 +668,7 @@ class ARP(IModule):
             self.history_store.load(self.scan_detector, time.time())
         self.print(
             f"ARP scan detection loaded {len(self.scan_detector.contacts)} "
-            f"saved contacts. ARP requests are grouped in windows of"
+            f"saved contacts. ARP requests are checked together in windows of"
             f" {self.scan_settings.scan_window_seconds:g} seconds.",
             1,
             0,
@@ -734,7 +734,9 @@ class ARP(IModule):
             network_id, _, _ = self._get_network_info(
                 flow.interface, float(flow.starttime)
             )
-            self.scan_detector.process_reply(flow, network_id)
+            self.scan_detector.note_that_a_requested_ip_was_answered(
+                flow, network_id
+            )
             if self.check_if_gratutitous_arp(flow):
                 self.detect_mitm_arp_attack(payload["twid"], flow)
             self.detect_unsolicited_arp(payload["twid"], flow)

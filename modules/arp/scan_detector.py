@@ -44,7 +44,7 @@ class ARPScanDetector(
         self.settings = settings
         # timestamp of the latest packet seen
         self.clock = 0.0
-        # how many groups and contacts were dropped for lack of room
+        # how many senders and contacts were dropped for lack of room
         self.evictions = 0
         self._init_neighbour_memory()
         self._init_connection_learning()
@@ -52,8 +52,8 @@ class ARPScanDetector(
 
     def flush(self, timestamp: float) -> list[ARPFinding]:
         """
-        Decides on the waiting groups without needing another ARP packet,
-        and forgets the devices that went quiet.
+        Decides on the waiting senders without needing another ARP packet,
+        and forgets the ones that went quiet.
 
         Parameters:
             timestamp: the time of the latest packet plus how long the
@@ -64,10 +64,10 @@ class ARPScanDetector(
         """
         findings = []
         for key in tuple(self.pending):
-            group = self.groups.get(key)
-            if group:
-                finding = self._evaluate(key, group, timestamp)
+            recent_requests = self.recent_requests_by_sender.get(key)
+            if recent_requests:
+                finding = self._evaluate(key, recent_requests, timestamp)
                 if finding:
                     findings.append(finding)
-        self._forget_quiet_groups(timestamp)
+        self._forget_quiet_recent_requests(timestamp)
         return findings

@@ -9,8 +9,8 @@ from .scan_findings import build_burst_finding
 from .scan_records import (
     ARPFinding,
     BurstStats,
-    GroupKey,
-    RequestGroup,
+    SenderKey,
+    SenderRecentRequests,
     Target,
 )
 
@@ -48,56 +48,61 @@ class BurstVerdictMixin:
     """
 
     def _evaluate_if_enough_targets(
-        self, key: GroupKey, group: RequestGroup
+        self, key: SenderKey, recent_requests: SenderRecentRequests
     ) -> ARPFinding | None:
         """
-        Checks the group once it has enough targets. To stay cheap, that's
-        at most once per second of traffic, or every scan_min_targets new
-        targets.
+        Checks the sender's recent requests once they have enough targets.
+        To stay cheap, that's at most once per second of traffic, or every
+        scan_min_targets new targets.
 
         Parameters:
-            key: the key of the group in self.groups.
-            group: the group to check.
+            key: the sender's key in self.recent_requests_by_sender.
+            recent_requests: the sender's recent requests to check.
 
         Returns:
             a finding if the burst is worth reporting.
         """
         minimum = self.settings.scan_min_targets
-        if len(group.targets) < minimum:
+        if len(recent_requests.targets) < minimum:
             return None
-        if group.enough_targets_at is None:
-            group.enough_targets_at = group.last_seen
+        if recent_requests.enough_targets_at is None:
+            recent_requests.enough_targets_at = recent_requests.last_seen
         self.pending.add(key)
         if (
-            group.last_seen - group.evaluated_at >= 1
-            or len(group.targets) % minimum == 0
+            recent_requests.last_seen - recent_requests.evaluated_at >= 1
+            or len(recent_requests.targets) % minimum == 0
         ):
-            return self._evaluate(key, group, group.last_seen)
+            return self._evaluate(
+                key, recent_requests, recent_requests.last_seen
+            )
         return None
 
     def _recheck_carried_over_targets(
-        self, group: RequestGroup, burst_start: float
+        self, recent_requests: SenderRecentRequests, burst_start: float
     ) -> None:
         """
         Targets first requested before this burst were judged against an
         older burst, so judge them again against this one.
         """
-        for ip, target in group.targets.items():
+        for ip, target in recent_requests.targets.items():
             if target.first_seen >= burst_start:
                 continue
             target.first_seen = target.last_seen
             target.familiar = self._is_familiar(
-                group.network_id, group.source_mac, ip, burst_start
+                recent_requests.network_id,
+                recent_requests.source_mac,
+                ip,
+                burst_start,
             )
             target.known_on_network = self._is_known_on_network(
-                group.network_id, ip, burst_start
+                recent_requests.network_id, ip, burst_start
             )
 
     def _count_burst(
-        self, group: RequestGroup, burst_start: float
+        self, recent_requests: SenderRecentRequests, burst_start: float
     ) -> BurstStats:
         """Counts what is needed to decide if the burst is a scan."""
-        targets = group.targets.values()
+        targets = recent_requests.targets.values()
         return BurstStats(
             targets=len(targets),
             unfamiliar=sum(not target.familiar for target in targets),
@@ -108,9 +113,13 @@ class BurstVerdictMixin:
                 target.replied_at >= burst_start for target in targets
             ),
             used=sum(target.used_at >= burst_start for target in targets),
-            adjacent_step_ratio=get_adjacent_step_ratio(group.targets),
+            adjacent_step_ratio=get_adjacent_step_ratio(
+                recent_requests.targets
+            ),
             source_has_history=self._has_source_history(
-                group.network_id, group.source_mac, burst_start
+                recent_requests.network_id,
+                recent_requests.source_mac,
+                burst_start,
             ),
         )
 
@@ -136,14 +145,17 @@ class BurstVerdictMixin:
         )
 
     def _get_confidence(
-        self, group: RequestGroup, stats: BurstStats, is_scan: bool
+        self,
+        recent_requests: SenderRecentRequests,
+        stats: BurstStats,
+        is_scan: bool,
     ) -> float:
         """
         Rates how sure we are. A larger or more ordered scan gets more, and
         one where most targets were then used gets less.
 
         Parameters:
-            group: the group being checked.
+            recent_requests: the sender's recent requests being checked.
             stats: the numbers of its burst.
             is_scan: False for an info-only discovery.
 
@@ -164,19 +176,22 @@ class BurstVerdictMixin:
             stats.unfamiliar,
             settings.scan_min_unfamiliar_targets,
             stats.unfamiliar_ratio,
-            strong=bool(group.source_mac)
-            and not group.truncated
+            strong=bool(recent_requests.source_mac)
+            and not recent_requests.truncated
             and not used_most_targets,
         )
 
     def _was_already_reported(
-        self, group: RequestGroup, is_scan: bool, confidence: float
+        self,
+        recent_requests: SenderRecentRequests,
+        is_scan: bool,
+        confidence: float,
     ) -> bool:
         """
         Checks if an evidence at least this strong was set recently.
 
         Parameters:
-            group: the group being checked.
+            recent_requests: the sender's recent requests being checked.
             is_scan: False for an info-only discovery.
             confidence: the confidence of the new finding.
 
@@ -184,17 +199,18 @@ class BurstVerdictMixin:
             True if reporting it again would only repeat it.
         """
         cooldown_end = (
-            group.reported_at + self.settings.scan_alert_cooldown_seconds
+            recent_requests.reported_at
+            + self.settings.scan_alert_cooldown_seconds
         )
         return (
-            group.last_seen < cooldown_end
-            and (group.reported_scan or not is_scan)
-            and confidence <= group.reported_confidence
+            recent_requests.last_seen < cooldown_end
+            and (recent_requests.reported_scan or not is_scan)
+            and confidence <= recent_requests.reported_confidence
         )
 
     @staticmethod
     def _start_tracking_confirmed_scan(
-        group: RequestGroup, burst_start: float
+        recent_requests: SenderRecentRequests, burst_start: float
     ) -> None:
         """
         Replaces the targets of a certain scan with a small running count,
@@ -202,57 +218,62 @@ class BurstVerdictMixin:
         """
         unfamiliar_targets = (
             (ip, target.uid)
-            for ip, target in group.targets.items()
+            for ip, target in recent_requests.targets.items()
             if not target.familiar
         )
-        group.progress = ConfirmedScan.seed(
+        recent_requests.progress = ConfirmedScan.seed(
             unfamiliar_targets,
             burst_start,
-            group.last_seen,
+            recent_requests.last_seen,
             "unfamiliar ARP targets",
         )
-        group.targets.clear()
-        group.enough_targets_at = None
+        recent_requests.targets.clear()
+        recent_requests.enough_targets_at = None
 
     def _evaluate(
-        self, key: GroupKey, group: RequestGroup, timestamp: float
+        self,
+        key: SenderKey,
+        recent_requests: SenderRecentRequests,
+        timestamp: float,
     ) -> ARPFinding | None:
         """
         Decides if the burst is a scan, a large harmless looking discovery,
         or nothing worth reporting.
 
         Parameters:
-            key: the key of the group in self.groups.
-            group: the group to decide on.
+            key: the sender's key in self.recent_requests_by_sender.
+            recent_requests: the sender's recent requests to decide on.
             timestamp: the current packet time. the decision waits a few
                 seconds, to give replies and connections time to show up.
 
         Returns:
             a finding, or None if there is nothing (new) to report.
         """
-        if group.enough_targets_at is None:
+        if recent_requests.enough_targets_at is None:
             return None
         wait = self.settings.scan_context_wait_seconds
-        if timestamp < group.enough_targets_at + wait:
+        if timestamp < recent_requests.enough_targets_at + wait:
             return None
-        group.evaluated_at = group.last_seen
-        burst_start = group.get_burst_start(self.settings.scan_window_seconds)
-        self._recheck_carried_over_targets(group, burst_start)
-        stats = self._count_burst(group, burst_start)
+        recent_requests.evaluated_at = recent_requests.last_seen
+        burst_start = recent_requests.get_burst_start(
+            self.settings.scan_window_seconds
+        )
+        self._recheck_carried_over_targets(recent_requests, burst_start)
+        stats = self._count_burst(recent_requests, burst_start)
         is_scan = self._is_scan(stats)
         self.pending.discard(key)
         if not is_scan and stats.targets < self.settings.scan_broad_targets:
             return None
-        confidence = self._get_confidence(group, stats, is_scan)
-        if self._was_already_reported(group, is_scan, confidence):
+        confidence = self._get_confidence(recent_requests, stats, is_scan)
+        if self._was_already_reported(recent_requests, is_scan, confidence):
             return None
 
         finding = build_burst_finding(
-            self.settings, group, stats, is_scan, confidence
+            self.settings, recent_requests, stats, is_scan, confidence
         )
-        group.reported_at = group.last_seen
-        group.reported_scan = is_scan
-        group.reported_confidence = confidence
+        recent_requests.reported_at = recent_requests.last_seen
+        recent_requests.reported_scan = is_scan
+        recent_requests.reported_confidence = confidence
         if is_scan and confidence == 1.0:
-            self._start_tracking_confirmed_scan(group, burst_start)
+            self._start_tracking_confirmed_scan(recent_requests, burst_start)
         return finding

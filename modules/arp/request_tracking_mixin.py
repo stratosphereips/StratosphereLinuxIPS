@@ -1,4 +1,4 @@
-"""Groups the recent ARP requests of each device into bursts."""
+"""Keeps each sender's recent ARP requests and splits them into bursts."""
 
 import ipaddress
 import math
@@ -17,8 +17,8 @@ from .scan_helpers import (
 from .scan_records import (
     ARPFinding,
     ARPRequest,
-    GroupKey,
-    RequestGroup,
+    SenderKey,
+    SenderRecentRequests,
     Target,
 )
 
@@ -73,17 +73,18 @@ def read_arp_request(
 
 class RequestTrackingMixin:
     """
-    Keeps one group of recent requests per device. Needs
-    NeighbourMemoryMixin, BurstVerdictMixin, self.settings, self.clock and
-    self.evictions.
+    Keeps the recent requests of each sender. Needs NeighbourMemoryMixin,
+    BurstVerdictMixin, self.settings, self.clock and self.evictions.
     """
 
     def _init_request_tracking(self) -> None:
         """Starts without any request."""
         # the recent requests of each device, least recently used first
-        self.groups: OrderedDict[GroupKey, RequestGroup] = OrderedDict()
-        # groups with enough targets that are waiting for a decision
-        self.pending: set[GroupKey] = set()
+        self.recent_requests_by_sender: OrderedDict[
+            SenderKey, SenderRecentRequests
+        ] = OrderedDict()
+        # senders with enough targets that are waiting for a decision
+        self.pending: set[SenderKey] = set()
 
     def process_request(
         self,
@@ -114,44 +115,51 @@ class RequestTrackingMixin:
         timestamp = request.timestamp
         sender = request.src_mac or f"ip:{request.src_ip}"
         key = (network_id, sender, request.src_ip)
-        group = self.groups.get(key)
-        if group is not None and group.progress:
-            if timestamp < group.progress.started:
+        recent_requests = self.recent_requests_by_sender.get(key)
+        if recent_requests is not None and recent_requests.progress:
+            if timestamp < recent_requests.progress.started:
                 return []
 
             cooldown = self.settings.scan_alert_cooldown_seconds
-            if timestamp - group.progress.last < cooldown:
-                return self._continue_confirmed_scan(key, group, request)
+            if timestamp - recent_requests.progress.last < cooldown:
+                return self._continue_confirmed_scan(
+                    key, recent_requests, request
+                )
 
             # the confirmed scan went quiet, judge the next burst afresh
-            del self.groups[key]
-            group = None
+            del self.recent_requests_by_sender[key]
+            recent_requests = None
 
         findings = []
-        if group is None:
-            group = self._create_group(key, request)
+        if recent_requests is None:
+            recent_requests = self._create_recent_requests(key, request)
 
-        elif timestamp < group.last_seen - self.settings.scan_window_seconds:
+        elif (
+            timestamp
+            < recent_requests.last_seen - self.settings.scan_window_seconds
+        ):
             # too late to belong to the current burst
             return []
         else:
             findings.append(
-                self._prepare_group_for_new_request(key, group, timestamp)
+                self._prepare_recent_requests_for_new_request(
+                    key, recent_requests, timestamp
+                )
             )
-        self._mark_group_as_used(key, group, request)
+        self._mark_recent_requests_as_used(key, recent_requests, request)
         self._remember_node(
             network_id, request.src_ip, request.src_mac, timestamp
         )
-        self._add_target(group, request)
-        self._drop_oldest_groups()
-        findings.append(self._evaluate_if_enough_targets(key, group))
+        self._add_target(recent_requests, request)
+        self._drop_oldest_recent_requests()
+        findings.append(self._evaluate_if_enough_targets(key, recent_requests))
         return [finding for finding in findings if finding]
 
-    def _create_group(
-        self, key: GroupKey, request: ARPRequest
-    ) -> RequestGroup:
-        """Starts tracking the requests of a device we have no group for."""
-        group = RequestGroup(
+    def _create_recent_requests(
+        self, key: SenderKey, request: ARPRequest
+    ) -> SenderRecentRequests:
+        """Starts tracking a sender that we have no recent requests for."""
+        recent_requests = SenderRecentRequests(
             network_id=request.network_id,
             source_mac=request.src_mac,
             profileid=request.profileid,
@@ -160,38 +168,47 @@ class RequestTrackingMixin:
             last_seen=request.timestamp,
             started_at=request.timestamp,
         )
-        self.groups[key] = group
-        return group
+        self.recent_requests_by_sender[key] = recent_requests
+        return recent_requests
 
-    def _mark_group_as_used(
-        self, key: GroupKey, group: RequestGroup, request: ARPRequest
+    def _mark_recent_requests_as_used(
+        self,
+        key: SenderKey,
+        recent_requests: SenderRecentRequests,
+        request: ARPRequest,
     ) -> None:
         """
-        Marks the group as just used, and points it at the profile and
-        timewindow of its latest request so evidence lands there.
+        Marks the sender's recent requests as just used, and points them at
+        the profile and timewindow of the latest one so evidence lands there.
         """
-        group.last_seen = max(request.timestamp, group.last_seen)
-        group.profileid, group.twid = request.profileid, request.twid
-        self.groups.move_to_end(key)
+        recent_requests.last_seen = max(
+            request.timestamp, recent_requests.last_seen
+        )
+        recent_requests.profileid = request.profileid
+        recent_requests.twid = request.twid
+        self.recent_requests_by_sender.move_to_end(key)
         self.clock = max(self.clock, request.timestamp)
 
     def _continue_confirmed_scan(
-        self, key: GroupKey, group: RequestGroup, request: ARPRequest
+        self,
+        key: SenderKey,
+        recent_requests: SenderRecentRequests,
+        request: ARPRequest,
     ) -> list[ARPFinding]:
         """
         Counts one more request of a confirmed scan. Only a count is kept,
         so a long scan can't fill the memory.
 
         Parameters:
-            key: the key of the group in self.groups.
-            group: the group of the scanning device.
+            key: the sender's key in self.recent_requests_by_sender.
+            recent_requests: the recent requests of the scanning sender.
             request: the new request.
 
         Returns:
             one finding when the scan reaches the next milestone.
         """
-        progress = group.progress
-        self._mark_group_as_used(key, group, request)
+        progress = recent_requests.progress
+        self._mark_recent_requests_as_used(key, recent_requests, request)
         if not self._is_familiar(
             request.network_id,
             request.src_mac,
@@ -205,67 +222,75 @@ class RequestTrackingMixin:
         progress.mark_reported()
         return [build_continuation_finding(request, progress, count)]
 
-    def _prepare_group_for_new_request(
-        self, key: GroupKey, group: RequestGroup, timestamp: float
+    def _prepare_recent_requests_for_new_request(
+        self,
+        key: SenderKey,
+        recent_requests: SenderRecentRequests,
+        timestamp: float,
     ) -> ARPFinding | None:
         """
         Decides on the last burst if it's over, and removes old targets.
 
         Parameters:
-            key: the key of the group in self.groups.
-            group: the group the request belongs to.
+            key: the sender's key in self.recent_requests_by_sender.
+            recent_requests: those of the sender of the new request.
             timestamp: the time of the new request.
 
         Returns:
             a finding if the burst that just ended is worth reporting.
         """
         finding = None
-        quiet_time = timestamp - group.last_seen
+        quiet_time = timestamp - recent_requests.last_seen
         if quiet_time > self.settings.scan_context_wait_seconds:
-            finding = self._evaluate(key, group, timestamp)
+            finding = self._evaluate(key, recent_requests, timestamp)
 
-        self._expire_old_targets(group, timestamp)
-        if not group.targets:
+        self._expire_old_targets(recent_requests, timestamp)
+        if not recent_requests.targets:
             # nothing recent is left, so a new burst starts here
-            group.started_at = timestamp
-            group.enough_targets_at = None
-            group.truncated = False
+            recent_requests.started_at = timestamp
+            recent_requests.enough_targets_at = None
+            recent_requests.truncated = False
         return finding
 
     def _expire_old_targets(
-        self, group: RequestGroup, timestamp: float
+        self, recent_requests: SenderRecentRequests, timestamp: float
     ) -> None:
         """
         Removes targets too old for the current burst. Each one expires on
         its own, so old requests can't make a new burst look bigger.
 
         Parameters:
-            group: the group to clean.
+            recent_requests: the sender's recent requests to clean.
             timestamp: the time of the request being added.
         """
-        now = max(group.last_seen, timestamp)
-        if now <= group.next_expiry_at:
+        now = max(recent_requests.last_seen, timestamp)
+        if now <= recent_requests.next_expiry_at:
             return
         window = self.settings.scan_window_seconds
-        for ip in list(group.targets):
-            if group.targets[ip].last_seen < now - window:
-                del group.targets[ip]
-        group.next_expiry_at = min(
-            (target.last_seen + window for target in group.targets.values()),
+        for ip in list(recent_requests.targets):
+            if recent_requests.targets[ip].last_seen < now - window:
+                del recent_requests.targets[ip]
+        recent_requests.next_expiry_at = min(
+            (
+                target.last_seen + window
+                for target in recent_requests.targets.values()
+            ),
             default=math.inf,
         )
 
-    def _add_target(self, group: RequestGroup, request: ARPRequest) -> None:
+    def _add_target(
+        self, recent_requests: SenderRecentRequests, request: ARPRequest
+    ) -> None:
         """
-        Adds the requested IP to the group, or refreshes it if the device
-        already asked for it in this burst.
+        Adds the requested IP to the sender's recent requests, or refreshes
+        it if the sender already asked for it in this burst.
         """
         dst = request.dst_ip
         window = self.settings.scan_window_seconds
-        previous = group.targets.get(dst)
+        previous = recent_requests.targets.get(dst)
         if previous is None:
-            burst_start = group.get_burst_start(window)
-            group.targets[dst] = Target(
+            burst_start = recent_requests.get_burst_start(window)
+            recent_requests.targets[dst] = Target(
                 first_seen=request.timestamp,
                 last_seen=request.timestamp,
                 uid=request.uid,
@@ -278,28 +303,32 @@ class RequestTrackingMixin:
             )
         elif request.timestamp >= previous.last_seen:
             previous.last_seen, previous.uid = request.timestamp, request.uid
-            group.targets.move_to_end(dst)
-        if drop_oldest_entries(group.targets, self.settings.scan_max_targets):
-            group.truncated = True
-        group.next_expiry_at = min(
-            group.next_expiry_at, request.timestamp + window
+            recent_requests.targets.move_to_end(dst)
+        if drop_oldest_entries(
+            recent_requests.targets, self.settings.scan_max_targets
+        ):
+            recent_requests.truncated = True
+        recent_requests.next_expiry_at = min(
+            recent_requests.next_expiry_at, request.timestamp + window
         )
 
-    def _drop_oldest_groups(self) -> None:
+    def _drop_oldest_recent_requests(self) -> None:
         """Makes room by forgetting the devices that were quiet the longest."""
         for dropped in drop_oldest_entries(
-            self.groups, self.settings.scan_max_sources
+            self.recent_requests_by_sender, self.settings.scan_max_sources
         ):
             self.pending.discard(dropped)
             self.evictions += 1
 
-    def _forget_quiet_groups(self, timestamp: float) -> None:
-        """Removes the groups that can't affect any future finding."""
+    def _forget_quiet_recent_requests(self, timestamp: float) -> None:
+        """Removes the recent requests that can't affect any future finding."""
         max_quiet_time = max(
             self.settings.scan_window_seconds,
             self.settings.scan_alert_cooldown_seconds,
         )
-        for key, group in list(self.groups.items()):
-            if timestamp - group.last_seen > max_quiet_time:
-                del self.groups[key]
+        for key, recent_requests in list(
+            self.recent_requests_by_sender.items()
+        ):
+            if timestamp - recent_requests.last_seen > max_quiet_time:
+                del self.recent_requests_by_sender[key]
                 self.pending.discard(key)

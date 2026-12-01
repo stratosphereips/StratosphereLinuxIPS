@@ -4,7 +4,12 @@ from typing import Any
 
 from slips_files.common.scan_progress import ConfirmedScan
 
-from .scan_records import ARPFinding, ARPRequest, BurstStats, RequestGroup
+from .scan_records import (
+    ARPFinding,
+    ARPRequest,
+    BurstStats,
+    SenderRecentRequests,
+)
 from .scan_settings import ARPScanSettings
 
 # how many flow uids are attached to one evidence
@@ -12,14 +17,16 @@ MAX_UIDS_PER_EVIDENCE = 20
 
 
 def build_facts(
-    settings: ARPScanSettings, group: RequestGroup, stats: BurstStats
+    settings: ARPScanSettings,
+    recent_requests: SenderRecentRequests,
+    stats: BurstStats,
 ) -> dict[str, Any]:
     """
     Collects the numbers behind a decision, stored with the evidence.
 
     Parameters:
         settings: the arp scan limits.
-        group: the group being reported.
+        recent_requests: the sender's recent requests being reported.
         stats: the numbers of its burst.
 
     Returns:
@@ -37,9 +44,9 @@ def build_facts(
         "replied_targets": stats.replied,
         "used_targets": stats.used,
         "ordered_ratio": round(stats.adjacent_step_ratio, 3),
-        "source_mac": group.source_mac,
-        "network_id": group.network_id,
-        "truncated": group.truncated,
+        "source_mac": recent_requests.source_mac,
+        "network_id": recent_requests.network_id,
+        "truncated": recent_requests.truncated,
         "min_unfamiliar_targets": settings.scan_min_unfamiliar_targets,
         "min_unfamiliar_ratio": settings.scan_min_unfamiliar_ratio,
         "broad_targets": settings.scan_broad_targets,
@@ -100,7 +107,7 @@ def describe_burst(
 
 def build_burst_finding(
     settings: ARPScanSettings,
-    group: RequestGroup,
+    recent_requests: SenderRecentRequests,
     stats: BurstStats,
     is_scan: bool,
     confidence: float,
@@ -110,7 +117,7 @@ def build_burst_finding(
 
     Parameters:
         settings: the arp scan limits.
-        group: the group being reported.
+        recent_requests: the sender's recent requests being reported.
         stats: the numbers of its burst.
         is_scan: False for an info-only discovery.
         confidence: how sure the detector is.
@@ -118,17 +125,19 @@ def build_burst_finding(
     Returns:
         the finding.
     """
-    latest_targets = list(group.targets.values())[-MAX_UIDS_PER_EVIDENCE:]
+    latest_targets = list(recent_requests.targets.values())[
+        -MAX_UIDS_PER_EVIDENCE:
+    ]
     return ARPFinding(
-        profileid=group.profileid,
-        twid=group.twid,
-        interface=group.interface,
-        timestamp=group.last_seen,
+        profileid=recent_requests.profileid,
+        twid=recent_requests.twid,
+        interface=recent_requests.interface,
+        timestamp=recent_requests.last_seen,
         uids=tuple(target.uid for target in latest_targets),
         scan=is_scan,
         confidence=round(confidence, 2),
         description=describe_burst(settings, stats, is_scan, confidence),
-        facts=build_facts(settings, group, stats),
+        facts=build_facts(settings, recent_requests, stats),
     )
 
 
