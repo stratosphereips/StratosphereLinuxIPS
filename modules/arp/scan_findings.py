@@ -155,13 +155,13 @@ def build_continuation_finding(
     Returns:
         the finding.
     """
-    duration = request.timestamp - progress.started
+    duration = request.timestamp - progress.first_flow_time
     return ARPFinding(
         profileid=request.profileid,
         twid=request.twid,
         interface=request.interface,
         timestamp=request.timestamp,
-        uids=tuple(progress.samples.values()),
+        uids=tuple(progress.uid_per_recent_target.values()),
         scan=True,
         confidence=1.0,
         description=(

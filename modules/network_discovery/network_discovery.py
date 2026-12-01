@@ -44,19 +44,21 @@ class NetworkDiscovery(IModule):
         else:
             interfaces = tuple(self.args.interface or [])
         self.horizontal_ps = HorizontalPortscan(
-            self.db, settings, live=is_live, interfaces=interfaces
+            self.db, settings, is_live=is_live, interfaces=interfaces
         )
         self.vertical_ps = VerticalPortscan(
-            self.db, self.horizontal_ps.settings, self.horizontal_ps.get_scope
+            self.db,
+            self.horizontal_ps.settings,
+            self.horizontal_ps.get_network_id,
         )
         self.dhcp_scan = DHCPScan(self.db, self.horizontal_ps.settings)
         self.icmp_sweep = ICMPSweep(self.db, self.horizontal_ps.settings)
-        # how many dropped groups/targets the last memory warning was
+        # how many dropped candidates/targets the last memory warning was
         # about, and when the next warning is allowed
-        self.horizontal_capacity_reported = 0
-        self.horizontal_next_warning = 0.0
-        self.vertical_capacity_reported = 0
-        self.vertical_next_warning = 0.0
+        self.horizontal_dropped_count_last_warned = 0
+        self.horizontal_next_warning_time = 0.0
+        self.vertical_dropped_count_last_warned = 0
+        self.vertical_next_warning_time = 0.0
         # To make sure each evidence has more pkts than the last one
         self.cached_thresholds_per_tw = {}
         self.separator = "_"
@@ -127,6 +129,7 @@ class NetworkDiscovery(IModule):
                 msg.get("interpreted_state", ""),
             )
             self._warn_if_horizontal_memory_is_full()
+
             self.vertical_ps.check(
                 profileid,
                 twid,
@@ -155,49 +158,49 @@ class NetworkDiscovery(IModule):
     def _warn_if_horizontal_memory_is_full(self) -> None:
         """
         Prints a warning when the horizontal scan detector had to forget
-        groups or targets to stay within its limits. At most one warning
+        candidates or targets to stay within its limits. At most one warning
         a minute.
         """
-        evictions = self.horizontal_ps.detector.capacity_evictions
-        if evictions <= self.horizontal_capacity_reported:
+        dropped_count = self.horizontal_ps.detector.dropped_due_to_memory_limit
+        if dropped_count <= self.horizontal_dropped_count_last_warned:
             return
         now = time.monotonic()
-        if now < self.horizontal_next_warning:
+        if now < self.horizontal_next_warning_time:
             return
         self.print(
             "The horizontal port scan detection is following too many "
             "sources or destinations, so it dropped the oldest ones "
-            f"({evictions} dropped so far) and may miss some scans. "
-            "To follow more, raise horizontal_max_groups and "
+            f"({dropped_count} dropped so far) and may miss some scans. "
+            "To follow more, raise horizontal_max_source_port_pairs and "
             "horizontal_max_targets in the network_discovery section of "
             "slips.yaml.",
             1,
             0,
         )
-        self.horizontal_capacity_reported = evictions
-        self.horizontal_next_warning = now + CAPACITY_WARNING_INTERVAL
+        self.horizontal_dropped_count_last_warned = dropped_count
+        self.horizontal_next_warning_time = now + CAPACITY_WARNING_INTERVAL
 
     def _warn_if_vertical_memory_is_full(self) -> None:
         """
         Prints a warning when the vertical scan detector had to forget
-        groups or ports to stay within its limits. At most one warning a
+        candidates or ports to stay within its limits. At most one warning a
         minute.
         """
-        evictions = self.vertical_ps.detector.evictions
+        dropped_count = self.vertical_ps.detector.dropped_due_to_memory_limit
         if (
-            evictions > self.vertical_capacity_reported
-            and time.monotonic() >= self.vertical_next_warning
+            dropped_count > self.vertical_dropped_count_last_warned
+            and time.monotonic() >= self.vertical_next_warning_time
         ):
             self.print(
                 "The vertical port scan detection is following too many "
                 "sources or ports, so it dropped the oldest ones and may "
                 "miss some scans. To follow more, raise "
-                "vertical_max_groups and vertical_max_ports in the "
-                "network_discovery section of slips.yaml.",
+                "vertical_max_source_destination_pairs and vertical_max_ports "
+                "in the network_discovery section of slips.yaml.",
                 1,
                 0,
             )
-            self.vertical_capacity_reported = evictions
-            self.vertical_next_warning = (
+            self.vertical_dropped_count_last_warned = dropped_count
+            self.vertical_next_warning_time = (
                 time.monotonic() + CAPACITY_WARNING_INTERVAL
             )

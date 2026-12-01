@@ -365,7 +365,9 @@ def test_recorded_arp_scan_is_detected() -> None:
             network_id = arp._get_network_info(
                 flow.interface, float(flow.starttime)
             )[0]
-            arp.scan_detector.process_reply(flow, network_id)
+            arp.scan_detector.note_that_a_requested_ip_was_answered(
+                flow, network_id
+            )
     arp.shutdown_gracefully()
 
     scans = [
@@ -454,7 +456,7 @@ def test_connections_from_new_flow_are_learned() -> None:
     network_id, _, _ = arp._get_network_info("default", 100)
     detector = arp.scan_detector
     detector.process_request(request(1, 50), network_id, f"profile_{SOURCE}", twid)
-    detector.process_reply(reply(1, 51), network_id)
+    detector.note_that_a_requested_ip_was_answered(reply(1, 51), network_id)
     msg = {"profileid": f"profile_{SOURCE}", "flow": asdict(connection(1, 100))}
 
     arp._learn_from_new_flow({"data": json.dumps(msg)})

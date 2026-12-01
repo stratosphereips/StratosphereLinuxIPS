@@ -32,16 +32,16 @@ class AddressRequests:
     """
     The IPs one DHCP client asked for. They are kept one by one in
     "addresses" until the scan is confirmed, after that only a small
-    counter (progress) is kept.
+    counter (confirmed_scan) is kept.
     """
 
-    started: float
+    first_request_time: float
     last_seen: float
     # requested IP -> uid of the flow that asked for it
     addresses: OrderedDict[str, str] = field(default_factory=OrderedDict)
     # the confidence of the last evidence of this client
-    confidence: float = 0
-    progress: ConfirmedScan | None = None
+    last_reported_confidence: float = 0
+    confirmed_scan: ConfirmedScan | None = None
 
 
 class DHCPScan:
@@ -79,45 +79,45 @@ class DHCPScan:
             twid: the timewindow of the DHCP request.
             flow: the DHCP flow.
         """
-        request = self._read_dhcp_request(flow)
-        if request is None:
+        dhcp_request = self._read_dhcp_request(flow)
+        if dhcp_request is None:
             return
-        address, ts, uid = request
+        address, request_time, uid = dhcp_request
         client_requests = self._get_requests_of_client(
-            profileid, twid, flow, ts
+            profileid, twid, flow, request_time
         )
         if client_requests is None:
             return
-        if client_requests.progress:
+        if client_requests.confirmed_scan:
             self._count_address_of_confirmed_scan(
-                client_requests, profileid, twid, flow, request
+                client_requests, profileid, twid, flow, dhcp_request
             )
             return
         client_requests.addresses[address] = uid
-        count = len(client_requests.addresses)
-        if count < self.minimum_requested_addrs:
+        requested_address_count = len(client_requests.addresses)
+        if requested_address_count < self.minimum_requested_addrs:
             return
         confidence = get_scan_confidence(
-            0.8, count, self.minimum_requested_addrs
+            0.8, requested_address_count, self.minimum_requested_addrs
         )
-        if confidence <= client_requests.confidence:
+        if confidence <= client_requests.last_reported_confidence:
             return
-        client_requests.confidence = confidence
+        client_requests.last_reported_confidence = confidence
         self.set_evidence_dhcp_scan(
             profileid,
             twid,
             flow,
-            count,
+            requested_address_count,
             confidence,
             False,
             list(client_requests.addresses.values())[-MAX_EVIDENCE_UIDS:],
         )
         if confidence == 1.0:
             # the scan is confirmed, from now on only count its addresses
-            client_requests.progress = ConfirmedScan.seed(
+            client_requests.confirmed_scan = ConfirmedScan.start_from_targets(
                 client_requests.addresses.items(),
-                client_requests.started,
-                ts,
+                client_requests.first_request_time,
+                request_time,
                 "requested addresses",
             )
             client_requests.addresses.clear()
@@ -133,11 +133,11 @@ class DHCPScan:
         """
         try:
             address = ipaddress.ip_address(flow.requested_addr)
-            ts = float(flow.starttime)
+            request_time = float(flow.starttime)
             uid = str(flow.uids[0])
             if (
-                not math.isfinite(ts)
-                or ts < 0
+                not math.isfinite(request_time)
+                or request_time < 0
                 or address.is_multicast
                 or address.is_unspecified
                 or str(address) == "255.255.255.255"
@@ -145,46 +145,48 @@ class DHCPScan:
                 return None
         except (ValueError, TypeError, IndexError):
             return None
-        return str(address), ts, uid
+        return str(address), request_time, uid
 
     def _get_requests_of_client(
-        self, profileid: str, twid: str, flow: object, ts: float
+        self, profileid: str, twid: str, flow: object, request_time: float
     ) -> AddressRequests | None:
         """
         Returns the IPs requested so far by the client of a DHCP flow in
         this timewindow. A client that was quiet for
-        other_scan_quiet_seconds starts from zero.
+        dhcp_icmp_quiet_seconds starts from zero.
 
         Parameters:
             profileid: the profile of the client.
             twid: the timewindow of the DHCP request.
             flow: the DHCP flow.
-            ts: the time of the request.
+            request_time: the time of the request.
 
         Returns:
             the requests of the client, or None if this request is older
             than the ones being counted.
         """
-        client = (
+        client_key = (
             getattr(flow, "interface", "default"),
             profileid,
             getattr(flow, "smac", ""),
             twid,
         )
-        client_requests = self.requests_of_clients.get(client)
+        client_requests = self.requests_of_clients.get(client_key)
         if (
             client_requests is None
-            or ts - client_requests.last_seen
-            >= self.settings.other_scan_quiet_seconds
+            or request_time - client_requests.last_seen
+            >= self.settings.dhcp_icmp_quiet_seconds
         ):
-            client_requests = AddressRequests(ts, ts)
-            self.requests_of_clients[client] = client_requests
-        if ts < client_requests.started:
+            client_requests = AddressRequests(request_time, request_time)
+            self.requests_of_clients[client_key] = client_requests
+        if request_time < client_requests.first_request_time:
             return None
-        client_requests.last_seen = max(client_requests.last_seen, ts)
-        self.requests_of_clients.move_to_end(client)
+        client_requests.last_seen = max(
+            client_requests.last_seen, request_time
+        )
+        self.requests_of_clients.move_to_end(client_key)
         while (
-            len(self.requests_of_clients) > self.settings.other_scan_max_groups
+            len(self.requests_of_clients) > self.settings.dhcp_icmp_max_sources
         ):
             self.requests_of_clients.popitem(last=False)
         return client_requests
@@ -195,7 +197,7 @@ class DHCPScan:
         profileid: str,
         twid: str,
         flow: object,
-        request: tuple[str, float, str],
+        dhcp_request: tuple[str, float, str],
     ) -> None:
         """
         Counts a requested IP of a DHCP scan that was already confirmed,
@@ -207,21 +209,23 @@ class DHCPScan:
             profileid: the profile of the client.
             twid: the timewindow of the DHCP request.
             flow: the DHCP flow.
-            request: the result of _read_dhcp_request() for this flow.
+            dhcp_request: the result of _read_dhcp_request() for this flow.
         """
-        address, ts, uid = request
-        client_requests.progress.observe(address, uid, ts)
-        if client_requests.progress.is_due():
+        address, request_time, uid = dhcp_request
+        client_requests.confirmed_scan.add_target(address, uid, request_time)
+        if client_requests.confirmed_scan.has_reached_next_milestone():
             self.set_evidence_dhcp_scan(
                 profileid,
                 twid,
                 flow,
-                client_requests.progress.counter.estimate(),
+                client_requests.confirmed_scan.distinct_targets.estimate(),
                 1.0,
                 True,
-                list(client_requests.progress.samples.values()),
+                list(
+                    client_requests.confirmed_scan.uid_per_recent_target.values()
+                ),
             )
-            client_requests.progress.mark_reported()
+            client_requests.confirmed_scan.raise_next_milestone()
 
     def forget_closed_timewindow(self, profileid_tw: str) -> None:
         """
@@ -232,9 +236,9 @@ class DHCPScan:
             profileid_tw: the profile and the closed timewindow, like
                 profile_1.2.3.4_timewindow1.
         """
-        for client in tuple(self.requests_of_clients):
-            if f"{client[1]}_{client[3]}" == profileid_tw:
-                del self.requests_of_clients[client]
+        for client_key in tuple(self.requests_of_clients):
+            if f"{client_key[1]}_{client_key[3]}" == profileid_tw:
+                del self.requests_of_clients[client_key]
 
     def set_evidence_dhcp_scan(
         self,
@@ -263,11 +267,13 @@ class DHCPScan:
         """
         srcip = profileid.split("_")[-1]
         if approximate:
-            intro = "Continuing a confirmed DHCP scan: approximately "
+            description_start = (
+                "Continuing a confirmed DHCP scan: approximately "
+            )
         else:
-            intro = "Performing a DHCP scan by requesting "
+            description_start = "Performing a DHCP scan by requesting "
         description = (
-            f"{intro}"
+            f"{description_start}"
             f"{number_of_requested_addrs} different IP addresses. "
             f"Confidence: {confidence}. by Slips"
         )

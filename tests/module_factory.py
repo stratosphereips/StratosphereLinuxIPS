@@ -1318,6 +1318,40 @@ class ModuleFactory:
         vertical_ps = VerticalPortscan(mock_db, ScanSettings(**options))
         return vertical_ps
 
+    @patch(DB_MANAGER, name="mock_db")
+    def create_dhcp_scan_obj(self, mock_db: Mock, **options: object) -> object:
+        """Create the DHCP scan check with a mocked database.
+
+        Parameters:
+            mock_db: Patched database facade.
+            options: Scan settings overrides.
+
+        Returns:
+            DHCP scan check without database connections.
+        """
+        from modules.network_discovery.dhcp_scan import DHCPScan
+        from modules.network_discovery.scan_settings import ScanSettings
+
+        dhcp_scan = DHCPScan(mock_db, ScanSettings(**options))
+        return dhcp_scan
+
+    @patch(DB_MANAGER, name="mock_db")
+    def create_icmp_sweep_obj(self, mock_db: Mock, **options: object) -> object:
+        """Create the ICMP scan check with a mocked database.
+
+        Parameters:
+            mock_db: Patched database facade.
+            options: Scan settings overrides.
+
+        Returns:
+            ICMP scan check without database connections.
+        """
+        from modules.network_discovery.icmp_sweep import ICMPSweep
+        from modules.network_discovery.scan_settings import ScanSettings
+
+        icmp_sweep = ICMPSweep(mock_db, ScanSettings(**options))
+        return icmp_sweep
+
     @patch(MODULE_DB_MANAGER, name="mock_db")
     def create_urlhaus_obj(self, mock_db):
         from modules.threat_intelligence.urlhaus import URLhaus

@@ -58,7 +58,7 @@ class ICMPSweep:
         # (interface, source IP, evidence type) -> the last reported notice
         self.reported_sweeps: OrderedDict[tuple, ReportedSweep] = OrderedDict()
 
-    def check(self, twid: str, flow: object) -> None:
+    def check(self, twid: str, zeek_notice: object) -> None:
         """
         Sets an evidence for the ICMP scans zeek reports in notice.log.
 
@@ -68,29 +68,34 @@ class ICMPSweep:
 
         Parameters:
             twid: the timewindow the evidence is set in.
-            flow: the zeek notice, its msg has the number of scanned hosts.
+            zeek_notice: the zeek notice, its msg has the number of scanned
+                hosts.
         """
-        evidence_type = self._get_evidence_type(flow.note)
+        evidence_type = self._get_evidence_type(zeek_notice.note)
         if evidence_type is None:
             # unsupported notice type
             return
 
-        notice = self._read_icmp_sweep_notice(flow)
-        if notice is None:
+        parsed_notice = self._read_icmp_sweep_notice(zeek_notice)
+        if parsed_notice is None:
             return
-        hosts_scanned, ts = notice
+        hosts_scanned, notice_time = parsed_notice
         # get the confidence from 0 to 1 based on the number of hosts scanned
         confidence = get_scan_confidence(
             0.65, hosts_scanned, self.pingscan_minimum_scanned_ips
         )
-        sweep = (
-            getattr(flow, "interface", "default"),
-            flow.saddr,
+        sweep_key = (
+            getattr(zeek_notice, "interface", "default"),
+            zeek_notice.saddr,
             evidence_type,
         )
-        if not self._record_icmp_sweep(sweep, ts, confidence, hosts_scanned):
+        if not self._record_icmp_sweep(
+            sweep_key, notice_time, confidence, hosts_scanned
+        ):
             return
-        self.set_evidence_icmp_sweep(twid, flow, evidence_type, confidence)
+        self.set_evidence_icmp_sweep(
+            twid, zeek_notice, evidence_type, confidence
+        )
 
     @staticmethod
     def _get_evidence_type(note: str) -> EvidenceType | None:
@@ -104,7 +109,7 @@ class ICMPSweep:
         return None
 
     def _read_icmp_sweep_notice(
-        self, flow: object
+        self, zeek_notice: object
     ) -> tuple[int, float] | None:
         """
         Reads the number of scanned hosts and the time of an ICMP scan
@@ -115,69 +120,75 @@ class ICMPSweep:
             pingscan_minimum_scanned_ips.
         """
         try:
-            hosts_scanned = int(flow.msg.split("on ")[1].split(" hosts")[0])
-            ts = float(flow.starttime)
+            hosts_scanned = int(
+                zeek_notice.msg.split("on ")[1].split(" hosts")[0]
+            )
+            notice_time = float(zeek_notice.starttime)
         except (ValueError, TypeError, IndexError):
             return None
         if (
             hosts_scanned < self.pingscan_minimum_scanned_ips
-            or not math.isfinite(ts)
-            or ts < 0
+            or not math.isfinite(notice_time)
+            or notice_time < 0
         ):
             return None
-        return hosts_scanned, ts
+        return hosts_scanned, notice_time
 
     def _record_icmp_sweep(
-        self, sweep: tuple, ts: float, confidence: float, hosts_scanned: int
+        self,
+        sweep_key: tuple,
+        notice_time: float,
+        confidence: float,
+        hosts_scanned: int,
     ) -> bool:
         """
         Remembers an ICMP scan notice, and decides if it's worth an
         evidence.
 
         Parameters:
-            sweep: the (interface, source IP, evidence type) of the notice.
-            ts: the time of the notice.
+            sweep_key: the (interface, source IP, evidence type) of the notice.
+            notice_time: the time of the notice.
             confidence: the confidence an evidence of it would have.
             hosts_scanned: how many hosts zeek says were scanned.
 
         Returns:
             False if the same scan was reported less than
-            other_scan_quiet_seconds ago, and since then it neither got
+            dhcp_icmp_quiet_seconds ago, and since then it neither got
             more certain nor reached the next round number of hosts.
         """
-        previous = self.reported_sweeps.get(sweep)
+        last_reported_sweep = self.reported_sweeps.get(sweep_key)
         if (
-            previous
-            and ts - previous.last_seen
-            < self.settings.other_scan_quiet_seconds
-            and hosts_scanned >= previous.hosts_scanned
+            last_reported_sweep
+            and notice_time - last_reported_sweep.last_seen
+            < self.settings.dhcp_icmp_quiet_seconds
+            and hosts_scanned >= last_reported_sweep.hosts_scanned
         ):
-            next_count = 10 ** (
-                int(math.log10(max(1, previous.hosts_scanned))) + 1
+            next_round_host_count = 10 ** (
+                int(math.log10(max(1, last_reported_sweep.hosts_scanned))) + 1
             )
             if (
-                confidence <= previous.confidence
-                and hosts_scanned < next_count
+                confidence <= last_reported_sweep.confidence
+                and hosts_scanned < next_round_host_count
             ):
-                self.reported_sweeps[sweep] = ReportedSweep(
-                    max(ts, previous.last_seen),
-                    previous.confidence,
-                    previous.hosts_scanned,
+                self.reported_sweeps[sweep_key] = ReportedSweep(
+                    max(notice_time, last_reported_sweep.last_seen),
+                    last_reported_sweep.confidence,
+                    last_reported_sweep.hosts_scanned,
                 )
-                self.reported_sweeps.move_to_end(sweep)
+                self.reported_sweeps.move_to_end(sweep_key)
                 return False
-        self.reported_sweeps[sweep] = ReportedSweep(
-            ts, confidence, hosts_scanned
+        self.reported_sweeps[sweep_key] = ReportedSweep(
+            notice_time, confidence, hosts_scanned
         )
-        self.reported_sweeps.move_to_end(sweep)
-        while len(self.reported_sweeps) > self.settings.other_scan_max_groups:
+        self.reported_sweeps.move_to_end(sweep_key)
+        while len(self.reported_sweeps) > self.settings.dhcp_icmp_max_sources:
             self.reported_sweeps.popitem(last=False)
         return True
 
     def set_evidence_icmp_sweep(
         self,
         twid: str,
-        flow: object,
+        zeek_notice: object,
         evidence_type: EvidenceType,
         confidence: float,
     ) -> None:
@@ -187,7 +198,7 @@ class ICMPSweep:
 
         Parameters:
             twid: the timewindow the evidence is set in.
-            flow: the zeek notice, its msg is used as the description.
+            zeek_notice: the zeek notice, its msg is used as the description.
             evidence_type: which of the ICMP scans the notice is about.
             confidence: the confidence of the evidence.
         """
@@ -197,15 +208,15 @@ class ICMPSweep:
             attacker=Attacker(
                 direction=Direction.SRC,
                 ioc_type=IoCType.IP,
-                value=flow.saddr,
+                value=zeek_notice.saddr,
             ),
             threat_level=ThreatLevel.MEDIUM,
             confidence=confidence,
-            description=flow.msg,
-            profile=ProfileID(ip=flow.saddr),
+            description=zeek_notice.msg,
+            profile=ProfileID(ip=zeek_notice.saddr),
             timewindow=TimeWindow(number=twid_number),
-            uid=[flow.uid],
-            timestamp=flow.starttime,
+            uid=[zeek_notice.uid],
+            timestamp=zeek_notice.starttime,
         )
 
         self.db.set_evidence(evidence)

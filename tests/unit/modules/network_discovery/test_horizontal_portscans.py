@@ -248,7 +248,7 @@ def test_late_flow_is_counted_in_the_network_it_was_sent_in() -> None:
     arrives late still belongs to the old network.
     """
     module = ModuleFactory().create_horizontal_portscan_obj()
-    module.live = True
+    module.is_live = True
     module.interfaces = ("eth0",)
     old_network = dict(
         gateway_mac="aa:aa:aa:aa:aa:aa",
@@ -267,9 +267,13 @@ def test_late_flow_is_counted_in_the_network_it_was_sent_in() -> None:
         "modules.network_discovery.horizontal_portscan.time.monotonic",
         side_effect=[0, 6, 7],
     ):
-        before_the_move = module.get_scope(ScanFlow.build_from_flow(conn(0)))
-        after_the_move = module.get_scope(ScanFlow.build_from_flow(conn(15)))
-        late_flow = module.get_scope(ScanFlow.build_from_flow(conn(1)))
+        before_the_move = module.get_network_id(
+            ScanFlow.build_from_flow(conn(0))
+        )
+        after_the_move = module.get_network_id(
+            ScanFlow.build_from_flow(conn(15))
+        )
+        late_flow = module.get_network_id(ScanFlow.build_from_flow(conn(1)))
     assert before_the_move != after_the_move
     assert late_flow == before_the_move
 
@@ -277,7 +281,7 @@ def test_late_flow_is_counted_in_the_network_it_was_sent_in() -> None:
 def test_broadcast_of_the_local_network_is_not_a_target() -> None:
     """9 targets plus the broadcast IP of the local network is no scan."""
     module = ModuleFactory().create_horizontal_portscan_obj()
-    module.live = True
+    module.is_live = True
     module.db.get_network_state.return_value = dict(
         local_network="192.168.1.0/24"
     )

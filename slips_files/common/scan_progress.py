@@ -20,81 +20,87 @@ class DistinctTargets:
     def __init__(self) -> None:
         """Starts an empty counter."""
         # 1024 slots. each one keeps the highest rank it was given
-        self.registers = bytearray(1024)
+        self.highest_rank_per_slot = bytearray(1024)
         # sum of 2^-rank of all slots. updated on every add() so that
         # estimate() doesn't have to go through all the slots
-        self.harmonic = 1024.0
-        # number of slots that are still empty
-        self.zeros = 1024
+        self.sum_of_inverse_powers = 1024.0
+        self.empty_slot_count = 1024
 
-    def add(self, address: str) -> None:
+    def add(self, target: str) -> None:
         """
         Counts a value. Adding the same value again doesn't change the
         count.
 
         Parameters:
-            address: the IP, port or share name to count, as a string.
+            target: the IP, port or share name to count, as a string.
         """
-        value = int.from_bytes(
-            hashlib.blake2b(address.encode(), digest_size=8).digest(), "big"
+        target_hash = int.from_bytes(
+            hashlib.blake2b(target.encode(), digest_size=8).digest(), "big"
         )
-        index = value & 1023
-        rank = 55 - (value >> 10).bit_length()
-        previous = self.registers[index]
-        if rank > previous:
-            self.harmonic += math.ldexp(1.0, -rank) - math.ldexp(
-                1.0, -previous
+        slot = target_hash & 1023
+        rank = 55 - (target_hash >> 10).bit_length()
+        previous_rank = self.highest_rank_per_slot[slot]
+        if rank > previous_rank:
+            self.sum_of_inverse_powers += math.ldexp(1.0, -rank) - math.ldexp(
+                1.0, -previous_rank
             )
-            self.registers[index] = rank
-            if previous == 0:
-                self.zeros -= 1
+            self.highest_rank_per_slot[slot] = rank
+            if previous_rank == 0:
+                self.empty_slot_count -= 1
 
     def estimate(self) -> int:
         """Returns roughly how many different values were added so far."""
-        raw = (0.7213 / (1 + 1.079 / 1024)) * 1024**2 / self.harmonic
-        if raw <= 2560 and self.zeros:
+        estimated_count = (
+            (0.7213 / (1 + 1.079 / 1024))
+            * 1024**2
+            / self.sum_of_inverse_powers
+        )
+        if estimated_count <= 2560 and self.empty_slot_count:
             # the formula above overcounts when few values were added,
             # counting the empty slots is more accurate then
-            raw = 1024 * math.log(1024 / self.zeros)
-        return round(raw)
+            estimated_count = 1024 * math.log(1024 / self.empty_slot_count)
+        return round(estimated_count)
 
 
 def get_scan_confidence(
-    base: float,
-    count: int,
-    minimum: int,
-    quality: float = 1.0,
-    strong: bool = True,
+    base_confidence: float,
+    target_count: int,
+    min_targets: int,
+    scan_like_ratio: float = 1.0,
+    can_be_confirmed: bool = True,
 ) -> float:
     """
     Raises the confidence of a scan as more different targets are seen.
     Retries to the same target should not be counted by the caller.
 
     Parameters:
-        base: the confidence the detector starts with when its own
-            checks pass.
-        count: how many different targets (IPs, ports, ...) were seen.
-        minimum: how many different targets the detector needs before it
-            reports a scan.
-        quality: the share of targets that look like scanning, from 0 to
-            1. e.g. the share of targets that didn't answer.
-        strong: False when the detector isn't sure this is a scan, e.g.
-            when packets are missing. The confidence is then left as is.
+        base_confidence: the confidence the detector starts with when its
+            own checks pass.
+        target_count: how many different targets (IPs, ports, ...) were
+            seen.
+        min_targets: how many different targets the detector needs before
+            it reports a scan.
+        scan_like_ratio: the share of targets that look like scanning,
+            from 0 to 1. e.g. the share of targets that didn't answer.
+        can_be_confirmed: False when the detector isn't sure this is a
+            scan, e.g. when packets are missing. The confidence is then
+            left as is.
 
     Returns:
-        - 1.0 when count is at least 10 times the minimum (and at least
-          100) and quality is 0.95 or more.
-        - the highest of base and 0.95 when count is at least twice the
-          minimum (and at least 20) and quality is 0.9 or more.
-        - base otherwise.
+        - 1.0 when target_count is at least 10 times min_targets (and at
+          least 100) and scan_like_ratio is 0.95 or more.
+        - the highest of base_confidence and 0.95 when target_count is at
+          least twice min_targets (and at least 20) and scan_like_ratio is
+          0.9 or more.
+        - base_confidence otherwise.
     """
-    if not strong:
-        return base
-    if count >= max(100, 10 * minimum) and quality >= 0.95:
+    if not can_be_confirmed:
+        return base_confidence
+    if target_count >= max(100, 10 * min_targets) and scan_like_ratio >= 0.95:
         return 1.0
-    if count >= max(20, 2 * minimum) and quality >= 0.9:
-        return max(base, 0.95)
-    return base
+    if target_count >= max(20, 2 * min_targets) and scan_like_ratio >= 0.9:
+        return max(base_confidence, 0.95)
+    return base_confidence
 
 
 @dataclass(slots=True)
@@ -108,68 +114,70 @@ class ConfirmedScan:
     (1000, 10000, ...) instead of once per flow.
     """
 
-    # timestamps of the first and the last flow of the scan
-    started: float
-    last: float
+    first_flow_time: float
+    last_flow_time: float
     # what is being counted, used in the evidence description
-    unit: str = "targets"
-    counter: DistinctTargets = field(default_factory=DistinctTargets)
+    counted_item_name: str = "targets"
+    distinct_targets: DistinctTargets = field(default_factory=DistinctTargets)
     # {target: flow uid} of the last 20 targets
-    samples: OrderedDict[str, str] = field(default_factory=OrderedDict)
+    uid_per_recent_target: OrderedDict[str, str] = field(
+        default_factory=OrderedDict
+    )
     # the count at which the next evidence is set
     next_milestone: int = 1000
 
     @classmethod
-    def seed(
+    def start_from_targets(
         cls,
-        observations: Iterable[tuple[str, str]],
-        started: float,
-        timestamp: float,
-        unit: str = "targets",
+        target_uid_pairs: Iterable[tuple[str, str]],
+        first_flow_time: float,
+        confirmed_at: float,
+        counted_item_name: str = "targets",
     ) -> "ConfirmedScan":
         """
         Starts following a scan, given the targets that confirmed it.
 
         Parameters:
-            observations: (target, flow uid) pairs seen so far.
-            started: timestamp of the first flow of the scan.
-            timestamp: when the scan was confirmed.
-            unit: what is being counted, e.g. "targets" or "ports".
+            target_uid_pairs: (target, flow uid) pairs seen so far.
+            first_flow_time: timestamp of the first flow of the scan.
+            confirmed_at: when the scan was confirmed.
+            counted_item_name: what is being counted, e.g. "targets" or
+                "ports".
 
         Returns:
             a ConfirmedScan that already counted the given targets.
         """
-        result = cls(started, timestamp, unit)
-        for identity, uid in observations:
-            result.observe(identity, uid, timestamp)
-        result.mark_reported()
-        return result
+        confirmed_scan = cls(first_flow_time, confirmed_at, counted_item_name)
+        for target, uid in target_uid_pairs:
+            confirmed_scan.add_target(target, uid, confirmed_at)
+        confirmed_scan.raise_next_milestone()
+        return confirmed_scan
 
-    def observe(self, identity: str, uid: str, timestamp: float) -> None:
+    def add_target(self, target: str, uid: str, flow_time: float) -> None:
         """
         Counts one more target of the scan and remembers its flow uid.
 
         Parameters:
-            identity: the target, e.g. an IP, a port or a share name.
+            target: the target, e.g. an IP, a port or a share name.
             uid: uid of the flow that reached this target.
-            timestamp: timestamp of that flow.
+            flow_time: timestamp of that flow.
         """
-        self.counter.add(identity)
-        self.last = max(self.last, timestamp)
-        self.samples[identity] = uid
-        self.samples.move_to_end(identity)
-        if len(self.samples) > 20:
-            self.samples.popitem(last=False)
+        self.distinct_targets.add(target)
+        self.last_flow_time = max(self.last_flow_time, flow_time)
+        self.uid_per_recent_target[target] = uid
+        self.uid_per_recent_target.move_to_end(target)
+        if len(self.uid_per_recent_target) > 20:
+            self.uid_per_recent_target.popitem(last=False)
 
-    def is_due(self) -> bool:
+    def has_reached_next_milestone(self) -> bool:
         """Returns True when the scan grew enough to set a new evidence."""
-        return self.counter.estimate() >= self.next_milestone
+        return self.distinct_targets.estimate() >= self.next_milestone
 
-    def mark_reported(self) -> None:
+    def raise_next_milestone(self) -> None:
         """
         Moves the next milestone above the current count.
         Call it after the evidence is set, so that no milestone is passed
         without an evidence.
         """
-        while self.next_milestone <= self.counter.estimate():
+        while self.next_milestone <= self.distinct_targets.estimate():
             self.next_milestone *= 10

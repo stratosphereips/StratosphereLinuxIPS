@@ -139,7 +139,7 @@ Other notes:
 | `horizontal_success_history_seconds` | `3600` | How long a successful connection makes a destination familiar on that port. A higher number can hide scans of recently used targets. Range: 1–86400. |
 | `horizontal_alert_cooldown_seconds` | `300` | Minimum seconds between two evidence of the same network, source, protocol, port and kind of probe. A higher threat level or confidence is still reported. A confirmed scan is over after this many seconds without probes. Range: 1–86400. |
 | `horizontal_evaluation_interval_seconds` | `1` | Minimum seconds between two full checks of the same source and port. Every `min_targets` new probes also cause a check, so a burst within a second is still caught. 0 checks every flow and uses more CPU. Range: 0–60. |
-| `horizontal_max_groups` | `256` | Maximum network, source, protocol and port combinations followed at the same time. The least recently used one is dropped first. Whole number, 1–4096. |
+| `horizontal_max_source_port_pairs` | `256` | Maximum network, source, protocol and port combinations followed at the same time. The least recently used one is dropped first. Whole number, 1–4096. |
 | `horizontal_max_targets` | `256` | Maximum destinations remembered per source and port before the scan is confirmed, familiar ones included. Can't be lower than the two `min_targets`. A number below the count needed for 100% stops a scan from reaching it. Whole number, 5–4096. |
 
 ## Performance, restarts and limits
@@ -238,7 +238,7 @@ At 100%:
 Memory:
 
 - A source and destination pair is only followed after a second different port.
-- Before that, contacts on one port are kept in a separate list of at most `4 × vertical_max_groups` entries.
+- Before that, contacts on one port are kept in a separate list of at most `4 × vertical_max_source_destination_pairs` entries.
 - That list can forget an old probe, but a large horizontal scan can't push out the vertical scans being followed.
 - Slips warns when pairs being followed are dropped because of the limit.
 
@@ -247,10 +247,10 @@ Memory:
 | `vertical_window_seconds` | `3600` | Seconds of failed ports that Slips looks at together. An hour also catches slow scans. Range: 1–86400. |
 | `vertical_min_ports` | `10` | Different failed ports needed for a scan. Retries count once. A higher number misses smaller scans. Whole number, 5–4096. |
 | `vertical_alert_cooldown_seconds` | `300` | Minimum seconds between two evidence of the same scan. A higher confidence is still reported. A confirmed scan is over after this many seconds without probes. Range: 1–86400. |
-| `vertical_max_groups` | `256` | Maximum source and destination pairs followed at the same time. The list of single port contacts holds 4 times this number. Whole number, 1–4096. |
+| `vertical_max_source_destination_pairs` | `256` | Maximum source and destination pairs followed at the same time. The list of single port contacts holds 4 times this number. Whole number, 1–4096. |
 | `vertical_max_ports` | `256` | Maximum failed ports remembered per pair before the scan is confirmed. Can't be lower than `vertical_min_ports`. Too low a number stops a scan from reaching 100%. Whole number, 5–4096. |
-| `other_scan_max_groups` | `256` | Maximum DHCP clients, and separately ICMP scanners, followed at the same time. Whole number, 1–4096. |
-| `other_scan_quiet_seconds` | `300` | Seconds without activity after which a DHCP or ICMP scan is over. DHCP is also followed per client MAC, interface and Slips time window. Range: 1–86400. |
+| `dhcp_icmp_max_sources` | `256` | Maximum DHCP clients, and separately ICMP scanners, followed at the same time. Whole number, 1–4096. |
+| `dhcp_icmp_quiet_seconds` | `300` | Seconds without activity after which a DHCP or ICMP scan is over. DHCP is also followed per client MAC, interface and Slips time window. Range: 1–86400. |
 | `dhcp_min_addresses` | `4` | Different IPs one DHCP client has to request before it's reported. The confidence reaches 95% at twice this number (at least 20) and 100% at 10 times (at least 100). Whole number, 2–100. |
 
 - Horizontal scans with empty connections, and UDP scans with targets close to each other, grow in confidence and keep going the same way. They stay Medium.

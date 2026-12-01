@@ -176,7 +176,7 @@ class BurstVerdictMixin:
             stats.unfamiliar,
             settings.scan_min_unfamiliar_targets,
             stats.unfamiliar_ratio,
-            strong=bool(recent_requests.source_mac)
+            can_be_confirmed=bool(recent_requests.source_mac)
             and not recent_requests.truncated
             and not used_most_targets,
         )
@@ -221,7 +221,7 @@ class BurstVerdictMixin:
             for ip, target in recent_requests.targets.items()
             if not target.familiar
         )
-        recent_requests.progress = ConfirmedScan.seed(
+        recent_requests.progress = ConfirmedScan.start_from_targets(
             unfamiliar_targets,
             burst_start,
             recent_requests.last_seen,

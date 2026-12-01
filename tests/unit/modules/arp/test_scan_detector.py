@@ -259,7 +259,9 @@ def test_asking_for_ips_seen_on_the_network_is_not_a_scan(count: int) -> None:
     detector = ModuleFactory().create_arp_scan_detector()
     targets = get_neighbours(count)
     for target in targets:
-        detector.process_reply(reply(target, 100), NETWORK_ID)
+        detector.note_that_a_requested_ip_was_answered(
+            reply(target, 100), NETWORK_ID
+        )
 
     findings = burst(detector, targets)
 
@@ -414,7 +416,9 @@ def test_connections_of_other_input_types_are_learned(
     targets = list(range(1, 16))
     for target in targets:
         detector.process_request(request(target, 50), NETWORK_ID, PROFILE, "tw")
-        detector.process_reply(reply(target, 51), NETWORK_ID)
+        detector.note_that_a_requested_ip_was_answered(
+            reply(target, 51), NETWORK_ID
+        )
     detector.flush(2000)
 
     for target in targets:
@@ -453,7 +457,9 @@ def test_requests_cant_make_their_own_targets_familiar() -> None:
         detector.process_request(
             request(target, 1000), NETWORK_ID, PROFILE, "timewindow1"
         )
-        detector.process_reply(reply(target, 1001), NETWORK_ID)
+        detector.note_that_a_requested_ip_was_answered(
+            reply(target, 1001), NETWORK_ID
+        )
         detector.observe_connection(connection(target, 1001), NETWORK_ID, SUBNET)
 
     findings = detector.flush(1004)
@@ -475,7 +481,7 @@ def test_neighbour_that_changed_its_mac_is_not_familiar_anymore() -> None:
     train(detector, list(range(1, 16)))
     for target in range(1, 16):
         new_mac = f"02:00:00:00:02:{target:02x}"
-        detector.process_reply(
+        detector.note_that_a_requested_ip_was_answered(
             request(
                 100,
                 900,
@@ -530,9 +536,12 @@ def test_memory_limits_are_respected() -> None:
             src_hw=f"02:00:00:00:00:{source:02x}",
         )
 
-    assert len(detector.groups) <= 2
+    assert len(detector.recent_requests_by_sender) <= 2
     assert len(detector.pending) <= 2
-    assert all(len(group.targets) <= 32 for group in detector.groups.values())
+    assert all(
+        len(recent_requests.targets) <= 32
+        for recent_requests in detector.recent_requests_by_sender.values()
+    )
     for cache in (
         detector.contacts,
         detector.nodes,
@@ -548,7 +557,7 @@ def test_quiet_devices_are_forgotten() -> None:
     detector = ModuleFactory().create_arp_scan_detector()
     burst(detector, list(range(1, 16)))
     detector.flush(2000)
-    assert not detector.groups and not detector.pending
+    assert not detector.recent_requests_by_sender and not detector.pending
 
 
 def test_restored_contacts_keep_neighbours_familiar() -> None:
@@ -634,7 +643,9 @@ def test_old_replies_are_not_counted_in_later_evidence() -> None:
         detector.process_request(
             request(target, 1000), NETWORK_ID, PROFILE, "timewindow1"
         )
-        detector.process_reply(reply(target, 1001), NETWORK_ID)
+        detector.note_that_a_requested_ip_was_answered(
+            reply(target, 1001), NETWORK_ID
+        )
     first = detector.flush(1004)
     assert first[0].facts["replied_targets"] == 40
 
@@ -677,6 +688,6 @@ def test_long_scan_is_reported_again_each_time_it_grows_10_times() -> None:
         assert finding.scan
         assert finding.confidence == 1
         assert len(finding.uids) <= 20
-    group = next(iter(detector.groups.values()))
-    assert not group.targets
+    recent_requests = next(iter(detector.recent_requests_by_sender.values()))
+    assert not recent_requests.targets
     assert detector.evictions == 0

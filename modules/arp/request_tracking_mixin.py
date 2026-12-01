@@ -117,11 +117,11 @@ class RequestTrackingMixin:
         key = (network_id, sender, request.src_ip)
         recent_requests = self.recent_requests_by_sender.get(key)
         if recent_requests is not None and recent_requests.progress:
-            if timestamp < recent_requests.progress.started:
+            if timestamp < recent_requests.progress.first_flow_time:
                 return []
 
             cooldown = self.settings.scan_alert_cooldown_seconds
-            if timestamp - recent_requests.progress.last < cooldown:
+            if timestamp - recent_requests.progress.last_flow_time < cooldown:
                 return self._continue_confirmed_scan(
                     key, recent_requests, request
                 )
@@ -213,13 +213,13 @@ class RequestTrackingMixin:
             request.network_id,
             request.src_mac,
             request.dst_ip,
-            progress.started,
+            progress.first_flow_time,
         ):
-            progress.observe(request.dst_ip, request.uid, request.timestamp)
-        if not progress.is_due():
+            progress.add_target(request.dst_ip, request.uid, request.timestamp)
+        if not progress.has_reached_next_milestone():
             return []
-        count = progress.counter.estimate()
-        progress.mark_reported()
+        count = progress.distinct_targets.estimate()
+        progress.raise_next_milestone()
         return [build_continuation_finding(request, progress, count)]
 
     def _prepare_recent_requests_for_new_request(

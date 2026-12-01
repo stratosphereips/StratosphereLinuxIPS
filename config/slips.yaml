@@ -863,7 +863,7 @@ network_discovery:
 
   # Maximum number of source and port pairs followed at the same time.
   # When full, the pair that was quiet the longest is dropped.
-  horizontal_max_groups: 256
+  horizontal_max_source_port_pairs: 256
 
   # Maximum number of destination IPs remembered per source and port.
   # Can't be lower than the two min_targets values above.
@@ -888,7 +888,7 @@ network_discovery:
 
   # Maximum number of source and destination pairs followed at the same
   # time. When full, the pair that was quiet the longest is dropped.
-  vertical_max_groups: 256
+  vertical_max_source_destination_pairs: 256
 
   # Maximum number of failed ports remembered per source and destination.
   # Can't be lower than vertical_min_ports.
@@ -898,11 +898,11 @@ network_discovery:
 
   # Maximum number of DHCP clients, and of ICMP scanners, followed at the
   # same time.
-  other_scan_max_groups: 256
+  dhcp_icmp_max_sources: 256
 
   # A DHCP or ICMP scan is considered over after this many seconds without
   # activity. Anything seen after that is treated as a new scan.
-  other_scan_quiet_seconds: 300
+  dhcp_icmp_quiet_seconds: 300
 
   # How many different IPs one DHCP client has to request before it's
   # reported. Requesting the same IP again counts once.
