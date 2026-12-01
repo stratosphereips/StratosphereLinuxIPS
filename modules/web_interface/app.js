@@ -7045,9 +7045,13 @@ async function loadP2P() {
     byId("p2p-status").textContent = "P2P not enabled in this run.";
     return;
   }
-  byId("p2p-status").textContent = counts.connected
-    ? `Collaborative intelligence · ${counts.connected} of ${counts.known || 0} known peers connected`
-    : "P2P is running and listening; no peers are connected now.";
+  let status = "P2P worker stopped. Check the Logs tab for the startup error.";
+  if (payload.worker_running !== false) {
+    if (!payload.listener) status = "P2P is waiting for Pigeon to announce its listener.";
+    else if (counts.connected) status = `${counts.connected} of ${counts.known || 0} known peers connected`;
+    else status = "P2P is listening. No peers are connected.";
+  }
+  byId("p2p-status").textContent = status;
   byId("p2p-updated").replaceChildren(document.createTextNode("Updated "), timeValue(Date.now(), formatShortTime));
   const reliability = (payload.peers || []).filter((peer) => peer.reliability !== null
     && peer.reliability !== undefined).map((peer) => Number(peer.reliability))
@@ -7063,16 +7067,18 @@ async function loadP2P() {
   ], "p2p-summary");
   const identity = byId("p2p-identity");
   identity.replaceChildren();
-  [["Local peer ID", payload.local_peer_id || "Waiting for Pigeon identity"],
-    ["Listen address", payload.listener || "Waiting for listener announcement"]].forEach(([label, value]) => {
+  [["Local peer ID", payload.local_peer_id],
+    ["Listen address", payload.listener]].forEach(([label, value]) => {
     const line = document.createElement("div");
     line.className = "p2p-identity-row";
-    const code = text("code", label === "Local peer ID" ? shortPeerId(value) : shortP2PAddress(value));
-    code.title = value;
+    const summary = label === "Local peer ID" ? shortPeerId(value) : shortP2PAddress(value);
+    const code = text("code", value ? summary : "—");
+    code.title = value || "";
     const copy = text("button", "Copy", "p2p-copy-link");
     copy.type = "button";
     copy.addEventListener("click", () => copyText(value, label));
-    line.append(text("span", label), code, copy);
+    line.append(text("span", label), code);
+    if (value) line.append(copy);
     identity.append(line);
   });
   const timeBounds = p2pChartTimeBounds(payload);
