@@ -8523,10 +8523,28 @@ def test_hosts_live_range_uses_indexed_flow_clock(tmp_path) -> None:
     assert full_run["total"] == 2
 
 
-def test_p2p_reports_enabled_listener_and_healthy_empty_network(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "status,parent,running",
+    [
+        (psutil.STATUS_SLEEPING, 100, True),
+        (psutil.STATUS_ZOMBIE, 100, False),
+        (psutil.STATUS_SLEEPING, 101, False),
+        (None, 100, False),
+    ],
+)
+def test_p2p_only_exposes_listener_for_live_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    status: str | None, parent: int, running: bool,
 ) -> None:
-    """Expose a listening P2P module even before any peers are discovered."""
+    """Check the listener fallback for the currently owned worker.
+
+    Parameters:
+        tmp_path: Directory for a saved Pigeon log.
+        monkeypatch: Fixture for replacing process inspection.
+        status: Process status, or None when the worker exited.
+        parent: PID of the current Slips daemon or unrelated parent.
+        running: Whether the PID identifies a live P2P worker for this run.
+    """
     _module_factory = ModuleFactory()
     monkeypatch.chdir(tmp_path)
     output_dir = tmp_path / "output" / "run"
@@ -8541,9 +8559,16 @@ def test_p2p_reports_enabled_listener_and_healthy_empty_network(
     reader.output_dir = output_dir
     reader.redis = Mock()
     reader.redis.get.return_value = None
-    reader.redis.hget.side_effect = lambda key, field: (
-        "123" if (key, field) == ("PIDs", "p2p_trust") else None
-    )
+    reader.redis.hget.side_effect = lambda key, field: {
+        ("PIDs", "p2p_trust"): "123", ("PIDs", "main"): "100"
+    }.get((key, field))
+    worker = Mock()
+    worker.status.return_value = status
+    worker.ppid.return_value = parent
+    process = Mock(return_value=worker)
+    if status is None:
+        process.side_effect = psutil.NoSuchProcess(123)
+    monkeypatch.setattr("modules.web_interface.server.psutil.Process", process)
     reader.redis.hgetall.side_effect = lambda key: (
         {"analysis_start": "2026-08-25T23:07:20"} if key == "analysis" else {}
     )
@@ -8553,7 +8578,9 @@ def test_p2p_reports_enabled_listener_and_healthy_empty_network(
     result = reader.p2p()
 
     assert result["enabled"] is True
-    assert result["local_peer_id"] == "QmLocalPeer"
+    assert result["worker_running"] is running
+    assert result["local_peer_id"] == ("QmLocalPeer" if running else "")
+    assert bool(result["listener"]) is running
     assert result["counts"]["connected"] == 0
     assert result["peers"] == []
 
@@ -8623,9 +8650,13 @@ def test_p2p_uses_redis_identity_and_live_peer_state(
         ),
     }.get(key)
     reader.redis.smembers.return_value = {"connection-a"}
-    reader.redis.hget.side_effect = lambda key, field: (
-        "123" if (key, field) == ("PIDs", "p2p_trust") else None
-    )
+    reader.redis.hget.side_effect = lambda key, field: {
+        ("PIDs", "p2p_trust"): "123", ("PIDs", "main"): "100"
+    }.get((key, field))
+    worker = Mock()
+    worker.status.return_value = psutil.STATUS_SLEEPING
+    worker.ppid.return_value = 100
+    monkeypatch.setattr("modules.web_interface.server.psutil.Process", Mock(return_value=worker))
     reader.redis.hgetall.side_effect = lambda key: {
         "analysis": {"analysis_start": "2026-08-25T23:07:20"},
         "peer_info": {
