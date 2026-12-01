@@ -90,6 +90,9 @@ These rules MUST be followed:
 - never check for arguments using their hardcoded names e.g ""--stopdaemon"}" in self.args, always use their attributes instead e.g. self.args.stopdaemon.
 - all function names must start with a verb unless absolutely necessary
 - prefer regular if-else statements over multiline conditional expressions
+- When writing or refactoring code, rename vague names in the code you touch without being asked (e.g. group, data, info, item, process, handle): a variable or class name must say exactly what it holds, and a function name what it does, in plain everyday words, even if the name gets long (e.g. `data` -> `blocked_ips`, `process()` -> `save_alert_to_file()`); apply each rename to all its uses, comments, docstrings, tests and docs.
+- prefer using existing dataclass over creating new ones
+- use convert_to_flow_obj() instead of using raw flow dictionaries
 
 ### Core performance:
 - Core capture, parsing, profiling and routing throughput takes priority over detection features.
