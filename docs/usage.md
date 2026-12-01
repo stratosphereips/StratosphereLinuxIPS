@@ -383,12 +383,16 @@ Enable the run-specific local interface with `-w`:
 ./slips.py -e 1 -f dataset/test7-malicious.pcap -w
 ```
 
-- Open `http://localhost:55000/`.
-- Or enable it in `config/slips.yaml` with `web_interface.enabled: true`. The port is `web_interface.port`.
-- Tabs: Overview, Alerts, Evidence and Hosts, with search, sorting and filters.
-- You can click from an alert to its evidence to its flows.
-- More details: [Local web interface](web_interface.md).
-- Docker on Linux: use `--net=host`. The web interface only listens on localhost, so normal port publishing can't reach it.
+Then open `http://localhost:55000/`. You can also enable it with `web_interface.enabled: true` in `config/slips.yaml` and change `web_interface.port`.
+Use `-w --web-port 55002` to select a different port for one run without
+changing that file. The flag accepts 1–65535 and overrides the configured port.
+It does not enable the page by itself: use `-w` or `web_interface.enabled: true`.
+
+The interface is read-only, binds only to `127.0.0.1`, and shows exactly the run that launched it. It is not a receiver for remote Slips systems and is not a multi-instance database selector. It reads this run's Redis database, `output/<run>/databases/flows.sqlite`, `output/<run>/error.log`, and current process metrics. Its own operational log is `output/<run>/web_interface/server.log`.
+
+The Overview, Alerts, Evidence, and Hosts tabs provide sorting, search, filters, module health, alert-to-evidence-to-flow drill-down, all evidence including records outside alerts, and host identity/DNS/TI/traffic context. See [Local web interface](web_interface.md) for exact data sources and behavior.
+
+On Linux, a Docker container must use `--net=host` to reach the intentionally loopback-only listener. Ordinary Docker port publishing cannot forward to a service bound to the container's own loopback address.
 
 ## Saving the database
 
@@ -414,6 +418,70 @@ sudo ./slips.py -d output/<run>/databases/dump.rdb
 
 - Loading needs **root** and is only supported on Linux.
 - Not supported in Docker because of Redis problems inside containers.
+
+To reopen the modern webpage, keep the saved database inside its output
+folder and use `--view` as shown below. The legacy `-d` loader does not
+start this webpage.
+
+### Reopen a saved run's webpage
+
+Use `--view` with the original output folder:
+
+```bash
+python3 slips.py --view output/pcap-case-18
+```
+
+Slips restores a temporary copy of `databases/dump.rdb`, reads the saved
+`databases/flows.sqlite` and web history, and opens the webpage. It does not
+read the capture again or start Zeek, detection modules, P2P or blocking.
+The original PCAP is not needed. Keep the whole output folder together;
+the Redis snapshot alone does not contain the SQLite flow and evidence data.
+
+The viewer works on macOS and Linux, including native installations inside
+Docker, using the same Python environment as Slips. It needs `redis-server`
+and permission to read and write the output folder; root is not required.
+It starts its own loopback-only Redis instance on an available port,
+including a private cache, so another Slips capture can keep running.
+It refuses to open a folder that is still being analyzed.
+
+The webpage always listens on `127.0.0.1`. Slips prints its URL and viewer
+PID after startup. It reuses the original analysis's web port from its saved
+metadata, including an original `--web-port` override. If that port is occupied,
+the viewer reports an error without replacing its owner or switching ports.
+Use `--web-port` to open the saved results on a different port:
+
+```bash
+python3 slips.py --view output/pcap-case-18 --web-port 55001
+```
+
+`-w`, `-f`, `-i` and `--keep-history` are not needed. `-c config/custom.yaml`
+can select your installation's web password and fallback web port. Only when
+no valid original port was saved does the viewer try that fallback and nearby
+free ports. An explicit `--web-port` always takes precedence. The
+Configuration tab and detection thresholds still come from the saved run's
+metadata. Saved host identities are used when available. A copied or moved
+output folder can be reopened without editing its Redis snapshot.
+
+The header says **Viewing saved results**. Time filters for an old live
+capture use its saved event times rather than today's clock. The viewer
+shows only data retained in that folder; it cannot recover flows already
+deleted by retention. Reviews and other edits in the webpage still update
+the saved SQLite data. The restored Redis copy is discarded when the viewer
+closes.
+
+Ctrl-C stops the foreground viewer and its Redis child. To keep it in the
+background, use the usual `-D` option:
+
+```bash
+python3 slips.py --view output/pcap-case-18 --web-port 55001 -D
+python3 slips.py --list-instances
+python3 slips.py --stop PID
+```
+
+Replace `PID` with the printed viewer PID. `--restart PID` also works for a
+background viewer. The viewer removes its temporary snapshot directory on
+shutdown and records diagnostics in `web_interface/viewer.log`. Remote
+viewing uses your normal SSH tunnel to the printed port.
 
 
 ## Whitelisting
@@ -914,6 +982,8 @@ or
 - ```--keep-history``` Keep the previous live run's detections and web history in the same `-o` folder (starts fresh if there is none). Redis DB 0 is cleared.
 - ```-g``` or  ```--growing``` Treat the given Zeek folder as growing, such as one made when running on an interface.
 - ```-w``` or  ```--webinterface``` Enable the local web interface for this Slips run
+- `--web-port PORT` Override `web_interface.port` for this run; use `-w` or enable the web interface in the configuration.
+- `--view OUTPUT_FOLDER` Reopen saved results in the webpage without analyzing traffic again. Supports `--web-port`, `-c` and `-D`.
 - ```-V``` or  ```--version``` Used for checking your running Slips version flags.
 - ```-im``` or  ```--input-module``` Used for reading flows from a module other than input process.
 - ```-ap``` or  ```--access-point``` Used for reading packets from two interfaces when Slips is running as an access point.

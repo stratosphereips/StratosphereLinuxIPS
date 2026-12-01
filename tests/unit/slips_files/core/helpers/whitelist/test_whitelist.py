@@ -1472,6 +1472,30 @@ def test_slips_own_flow_requires_the_exact_source_port(
     assert whitelist._is_slips_own_flow(flow) is expected
 
 
+@pytest.mark.parametrize("whitelisted", [True, False])
+def test_large_upload_destination_organization_is_whitelisted(whitelisted: bool) -> None:
+    """Match Google's upload destination even without DNS or ASN enrichment.
+
+    Parameters:
+        whitelisted: Whether the user enabled the organization whitelist rule.
+    """
+    factory = ModuleFactory()
+    helper = factory.create_conn_analyzer_set_evidence_helper()
+    helper.data_exfiltration("142.250.82.212",149.94737,"profile_192.168.1.247","timewindow1",["upload-uid"],1726249372.312124)
+    evidence = helper.db.set_evidence.call_args_list[0].args[0]
+    whitelist = factory.create_whitelist_obj()
+    whitelist.ip_analyzer.is_whitelisted = Mock(return_value=False)
+    whitelist.mac_analyzer.profile_has_whitelisted_mac = Mock(return_value=False)
+    whitelist.domain_analyzer.is_whitelisted = Mock(return_value=False)
+    analyzer = whitelist.org_analyzer
+    analyzer.whitelisted_orgs = {"google":json.dumps({"from":"both","what_to_ignore":"alerts"})} if whitelisted else {}
+    analyzer.bloom_filters = {"google":{"first_octets":["142"],"asns":[],"domains":[]}}
+    whitelist.db.get_asn_info.return_value = None
+    whitelist.db.is_ip_in_org_ips.return_value = ["142.250.0.0/15"]
+    assert evidence.victim.value == "142.250.82.212"
+    assert whitelist.is_whitelisted_evidence(evidence) is whitelisted
+
+
 @pytest.mark.parametrize("domain,expected", [
     ("api.example.com", True),
     ("child.api.example.com", True),

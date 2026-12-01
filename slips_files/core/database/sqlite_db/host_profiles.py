@@ -7,9 +7,17 @@ import os
 import re
 import sqlite3
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterable, Iterator, Sequence
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Sequence,
+    TypeVar,
+)
 
 from slips_files.common.abstracts.isqlite import ISQLite
 from slips_files.common.network_context import network_state_at
@@ -2399,3 +2407,61 @@ class HostProfileStore(ISQLite):
                 }
             )
         return host_profiles
+
+
+_ProfileResult = TypeVar("_ProfileResult")
+
+
+class _HostProfileReader(HostProfileStore):
+    """Reuse host queries with a short-lived SQLite read connection."""
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        """Attach an existing read connection without initializing the store.
+
+        Parameters:
+            connection: Connection with Row results, owned by the caller.
+        """
+        self.conn = connection
+
+    def execute(
+        self, query: str, params: Sequence[Any] = ()
+    ) -> sqlite3.Cursor | None:
+        """Read a query using this request's SQLite connection.
+
+        Parameters:
+            query: SQL read operation.
+            params: Bound query parameters.
+
+        Returns:
+            Query cursor, or None if the schema or database is unavailable.
+        """
+        try:
+            return self.conn.execute(query, params)
+        except sqlite3.Error:
+            return None
+
+
+def read_host_profiles(
+    operation: Callable[..., _ProfileResult],
+    path: Path,
+    *args: Any,
+) -> _ProfileResult:
+    """Run one host query using the shared SQLite store in read-only mode.
+
+    Parameters:
+        operation: A HostProfileStore method that only reads data.
+        path: The run's persistent host-profile database.
+        args: Arguments forwarded to the operation.
+
+    Returns:
+        The query result, treating missing storage as an empty database.
+    """
+    try:
+        connection = sqlite3.connect(
+            f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=0.2
+        )
+    except sqlite3.OperationalError:
+        connection = sqlite3.connect(":memory:")
+    with closing(connection):
+        connection.row_factory = sqlite3.Row
+        return operation(_HostProfileReader(connection), *args)
