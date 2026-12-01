@@ -4,8 +4,7 @@ from argparse import ArgumentParser
 
 from modules.supported_module_names import Modules
 
-LITE_PCAP = "lite-pcap"
-LITE_LIVE = "lite-live"
+LITE = "lite"
 LITE_LIVE_WORKERS_PER_STAGE = 1
 
 LIVE_MODULES = {
@@ -41,34 +40,36 @@ def add_run_profile_argument(parser: ArgumentParser) -> None:
     """
     parser.add_argument(
         "--profile",
-        choices=(LITE_PCAP, LITE_LIVE),
-        metavar="{lite-pcap,lite-live}",
-        help="Use Lite PCAP with -f or Lite Live with -i and LAN P2P.",
+        choices=(LITE,),
+        metavar="lite",
+        help="Reduce resource use for PCAPs (-f) and live capture (-i).",
     )
 
 
-def get_run_profile() -> str | None:
-    """Read the selected profile before the full configuration is parsed.
+def get_run_profile() -> tuple[str | None, bool]:
+    """Read the profile and interface selection before applying config.
 
     Returns:
-        The profile name, or None for a standard run.
+        The selected profile and whether it is for live capture.
     """
     parser = ArgumentParser(add_help=False, allow_abbrev=False)
     add_run_profile_argument(parser)
-    return parser.parse_known_args()[0].profile
+    parser.add_argument("-i", "--interface")
+    parser.add_argument("-im", "--input-module")
+    args, _ = parser.parse_known_args()
+    return args.profile, args.profile == LITE and bool(args.interface)
 
 
-def apply_run_profile(config: dict, profile: str) -> dict:
-    """Apply the selected profile while retaining unrelated settings.
+def apply_lite_profile(config: dict, live: bool) -> dict:
+    """Apply Lite settings for the input while retaining unrelated settings.
 
     Parameters:
         config: Configuration read from the user's file.
-        profile: Name of the selected Lite profile.
+        live: Whether Slips is capturing from a live interface.
 
     Returns:
         A new effective configuration for this run.
     """
-    live = profile == LITE_LIVE
     enabled = LIVE_MODULES if live else PCAP_MODULES
     disabled = set((config.get("modules") or {}).get("disable") or [])
     disabled.update(

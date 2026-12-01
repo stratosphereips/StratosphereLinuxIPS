@@ -450,14 +450,15 @@ def test_packet_and_service_anomaly_defaults(enabled: bool | None) -> None:
 
 
 @pytest.mark.parametrize(
-    "profile,input_args,p2p,enabled", [
-        ("lite-pcap", ["-f", __file__], False, Modules.LEAK_DETECTOR),
-        ("lite-live", ["-i", "en0"], True, Modules.P2P_TRUST),
+    "input_args,live,enabled", [
+        (["-f", __file__], False, Modules.LEAK_DETECTOR),
+        (["-i", "en0"], True, Modules.P2P_TRUST),
+        (["--interface=en0"], True, Modules.P2P_TRUST),
     ],
 )
 def test_profile_uses_lite_defaults_and_keeps_user_settings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str,
-    input_args: list[str], p2p: bool, enabled: Modules,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    input_args: list[str], live: bool, enabled: Modules,
 ) -> None:
     """Check that the CLI selects the expected modules without saving changes."""
     _factory = ModuleFactory()
@@ -475,29 +476,33 @@ modules:
     config.write_text(original)
     monkeypatch.setattr(
         sys, "argv",
-        ["slips.py", "-c", str(config), "--profile", profile, *input_args],
+        ["slips.py", "-c", str(config), "--profile", "lite", *input_args],
     )
     monkeypatch.setattr(ConfigParser, "_instance", None)
     parser = ConfigParser()
 
     disabled = parser.read_configuration("modules", "disable", [])
-    assert parser.get_args().profile == profile
+    assert parser.get_args().profile == "lite"
+    assert parser.lite_live is live
     assert parser.permanent_dir() == "private-state"
-    assert parser.use_local_p2p() is p2p
+    assert parser.use_local_p2p() is live
     assert parser.read_configuration("local_p2p", "listen_port", 0) == 16668
     assert not parser.read_configuration("local_p2p", "catch_up", {})["enabled"]
     assert Modules.ARP.value in disabled
     assert Modules.ML_LINEAR_MODEL.value in disabled
-    assert (Modules.P2P_TRUST.value not in disabled) is p2p
+    assert (Modules.P2P_TRUST.value not in disabled) is live
     assert enabled.value not in disabled
     assert config.read_text() == original
 
 
 @pytest.mark.parametrize("arguments", [
-    ["--profile", "lite-pcap", "-i", "en0"],
-    ["--profile", "lite-live", "-ap", "wlan0,eth0"],
-    ["--profile", "lite-live", "-i", "en0", "-p"],
-    ["--profile", "lite-live", "-i", "en0", "-g", "zeek"],
+    ["--profile", "lite"],
+    ["--profile", "lite", "-f", __file__, "-i", "en0"],
+    ["--profile", "lite", "-ap", "wlan0,eth0"],
+    ["--profile", "lite", "-i", "en0", "-p"],
+    ["--profile", "lite", "-i", "en0", "-g", "zeek"],
+    ["--profile", "lite-pcap", "-f", __file__],
+    ["--profile", "lite-live", "-i", "en0"],
 ])
 def test_profile_rejects_incompatible_flags(
     monkeypatch: pytest.MonkeyPatch, arguments: list[str]
