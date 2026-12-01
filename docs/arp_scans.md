@@ -91,12 +91,6 @@ Limits:
 - Evidence from older Slips versions doesn't have them and is labeled **Legacy ARP scan evidence**.
   - It is kept as is. The number of flows linked to it doesn't say how many IPs were unfamiliar.
 
-Workers and reused output directories:
-
-- A Slips worker only handles the traffic of the Slips run that started it, even when the same output directory is used again with `--keep-history`.
-- If the main Slips process dies suddenly, its workers exit within about a second.
-- A normal shutdown still saves and cleans up as usual.
-
 ## Restarts, changing networks and storage
 
 Where the learned connections are saved:
@@ -109,28 +103,10 @@ Where the learned connections are saved:
   - They always start from zero.
   - They never read or change what was learned on an interface, even if they use the same private IPs.
 
-What is forgotten, and when:
-
-- A record is dropped after `scan_familiar_retention_days` without a connection.
-- Everything kept in memory has a maximum size. When it's full:
-  - the oldest records are dropped and Slips prints a warning.
-  - a forgotten IP may be treated as unfamiliar again.
-  - an evidence that reached the limit of IPs per device says that its numbers are partial.
-- Host names and the history of hosts stored by Slips are never deleted by this.
-
-Performance:
-
-- Nothing is read from or written to disk for each packet.
-- The gateway and subnet are looked up at most once every 5 seconds.
-- The file is saved every `scan_checkpoint_seconds` if something changed, and when Slips stops normally.
-- It's a separate file, so saving it never locks the main Slips database. If the file is busy, Slips tries again later.
-- If Slips crashes, what it learned since the last save is lost.
-
 ## Configuration
 
 - Put these options in the `arp:` section of your Slips YAML config file.
 - Restart Slips after changing them.
-- They are also shown in the Configuration tab of the web interface.
 
 | Option | Default | What it does |
 | --- | --- | --- |
@@ -165,10 +141,12 @@ ARP scans use the same rules as the other scans, see [scan confidence and scans 
 
 The confidence goes up with the number of unfamiliar IPs (default settings):
 
+
 | Confidence | Needs |
 | --- | --- |
 | 95% | at least 20 unfamiliar IPs (twice `scan_min_unfamiliar_targets`), and 90% of the IPs unfamiliar |
 | 100% | at least 100 unfamiliar IPs (10 times `scan_min_unfamiliar_targets`), and 95% of the IPs unfamiliar |
+
 
 - The confidence is not raised when:
   - the source MAC is missing.

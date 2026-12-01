@@ -9,7 +9,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .scan_detector import ARPScanDetector, SECONDS_PER_DAY
+from .scan_detector import ARPScanDetector
+from .scan_helpers import SECONDS_PER_DAY
 
 SUPPORTED_VERSIONS = (0, 1)
 
@@ -41,26 +42,20 @@ class ARPHistoryStore:
             self.connection = sqlite3.connect(path, timeout=0)
             path.chmod(0o600)
 
-            self._check_version()
-            self._create_tables()
+            self._prepare_file()
         except BaseException:
             self.close()
             raise
 
-    def _check_version(self) -> None:
+    def _prepare_file(self) -> None:
         """
-        Refuses a contacts file in a format this slips doesn't know, e.g.
-        one written by a newer slips.
+        Refuses a file in a format this slips doesn't know (e.g. from a
+        newer slips), creates the table if it's missing, and sets sqlite
+        up so its temp files stay small.
         """
         version = self.connection.execute("PRAGMA user_version").fetchone()[0]
         if version not in SUPPORTED_VERSIONS:
             raise ValueError("Unsupported ARP contact history version")
-
-    def _create_tables(self) -> None:
-        """
-        Creates the contacts table if it's missing, and sets sqlite up so
-        that its temp files stay small.
-        """
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.execute("PRAGMA synchronous=NORMAL")
         self.connection.execute("PRAGMA wal_autocheckpoint=256")

@@ -7,17 +7,14 @@ import time
 import sqlite3
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from modules.arp.filter import ARPEvidenceFilter
-from modules.arp.scan_detector import (
-    CONNECTION_FLOW_TYPES,
-    ARPFinding,
-    ARPScanDetector,
-    get_unicast_mac,
-    is_valid_time,
-)
+from modules.arp.connection_learning_mixin import CONNECTION_FLOW_TYPES
+from modules.arp.scan_detector import ARPScanDetector
+from modules.arp.scan_helpers import get_unicast_mac, is_valid_time
 from modules.arp.scan_history import ARPHistoryStore
+from modules.arp.scan_records import ARPFinding
 from modules.arp.scan_settings import ARPScanSettings
 from modules.supported_module_names import Modules
 from slips_files.common.flow_classifier import FlowClassifier
@@ -38,6 +35,8 @@ from slips_files.core.structures.evidence import (
     Direction,
 )
 
+# how many msgs of each channel are handled in one run of main()
+MAX_MSGS_PER_LOOP = 32
 # how long the network of an interface is remembered before asking the db
 NETWORK_STATE_CACHE_SECONDS = 5
 MAX_CACHED_INTERFACES = 16
@@ -86,7 +85,7 @@ class ARP(IModule):
 
     def _init_scan_detection(self) -> None:
         """Creates the ARP scan detector and the timers of its periodic work."""
-        self.scan_detector = ARPScanDetector(self.conf)
+        self.scan_detector = ARPScanDetector(self.scan_settings)
         self.history_store: ARPHistoryStore | None = None
         # True when slips reads traffic as it happens. only then the
         # learned contacts are kept for the next run
@@ -136,7 +135,7 @@ class ARP(IModule):
                 "delete_zeek_files in the config file."
             )
         self.store_zeek_files_copy = conf.store_zeek_files_copy()
-        self.conf = ARPScanSettings.load_from_config(conf)
+        self.scan_settings = ARPScanSettings.load_from_config(conf)
 
     def is_running_zeek(self) -> bool:
         return (
@@ -257,20 +256,21 @@ class ARP(IModule):
         self.last_arp_received = time.monotonic()
         if profileid.removeprefix("profile_") != flow.saddr:
             return False
+
         network_id, network, gateway = self._get_network_info(
             flow.interface, timestamp
         )
         if gateway and gateway == flow.saddr:
             return False
 
-        findings = self.scan_detector.process_request(
+        evidence = self.scan_detector.process_request(
             flow, network_id, profileid, twid, network
         )
-
         self.last_arp_received = time.monotonic()
-        for finding in findings:
+
+        for finding in evidence:
             self.set_evidence_arp_scan(finding)
-        return bool(findings)
+        return bool(evidence)
 
     def set_evidence_arp_scan(self, finding: ARPFinding) -> None:
         """
@@ -323,7 +323,7 @@ class ARP(IModule):
         seconds_without_arp = max(0, now - self.last_arp_received)
         timestamp = self.scan_detector.clock + seconds_without_arp
         if force:
-            timestamp += self.conf.scan_context_wait_seconds
+            timestamp += self.scan_settings.scan_context_wait_seconds
         for finding in self.scan_detector.flush(timestamp):
             self.set_evidence_arp_scan(finding)
 
@@ -348,7 +348,9 @@ class ARP(IModule):
             return
         if not force and now < self.next_contacts_save:
             return
-        self.next_contacts_save = now + self.conf.scan_checkpoint_seconds
+        self.next_contacts_save = (
+            now + self.scan_settings.scan_checkpoint_seconds
+        )
         if self.live:
             save_time = time.time()
         else:
@@ -667,7 +669,7 @@ class ARP(IModule):
         self.print(
             f"ARP scan detection loaded {len(self.scan_detector.contacts)} "
             f"saved contacts. ARP requests are grouped in windows of"
-            f" {self.conf.scan_window_seconds:g} seconds.",
+            f" {self.scan_settings.scan_window_seconds:g} seconds.",
             1,
             0,
         )
@@ -716,13 +718,18 @@ class ARP(IModule):
         payload = json.loads(msg["data"])
         if not isinstance(payload, dict):
             return
+
         if not isinstance(payload.get("flow"), dict):
             return
+
         flow = self.classifier.convert_to_flow_obj(payload["flow"])
+
         self.last_arp_received = time.monotonic()
+
         if "request" in flow.operation:
             self.check_arp_scan(payload["profileid"], payload["twid"], flow)
             self.check_dstip_outside_localnet(payload["twid"], flow)
+
         elif "reply" in flow.operation:
             network_id, _, _ = self._get_network_info(
                 flow.interface, float(flow.starttime)
@@ -732,18 +739,35 @@ class ARP(IModule):
                 self.detect_mitm_arp_attack(payload["twid"], flow)
             self.detect_unsolicited_arp(payload["twid"], flow)
 
+    def _handle_new_msgs(
+        self, channel: str, handler: Callable[[dict], None]
+    ) -> None:
+        """
+        Handles the waiting msgs of a channel, a limited number per call
+        so a busy channel can't keep the other one waiting.
+
+        Parameters:
+            channel: the channel to read from.
+            handler: the function to call with each msg.
+        """
+        for _ in range(MAX_MSGS_PER_LOOP):
+            msg = self.get_msg(channel)
+            if not msg:
+                break
+            try:
+                handler(msg)
+            except (KeyError, ValueError, TypeError):
+                # skip the msgs that can't be parsed
+                continue
+
     def main(self) -> None:
         """
         Handles the new connections and ARP packets, then does the
         periodic work of scan detection.
         """
         self.clear_arp_logfile()
-        if msg := self.get_msg("new_flow"):
-            self._learn_from_new_flow(msg)
-
-        if msg := self.get_msg("new_arp"):
-            self._handle_new_arp(msg)
-
+        self._handle_new_msgs("new_flow", self._learn_from_new_flow)
+        self._handle_new_msgs("new_arp", self._handle_new_arp)
         self._run_scan_maintenance()
 
     def shutdown_gracefully(self) -> None:
