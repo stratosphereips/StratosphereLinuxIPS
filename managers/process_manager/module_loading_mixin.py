@@ -13,7 +13,6 @@ import modules
 from modules.supported_module_names import Modules
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.parsers.run_profiles import (
-    LITE_LIVE,
     LITE_LIVE_WORKERS_PER_STAGE,
 )
 from slips_files.core.evidence_handler import DEFAULT_EVIDENCE_HANDLER_WORKERS
@@ -262,7 +261,7 @@ class ModuleLoadingMixin:
         )
         worker_count = (
             2 * LITE_LIVE_WORKERS_PER_STAGE
-            if self.main.conf.run_profile == LITE_LIVE
+            if self.main.conf.lite_live is True
             else NUM_INITIAL_PROFILER_WORKERS
             + DEFAULT_EVIDENCE_HANDLER_WORKERS
         )

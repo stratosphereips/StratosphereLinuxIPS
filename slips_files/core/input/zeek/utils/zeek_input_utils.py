@@ -13,7 +13,6 @@ from pathlib import Path
 from re import split
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from slips_files.common.parsers.run_profiles import LITE_LIVE
 from modules.supported_module_names import Modules
 from slips_files.common.parsers.analysis_config import (
     is_isolated_run,
@@ -569,7 +568,7 @@ class ZeekInputUtils:
         constructs the zeek command based on the user given
         pcap/interface/packet filter/etc.
         """
-        lite_live = self.input.conf.run_profile == LITE_LIVE
+        lite_live = self.input.conf.lite_live is True
         builder = ZeekCommandBuilder(
             zeek_or_bro=self.input.zeek_or_bro,
             input_type=self.input.input_type,

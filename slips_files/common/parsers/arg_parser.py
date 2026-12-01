@@ -8,8 +8,7 @@ import argparse
 import textwrap
 
 from slips_files.common.parsers.run_profiles import (
-    LITE_LIVE,
-    LITE_PCAP,
+    LITE,
     add_run_profile_argument,
 )
 
@@ -505,17 +504,23 @@ class ArgumentParser(argparse.ArgumentParser):
         except argparse.ArgumentError:
             pass
         args = self.parse_args()
-        if args.profile and not (getattr(args, "help", False) or args.version):
+        if args.profile == LITE and not (
+            getattr(args, "help", False) or args.version
+        ):
             if args.blocking or args.clearblocking:
                 self.error("--profile cannot be used with firewall options")
-            if args.profile == LITE_PCAP and not (
-                args.filepath and os.path.isfile(args.filepath)
-            ):
-                self.error("--profile lite-pcap requires -f PCAP")
-            if args.profile == LITE_LIVE and (
-                not args.interface or args.growing
+            if (
+                bool(args.filepath) == bool(args.interface)
+                or args.growing
+                or args.access_point
+                or args.input_module
+                or args.db
             ):
                 self.error(
-                    "--profile lite-live requires one live interface (-i)"
+                    "--profile lite requires -f PCAP or one interface (-i)"
+                )
+            if args.filepath and not os.path.isfile(args.filepath):
+                self.error(
+                    "--profile lite requires an existing PCAP or PCAPNG file with -f"
                 )
         return args

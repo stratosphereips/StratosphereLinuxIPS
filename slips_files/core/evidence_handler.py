@@ -35,7 +35,6 @@ from slips_files.common.abstracts.icore import ICore
 from slips_files.common.output_paths import get_alerts_path_inside_output_dir
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.parsers.run_profiles import (
-    LITE_LIVE,
     LITE_LIVE_WORKERS_PER_STAGE,
 )
 from slips_files.common.slips_utils import utils
@@ -409,7 +408,7 @@ class EvidenceHandler(ICore):
             self.print(f"Using threshold: {green(self.detection_threshold)}")
         count = (
             LITE_LIVE_WORKERS_PER_STAGE
-            if self.conf.run_profile == LITE_LIVE
+            if self.conf.lite_live is True
             else DEFAULT_EVIDENCE_HANDLER_WORKERS
         )
         for worker_id in range(count):
