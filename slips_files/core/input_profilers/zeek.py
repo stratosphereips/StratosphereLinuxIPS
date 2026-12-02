@@ -24,6 +24,7 @@ from slips_files.core.flows.zeek import (
     Software,
     FTP,
     Login,
+    PacketTiming,
 )
 
 from slips_files.core.input_profilers.zeek_to_slips_maps import (
@@ -52,7 +53,6 @@ from slips_files.core.flows.smb import (
     NTLM,
     DCERPC,
 )
-from slips_files.core.flows.packet_timing import PacketTiming
 from slips_files.core.input_profilers.zeek_to_slips_maps import (
     smb_fields_to_slips_fields_map,
 )
