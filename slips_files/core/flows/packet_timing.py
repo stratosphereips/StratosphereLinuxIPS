@@ -1,4 +1,4 @@
-"""Connection-linked packet timing summaries without payload content."""
+"""The flow type slips uses for lines of zeek's packet_timing.log."""
 
 import hashlib
 import json
@@ -10,7 +10,11 @@ from slips_files.core.flows.base_flow import BaseFlow
 
 @dataclass(kw_only=True)
 class PacketTiming(BaseFlow):
-    """One bounded directional timing window emitted by Zeek."""
+    """
+    The times and sizes of the last packets seen in one direction of a TCP
+    connection, as logged by zeek-scripts/packet-timing.zeek. Packet contents
+    are never included.
+    """
 
     starttime: Any = ""
     uid: str = ""
@@ -32,7 +36,14 @@ class PacketTiming(BaseFlow):
     type_: str = "packet_timing"
 
     def __post_init__(self) -> None:
-        """Retain the parent UID while assigning each summary a stable identity."""
+        """
+        Gives this line its own id. Zeek logs many packet timing lines for
+        the same connection, so the connection uid alone can't tell them
+        apart.
+        """
         if not self.record_id:
-            encoded = json.dumps(asdict(self), sort_keys=True, default=str)
-            self.record_id = f"{self.uid}:packet:{hashlib.sha256(encoded.encode()).hexdigest()[:32]}"
+            fields_as_json = json.dumps(
+                asdict(self), sort_keys=True, default=str
+            )
+            fields_hash = hashlib.sha256(fields_as_json.encode()).hexdigest()
+            self.record_id = f"{self.uid}:packet:{fields_hash[:32]}"
