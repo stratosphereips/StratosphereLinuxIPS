@@ -28,10 +28,8 @@ from slips_files.core.flows.zeek import (
     Software,
     Weird,
     Login,
+    PacketTiming,
 )
-
-
-from slips_files.core.flows.packet_timing import PacketTiming
 
 
 class FlowClassifier:
