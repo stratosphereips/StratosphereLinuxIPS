@@ -7,6 +7,29 @@ from typing import Any
 from modules.supported_module_names import Modules
 
 
+# The only options users may set in slips.yaml. Every other field below is
+# a fixed internal tuning value, kept as the dataclass default.
+USER_OPTIONS = (
+    "min_connections",
+    "min_span_seconds",
+    "min_period_seconds",
+    "max_period_seconds",
+    "jitter_tolerance",
+    "min_support",
+    "retention_hours",
+    "alert_cooldown_seconds",
+    "model_file",
+    "c2_score_threshold",
+)
+
+PACKET_TIMING_USER_OPTIONS = (
+    "enabled",
+    "include_acks",
+    "expected_tls_ports",
+    "suspicious_threat_level",
+)
+
+
 @dataclass(frozen=True)
 class Settings:
     """Bound the amount of traffic retained and the work done per channel."""
@@ -47,6 +70,7 @@ class Settings:
                 Modules.BEACONING.value, f.name, f.default
             )
             for f in fields(cls)
+            if f.name in USER_OPTIONS
         }
         result = cls(**values)
         result.validate()
@@ -141,9 +165,9 @@ class PacketTimingSettings:
         raw = conf.read_configuration(
             Modules.BEACONING.value, "packet_timing", {}
         )
-        if not isinstance(raw, dict) or set(raw) - {
-            f.name for f in fields(cls)
-        }:
+        if not isinstance(raw, dict) or set(raw) - set(
+            PACKET_TIMING_USER_OPTIONS
+        ):
             raise ValueError("Invalid beaconing.packet_timing options")
         result = cls(**raw)
         result.validate()
