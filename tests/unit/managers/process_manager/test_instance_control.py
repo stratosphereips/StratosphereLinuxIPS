@@ -264,11 +264,11 @@ def test_list_instances_across_checkouts(
         (root / "slips.py").touch()
     unrelated_root.mkdir()
     (unrelated_root / "slips.py").touch()
-    first = candidate(41001, first_root / "slips.py", "-i", "en0")
-    second = candidate(41002, second_root / "slips.py", "-D", "-i", "eth0")
-    worker = candidate(41003, second_root / "slips.py", "-D", "-i", "eth0")
+    first = create_process(41001, first_root / "slips.py", "-i", "en0")
+    second = create_process(41002, second_root / "slips.py", "-D", "-i", "eth0")
+    worker = create_process(41003, second_root / "slips.py", "-D", "-i", "eth0")
     worker.parents.return_value = [second]
-    unrelated = candidate(41004, unrelated_root / "slips.py", "-i", "eth0")
+    unrelated = create_process(41004, unrelated_root / "slips.py", "-i", "eth0")
     with patch.object(
         control.psutil,
         "process_iter",

@@ -49,10 +49,10 @@ def test_existing_archive_preserves_new_ignore_flag(tmp_path: Path) -> None:
     db = SQLiteDB(factory.logger, str(tmp_path), 12345)
     history = DetectionHistory(db.conn, str(tmp_path))
     filename = "detections-2033-05-0001.sqlite"
-    history._open_archive(filename).close()
+    history._open_archive_db(filename).close()
     db.execute("ALTER TABLE evidence_reviews ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0")
     db.execute("INSERT INTO evidence_reviews VALUES ('kept','false_positive','checked',1,1)")
-    with history._open_archive(filename) as archive:
+    with history._open_archive_db(filename) as archive:
         assert history._copy_row(archive, "evidence_reviews", "evidence_id", "kept")
         assert archive.execute("SELECT status,note,ignored FROM evidence_reviews WHERE evidence_id='kept'").fetchone() == (
             "false_positive", "checked", 1)
@@ -419,7 +419,7 @@ def test_archive_batches_evidence_and_links_before_deleting_active_rows(
         )
     history = DetectionHistory(db.conn, str(tmp_path))
     assert history.archive_next_batch("evidence", 100, 10, 2000) == 3
-    assert detection_total(db.conn, "evidence") == 0
+    assert count_active_detection_records(db.conn, "evidence") == 0
     with sqlite3.connect(next(history.archives_dir.glob("*.sqlite"))) as archive:
         assert archive.execute("SELECT COUNT(*) FROM evidence").fetchone()[0] == 3
         assert archive.execute("SELECT COUNT(*) FROM evidence_flows").fetchone()[0] == 3

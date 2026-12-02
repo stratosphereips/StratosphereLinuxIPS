@@ -310,6 +310,11 @@ start Slips:
 - Not allowed with `-m` or a `-P` port other than 6379. A separate PCAP analysis can still run beside it.
 - For a clean start, run without `--keep-history`.
 
+Relative `-o` and `parameters.permanent_dir` paths are resolved from the
+checkout where Slips starts. To continue one history from another worktree,
+stop the previous run and point both paths to the existing directories.
+`--keep-history` keeps the data in the selected output directory.
+
 - Slips doesn't keep everything forever. Old flows, alerts and logs are removed or archived.
 - Limits and how to change them: [How Slips forgets the past](data_retention.md).
 
