@@ -578,28 +578,7 @@ class ZeekInputUtils:
         )
 
         cmd = builder.build(pcap_or_interface, tcpdump_filter=tcpdump_filter)
-        packet_options = self.input.conf.read_configuration(
-            Modules.BEACONING.value, "packet_timing", {}
-        )
-        if (
-            isinstance(packet_options, dict)
-            and packet_options.get("enabled") is True
-            and self.input.conf.beaconing_enabled()
-            and Modules.BEACONING.value
-            not in self.input.conf.read_configuration("modules", "disable", [])
-        ):
-            from modules.beaconing.settings import PacketTimingSettings
-
-            packet_settings = PacketTimingSettings.from_config(self.input.conf)
-            cmd.extend(
-                [
-                    os.path.join(
-                        os.getcwd(), "zeek-scripts", "packet-timing.zeek"
-                    ),
-                    "-e",
-                    packet_settings.zeek_overrides(),
-                ]
-            )
+        cmd.extend(self._get_packet_timing_zeek_args())
         smb_enabled = self.input.conf.read_configuration(
             Modules.SMB_ANALYZER.value, "enabled", True
         )
@@ -610,6 +589,46 @@ class ZeekInputUtils:
             if smb_enabled is False or enabled is False:
                 cmd.extend(["-e", f"redef SMB::slips_{option}=F;"])
         return cmd
+
+    def _is_packet_timing_enabled(self) -> bool:
+        """
+        Returns True if the beaconing module is going to run and the user
+        left beaconing.packet_timing.enabled set to true in slips.yaml.
+        """
+        conf = self.input.conf
+        packet_timing_config = conf.read_configuration(
+            Modules.BEACONING.value, "packet_timing", {}
+        )
+        if not isinstance(packet_timing_config, dict):
+            return False
+        disabled_modules = conf.read_configuration("modules", "disable", [])
+        return (
+            packet_timing_config.get("enabled") is True
+            and conf.is_beaconing_enabled()
+            and Modules.BEACONING.value not in disabled_modules
+        )
+
+    def _get_packet_timing_zeek_args(self) -> List[str]:
+        """
+        Returns the extra zeek arguments that make zeek write
+        packet_timing.log for the beaconing module. Returns an empty list
+        when packet timing is disabled, so zeek doesn't do work nobody
+        reads.
+        """
+        if not self._is_packet_timing_enabled():
+            return []
+        # imported here because importing the beaconing module at the top
+        # of this file would load it even when it's disabled
+        from modules.beaconing.settings import PacketTimingSettings
+
+        packet_timing_settings = PacketTimingSettings.from_config(
+            self.input.conf
+        )
+        return [
+            os.path.join(os.getcwd(), "zeek-scripts", "packet-timing.zeek"),
+            "-e",
+            packet_timing_settings.get_zeek_overrides(),
+        ]
 
     def run_zeek(
         self,
