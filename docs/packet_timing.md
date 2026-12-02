@@ -1,31 +1,65 @@
-# Packet periodicity inside one TCP connection
+# Repeating packets inside one TCP connection
 
-The packet timing collector detects recurring packets inside a single
-long-lived TCP connection. Connection-level beacon detection measures separate
-connections and cannot recover these timings from `conn.log` alone.
+- Some malware opens one TCP connection, keeps it open for hours and sends a small message on a regular schedule.
+- Zeek writes one line in `conn.log` for the whole connection, so the [beaconing detection](beaconing.md) of connections can't see these messages.
+- The packet timing collector records the time and size of the packets inside a connection, so Slips can find the schedule.
+- It never stores the content of the packets.
 
-## What training-capture-022 contains
+## Evidence
 
-The confirmed DarkVNC endpoint is `10.0.2.15 → 37.48.125.108:443`. Its client
-sends repeated **8-byte application messages about every 300.5–300.8 seconds**.
-One TCP session contains 85 such messages over roughly seven hours. These bytes
-advance TCP sequence numbers; they are application callbacks, not retransmitted
-segments or transport keepalive probes. The server sends application data at
-the start, but Zeek recognizes no TLS or other application protocol on port 443.
+| Evidence | Threat level | Confidence | Meaning |
+|---|---|---|---|
+| `PERIODIC_PACKETS` | info | 0.60 | Packets repeat on a regular schedule inside one connection. It adds nothing to the score of the host. |
+| `SUSPICIOUS_PACKET_HEARTBEAT` | medium | 0.85 | Small messages of the same size repeat very regularly, on a port where TLS is expected, and Zeek sees no TLS or any other known protocol. |
 
-The first long session provides 12 callbacks by about capture time T+01:01:30.
-Their period is approximately 300.503 seconds. The default rules produce
-`SUSPICIOUS_PACKET_HEARTBEAT` for that session, without matching the endpoint IP
-or the `DARKVNC` string. Short sessions containing only a few callbacks do not
-provide enough observations for the default timing check.
+`SUSPICIOUS_PACKET_HEARTBEAT` is set only when all of these are true:
 
-The supplied PCAP ends in a truncated packet. Testing used an independent copy
-containing the readable complete packets; the original capture and analysis
-output were preserved. This file problem is separate from periodicity detection.
+- the packets carry application data and come from the client.
+- the TCP handshake shows who the client is.
+- both sides sent application data in the connection.
+- the destination port is in `expected_tls_ports`.
+- Zeek recognized no application protocol.
+- the usual message is at most 128 bytes, and at least 90% of the messages have the same size.
+- at least 95% of the gaps follow the schedule, and they vary by at most 5%.
+
+It adds `0.5 × 0.85 = 0.425` to the score of the host that started the connection, with the default threat level.
+
+What can only be `PERIODIC_PACKETS`:
+
+- connections where Zeek recognized TLS, HTTP or another protocol.
+- pure ACKs and TCP keepalives. They are only collected when `include_acks` is on.
+
+What is never counted:
+
+- retransmitted data.
+- packets larger than 512 bytes, and packets less than 1 second after the previous one. These clear what was collected so far for that direction and kind of packet, so a burst is not turned into a fake schedule.
+- a TCP keepalive can look the same as a retransmitted one byte packet. Neither is used for `SUSPICIOUS_PACKET_HEARTBEAT`.
+
+What the evidence means:
+
+- `SUSPICIOUS_PACKET_HEARTBEAT` describes a suspicious behaviour. It doesn't name a malware family.
+- A normal program with its own protocol on port 443 can cause it too.
+- For traffic you checked and trust, add a whitelist rule for this evidence type and that source or destination.
+- Don't whitelist port 443 for everything, and don't treat every `PERIODIC_PACKETS` as malicious.
+- The C2 model of the `beaconing` module is not used on packets. It was trained on connections.
+
+What each evidence has:
+
+- who sent and who received the packets, and the UID of the connection.
+- the repeat interval, how many gaps follow it and how much they vary.
+- the usual size of the messages.
+- the times and sizes of the packets it is based on. No content.
+
+When it is set:
+
+- The evidence can be set while the connection is still open. The `conn.log` line of the connection only comes when Zeek closes it.
+- If an info evidence was set and the stronger one applies later, the stronger one is set right away.
+- After the stronger one was set, the info one is not set again for the same connection, direction and kind of packet.
+- If the schedule goes on, the next evidence is set at around 100 packets, then 1,000 and so on.
 
 ## Enable and run
 
-Packet timing is enabled by default. To control it in the configuration selected by `-c`:
+Packet timing is on in the default `config/slips.yaml`. In the configuration file you pass with `-c`:
 
 ```yaml
 beaconing:
@@ -34,39 +68,158 @@ beaconing:
     enabled: true
 ```
 
-Other packet timing options use the defaults listed below. Reprocess the PCAP
-with Zeek to collect the new `packet_timing.log`; reopening the old output with
-`--view` cannot reconstruct packet arrival times. A Zeek directory can be
-analyzed directly when it already includes this log.
+- The Zeek collector is loaded only when `beaconing` is enabled, is not in `modules.disable`, and `packet_timing.enabled` is `true` in the configuration file.
+- If your configuration file has no `packet_timing` section, the collector is not loaded.
+- Set `beaconing.packet_timing.enabled: false` to turn it off.
+- Enabling another evidence type or opening a web page doesn't turn it on.
+- Restart Slips after changing these options.
 
-Keep `parameters.tcp_inactivity_timeout` longer than the expected callback gap.
-Slips defaults to 60 minutes. Zeek's own five-minute default would split callbacks
-spaced 300.7 seconds apart into separate connections. Lowering the minimum event count can
-speed experiments, but a conservative configuration retains the default 12
-events and requires strong timing and size agreement.
+Old outputs:
 
-The collector is loaded only when both beaconing and its packet timing option
-are enabled. It is **on by default**, with bounded connection and event windows. Set
-`beaconing.packet_timing.enabled: false` to disable packet-level collection.
-Enabling a different evidence type or opening a web page does not enable packet
-collection. Benchmark packet collection on the intended capture rate before
-using it for continuous high-volume traffic.
+- Packet times are written by Zeek to a new `packet_timing.log`.
+- An output made before this can't get them back with `--view`. Run Slips on the PCAP again.
+- A Zeek directory can be given to Slips directly when it already has this log.
 
-## A conservative profile for this capture
+Things to check:
 
-The original `output/pcap-case-22` run also contains many broad model findings
-away from the confirmed DarkVNC endpoint: 447 from `ml_linear_model`, 12 from
-`ml_online_model`, and 108 from `anomaly_detection_https`. Given the capture's
-stated labels, these require review before using those models to score this
-traffic. Lowering the global alert threshold would amplify this background.
+- Keep `parameters.tcp_inactivity_timeout` longer than the gap you expect between messages.
+  - Slips sets it to 60 minutes by default.
+  - With Zeek's own default of 5 minutes, messages that are 300.7 seconds apart would be split into separate connections.
+- Measure the cost on your own traffic before using it all the time on a busy network.
 
-For a conservative evaluation, append those three module names to the existing
-`modules.disable` list and enable packet timing. Keep the normal `beaconing`
-connection model and the protocol-specific detectors. This setting is for this
-evaluation; it does not change the repository's model defaults. A separate
-configuration was prepared at
-`output/packet-rhythm-development/conservative-pcap-022.yaml`, based on the
-user's PCAP-analysis configuration, with the originals preserved.
+## Parameters
+
+All options are under `beaconing.packet_timing` in `config/slips.yaml`. Restart Slips to apply them.
+
+| Option | Default | What it does |
+|---|---|---|
+| `enabled` | `true` | Loads the Zeek collector and checks what it collects. Turn it off to save the CPU used per packet. |
+| `include_acks` | `false` | Also collects pure ACKs and TCP keepalive probes. They can only set info evidence. Leave it off to get less noise. |
+| `expected_tls_ports` | `[443]` | Ports where TLS is expected. Regular small messages with no known protocol on these ports set `SUSPICIOUS_PACKET_HEARTBEAT`. Up to 64 ports. An empty list turns that evidence off. |
+| `suspicious_threat_level` | `medium` | Threat level of `SUSPICIOUS_PACKET_HEARTBEAT`: `info`, `low`, `medium`, `high` or `critical`. Lower it so it adds less to the score of the host. |
+
+The values below are fixed in `modules/beaconing/settings.py`. They are not options of `config/slips.yaml`.
+
+| Fixed value | Meaning |
+|---|---|
+| 12 packets | Packets needed before a schedule is checked. |
+| 64 packets | The latest packets kept for each connection, direction and kind of packet. |
+| every 8 packets | How often Zeek sends an update after the first 12 packets. |
+| 2048 connections | Connections followed at the same time. |
+| 30 seconds | Packets in the first 30 seconds of a connection are skipped. |
+| 1 second | Shortest gap between two packets. |
+| 60 seconds | Time the packets must cover. |
+| 512 bytes | Largest packet that is collected. |
+| 90% and 10% | For `PERIODIC_PACKETS`: part of the gaps that must follow the schedule, and how much they can vary. |
+| 95% and 5% | The same two values for `SUSPICIOUS_PACKET_HEARTBEAT`. |
+| 128 bytes and 90% | For `SUSPICIOUS_PACKET_HEARTBEAT`: largest usual message, and part of the messages that must have the same size. |
+| 0.85 and 0.6 | Confidence of `SUSPICIOUS_PACKET_HEARTBEAT` and of `PERIODIC_PACKETS`. |
+
+Zeek explains the cost and the meaning of the sequence numbers of its
+[`tcp_packet` event](https://docs.zeek.org/en/v8.0.5/scripts/base/bif/plugins/Zeek_TCP.events.bif.zeek.html#id-tcp_packet).
+
+## How it keeps memory and CPU low
+
+In Zeek (`zeek-scripts/packet-timing.zeek`):
+
+- The work per TCP packet is small and always the same size.
+- Each connection has at most six lists: two directions times three kinds of packet (data, ACK, keepalive). Each list keeps the latest 64 packets.
+- Zeek sends a summary after 12 packets, then after every 8 more, and when the connection closes if something new was not sent yet.
+- When a connection closes, its memory is freed. A connection that is quiet for one hour is forgotten.
+- When 2048 connections are followed, new ones are not added and a warning is logged.
+
+In Slips:
+
+- Slips gets the summaries through the `new_packet_timing` channel. It doesn't get one message per packet.
+- The profiler only reads, stores and passes on the summaries.
+- The `beaconing` module looks for the schedule, using the same method as for connections.
+- What was already reported is remembered for a limited number of connections.
+- The collector starts empty every time Zeek starts. Saved summaries can be viewed later, but normal flows can't replace packet times that were not collected.
+
+## Looking at packet timing in the web interface
+
+The **Packet timing** tab:
+
+- shows the gap between each packet and the one before it, in seconds or milliseconds, next to the size of the packet.
+- the first packet has no gap.
+- hover over a packet number to see its full timestamp. The original timestamps are also in the JSON that can be expanded.
+- the summary shows the direction, the application protocol, the number of packets shown, the median gap and the range of the gaps.
+- the number of packets shown can be lower than the total number counted in a long connection.
+- these are only the collected data, ACK or keepalive packets of one direction. They are not all the TCP packets.
+- packets that are broken or out of order are not sorted or removed. The web interface says that their gaps can't be computed.
+
+The **Why this was flagged** panel, shown when the saved numbers of the evidence are available:
+
+- shows the repeat interval, the percentage of gaps that match it and how much the timing varies.
+- **More detection details** adds how many messages have the same size, the median size, and whether the schedule is between packets or between groups of packets.
+- a gap matches when it is one interval long, or an allowed whole number of intervals.
+- how much the timing varies is not the same as the confidence of the evidence.
+- the panel shows what was recorded when the evidence was set. It doesn't use the current configuration and doesn't detect again in the browser.
+
+Where the packet timing samples are shown:
+
+- only in the packet periodicity and suspicious packet heartbeat evidence, next to the recorded timing decision.
+- not in other evidence views, including **Long Connection**, even when they share the connection UID. Long Connection uses duration, not packet timing.
+- they are not counted as application protocol records.
+
+## Example: training-capture-022
+
+What the capture has:
+
+- A known DarkVNC server: `10.0.2.15 → 37.48.125.108:443`.
+- The client sends an **8 byte message about every 300.5–300.8 seconds**.
+- One TCP connection has 85 of these messages over about seven hours.
+- They are real application data. They are not retransmitted packets and not TCP keepalives.
+- The server sends application data at the start, but Zeek recognizes no TLS or other protocol on port 443.
+
+What Slips finds with the default settings:
+
+- The first long connection reaches 12 messages about 1 hour and 1.5 minutes into the capture. The interval is about 300.503 seconds.
+- `SUSPICIOUS_PACKET_HEARTBEAT` is set for it. Slips doesn't use the IP of the server or the name `DARKVNC` for this.
+- Short connections with only a few messages don't have enough packets to be checked.
+
+Results on the full capture (613,753 packets):
+
+- 17 summaries came from Zeek.
+- ✅ Three medium `SUSPICIOUS_PACKET_HEARTBEAT` evidence were set, all for the known DarkVNC server.
+- ✅ One `PERIODIC_PACKETS` evidence was set. No other server got a `SUSPICIOUS_PACKET_HEARTBEAT`.
+- This is the result for one capture. It is not a false positive rate.
+
+Cost on this capture, with the same Zeek scripts and TCP timeout:
+
+| Run | Zeek CPU time |
+|---|---|
+| Without packet timing | 2.586 seconds |
+| With packet timing | 3.218 seconds |
+
+- That is about 0.632 seconds more, or 24%. The total time on the clock changed from run to run because of caching.
+- When packet timing is off, the Zeek script is not loaded, so there is no extra cost.
+- Python doesn't handle every packet. It only checks the summaries.
+
+About the PCAP file:
+
+- The original PCAP ends with a cut packet. The test used a copy with only the complete packets. The original file was not changed.
+- This has nothing to do with the detection.
+
+### Running this capture with less noise
+
+The first run of this capture also had many evidence from other models that were not about the DarkVNC server:
+
+| Module | Evidence |
+|---|---|
+| `ml_linear_model` | 447 |
+| `ml_online_model` | 12 |
+| `anomaly_detection_https` | 108 |
+
+- These need a review before those models are used to score this capture.
+- Lowering the alert threshold for everything would make this noise worse.
+
+For a cleaner test of this capture:
+
+- Add these three modules to `modules.disable` and enable packet timing.
+- Keep `beaconing` and the detectors of each protocol enabled.
+- This is only for this test. It doesn't change the defaults of Slips.
+- Use a free web port and a new output directory.
 
 ```bash
 nice -n 15 .venv-macos/bin/python slips.py -m -w \
@@ -75,121 +228,5 @@ nice -n 15 .venv-macos/bin/python slips.py -m -w \
   -o output/pcap-case-22-packet-timing --web-port 55022
 ```
 
-Choose an unused web port and a fresh output directory. The readable capture is
-an independent copy without the incomplete final packet. PCAP isolation copies
-the selected source whitelist into the new output as usual.
-
-## Evidence and scoring
-
-- `PERIODIC_PACKETS`: **info**, confidence 0.60 by default. Reports recurring
-  application data or optional ACK/keepalive packets. Its score contribution is
-  zero. Recognized TLS, HTTP and other protocols stay informational.
-- `SUSPICIOUS_PACKET_HEARTBEAT`: **medium**, confidence 0.85 by default. Requires
-  originator application data, supported TCP client direction, application bytes
-  from both endpoints, an unrecognized protocol on an expected TLS port, small
-  uniform messages and stricter timing agreement. Its default score contribution
-  is `0.5 × 0.85 = 0.425` for the initiating host.
-
-Pure ACKs and TCP keepalives cannot produce the stronger finding. Retransmissions
-do not count as advancing data. Fast bursts and large data packets reset the
-relevant data window rather than being sampled into a fake regular rhythm.
-Native transport keepalives can be indistinguishable from some retransmitted
-one-byte probes; both stay out of the scored application-data rule.
-
-The stronger finding describes a suspicious behavior, not a malware-family
-classification. A custom legitimate protocol can use regular messages on port
-443 too. Use evidence-type-specific source/destination whitelist rules for
-reviewed legitimate traffic. Do not globally whitelist port 443 or label all
-periodic packets malicious. The existing connection-level ML model is not used
-on these packet windows: packet features require their own reviewed training
-data before such a classifier would be appropriate.
-
-Evidence identifies the packet sender and receiver, connection UID, measured
-period, timing support, variation and typical payload size. Supporting summary
-records retain timestamps and lengths, not packet bodies, and link to the
-connection in the web interface. Evidence can arrive while the connection is
-still active; its final `conn.log` record arrives when Zeek closes that connection.
-A stronger finding can upgrade an informational
-one immediately. Continuing reports use the parent beaconing
-`report_growth_factor` (default 10): first report, then near 100, 1,000, etc.
-An already reported stronger finding suppresses subsequent informational
-downgrades for that same connection and packet category.
-
-## Inspecting packet timing in the web
-
-Packet timing samples appear only in packet periodicity and suspicious packet
-heartbeat findings, alongside the recorded timing decision. They are excluded
-from other evidence views, including **Long Connection**, even when they share
-the connection UID. Long Connection uses duration, not packet timing. Timing
-samples are not counted as application protocol records.
-
-The related **Packet timing** tab shows gaps between consecutive selected packets,
-in seconds or milliseconds. The table pairs each gap with that packet's payload
-length. The first selected packet has no previous gap. Hover a packet number to
-see its full timestamp; original timestamps also remain in the expandable JSON.
-The summary shows the direction, application protocol, sample size, median gap
-and gap range. The sample count is separate from the cumulative selected-event
-count when the collector has observed a longer connection.
-
-These are selected data, ACK or keepalive packets in one direction. They are not
-all TCP packets. Invalid or out-of-order samples are not sorted or filtered into
-an artificial rhythm; the web reports that their gaps cannot be calculated.
-
-Packet evidence also has a **Why this was flagged** panel when its saved detector
-statistics are available. It shows the fitted repetition interval, matching-gap
-percentage and timing variation. **More detection details** adds payload-size
-agreement, median payload and whether the rhythm was fitted between packets or
-between packet groups. A gap
-can match an interval or an allowed whole multiple of it; timing variation is
-separate from detection confidence. The panel uses the original recorded result,
-not the current configuration or a new browser-side detection decision.
-
-## Bounded work and storage
-
-`zeek-scripts/packet-timing.zeek` does constant-size bookkeeping per TCP packet
-after admission checks. Each admitted connection has at most six directional
-windows, each a capped ring buffer. The collector sends a summary after the
-minimum count, after each `emit_every` further events, and on connection removal
-if there is an unreported complete window. It retains no payload bytes.
-Connection removal releases state; idle entries expire after an hour. At the
-connection cap it stops admitting additional connections and logs a warning.
-
-Python receives summaries through `new_packet_timing`, not one Redis message per
-packet. The profiler only parses, stores and routes this metadata. Rhythm fitting
-and scoring stay in the beaconing worker, using the same numeric timing methods
-as connection-level detection. Report progress is bounded per connection.
-Collector state starts fresh with each Zeek process; saved packet metadata can
-be viewed later but ordinary flow history cannot replace missing packet timings.
-
-## Parameters
-
-All options below are under `beaconing.packet_timing` and require restarting
-Slips to change collection. The technical thresholds (minimum events 12, window
-64, summary every 8 events, 2048 tracked connections, 30 s minimum age, 1 s minimum
-interval, 60 s minimum span, 512 byte payload limit, support 0.9 and jitter 0.1,
-stronger rule support 0.95, jitter 0.05, 128 byte messages, 0.9 same-size fraction,
-confidence 0.85 and 0.6) are fixed in `modules/beaconing/settings.py`.
-
-| Option | Default | What it does and why |
-|---|---|---|
-| `enabled` | `false` | Loads the Zeek collector and consumes its summaries. Opt in to the packet-event processing cost. |
-| `include_acks` | `false` | Also collect pure ACK and non-advancing one-byte probe timing. Keep off to reduce transport-maintenance noise; these findings always remain info. |
-| `expected_tls_ports` | `[443]` | Ports where a regular small-data channel with no recognized application protocol deserves closer attention. Recognized TLS/HTTP/etc. are excluded from the stronger rule. Up to 64 ports; an empty list disables this escalation. |
-| `suspicious_threat_level` | `medium` | Severity assigned to the stronger finding. Supports info, low, medium, high or critical. Lower it to reduce its contribution to host scoring. |
-
-Zeek documents the processing cost and sequence-number semantics of its
-[`tcp_packet` event](https://docs.zeek.org/en/v8.0.5/scripts/base/bif/plugins/Zeek_TCP.events.bif.zeek.html#id-tcp_packet).
-
-## Initial validation on training-capture-022
-
-The readable 613,753-packet capture produced 17 timing summaries. The new rules
-reported three medium-threat heartbeats, all at the confirmed DarkVNC endpoint,
-and one informational observation. No other endpoint received a scored packet
-timing finding. This is a result for this capture, not a general false-positive
-rate estimate.
-
-With the same Slips Zeek policies, TCP timeout and capture, the initial replay
-used 2.586 seconds of Zeek CPU without packet collection and 3.218 seconds with
-it: approximately 0.632 seconds extra, or 24%. Wall times were cache-sensitive.
-The default disabled path registers no additional packet event handler. Python
-does not process every packet; it fits only the emitted bounded summaries.
+- `conservative-pcap-022.yaml` is a copy of the PCAP analysis configuration with the changes above.
+- `readable-capture.pcap` is the copy of the capture without the cut last packet.
