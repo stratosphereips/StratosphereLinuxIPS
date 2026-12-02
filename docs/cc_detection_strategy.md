@@ -131,7 +131,7 @@ For each channel, estimate its usual interval from recent observations using
 the median. Measure spread using median absolute deviation and quantiles,
 which tolerate occasional unusual connections better than a mean and standard
 deviation alone. The shared
-[`anomaly_detection.py`](../slips_files/common/anomaly_detection.py) already
+[`utils.py`](../modules/anomaly_detection_services/utils.py) already
 provides these statistics.
 
 Score several aspects separately:
