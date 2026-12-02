@@ -267,6 +267,45 @@ def test_alert_type_scoped_ip_rule(
     )
 
 
+@pytest.mark.parametrize(
+    "analyzer_name, value",
+    [("ip_analyzer", "192.0.2.10"), ("domain_analyzer", "example.com")],
+)
+@pytest.mark.parametrize(
+    "rule_type, evidence_type",
+    [
+        ("INCOMPATIBLE_CN", "TLS_PROVIDER_IMPERSONATION"),
+        ("TLS_PROVIDER_IMPERSONATION", "INCOMPATIBLE_CN"),
+    ],
+)
+def test_scoped_rule_matches_both_names_of_a_detection(
+    analyzer_name: str, value: str, rule_type: str, evidence_type: str
+) -> None:
+    """A rule written for one name of a detection applies to the other.
+
+    Parameters:
+        analyzer_name: Whitelist analyzer under test.
+        value: IP or domain in the rule.
+        rule_type: Evidence type written in the rule.
+        evidence_type: Evidence type being checked.
+    """
+    whitelist = ModuleFactory().create_whitelist_obj()
+    analyzer = getattr(whitelist, analyzer_name)
+    analyzer.enable_local_whitelist = True
+    analyzer.enable_online_whitelist = False
+    whitelist.bloom_filters.ips = {}
+    whitelist.bloom_filters.domains = {}
+    whitelist.db.is_whitelisted.side_effect = lambda key, _: (
+        json.dumps({"from": "dst", "what_to_ignore": "alerts"})
+        if key == f"{value}|{rule_type}"
+        else None
+    )
+
+    assert analyzer.is_whitelisted(
+        value, Direction.DST, "alerts", evidence_type=evidence_type
+    )
+
+
 def test_new_scoped_rule_matches_before_bloom_refresh() -> None:
     """Use the current Redis rule while a worker's filter is still stale."""
     whitelist = ModuleFactory().create_whitelist_obj()
