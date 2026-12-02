@@ -1,4 +1,7 @@
-"""Replay conn logs or saved Slips flows with the runtime detector features."""
+"""
+Runs the beaconing detector on saved captures and writes what it found
+to a json report, which is used to train and check the C2 model.
+"""
 
 import argparse
 import hashlib
@@ -10,161 +13,248 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Iterator
 
-from modules.beaconing.detector import Detector, Observation
+from modules.beaconing.detector import BeaconingDetector, ConnectionSummary
 from modules.beaconing.model import PatternModel
-from modules.beaconing.settings import Settings
+from modules.beaconing.settings import BeaconingSettings
+from tools.beaconing import MIN_ANSWERED_FRACTION
 
 
-def read_flows(path: Path) -> Iterator[dict[str, Any]]:
-    """Stream Zeek JSON/TSV conn logs or read-only Slips SQLite records.
-
-    Parameters:
-        path: Existing conn.log or flows.sqlite filename.
-
-    Yields:
-        Original-direction Slips conn records.
+def parse_zeek_number(zeek_conn: dict[str, Any], field: str) -> float:
     """
-    if path.suffix == ".sqlite":
-        connection = sqlite3.connect(
-            path.resolve().as_uri() + "?mode=ro", uri=True
-        )
-        try:
-            for (data,) in connection.execute(
-                "SELECT flow FROM flows ORDER BY rowid"
-            ):
-                yield json.loads(data)
-        finally:
-            connection.close()
-        return
+    Returns the given field of a conn.log line as a number. Zeek writes
+    "-" or "(empty)" when a field has no value, those are returned as 0.
+    """
+    field_value = zeek_conn.get(field)
+    if field_value in (None, "-", "(empty)"):
+        return 0.0
+    return float(field_value)
+
+
+def convert_zeek_conn_to_slips_flow(
+    zeek_conn: dict[str, Any],
+) -> dict[str, Any]:
+    """
+    Renames the fields of one conn.log line to the names slips uses for
+    a conn flow, which is what the beaconing detector reads.
+    """
+    return {
+        "type_": "conn",
+        "uid": zeek_conn["uid"],
+        "starttime": parse_zeek_number(zeek_conn, "ts"),
+        "saddr": zeek_conn["id.orig_h"],
+        "daddr": zeek_conn["id.resp_h"],
+        "sport": zeek_conn["id.orig_p"],
+        "dport": zeek_conn["id.resp_p"],
+        "proto": zeek_conn["proto"],
+        "dur": parse_zeek_number(zeek_conn, "duration"),
+        "sbytes": parse_zeek_number(zeek_conn, "orig_bytes"),
+        "dbytes": parse_zeek_number(zeek_conn, "resp_bytes"),
+        "spkts": parse_zeek_number(zeek_conn, "orig_pkts"),
+        "dpkts": parse_zeek_number(zeek_conn, "resp_pkts"),
+        "state": zeek_conn.get("conn_state", ""),
+    }
+
+
+def read_flows_from_slips_db(db_path: Path) -> Iterator[dict[str, Any]]:
+    """
+    Reads the flows slips stored in a flows.sqlite file, in the order
+    slips stored them. The file is opened read-only.
+    """
+    connection = sqlite3.connect(
+        db_path.resolve().as_uri() + "?mode=ro", uri=True
+    )
+    try:
+        for (flow_json,) in connection.execute(
+            "SELECT flow FROM flows ORDER BY rowid"
+        ):
+            yield json.loads(flow_json)
+    finally:
+        connection.close()
+
+
+def read_flows_from_conn_log(conn_log_path: Path) -> Iterator[dict[str, Any]]:
+    """
+    Reads a zeek conn.log, either tab separated or with one json per
+    line, and returns each line as a slips conn flow.
+    """
+    # column names of a tab separated log, taken from its #fields line
     fields: list[str] = []
-    with path.open() as source:
-        for line in source:
+    with conn_log_path.open() as conn_log:
+        for line in conn_log:
             if line.startswith("#fields\t"):
                 fields = line.rstrip().split("\t")[1:]
                 continue
             if line.startswith("#") or not line.strip():
                 continue
-            row = (
-                json.loads(line)
-                if line.startswith("{")
-                else dict(zip(fields, line.rstrip().split("\t")))
-            )
-            if "type_" in row:
-                yield row
+            if line.startswith("{"):
+                zeek_conn = json.loads(line)
+            else:
+                zeek_conn = dict(zip(fields, line.rstrip().split("\t")))
+            if "type_" in zeek_conn:
+                # this line is already a slips flow
+                yield zeek_conn
                 continue
-
-            def number(key: str) -> float:
-                """Read one optional Zeek number.
-
-                Parameters:
-                    key: Conn field name.
-
-                Returns:
-                    Numeric value, or zero for unset fields.
-                """
-                value = row.get(key)
-                return 0.0 if value in (None, "-", "(empty)") else float(value)
-
-            yield {
-                "type_": "conn",
-                "uid": row["uid"],
-                "starttime": number("ts"),
-                "saddr": row["id.orig_h"],
-                "daddr": row["id.resp_h"],
-                "sport": row["id.orig_p"],
-                "dport": row["id.resp_p"],
-                "proto": row["proto"],
-                "dur": number("duration"),
-                "sbytes": number("orig_bytes"),
-                "dbytes": number("resp_bytes"),
-                "spkts": number("orig_pkts"),
-                "dpkts": number("resp_pkts"),
-                "state": row.get("conn_state", ""),
-            }
+            yield convert_zeek_conn_to_slips_flow(zeek_conn)
 
 
-def replay(
-    path: Path, settings: Settings, model: PatternModel | None = None
-) -> dict[str, Any]:
-    """Replay arrival order without sorting away Zeek's completion ordering.
+def read_flows(path: Path) -> Iterator[dict[str, Any]]:
+    """
+    Reads the conn flows of one capture, one at a time so big captures
+    do not have to fit in memory.
 
     Parameters:
-        path: Zeek conn log or saved flow database.
-        settings: Runtime cadence and bounded state settings.
-        model: Optional trained pattern classifier for independent evaluation.
+        path: a zeek conn.log, or the flows.sqlite of a slips run.
+    """
+    if path.suffix == ".sqlite":
+        yield from read_flows_from_slips_db(path)
+        return
+    yield from read_flows_from_conn_log(path)
+
+
+def score_with_model(
+    model: PatternModel | None,
+    settings: BeaconingSettings,
+    protocol: str,
+    timing_features: dict[str, Any],
+) -> tuple[float, bool]:
+    """
+    Asks the trained model how much the timing of a repeating connection
+    looks like C2.
 
     Returns:
-        Per-window features, channel counts and processing measurements.
+        (score, is_suspected_c2). the score is 0 when no model is given
+        or the model was not trained on this protocol.
     """
-    detector = Detector(settings)
-    count = accepted = 0
+    if model and protocol in model.protocols:
+        score = model.score(timing_features)
+    else:
+        score = 0.0
+    is_suspected_c2 = bool(
+        model
+        and protocol in model.protocols
+        and score >= max(model.minimum_threshold, settings.c2_score_threshold)
+        and timing_features["answered"] >= MIN_ANSWERED_FRACTION
+    )
+    return score, is_suspected_c2
+
+
+def get_evidence_kind_to_report(
+    detector: BeaconingDetector,
+    channel_key: str,
+    is_suspected_c2: bool,
+    timing_features: dict[str, Any],
+) -> str | None:
+    """
+    Returns "c2" or "periodic" if slips would set an evidence for this
+    repeating connection now, or None if slips would stay quiet, for
+    example because it reported the same thing a moment ago.
+    """
+    if is_suspected_c2:
+        evidence_kind = "c2"
+    else:
+        evidence_kind = "periodic"
+    latest_connection = detector.channels[channel_key].connections[-1]
+    if detector.should_alert(
+        channel_key,
+        evidence_kind,
+        latest_connection.timestamp,
+        timing_features,
+    ):
+        return evidence_kind
+    return None
+
+
+def replay_capture(
+    path: Path, settings: BeaconingSettings, model: PatternModel | None = None
+) -> dict[str, Any]:
+    """
+    Gives every flow of a capture to the beaconing detector, the same
+    way the beaconing module does when slips runs. The flows are kept in
+    the order they are in the file and not sorted by time, because zeek
+    writes a connection when it ends and slips gets them in that order.
+
+    Parameters:
+        path: a zeek conn.log, or the flows.sqlite of a slips run.
+        settings: the beaconing settings to run the detector with.
+        model: trained C2 model to score what the detector finds. when
+            not given, every score is 0.
+
+    Returns:
+        dict with what was found in the capture. "windows" has one entry
+        for every time the detector found a repeating connection, with
+        its timing features and score. the rest are counters and how
+        long the run took.
+    """
+    detector = BeaconingDetector(settings)
+    flows_count = accepted_flows_count = 0
     windows = []
-    recurring: set[str] = set()
-    alerted: Counter[str] = Counter()
-    clock = 0.0
-    digest = hashlib.sha256()
-    start = time.perf_counter()
-    cpu = time.process_time()
+    recurring_channels: set[str] = set()
+    evidence_count_per_kind: Counter[str] = Counter()
+    latest_flow_time = 0.0
+    # hash of all the flows, so the training tool can tell when the same
+    # capture is given twice
+    capture_hash = hashlib.sha256()
+    wall_clock_at_start = time.perf_counter()
+    cpu_time_at_start = time.process_time()
     for flow in read_flows(path):
-        count += 1
-        digest.update(
+        flows_count += 1
+        capture_hash.update(
             json.dumps(flow, sort_keys=True, separators=(",", ":")).encode()
         )
-        digest.update(b"\n")
-        observation = Observation.from_flow(flow)
-        if observation is None:
+        capture_hash.update(b"\n")
+        connection_summary = ConnectionSummary.from_flow(flow)
+        if connection_summary is None:
             continue
-        accepted += 1
-        clock = max(clock, observation.timestamp)
-        result = detector.process(observation, "offline", clock)
-        if not result:
+        accepted_flows_count += 1
+        latest_flow_time = max(latest_flow_time, connection_summary.timestamp)
+        repeating_connection = detector.add_connection(
+            connection_summary, "offline", latest_flow_time
+        )
+        if not repeating_connection:
             continue
-        key, stats = result
-        recurring.add(key)
-        score = (
-            model.score(stats)
-            if model and observation.proto in model.protocols
-            else 0.0
+        channel_key, timing_features = repeating_connection
+        recurring_channels.add(channel_key)
+        score, is_suspected_c2 = score_with_model(
+            model, settings, connection_summary.proto, timing_features
         )
-        suspected = bool(
-            model
-            and observation.proto in model.protocols
-            and score
-            >= max(model.minimum_threshold, settings.c2_score_threshold)
-            and stats["answered"] >= 0.8
+        evidence_kind = get_evidence_kind_to_report(
+            detector, channel_key, is_suspected_c2, timing_features
         )
-        kind = "c2" if suspected else "periodic"
-        latest = detector.channels[key].events[-1]
-        if detector.should_alert(key, kind, latest.timestamp, stats):
-            alerted[kind] += 1
+        if evidence_kind:
+            evidence_count_per_kind[evidence_kind] += 1
         windows.append(
             {
-                "channel": key,
-                "timestamp": observation.timestamp,
-                "features": stats,
+                "channel": channel_key,
+                "timestamp": connection_summary.timestamp,
+                "features": timing_features,
                 "score": score,
-                "suspected": suspected,
+                "suspected": is_suspected_c2,
             }
         )
     return {
-        "sha256": digest.hexdigest(),
-        "flows": count,
-        "accepted": accepted,
+        "sha256": capture_hash.hexdigest(),
+        "flows": flows_count,
+        "accepted": accepted_flows_count,
         "channels_retained": len(detector.channels),
         "candidates_retained": len(detector.candidates),
-        "recurring_channels": len(recurring),
-        "findings": dict(alerted),
+        "recurring_channels": len(recurring_channels),
+        "findings": dict(evidence_count_per_kind),
         "evictions": detector.evictions,
         "candidate_evictions": detector.candidate_evictions,
         "out_of_order": detector.late_flows,
-        "wall_seconds": time.perf_counter() - start,
-        "cpu_seconds": time.process_time() - cpu,
+        "wall_seconds": time.perf_counter() - wall_clock_at_start,
+        "cpu_seconds": time.process_time() - cpu_time_at_start,
         "windows": windows,
     }
 
 
 def main() -> None:
-    """Run an explicit offline corpus manifest and write a reproducible report."""
+    """
+    Replays every capture listed in the manifest file and writes one
+    json report with the results of all of them. The report is written
+    again after each capture, so a long run that is stopped still leaves
+    the captures that finished.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "manifest",
@@ -176,20 +266,30 @@ def main() -> None:
         "--model", default="", help="Optional reviewed model.json"
     )
     args = parser.parse_args()
-    settings = Settings()
+    settings = BeaconingSettings()
     model = PatternModel(args.model) if args.model else None
-    result = {"settings": asdict(settings), "captures": []}
-    for item in json.loads(args.manifest.read_text()):
-        path = Path(item["path"])
-        print(f"Replaying {item['name']}", flush=True)
-        report = replay(path, settings, model)
-        report.update({k: v for k, v in item.items() if k != "path"})
-        result["captures"].append(report)
+    full_report = {"settings": asdict(settings), "captures": []}
+    for capture in json.loads(args.manifest.read_text()):
+        capture_path = Path(capture["path"])
+        print(f"Replaying {capture['name']}", flush=True)
+        capture_report = replay_capture(capture_path, settings, model)
+        # copy the name, split, label... of the capture to its report
+        capture_report.update(
+            {key: value for key, value in capture.items() if key != "path"}
+        )
+        full_report["captures"].append(capture_report)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(
-            json.dumps(result, indent=2, allow_nan=False) + "\n"
+            json.dumps(full_report, indent=2, allow_nan=False) + "\n"
         )
-        print({k: v for k, v in report.items() if k != "windows"}, flush=True)
+        print(
+            {
+                key: value
+                for key, value in capture_report.items()
+                if key != "windows"
+            },
+            flush=True,
+        )
 
 
 if __name__ == "__main__":
