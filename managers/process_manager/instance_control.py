@@ -374,10 +374,10 @@ def _get_web_ports_of_instance(instance: RunningInstance) -> list[int]:
 def _print_running_slips_instances(
     instances: list[RunningInstance], all_checkouts: bool = False
 ) -> None:
-    """Show enough launch information to select the intended capture.
+    """Print a table of running instances so the user can pick one.
 
     Parameters:
-        instances: Verified main processes.
+        instances: The running Slips instances.
         all_checkouts: Show checkout paths for a machine-wide listing.
     """
     if not instances:
