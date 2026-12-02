@@ -8,14 +8,19 @@ import json
 import time
 from pathlib import Path
 from collections import OrderedDict
-from typing import Any, Dict
+from typing import Any, Dict, Optional, Tuple
 from uuid import uuid4
 
 import numpy as np
 
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
 from modules.supported_module_names import Modules
-from .preprocessing import encode_letters, connection_count, is_established
+from .preprocessing import (
+    MODEL_INPUT_LENGTH,
+    count_connections,
+    encode_letters,
+    is_established,
+)
 from slips_files.common.input_type import InputType
 from slips_files.common.slips_utils import utils
 from slips_files.common.abstracts.imodule import IModule
@@ -38,6 +43,26 @@ from modules.rnn_cc_detection.strato_letters_exporter import (
 
 warnings.filterwarnings("ignore", category=FutureWarning)
 warnings.filterwarnings("ignore", category=DeprecationWarning)
+
+# with fewer connections than this there is too little to judge, so
+# the model is not asked
+MIN_CONNECTIONS_TO_PREDICT = 6
+# the model is asked again about the same connection only after this
+# many new letters and this many seconds, because every new flow adds
+# letters and asking the model each time is slow
+MIN_NEW_LETTERS_BETWEEN_PREDICTIONS = 4
+MIN_SECONDS_BETWEEN_PREDICTIONS = 5
+# the same connection is reported as C&C at most once per hour
+MIN_SECONDS_BETWEEN_EVIDENCE = 3600
+# how many connections we remember the last prediction of. when it is
+# full the one that was predicted longest ago is forgotten.
+MAX_REMEMBERED_CONNECTIONS = 2048
+# used as the time of the last evidence of a connection that was never
+# reported, so far in the past that the first evidence is always allowed
+NEVER_REPORTED = -1e30
+# the confidence of the evidence grows with the number of connections
+# and reaches 1 at this many
+CONNECTIONS_FOR_FULL_CONFIDENCE = 100
 
 
 @contextlib.contextmanager
@@ -71,8 +96,14 @@ class CCDetection(IModule):
     authors = ["Sebastian Garcia", "Kamila Babayeva", "Ondrej Lukas"]
 
     def init(self) -> None:
-        """Prepare export and choose the live or accelerated-offline clock."""
-        self.offline = (
+        """
+        Sets up the letters exporter and checks if slips is reading
+        recorded traffic (a pcap or a log file that is not growing).
+        Recorded traffic is read much faster than it happened, so for it
+        we measure time with the timestamps of the flows instead of the
+        clock of this machine.
+        """
+        self.is_reading_recorded_traffic = (
             self.db.get_input_type() != InputType.INTERFACE
             and not self.args.growing
         )
@@ -168,17 +199,86 @@ class CCDetection(IModule):
     def convert_input_for_module(
         self, pre_behavioral_model: str
     ) -> np.ndarray:
-        """Use the same latest-window encoding and padding as training.
+        """
+        Converts the letters of a connection to the array of numbers the
+        model reads, the same way it was done when the model was trained.
 
         Parameters:
-            pre_behavioral_model: Behavioral letter sequence.
-
-        Returns:
-            Encoded fixed-size model input.
+            pre_behavioral_model: the behavioral letters of one
+                connection.
         """
         return encode_letters(
-            pre_behavioral_model, schema=getattr(self, "encoding_schema", 1)
+            pre_behavioral_model,
+            encoding_schema=getattr(self, "encoding_schema", 1),
         )
+
+    def _get_last_prediction(
+        self, connection_id: Tuple[str, str, str]
+    ) -> Optional[Tuple[int, float, float]]:
+        """
+        Returns what we remember about the last time the model was asked
+        about this connection, or None if it was never asked.
+
+        Returns:
+            (number of letters the connection had, time of the
+            prediction, time of the last evidence set for it)
+        """
+        # kept in this module's memory and not in redis, so it is fast
+        # and never grows past MAX_REMEMBERED_CONNECTIONS
+        if not hasattr(self, "_last_prediction_per_connection"):
+            self._last_prediction_per_connection = OrderedDict()
+        return self._last_prediction_per_connection.get(connection_id)
+
+    def _is_prediction_due(
+        self,
+        last_prediction: Optional[Tuple[int, float, float]],
+        letters_seen: int,
+        now: float,
+    ) -> bool:
+        """
+        Returns False if the model was asked about this connection a
+        moment ago, or the connection barely changed since then.
+
+        Parameters:
+            last_prediction: what _get_last_prediction() returned.
+            letters_seen: how many letters the connection has now.
+            now: the current time in seconds.
+        """
+        if not last_prediction:
+            return True
+        letters_at_last_prediction, last_prediction_time, _ = last_prediction
+        has_too_few_new_letters = (
+            letters_seen - letters_at_last_prediction
+            < MIN_NEW_LETTERS_BETWEEN_PREDICTIONS
+        )
+        is_too_soon = (
+            now - last_prediction_time < MIN_SECONDS_BETWEEN_PREDICTIONS
+        )
+        return not (has_too_few_new_letters or is_too_soon)
+
+    def _remember_prediction(
+        self,
+        connection_id: Tuple[str, str, str],
+        letters_seen: int,
+        now: float,
+        last_evidence_time: float,
+    ) -> None:
+        """
+        Stores that the model is being asked about this connection now,
+        and forgets the connection that was asked about longest ago when
+        too many are remembered.
+        """
+        self._last_prediction_per_connection[connection_id] = (
+            letters_seen,
+            now,
+            last_evidence_time,
+        )
+        self._last_prediction_per_connection.move_to_end(connection_id)
+        if (
+            len(self._last_prediction_per_connection)
+            > MAX_REMEMBERED_CONNECTIONS
+        ):
+            self._last_prediction_per_connection.popitem(last=False)
 
     def handle_new_letters(self, msg: Dict[str, Any]) -> None:
         """handles msgs from the tw_closed channel"""
@@ -192,30 +292,38 @@ class CCDetection(IModule):
         tupleid = msg["tupleid"]
         flow = msg["flow"]
         state = flow["state"]
-        count = connection_count(pre_behavioral_model[-500:])
+        connections_count = count_connections(
+            pre_behavioral_model[-MODEL_INPUT_LENGTH:]
+        )
 
         if "tcp" not in tupleid.lower():
             return
 
-        if not is_established(state) or count < 6:
+        if (
+            not is_established(state)
+            or connections_count < MIN_CONNECTIONS_TO_PREDICT
+        ):
             return
 
-        # Keep caches local, bounded and independent of Redis retention.
-        if not hasattr(self, "_predictions"):
-            self._predictions = OrderedDict()
-        key = (profileid, twid, tupleid)
+        connection_id = (profileid, twid, tupleid)
+        last_prediction = self._get_last_prediction(connection_id)
         now = time.monotonic()
-        if getattr(self, "offline", False):
+        if getattr(self, "is_reading_recorded_traffic", False):
             now = float(flow["starttime"])
-        previous = self._predictions.get(key)
-        progress = int(msg.get("sequence_length", len(pre_behavioral_model)))
-        if previous and (progress - previous[0] < 4 or now - previous[1] < 5):
+        # the msg only has the last letters of the connection, so the
+        # full number of letters is sent next to them
+        letters_seen = int(
+            msg.get("sequence_length", len(pre_behavioral_model))
+        )
+        if not self._is_prediction_due(last_prediction, letters_seen, now):
             return
-        last_alert = previous[2] if previous else -1e30
-        self._predictions[key] = (progress, now, last_alert)
-        self._predictions.move_to_end(key)
-        if len(self._predictions) > 2048:
-            self._predictions.popitem(last=False)
+        if last_prediction:
+            last_evidence_time = last_prediction[2]
+        else:
+            last_evidence_time = NEVER_REPORTED
+        self._remember_prediction(
+            connection_id, letters_seen, now, last_evidence_time
+        )
         threshold = 0.99
         # function to convert each letter of behavioral model to ascii
         behavioral_model = self.convert_input_for_module(pre_behavioral_model)
@@ -234,9 +342,18 @@ class CCDetection(IModule):
         )
         # get a float instead of numpy array
         score = score[0][0]
-        if score > threshold and now - last_alert >= 3600:
-            self._predictions[key] = (progress, now, now)
-            confidence = min(1.0, count / 100)
+        if (
+            score > threshold
+            and now - last_evidence_time >= MIN_SECONDS_BETWEEN_EVIDENCE
+        ):
+            self._last_prediction_per_connection[connection_id] = (
+                letters_seen,
+                now,
+                now,
+            )
+            confidence = min(
+                1.0, connections_count / CONNECTIONS_FOR_FULL_CONFIDENCE
+            )
             uid = msg["uid"]
             stime = flow["starttime"]
             self.set_evidence_cc_channel(
@@ -265,6 +382,18 @@ class CCDetection(IModule):
         twid = profileid_tw[-1]
         self.letters_exporter.export(profileid, twid)
 
+    def _read_encoding_schema(self, model_path: Path) -> int:
+        """
+        Returns how the letters were converted to numbers when the given
+        model was trained (see encode_letters()). The training script
+        writes that in a json file next to the model. The model shipped
+        with slips has no such file and uses schema 1.
+        """
+        model_info_path = model_path.with_suffix(model_path.suffix + ".json")
+        if model_info_path.exists():
+            return json.loads(model_info_path.read_text())["encoding_schema"]
+        return 1
+
     def load_tcp_model(self) -> Any:
         """
         Load the TensorFlow model lazily in the module process.
@@ -280,13 +409,8 @@ class CCDetection(IModule):
         with _silence_native_stderr():
             from tensorflow.keras.models import load_model
 
-            path = Path("modules/rnn_cc_detection/rnn_model.h5")
-            metadata = path.with_suffix(path.suffix + ".json")
-            self.encoding_schema = (
-                json.loads(metadata.read_text())["encoding_schema"]
-                if metadata.exists()
-                else 1
-            )
+            model_path = Path("modules/rnn_cc_detection/rnn_model.h5")
+            self.encoding_schema = self._read_encoding_schema(model_path)
             if self.encoding_schema not in (1, 2):
                 raise ValueError("Unsupported RNN encoding schema")
             if self.encoding_schema == 1:
@@ -295,7 +419,7 @@ class CCDetection(IModule):
                     0,
                     1,
                 )
-            return load_model(path)
+            return load_model(model_path)
 
     def pre_main(self):
         utils.drop_root_privs_permanently()
