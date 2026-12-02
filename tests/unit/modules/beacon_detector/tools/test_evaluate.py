@@ -6,9 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from modules.beaconing.tools.evaluate import read_flows, replay_capture
-from modules.beaconing.tools.train import select_labeled_windows, train_and_save_model
-from modules.beaconing.model import PatternModel
+from modules.beacon_detector.tools.evaluate import read_flows, replay_capture
+from modules.beacon_detector.tools.train import (
+    select_labeled_windows,
+    train_and_save_model,
+)
+from modules.beacon_detector.model import PatternModel
 from tests.module_factory import ModuleFactory
 
 
@@ -20,7 +23,7 @@ def test_read_and_replay(tmp_path: Path, format_: str) -> None:
         tmp_path: Isolated test directory.
         format_: Input format under test.
     """
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     rows = [
         {
             "ts": 1700000000 + i * 60,
@@ -71,7 +74,7 @@ def test_read_and_replay(tmp_path: Path, format_: str) -> None:
 
 def test_training_ignores_unreviewed_malware_and_duplicate_capture() -> None:
     """Training ignores unreviewed malware and duplicate capture."""
-    ModuleFactory().create_beaconing_obj()
+    ModuleFactory().create_beacon_detector_obj()
     window = {
         "channel": '["scope","192.168.1.2","8.8.8.8",443,"tcp"]',
         "features": {},
@@ -108,16 +111,14 @@ def test_exported_model_matches_training_forest(tmp_path: Path) -> None:
     Parameters:
         tmp_path: Isolated model output directory.
     """
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     from sklearn.ensemble import RandomForestClassifier
     from unittest.mock import patch
-    from modules.beaconing.detector import extract_timing_features
-    from modules.beaconing.model import build_feature_vector
-    from tests.unit.modules.beaconing.test_detector import event
+    from modules.beacon_detector.detector import extract_timing_features
+    from modules.beacon_detector.model import build_feature_vector
+    from tests.unit.modules.beacon_detector.test_detector import event
 
-    base = extract_timing_features(
-        [event(i) for i in range(32)], module.settings
-    )
+    base = extract_timing_features([event(i) for i in range(32)], module.settings)
     captures = []
     for split in ("train", "validation"):
         for label in ("benign", "malicious-capture"):
@@ -126,9 +127,7 @@ def test_exported_model_matches_training_forest(tmp_path: Path) -> None:
                 stats = {
                     **base,
                     "sent": float(30 + i if label == "benign" else 350 + i),
-                    "received": float(
-                        5000 + i if label == "benign" else 115 + i
-                    ),
+                    "received": float(5000 + i if label == "benign" else 115 + i),
                 }
                 windows.append(
                     {
@@ -142,15 +141,11 @@ def test_exported_model_matches_training_forest(tmp_path: Path) -> None:
                     "sha256": split + label,
                     "split": split,
                     "label": label,
-                    "c2_endpoints": (
-                        ["8.8.8.8:443/tcp"] if label != "benign" else []
-                    ),
+                    "c2_endpoints": (["8.8.8.8:443/tcp"] if label != "benign" else []),
                     "windows": windows,
                 }
             )
-    captures.append(
-        {"name": "untouched", "sha256": "heldout", "split": "test"}
-    )
+    captures.append({"name": "untouched", "sha256": "heldout", "split": "test"})
     forest = RandomForestClassifier(
         n_estimators=32,
         max_depth=3,
@@ -161,7 +156,8 @@ def test_exported_model_matches_training_forest(tmp_path: Path) -> None:
     )
     output = tmp_path / "model.json"
     with patch(
-        "modules.beaconing.tools.train.RandomForestClassifier", return_value=forest
+        "modules.beacon_detector.tools.train.RandomForestClassifier",
+        return_value=forest,
     ):
         metrics = train_and_save_model({"captures": captures}, output)
     model = PatternModel(str(output))
@@ -169,7 +165,7 @@ def test_exported_model_matches_training_forest(tmp_path: Path) -> None:
     assert metrics["benign_windows_over_threshold"] == 0
     for window in captures[2]["windows"] + captures[3]["windows"]:
         actual = model.score(window["features"])
-        expected = forest.predict_proba(
-            [build_feature_vector(window["features"])]
-        )[0, 1]
+        expected = forest.predict_proba([build_feature_vector(window["features"])])[
+            0, 1
+        ]
         assert actual == pytest.approx(expected, abs=1e-12)

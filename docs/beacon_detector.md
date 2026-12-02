@@ -2,7 +2,7 @@
 
 - A beacon is a connection that repeats on a regular schedule, like a program that calls its server every few minutes.
 - Malware often does this to reach its command and control (C2) server. Many normal programs do it too, for example update checks.
-- The `beaconing` module finds these repeating connections by looking at their timing, bytes, packets and duration.
+- The `beacon_detector` module finds these repeating connections by looking at their timing, bytes, packets and duration.
 - It can also say when a repeating connection looks like the malware C2 examples it was trained on.
 
 ## What is reported
@@ -17,7 +17,7 @@
 - Both evidence types are marked as DAMP in the default configuration.
 - They go through the usual evidence, whitelist and alert steps of Slips.
 - The module never blocks anything itself. Slips can still block a host when enough evidence adds up, if blocking is enabled.
-- The web interface shows each evidence under its source host, with `beaconing` as the module.
+- The web interface shows each evidence under its source host, with `beacon_detector` as the module.
 
 Each evidence describes:
 
@@ -35,9 +35,9 @@ For repeating packets inside one long connection, see [packet timing](packet_tim
 In `config/slips.yaml`:
 
 ```yaml
-beaconing:
+beacon_detector:
   enabled: true
-  model_file: modules/beaconing/model.json
+  model_file: modules/beacon_detector/model.json
   c2_score_threshold: 0.5
 
 modules:
@@ -53,7 +53,7 @@ modules:
 
 If you use your own configuration file, for example `-c permanent/pcap-analysis/slips.yaml`:
 
-- Add the `beaconing` section to it. Files copied before this module existed don't get it automatically.
+- Add the `beacon_detector` section to it. Files copied before this module existed don't get it automatically.
 - Without the section, the module still runs with its built-in defaults.
 - The Configuration tab of the web interface only shows what is in the file. A missing section there doesn't mean the module is off.
 
@@ -108,7 +108,7 @@ How a schedule is accepted, with the default settings:
 
 ## How it keeps memory and CPU low
 
-The limits below are fixed in `modules/beaconing/settings.py`. They are not options of `config/slips.yaml`.
+The limits below are fixed in `modules/beacon_detector/settings.py`. They are not options of `config/slips.yaml`.
 
 | Limit | Value | Meaning |
 |---|---|---|
@@ -130,7 +130,7 @@ Messages about the limits:
 
 ### Saved state
 
-- The module saves its channels in `<output>/beaconing/channels.sqlite`.
+- The module saves its channels in `<output>/beacon_detector/channels.sqlite`.
 - Only channels that changed are saved, every 30 seconds, and not once per flow.
 - If the database is busy, the changes are kept and saved on a later try.
 - Old records are removed after `retention_hours`, and the number of saved channels is limited.
@@ -189,10 +189,10 @@ Every option is also explained next to it in `config/slips.yaml`.
 | `min_support` | `0.8` | 0.6-1 | Part of the gaps that must follow the schedule. `0.8` means 80%. A lower value allows more interruptions and more chance matches. |
 | `retention_hours` | `72` | 1-8760 | Hours that connections and quiet channels are kept. It can't be shorter than `max_period_seconds`. 12 connections that are one day apart need at least 264 hours. |
 | `alert_cooldown_seconds` | `3600` | 1-2592000 | Seconds before a schedule that was lost and found again is reported again. See [how often evidence is repeated](#how-often-evidence-is-repeated). |
-| `model_file` | `modules/beaconing/model.json` | a path, or `''` | The model used for the C2 check. Empty turns the C2 check off and keeps `PERIODIC_CONNECTION`. |
+| `model_file` | `modules/beacon_detector/model.json` | a path, or `''` | The model used for the C2 check. Empty turns the C2 check off and keeps `PERIODIC_CONNECTION`. |
 | `c2_score_threshold` | `0.5` | 0.5-1 | Lowest score for `SUSPECTED_C2_CHANNEL`. A higher value gives fewer evidence and misses more C2. The model also has its own lowest score, and the higher of the two is used. |
 
-The options under `beaconing.packet_timing` are explained in [packet timing](packet_timing.md#parameters).
+The options under `beacon_detector.packet_timing` are explained in [packet timing](packet_timing.md#parameters).
 
 ## Test results, 25 October 2026
 
@@ -250,7 +250,7 @@ Where the captures come from:
 - [Qakbot 2021-02-12](https://www.malware-traffic-analysis.net/2021/02/12/index.html)
 - [SystemBC 2021-02-01](https://www.malware-traffic-analysis.net/2021/02/01/index.html)
 - [Qakbot 2021-05-18](https://www.malware-traffic-analysis.net/2021/05/18/index.html)
-- The captures are not in the repository. `modules/beaconing/model.json` lists the hashes of the training files, the C2 servers used and the validation numbers.
+- The captures are not in the repository. `modules/beacon_detector/model.json` lists the hashes of the training files, the C2 servers used and the validation numbers.
 
 ## Train or test your own model
 
@@ -259,9 +259,9 @@ Run the commands from the root of the repository.
 1. Turn each PCAP into Zeek logs, each in its own directory:
 
    ```bash
-   mkdir -p output/beaconing/sample
+   mkdir -p output/beacon_detector/sample
    nice -n 15 zeek -C -r path/to/sample.pcap LogAscii::use_json=T \
-     'Log::default_logdir=output/beaconing/sample'
+     'Log::default_logdir=output/beacon_detector/sample'
    ```
 
 2. Write a JSON file that lists the captures:
@@ -287,10 +287,10 @@ Run the commands from the root of the repository.
 3. Extract the numbers, train, then test:
 
    ```bash
-   python -m modules.beaconing.tools.evaluate manifest.json --output output/beaconing/features.json
-   python -m modules.beaconing.tools.train output/beaconing/features.json --output output/beaconing/candidate.json
-   python -m modules.beaconing.tools.evaluate test-manifest.json --model output/beaconing/candidate.json \
-     --output output/beaconing/test-results.json
+   python -m modules.beacon_detector.tools.evaluate manifest.json --output output/beacon_detector/features.json
+   python -m modules.beacon_detector.tools.train output/beacon_detector/features.json --output output/beacon_detector/candidate.json
+   python -m modules.beacon_detector.tools.evaluate test-manifest.json --model output/beacon_detector/candidate.json \
+     --output output/beacon_detector/test-results.json
    ```
 
 4. Check the false evidence, the missed C2 servers and the CPU and memory use. Only then set `model_file` to the new model.
@@ -329,7 +329,7 @@ Training a new RNN model:
 
 ```bash
 python -m modules.rnn_cc_detection.training_code.train_optimization_optuna \
-  -D reviewed-labels.tsv -S output/beaconing/rnn_model.h5 --epochs 30 --trials 10
+  -D reviewed-labels.tsv -S output/beacon_detector/rnn_model.h5 --epochs 30 --trials 10
 ```
 
 - Test the new model on other data first, then use the `.h5` and its `.h5.json` file together.

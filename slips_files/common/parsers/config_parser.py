@@ -661,13 +661,15 @@ class ConfigParser(object):
             permanent_dir = "permanent"
         return os.path.normpath(permanent_dir)
 
-    def is_beaconing_enabled(self) -> bool:
+    def is_beacon_detector_enabled(self) -> bool:
         """
-        Returns True if beaconing.enabled is set to true in slips.yaml.
+        Returns True if beacon_detector.enabled is set to true in slips.yaml.
         Anything other than a real boolean true counts as disabled.
         """
         return (
-            self.read_configuration(Modules.BEACONING.value, "enabled", True)
+            self.read_configuration(
+                Modules.BEACON_DETECTOR.value, "enabled", True
+            )
             is True
         )
 

@@ -1,6 +1,6 @@
 ##! Logs the times and sizes of packets inside long-lived TCP connections to
 ##! packet_timing.log, so slips can find packets sent at a regular pace.
-##! Only loaded when beaconing.packet_timing.enabled is true in slips.yaml.
+##! Only loaded when beacon_detector.packet_timing.enabled is true in slips.yaml.
 ##! Packet contents are never logged.
 
 @load base/protocols/conn
@@ -10,7 +10,7 @@ module SlipsPacketTiming;
 export {
     redef enum Log::ID += { LOG };
     # slips overrides these values at startup, see
-    # modules/beaconing/settings.py
+    # modules/beacon_detector/settings.py
 
     # packets needed in one direction before anything is logged
     const min_events: count = 12 &redef;

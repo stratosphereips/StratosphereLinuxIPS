@@ -465,7 +465,7 @@ class Channel:
     reports: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
-class BeaconingDetector:
+class BeaconEngine:
     """
     Groups connections into channels and checks each channel for beaconing
     every few new connections.

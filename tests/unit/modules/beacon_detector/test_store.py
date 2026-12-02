@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from modules.beaconing.detector import BeaconingDetector
-from modules.beaconing.store import ChannelStore
+from modules.beacon_detector.detector import BeaconEngine
+from modules.beacon_detector.store import ChannelStore
 from tests.module_factory import ModuleFactory
-from tests.unit.modules.beaconing.test_detector import event
+from tests.unit.modules.beacon_detector.test_detector import event
 
 
 def test_checkpoint_restore_and_writer_ownership(tmp_path: Path) -> None:
@@ -18,7 +18,7 @@ def test_checkpoint_restore_and_writer_ownership(tmp_path: Path) -> None:
     Parameters:
         tmp_path: Isolated test directory.
     """
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     path = tmp_path / "channels.sqlite"
     store = ChannelStore(path)
     try:
@@ -30,7 +30,7 @@ def test_checkpoint_restore_and_writer_ownership(tmp_path: Path) -> None:
         assert not module.detector.changed_channel_keys
         with pytest.raises(BlockingIOError):
             ChannelStore(path)
-        restored = BeaconingDetector(module.settings)
+        restored = BeaconEngine(module.settings)
         store.load(restored, event(19).timestamp)
         assert restored.get_channel_snapshot(
             key
@@ -49,7 +49,7 @@ def test_expiration_capacity_and_busy_retry(tmp_path: Path) -> None:
     Parameters:
         tmp_path: Isolated test directory.
     """
-    module = ModuleFactory().create_beaconing_obj(
+    module = ModuleFactory().create_beacon_detector_obj(
         max_channels=16, max_candidates=16
     )
     store = ChannelStore(tmp_path / "channels.sqlite")
@@ -60,30 +60,18 @@ def test_expiration_capacity_and_busy_retry(tmp_path: Path) -> None:
             )
         store.save(module.detector)
         assert (
-            store.connection.execute(
-                "SELECT count(*) FROM channels"
-            ).fetchone()[0]
+            store.connection.execute("SELECT count(*) FROM channels").fetchone()[0]
             == 16
         )
-        module.detector.add_connection(
-            event(100, timestamp=1800000000), "network", 100
-        )
+        module.detector.add_connection(event(100, timestamp=1800000000), "network", 100)
         store.save(module.detector)
+        assert len(module.detector.channels) + len(module.detector.candidates) == 1
         assert (
-            len(module.detector.channels) + len(module.detector.candidates)
-            == 1
-        )
-        assert (
-            store.connection.execute(
-                "SELECT count(*) FROM channels"
-            ).fetchone()[0]
-            == 1
+            store.connection.execute("SELECT count(*) FROM channels").fetchone()[0] == 1
         )
         writer = sqlite3.connect(tmp_path / "channels.sqlite", timeout=0)
         writer.execute("BEGIN IMMEDIATE")
-        module.detector.add_connection(
-            event(101, timestamp=1800000060), "network", 101
-        )
+        module.detector.add_connection(event(101, timestamp=1800000060), "network", 101)
         with pytest.raises(sqlite3.OperationalError):
             store.save(module.detector)
         assert module.detector.changed_channel_keys
@@ -101,7 +89,7 @@ def test_evicted_channel_returning_before_checkpoint(tmp_path: Path) -> None:
     Parameters:
         tmp_path: Isolated checkpoint directory.
     """
-    module = ModuleFactory().create_beaconing_obj(
+    module = ModuleFactory().create_beacon_detector_obj(
         max_channels=16, max_candidates=16
     )
     store = ChannelStore(tmp_path / "channels.sqlite")
@@ -134,7 +122,7 @@ def test_progress_restore_and_unchanged_checkpoint_avoids_writes(
     Parameters:
         tmp_path: Isolated checkpoint directory.
     """
-    module = ModuleFactory().create_beaconing_obj(
+    module = ModuleFactory().create_beacon_detector_obj(
         stable_evaluate_every=4, stable_evaluate_interval_seconds=0
     )
     detector = module.detector
@@ -152,7 +140,7 @@ def test_progress_restore_and_unchanged_checkpoint_avoids_writes(
         with_store.connection.set_trace_callback(statements.append)
         with_store.save(detector)
         assert statements == []
-        restored = BeaconingDetector(module.settings)
+        restored = BeaconEngine(module.settings)
         with_store.load(restored, event(89).timestamp)
         assert restored.channels[key].total_connections == 90
         assert restored.channels[key].reports["periodic"]["next_count"] == 100
@@ -162,9 +150,7 @@ def test_progress_restore_and_unchanged_checkpoint_avoids_writes(
             if result and restored.should_alert(
                 key, "periodic", event(i).timestamp, result[1]
             ):
-                reports.append(
-                    restored.channels[key].reports["periodic"]["count"]
-                )
+                reports.append(restored.channels[key].reports["periodic"]["count"])
         assert len(reports) == 1 and 100 <= reports[0] <= 104
     finally:
         with_store.close()
@@ -178,7 +164,7 @@ def test_legacy_checkpoint_restores_candidates_and_mature_channels(
     Parameters:
         tmp_path: Isolated checkpoint directory.
     """
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     for i in range(20):
         module.detector.add_connection(event(i), "network", i)
     module.detector.add_connection(event(100, dst="10.0.0.1"), "network", 100)
@@ -193,7 +179,7 @@ def test_legacy_checkpoint_restores_candidates_and_mature_channels(
                 (key, event(100).timestamp, json.dumps(snapshot)),
             )
         store.connection.commit()
-        restored = BeaconingDetector(module.settings)
+        restored = BeaconEngine(module.settings)
         store.load(restored, event(100).timestamp)
         assert len(restored.channels) == 1
         assert len(restored.candidates) == 1
@@ -210,25 +196,18 @@ def test_candidate_churn_cannot_restore_stale_saved_windows(
     Parameters:
         tmp_path: Isolated checkpoint directory.
     """
-    module = ModuleFactory().create_beaconing_obj(
+    module = ModuleFactory().create_beacon_detector_obj(
         max_channels=16, max_candidates=16
     )
     store = ChannelStore(tmp_path / "channels.sqlite")
     try:
         for i in range(16):
-            module.detector.add_connection(
-                event(i, dst=f"10.0.0.{i+1}"), "network", i
-            )
+            module.detector.add_connection(event(i, dst=f"10.0.0.{i+1}"), "network", i)
         store.save(module.detector)
         for i in range(16, 150):
-            module.detector.add_connection(
-                event(i, dst=f"10.0.0.{i+1}"), "network", i
-            )
+            module.detector.add_connection(event(i, dst=f"10.0.0.{i+1}"), "network", i)
         store.save(module.detector)
-        saved = {
-            row[0]
-            for row in store.connection.execute("SELECT key FROM channels")
-        }
+        saved = {row[0] for row in store.connection.execute("SELECT key FROM channels")}
         assert saved == set(module.detector.candidates)
         assert len(saved) == 16
     finally:

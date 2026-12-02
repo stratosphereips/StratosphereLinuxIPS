@@ -34,7 +34,7 @@ tr:nth-child(even) {
     <th>Status</th>
   </tr>
   <tr>
-    <td>Beaconing</td>
+    <td>Beacon Detector</td>
     <td>Finds connections that repeat on a regular schedule, and the ones that look like malware C2. Replaces the RNN C&C Detection module, which is now disabled by default. See <a href="beaconing.html">the beaconing docs</a>.</td>
     <td>✅</td>
   </tr>
@@ -285,7 +285,7 @@ The path of the file can be modified by changing the ```RiskIQ_credentials_path`
 
 ## RNN C&C Detection Module
 
-- This old module is disabled by default. The [beaconing module](beaconing.md) replaces it.
+- This old module is disabled by default. The [beaconing module](beacon_detector.md) replaces it.
 - It is still there, so that the two can be compared. The text below describes it.
 - The [original review](cc_detection_strategy.md) explains what was wrong with it.
 

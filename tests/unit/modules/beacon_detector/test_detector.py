@@ -5,8 +5,8 @@ from dataclasses import replace
 
 import pytest
 
-from modules.beaconing.detector import (
-    BeaconingDetector,
+from modules.beacon_detector.detector import (
+    BeaconEngine,
     ConnectionSummary,
     extract_timing_features,
     find_repeating_interval,
@@ -63,7 +63,7 @@ def test_rhythm(gaps: list[float], expected: bool) -> None:
         gaps: Observed interval test case.
         expected: Whether the intervals should form a recurring pattern.
     """
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     result = find_repeating_interval(gaps, module.settings)
     assert bool(result) == expected
     if result:
@@ -79,7 +79,7 @@ def test_numeric_features(mode: str) -> None:
     Parameters:
         mode: Traffic pattern being exercised.
     """
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     rng = random.Random(73)
     if mode == "bursts":
         events = [
@@ -111,9 +111,7 @@ def test_numeric_features(mode: str) -> None:
 
 def test_pauses_resume_and_changed_behavior() -> None:
     """Pauses resume and changed behavior."""
-    module = ModuleFactory().create_beaconing_obj(
-        evaluate_interval_seconds=0.0
-    )
+    module = ModuleFactory().create_beacon_detector_obj(evaluate_interval_seconds=0.0)
     detector = module.detector
     results = []
     for i in range(32):
@@ -125,18 +123,14 @@ def test_pauses_resume_and_changed_behavior() -> None:
     assert not detector.should_alert(key, "periodic", event(32).timestamp)
     assert detector.should_alert(key, "c2", event(32).timestamp)
     for i in range(32, 80):
-        detector.add_connection(
-            event(i, 1700000000 + 86400 + i * 60), "wifi", i
-        )
+        detector.add_connection(event(i, 1700000000 + 86400 + i * 60), "wifi", i)
     assert extract_timing_features(
         list(detector.channels[key].connections), module.settings
     )["period"] == pytest.approx(60)
     rng = random.Random(92)
     times = sorted(rng.uniform(0, 5000) for _ in range(128))
     for i, offset in enumerate(times, 100):
-        detector.add_connection(
-            event(i, 1700000000 + 200000 + offset), "wifi", i
-        )
+        detector.add_connection(event(i, 1700000000 + 200000 + offset), "wifi", i)
     assert not extract_timing_features(
         list(detector.channels[key].connections), module.settings
     )
@@ -144,7 +138,7 @@ def test_pauses_resume_and_changed_behavior() -> None:
 
 def test_dedup_network_rollover_capacity_and_restore() -> None:
     """Dedup network rollover capacity and restore."""
-    module = ModuleFactory().create_beaconing_obj(
+    module = ModuleFactory().create_beacon_detector_obj(
         max_channels=16,
         max_candidates=16,
         window_connections=16,
@@ -167,11 +161,9 @@ def test_dedup_network_rollover_capacity_and_restore() -> None:
         (k, detector.get_channel_snapshot(k))
         for k in reversed([*detector.channels, *detector.candidates])
     ]
-    restored = BeaconingDetector(module.settings)
+    restored = BeaconEngine(module.settings)
     restored.restore(records)
-    assert restored.get_channel_snapshot(key) == detector.get_channel_snapshot(
-        key
-    )
+    assert restored.get_channel_snapshot(key) == detector.get_channel_snapshot(key)
     restored.add_connection(event(19), "wifi", 23)
     assert len(restored.channels[key].connections) == 16
     for i in range(1000):
@@ -202,7 +194,7 @@ def test_reject_invalid_flow(changes: dict) -> None:
     Parameters:
         changes: Invalid values or field overrides being tested.
     """
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     flow = {
         "type_": "conn",
         "uid": "x",
@@ -239,19 +231,17 @@ def test_reject_invalid_settings(changes: dict) -> None:
     """
     factory = ModuleFactory()
     with pytest.raises(ValueError):
-        factory.create_beaconing_obj(**changes)
+        factory.create_beacon_detector_obj(**changes)
 
 
 def test_runtime_cadence_and_constant_epochs() -> None:
     """Runtime cadence and constant epochs."""
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     detector = module.detector
     result = None
     for i in range(20):
         result = (
-            detector.add_connection(
-                event(i, 1700000000 + i * 0.001), "scope", 0
-            )
+            detector.add_connection(event(i, 1700000000 + i * 0.001), "scope", 0)
             or result
         )
     assert result is None
@@ -262,7 +252,7 @@ def test_runtime_cadence_and_constant_epochs() -> None:
 
 def test_short_connection_flood_preserves_mature_channels() -> None:
     """One-off destinations and short retry bursts cannot evict a mature window."""
-    module = ModuleFactory().create_beaconing_obj(
+    module = ModuleFactory().create_beacon_detector_obj(
         max_channels=16, max_candidates=16
     )
     detector = module.detector
@@ -286,18 +276,16 @@ def test_short_connection_flood_preserves_mature_channels() -> None:
     assert detector.candidate_evictions == 84
     assert len(detector.candidates) == 16
     assert all(
-        len(channel.connections) == 4
-        for channel in detector.candidates.values()
+        len(channel.connections) == 4 for channel in detector.candidates.values()
     )
     assert all(
-        channel.connections.maxlen == 12
-        for channel in detector.candidates.values()
+        channel.connections.maxlen == 12 for channel in detector.candidates.values()
     )
 
 
 def test_long_silence_requires_new_observations() -> None:
     """A resumed channel earns a new finding from fresh connections."""
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     detector = module.detector
     for i in range(12):
         result = detector.add_connection(event(i), "network", i * 60)
@@ -312,9 +300,7 @@ def test_long_silence_requires_new_observations() -> None:
             )
             is None
         )
-    result = detector.add_connection(
-        event(111, timestamp=1700010660), "network", 10660
-    )
+    result = detector.add_connection(event(111, timestamp=1700010660), "network", 10660)
     assert result
     key, stats = result
     assert detector.should_alert(key, "periodic", 1700010660, stats)
@@ -324,7 +310,7 @@ def test_long_silence_requires_new_observations() -> None:
 
 def test_mature_capacity_still_bounds_retained_windows() -> None:
     """Promotion at a full mature pool discards one window and records the loss."""
-    module = ModuleFactory().create_beaconing_obj(
+    module = ModuleFactory().create_beacon_detector_obj(
         max_channels=16, max_candidates=16
     )
     for destination in range(17):
@@ -351,7 +337,7 @@ def test_changed_rhythm_and_interrupted_progress(change: str) -> None:
     Parameters:
         change: New period, new timing method, or recovery after a failed check.
     """
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     detector = module.detector
     for i in range(12):
         result = detector.add_connection(event(i), "network", i * 60)
@@ -364,11 +350,9 @@ def test_changed_rhythm_and_interrupted_progress(change: str) -> None:
         stats = {**stats, "mode": "after-reply"}
     else:
         channel.reports["periodic"]["interrupted"] = True
-    assert detector.should_alert(
-        key, "periodic", event(12).timestamp, stats
-    ) is (change != "interrupted")
+    assert detector.should_alert(key, "periodic", event(12).timestamp, stats) is (
+        change != "interrupted"
+    )
     if change == "interrupted":
-        assert detector.should_alert(
-            key, "periodic", event(12).timestamp + 3600, stats
-        )
+        assert detector.should_alert(key, "periodic", event(12).timestamp + 3600, stats)
     assert not channel.reports["periodic"]["continuation"]

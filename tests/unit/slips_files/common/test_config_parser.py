@@ -25,9 +25,7 @@ def test_detection_archive_retention_is_configurable(
     _factory = ModuleFactory()
     parser = ConfigParser.__new__(ConfigParser)
     parser.config = {"detection_history": {"archive_retention_days": value}}
-    assert (
-        parser.detection_history_policy()["archive_retention_days"] == expected
-    )
+    assert parser.detection_history_policy()["archive_retention_days"] == expected
     assert (
         parser.detection_history_policy({"archive_retention_days": value})[
             "archive_retention_days"
@@ -227,9 +225,7 @@ def test_web_interface_enabled(configured: object, expected: bool) -> None:
     parser.read_configuration = Mock(return_value=configured)
 
     assert parser.web_interface_enabled() is expected
-    parser.read_configuration.assert_called_once_with(
-        "web_interface", "enabled", False
-    )
+    parser.read_configuration.assert_called_once_with("web_interface", "enabled", False)
 
 
 @pytest.mark.parametrize(
@@ -269,9 +265,7 @@ def test_web_interface_bind(configured: object, expected: str) -> None:
         (None, False),
     ],
 )
-def test_web_interface_require_password(
-    configured: object, expected: bool
-) -> None:
+def test_web_interface_require_password(configured: object, expected: bool) -> None:
     parser = object.__new__(ConfigParser)
     parser.read_configuration = Mock(return_value=configured)
 
@@ -356,12 +350,10 @@ def test_flow_retention_policy_bounds_settings(
     "configured_value,expected",
     [(True, True), (False, False), ("true", False), (None, False)],
 )
-def test_is_beaconing_enabled_accepts_only_a_real_boolean(
+def test_is_beacon_detector_enabled_accepts_only_a_real_boolean(
     configured_value: object, expected: bool
 ) -> None:
-    """beaconing.enabled: "true" (a string) must not turn the module on."""
+    """beacon_detector.enabled: "true" (a string) must not turn the module on."""
     parser = object.__new__(ConfigParser)
-    with patch.object(
-        parser, "read_configuration", return_value=configured_value
-    ):
-        assert parser.is_beaconing_enabled() is expected
+    with patch.object(parser, "read_configuration", return_value=configured_value):
+        assert parser.is_beacon_detector_enabled() is expected

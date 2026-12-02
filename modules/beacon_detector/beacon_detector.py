@@ -30,7 +30,7 @@ from slips_files.core.structures.evidence import (
     TimeWindow,
     Victim,
 )
-from .detector import BeaconingDetector, ConnectionSummary
+from .detector import BeaconEngine, ConnectionSummary
 from .model import PatternModel
 from .settings import BeaconingSettings, PacketTimingSettings
 from .packet_timing import PacketTimingDetector
@@ -57,7 +57,7 @@ CONNECTIONS_FOR_FULL_CONFIDENCE = 30
 MAX_UIDS_IN_EVIDENCE = 32
 
 
-class Beaconing(IModule):
+class BeaconDetector(IModule):
     """
     Detects beaconing in two ways:
     - connections to the same destination that repeat on a schedule
@@ -66,13 +66,13 @@ class Beaconing(IModule):
       (new_packet_timing channel, only when packet_timing is enabled).
     """
 
-    name = Modules.BEACONING.value
+    name = Modules.BEACON_DETECTOR.value
     description = "Detects recurring connections and suspected C2 patterns"
     authors = ["Sebastian Garcia"]
 
     def init(self) -> None:
         self.settings = BeaconingSettings.from_config(self.conf)
-        self.detector = BeaconingDetector(self.settings)
+        self.detector = BeaconEngine(self.settings)
         self.packet_timing_settings = PacketTimingSettings.from_config(
             self.conf
         )

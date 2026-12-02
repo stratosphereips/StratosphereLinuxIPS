@@ -13,10 +13,10 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Iterator
 
-from modules.beaconing.detector import BeaconingDetector, ConnectionSummary
-from modules.beaconing.model import PatternModel
-from modules.beaconing.settings import BeaconingSettings
-from modules.beaconing.tools import MIN_ANSWERED_FRACTION
+from modules.beacon_detector.detector import BeaconEngine, ConnectionSummary
+from modules.beacon_detector.model import PatternModel
+from modules.beacon_detector.settings import BeaconingSettings
+from modules.beacon_detector.tools import MIN_ANSWERED_FRACTION
 
 
 def parse_zeek_number(zeek_conn: dict[str, Any], field: str) -> float:
@@ -139,7 +139,7 @@ def score_with_model(
 
 
 def get_evidence_kind_to_report(
-    detector: BeaconingDetector,
+    detector: BeaconEngine,
     channel_key: str,
     is_suspected_c2: bool,
     timing_features: dict[str, Any],
@@ -185,7 +185,7 @@ def replay_capture(
         its timing features and score. the rest are counters and how
         long the run took.
     """
-    detector = BeaconingDetector(settings)
+    detector = BeaconEngine(settings)
     flows_count = accepted_flows_count = 0
     windows = []
     recurring_channels: set[str] = set()

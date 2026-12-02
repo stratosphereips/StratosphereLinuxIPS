@@ -5,8 +5,8 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from modules.beaconing.detector import ConnectionSummary
-from modules.beaconing.model import PatternModel
+from modules.beacon_detector.detector import ConnectionSummary
+from modules.beacon_detector.model import PatternModel
 from slips_files.core.structures.evidence import EvidenceType, ThreatLevel
 from tests.module_factory import ModuleFactory
 
@@ -61,7 +61,7 @@ def test_tcp_direction_does_not_invent_beacon_clients(
         history: Zeek packet history in observation order.
         accepted: Whether the final source has supported client direction.
     """
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     flow = {**payload(0)["flow"], "history": history}
     observation = ConnectionSummary.from_flow(flow)
     assert (observation is not None) is accepted
@@ -81,12 +81,10 @@ def test_evidence_direction_and_provenance(malicious: bool) -> None:
     Parameters:
         malicious: Whether the mock model identifies a C2 pattern.
     """
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     module.is_live = False
     if malicious:
-        module.model = Mock(
-            minimum_threshold=0.5, version="test", protocols=["tcp"]
-        )
+        module.model = Mock(minimum_threshold=0.5, version="test", protocols=["tcp"])
         module.model.score.return_value = 0.999
     for i in range(32):
         module.check_conn_flow(payload(i))
@@ -101,9 +99,7 @@ def test_evidence_direction_and_provenance(malicious: bool) -> None:
         if malicious
         else EvidenceType.PERIODIC_CONNECTION
     )
-    assert evidence.threat_level == (
-        ThreatLevel.LOW if malicious else ThreatLevel.INFO
-    )
+    assert evidence.threat_level == (ThreatLevel.LOW if malicious else ThreatLevel.INFO)
     assert "60.000s" in evidence.description
     assert 12 <= len(evidence.uid) <= 32
     assert evidence.timewindow.number == 2
@@ -112,7 +108,7 @@ def test_evidence_direction_and_provenance(malicious: bool) -> None:
 
 def test_network_change_packet_time_and_broadcast() -> None:
     """Network change packet time and broadcast."""
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     flow = payload(0)["flow"]
     observation = ConnectionSummary.from_flow(flow)
     first = module._get_network_id(observation, flow)
@@ -142,65 +138,64 @@ def test_pre_main_and_subscribe(tmp_path: Path) -> None:
     Parameters:
         tmp_path: Isolated test directory.
     """
-    module = ModuleFactory().create_beaconing_obj(output_dir=str(tmp_path))
+    module = ModuleFactory().create_beacon_detector_obj(output_dir=str(tmp_path))
     module.subscribe_to_channels()
     assert [call.args[0] for call in module.db.subscribe.call_args_list] == [
         "new_flow",
         "new_packet_timing",
     ]
     with patch(
-        "modules.beaconing.beaconing.utils.drop_root_privs_permanently"
+        "modules.beacon_detector.beacon_detector.utils.drop_root_privs_permanently"
     ):
         module.pre_main()
     assert isinstance(module.model, PatternModel)
     module.shutdown_gracefully()
 
 
-def test_continuing_reports_grow_logarithmically_and_allow_c2_upgrade() -> (
-    None
-):
+def test_continuing_reports_grow_logarithmically_and_allow_c2_upgrade() -> None:
     """Reduce repeated findings and classifications without delaying a checked C2 upgrade."""
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     module.is_live = False
-    module.model = Mock(
-        minimum_threshold=0.5, version="test", protocols=["tcp"]
-    )
+    module.model = Mock(minimum_threshold=0.5, version="test", protocols=["tcp"])
     module.model.score.return_value = 0.0
     for i in range(10032):
         module.check_conn_flow(payload(i))
     records = [call.args[0] for call in module.db.set_evidence.call_args_list]
     assert [
-        record.detection_details["beaconing"]["connections"]
-        for record in records
+        record.detection_details["beacon_detector"]["connections"] for record in records
     ] == [12, 108, 1004, 10028]
     assert len(records) == 4
     assert module.model.score.call_count < 320
     assert all(len(record.uid) <= 32 for record in records)
-    assert (
-        records[-1].detection_details["beaconing"]["window_connections"] == 128
-    )
+    assert records[-1].detection_details["beacon_detector"]["window_connections"] == 128
     assert "Continuing" in records[-1].description
     module.model.score.return_value = 0.999
     for i in range(10032, 10064):
         module.check_conn_flow(payload(i))
     upgrade = module.db.set_evidence.call_args.args[0]
     assert upgrade.evidence_type == EvidenceType.SUSPECTED_C2_CHANNEL
-    assert not upgrade.detection_details["beaconing"]["continuation"]
+    assert not upgrade.detection_details["beacon_detector"]["continuation"]
 
 
 def test_capacity_notice_requires_new_evictions() -> None:
     """A historical eviction count cannot repeat warnings on quiet checkpoints."""
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     module.store = Mock()
     module.detector.evictions = 410
-    with patch("modules.beaconing.beaconing.time.monotonic", return_value=100):
+    with patch(
+        "modules.beacon_detector.beacon_detector.time.monotonic", return_value=100
+    ):
         module._save_channels(force=True)
     assert module.print.call_count == 1
-    with patch("modules.beaconing.beaconing.time.monotonic", return_value=200):
+    with patch(
+        "modules.beacon_detector.beacon_detector.time.monotonic", return_value=200
+    ):
         module._save_channels(force=True)
     assert module.print.call_count == 1
     module.detector.evictions += 1
-    with patch("modules.beaconing.beaconing.time.monotonic", return_value=300):
+    with patch(
+        "modules.beacon_detector.beacon_detector.time.monotonic", return_value=300
+    ):
         module._save_channels(force=True)
     assert module.print.call_count == 2
     assert "1 mature windows discarded" in module.print.call_args.args[0]

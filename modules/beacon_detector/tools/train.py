@@ -1,6 +1,6 @@
 """
 Trains the C2 model of the beaconing module from a report written by
-modules/beaconing/tools/evaluate.py, and saves it as a json file.
+modules/beacon_detector/tools/evaluate.py, and saves it as a json file.
 """
 
 import argparse
@@ -14,12 +14,12 @@ from typing import Any
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier
 
-from modules.beaconing.model import (
+from modules.beacon_detector.model import (
     FEATURE_NAMES,
     PatternModel,
     build_feature_vector,
 )
-from modules.beaconing.tools import MIN_ANSWERED_FRACTION
+from modules.beacon_detector.tools import MIN_ANSWERED_FRACTION
 
 # a window with its label (1 for c2, 0 for benign) and the name of the
 # capture it came from

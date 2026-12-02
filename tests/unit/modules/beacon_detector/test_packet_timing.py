@@ -69,7 +69,7 @@ def test_periodic_packets_require_context_for_suspicion(
         changes: Protocol, direction or traffic context.
         expected: Evidence type supported by that context.
     """
-    module = ModuleFactory().create_beaconing_obj(
+    module = ModuleFactory().create_beacon_detector_obj(
         packet_timing={"enabled": True, "include_acks": True}
     )
     finding = module.packet_timing_detector.check_packet_timing(
@@ -102,28 +102,19 @@ def test_invalid_or_nonperiodic_summaries_are_ignored(changes: dict) -> None:
     Parameters:
         changes: Invalid observation fields.
     """
-    module = ModuleFactory().create_beaconing_obj(
-        packet_timing={"enabled": True}
-    )
+    module = ModuleFactory().create_beacon_detector_obj(packet_timing={"enabled": True})
     assert (
-        module.packet_timing_detector.check_packet_timing(
-            summary(**changes), "network"
-        )
+        module.packet_timing_detector.check_packet_timing(summary(**changes), "network")
         is None
     )
 
 
 def test_packet_progress_suppresses_repeats_and_downgrades() -> None:
     """Keep count-spaced reporting independent of the rolling window size."""
-    module = ModuleFactory().create_beaconing_obj(
-        packet_timing={"enabled": True}
-    )
-    assert module.packet_timing_detector.check_packet_timing(
-        summary(), "network"
-    )
+    module = ModuleFactory().create_beacon_detector_obj(packet_timing={"enabled": True})
+    assert module.packet_timing_detector.check_packet_timing(summary(), "network")
     assert (
-        module.packet_timing_detector.check_packet_timing(summary(), "network")
-        is None
+        module.packet_timing_detector.check_packet_timing(summary(), "network") is None
     )
     assert (
         module.packet_timing_detector.check_packet_timing(
@@ -153,9 +144,7 @@ def test_packet_progress_suppresses_repeats_and_downgrades() -> None:
 
 def test_packet_evidence_uses_original_flow_and_worker_scoring() -> None:
     """Publish evidence with source attribution and a direct link to its summary."""
-    module = ModuleFactory().create_beaconing_obj(
-        packet_timing={"enabled": True}
-    )
+    module = ModuleFactory().create_beacon_detector_obj(packet_timing={"enabled": True})
     module.is_live = False
     module.check_packet_timing_flow(
         {
@@ -171,7 +160,7 @@ def test_packet_evidence_uses_original_flow_and_worker_scoring() -> None:
     worker = ModuleFactory().create_evidence_handler_worker_obj()
     assert worker.get_threat_level(evidence) == pytest.approx(0.425)
     assert "300.000s" in evidence.description
-    disabled = ModuleFactory().create_beaconing_obj(
+    disabled = ModuleFactory().create_beacon_detector_obj(
         packet_timing={"enabled": False}
     )
     disabled.check_packet_timing_flow(
@@ -186,7 +175,7 @@ def test_packet_evidence_uses_original_flow_and_worker_scoring() -> None:
 
 def test_packet_rule_configuration_changes_ports_and_scoring() -> None:
     """Apply packet-specific escalation and severity controls independently."""
-    module = ModuleFactory().create_beaconing_obj(
+    module = ModuleFactory().create_beacon_detector_obj(
         packet_timing={
             "enabled": True,
             "expected_tls_ports": [8443],
@@ -194,9 +183,7 @@ def test_packet_rule_configuration_changes_ports_and_scoring() -> None:
             "suspicious_confidence": 0.4,
         }
     )
-    ordinary = module.packet_timing_detector.check_packet_timing(
-        summary(), "network"
-    )
+    ordinary = module.packet_timing_detector.check_packet_timing(summary(), "network")
     assert ordinary["threat"] == "info"
     configured = module.packet_timing_detector.check_packet_timing(
         summary(uid="C8443", dport=8443), "network"
@@ -226,7 +213,7 @@ def test_invalid_packet_options_fail_at_startup(changes: dict) -> None:
     """
     factory = ModuleFactory()
     with pytest.raises((ValueError, TypeError)):
-        factory.create_beaconing_obj(packet_timing=changes)
+        factory.create_beacon_detector_obj(packet_timing=changes)
 
 
 @pytest.mark.parametrize("format_", ["json", "tsv"])
@@ -263,9 +250,7 @@ def test_packet_summary_parser_and_channel_roundtrip(format_: str) -> None:
                 "data": "#fields\t" + "\t".join(row),
             }
         )
-        parser.db.get_lines_processors.return_value = (
-            parser.line_processor_cache
-        )
+        parser.db.get_lines_processors.return_value = parser.line_processor_cache
         data = "\t".join(
             (
                 ",".join(map(str, value))
@@ -281,9 +266,7 @@ def test_packet_summary_parser_and_channel_roundtrip(format_: str) -> None:
     assert flow.type_ == "packet_timing"
     assert not utils.is_ignored_zeek_log_file("packet_timing.log")
     assert flow.record_id.startswith("Cpacket:packet:")
-    assert asdict(
-        FlowClassifier().convert_to_flow_obj(asdict(flow))
-    ) == asdict(flow)
+    assert asdict(FlowClassifier().convert_to_flow_obj(asdict(flow))) == asdict(flow)
     handler = factory.create_flow_handler_obj(flow)
     handler.handle_packet_timing()
     assert handler.db.publish.call_args.args[0] == "new_packet_timing"
@@ -318,20 +301,18 @@ def test_zeek_loads_packet_timing_script_when_the_module_expects_it(
     settings = {}
     if packet_timing_section is not None:
         settings["packet_timing"] = packet_timing_section
-    module = factory.create_beaconing_obj(**settings)
+    module = factory.create_beacon_detector_obj(**settings)
     assert module.packet_timing_settings.enabled is (
         packet_timing_section is None or packet_timing_section["enabled"]
     )
     input_process = factory.create_input_obj("", InputType.PCAP)
     input_process.conf = module.conf
-    input_process.conf.is_beaconing_enabled.return_value = beacon_enabled
+    input_process.conf.is_beacon_detector_enabled.return_value = beacon_enabled
     read = module.conf.read_configuration.side_effect
-    module.conf.read_configuration.side_effect = (
-        lambda section, key, default: (
-            [Modules.BEACONING.value]
-            if section == "modules" and key == "disable" and module_disabled
-            else read(section, key, default)
-        )
+    module.conf.read_configuration.side_effect = lambda section, key, default: (
+        [Modules.BEACON_DETECTOR.value]
+        if section == "modules" and key == "disable" and module_disabled
+        else read(section, key, default)
     )
     input_process.tcp_inactivity_timeout = 60
     with patch(
@@ -339,16 +320,14 @@ def test_zeek_loads_packet_timing_script_when_the_module_expects_it(
     ) as builder:
         builder.return_value.build.return_value = ["zeek"]
         command = input_process.zeek_utils._construct_zeek_cmd("test.pcap")
-    is_loaded = any(
-        argument.endswith("packet-timing.zeek") for argument in command
-    )
+    is_loaded = any(argument.endswith("packet-timing.zeek") for argument in command)
     assert is_loaded is expected_loaded
 
 
 def test_internal_tuning_values_are_not_read_from_yaml() -> None:
     """Keep technical thresholds fixed: they are hardcoded, not user options."""
     from unittest.mock import Mock
-    from modules.beaconing.settings import (
+    from modules.beacon_detector.settings import (
         PacketTimingSettings,
         BeaconingSettings,
     )

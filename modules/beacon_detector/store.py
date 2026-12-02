@@ -6,12 +6,12 @@ import json
 import sqlite3
 from pathlib import Path
 
-from .detector import BeaconingDetector
+from .detector import BeaconEngine
 
 
 class ChannelStore:
     """
-    Reads and writes the channels of a BeaconingDetector in a sqlite file.
+    Reads and writes the channels of a BeaconEngine in a sqlite file.
     Each output directory has its own file, and only one process can use
     it at a time. This is a different file than the main slips sqlite db.
     """
@@ -79,7 +79,7 @@ class ChannelStore:
         self.connection.execute("PRAGMA user_version=1")
         self.connection.commit()
 
-    def load(self, detector: BeaconingDetector, now: float) -> None:
+    def load(self, detector: BeaconEngine, now: float) -> None:
         """
         Reads the saved channels into the detector. Channels with no
         connection in the last retention_hours are skipped, and when
@@ -105,7 +105,7 @@ class ChannelStore:
             ]
         )
 
-    def save(self, detector: BeaconingDetector) -> None:
+    def save(self, detector: BeaconEngine) -> None:
         """
         Writes the channels that changed since the last save, and deletes
         from the file the channels the detector no longer has.
@@ -155,7 +155,7 @@ class ChannelStore:
         self.saved_channel_keys = keys_in_memory
 
     @staticmethod
-    def _drop_expired_connections(detector: BeaconingDetector) -> None:
+    def _drop_expired_connections(detector: BeaconEngine) -> None:
         """
         Removes from the detector the channels whose newest connection is
         older than retention_hours, and the connections older than that

@@ -1,7 +1,7 @@
 # Repeating packets inside one TCP connection
 
 - Some malware opens one TCP connection, keeps it open for hours and sends a small message on a regular schedule.
-- Zeek writes one line in `conn.log` for the whole connection, so the [beaconing detection](beaconing.md) of connections can't see these messages.
+- Zeek writes one line in `conn.log` for the whole connection, so the [beaconing detection](beacon_detector.md) of connections can't see these messages.
 - The packet timing collector records the time and size of the packets inside a connection, so Slips can find the schedule.
 - It never stores the content of the packets.
 
@@ -41,7 +41,7 @@ What the evidence means:
 - A normal program with its own protocol on port 443 can cause it too.
 - For traffic you checked and trust, add a whitelist rule for this evidence type and that source or destination.
 - Don't whitelist port 443 for everything, and don't treat every `PERIODIC_PACKETS` as malicious.
-- The C2 model of the `beaconing` module is not used on packets. It was trained on connections.
+- The C2 model of the `beacon_detector` module is not used on packets. It was trained on connections.
 
 What each evidence has:
 
@@ -62,15 +62,15 @@ When it is set:
 Packet timing is on in the default `config/slips.yaml`. In the configuration file you pass with `-c`:
 
 ```yaml
-beaconing:
+beacon_detector:
   enabled: true
   packet_timing:
     enabled: true
 ```
 
-- The Zeek collector is loaded when `beaconing` is enabled, is not in `modules.disable`, and `packet_timing.enabled` is not `false`.
+- The Zeek collector is loaded when `beacon_detector` is enabled, is not in `modules.disable`, and `packet_timing.enabled` is not `false`.
 - If your configuration file has no `packet_timing` section, the default is used, which is enabled.
-- Set `beaconing.packet_timing.enabled: false` to turn it off.
+- Set `beacon_detector.packet_timing.enabled: false` to turn it off.
 - Enabling another evidence type or opening a web page doesn't turn it on.
 - Restart Slips after changing these options.
 
@@ -89,7 +89,7 @@ Things to check:
 
 ## Parameters
 
-All options are under `beaconing.packet_timing` in `config/slips.yaml`. Restart Slips to apply them.
+All options are under `beacon_detector.packet_timing` in `config/slips.yaml`. Restart Slips to apply them.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -98,7 +98,7 @@ All options are under `beaconing.packet_timing` in `config/slips.yaml`. Restart 
 | `expected_tls_ports` | `[443]` | Ports where TLS is expected. Regular small messages with no known protocol on these ports set `SUSPICIOUS_PACKET_HEARTBEAT`. Up to 64 ports. An empty list turns that evidence off. |
 | `suspicious_threat_level` | `medium` | Threat level of `SUSPICIOUS_PACKET_HEARTBEAT`: `info`, `low`, `medium`, `high` or `critical`. Lower it so it adds less to the score of the host. |
 
-The values below are fixed in `modules/beaconing/settings.py`. They are not options of `config/slips.yaml`.
+The values below are fixed in `modules/beacon_detector/settings.py`. They are not options of `config/slips.yaml`.
 
 | Fixed value | Meaning |
 |---|---|
@@ -132,7 +132,7 @@ In Slips:
 
 - Slips gets the summaries through the `new_packet_timing` channel. It doesn't get one message per packet.
 - The profiler only reads, stores and passes on the summaries.
-- The `beaconing` module looks for the schedule, using the same method as for connections.
+- The `beacon_detector` module looks for the schedule, using the same method as for connections.
 - What was already reported is remembered for a limited number of connections.
 - The collector starts empty every time Zeek starts. Saved summaries can be viewed later, but normal flows can't replace packet times that were not collected.
 
@@ -211,7 +211,7 @@ The first run of this capture also had many evidence from other models that were
 For a cleaner test of this capture:
 
 - Add these three modules to `modules.disable` and enable packet timing.
-- Keep `beaconing` and the detectors of each protocol enabled.
+- Keep `beacon_detector` and the detectors of each protocol enabled.
 - This is only for this test. It doesn't change the defaults of Slips.
 - Use a free web port and a new output directory.
 

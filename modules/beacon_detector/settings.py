@@ -113,7 +113,7 @@ class BeaconingSettings:
     alert_cooldown_seconds: float = 3600.0
     # how often the channels are saved to disk
     flush_interval_seconds: float = 30.0
-    model_file: str = "modules/beaconing/model.json"
+    model_file: str = "modules/beacon_detector/model.json"
     c2_score_threshold: float = 0.5
 
     @classmethod
@@ -128,7 +128,7 @@ class BeaconingSettings:
         """
         options_from_config = {
             option.name: conf.read_configuration(
-                Modules.BEACONING.value, option.name, option.default
+                Modules.BEACON_DETECTOR.value, option.name, option.default
             )
             for option in fields(cls)
             if option.name in USER_OPTIONS
@@ -226,7 +226,7 @@ class PacketTimingSettings:
     @classmethod
     def from_config(cls, conf: Any) -> "PacketTimingSettings":
         """
-        Reads the options under beaconing -> packet_timing in slips.yaml.
+        Reads the options under beacon_detector -> packet_timing in slips.yaml.
         Raises ValueError if there is an option users are not allowed to
         set, or a value that is not acceptable.
 
@@ -234,12 +234,12 @@ class PacketTimingSettings:
             conf: the ConfigParser of slips.
         """
         options_from_config = conf.read_configuration(
-            Modules.BEACONING.value, "packet_timing", {}
+            Modules.BEACON_DETECTOR.value, "packet_timing", {}
         )
         if not isinstance(options_from_config, dict) or set(
             options_from_config
         ) - set(PACKET_TIMING_USER_OPTIONS):
-            raise ValueError("Invalid beaconing.packet_timing options")
+            raise ValueError("Invalid beacon_detector.packet_timing options")
         settings = cls(**options_from_config)
         settings.validate()
         return settings

@@ -75,8 +75,8 @@ class ModuleFactory:
 
         return ModuleProcess(module, *args, **kwargs)
 
-    def create_beaconing_obj(
-        self, output_dir: str = "output/unit_beaconing", **settings: object
+    def create_beacon_detector_obj(
+        self, output_dir: str = "output/unit_beacon_detector", **settings: object
     ) -> object:
         """
         Creates a Beaconing module that does not need redis and does not
@@ -90,8 +90,8 @@ class ModuleFactory:
                 set in slips.yaml.
         """
         from dataclasses import fields as dc_fields
-        from modules.beaconing import settings as beaconing_settings
-        from modules.beaconing.beaconing import Beaconing
+        from modules.beacon_detector import settings as beaconing_settings
+        from modules.beacon_detector.beacon_detector import BeaconDetector
 
         conf = Mock()
         conf.read_configuration.side_effect = (
@@ -118,7 +118,7 @@ class ModuleFactory:
             "PACKET_TIMING_USER_OPTIONS",
             all_packet_options,
         ):
-            module = Beaconing(
+            module = BeaconDetector(
                 logger=Mock(),
                 output_dir=output_dir,
                 redis_port=6379,
