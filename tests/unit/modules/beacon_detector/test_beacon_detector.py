@@ -152,6 +152,34 @@ def test_pre_main_and_subscribe(tmp_path: Path) -> None:
     module.shutdown_gracefully()
 
 
+@pytest.mark.parametrize("is_live", [True, False])
+def test_store_location_depends_on_live_input(
+    tmp_path: Path, is_live: bool
+) -> None:
+    """Live runs save channels in the permanent dir, file runs in the output dir.
+
+    Parameters:
+        tmp_path: Isolated test directory.
+        is_live: Whether the module reads live traffic.
+    """
+    output_dir = tmp_path / "output"
+    permanent_dir = tmp_path / "permanent"
+    module = ModuleFactory().create_beacon_detector_obj(
+        output_dir=str(output_dir)
+    )
+    module.is_live = is_live
+    with patch(
+        "modules.beacon_detector.beacon_detector.utils.drop_root_privs_permanently"
+    ), patch(
+        "modules.beacon_detector.beacon_detector.get_this_filepath_inside_permanent_dir",
+        side_effect=lambda name: str(permanent_dir / name),
+    ):
+        module.pre_main()
+    expected_root = permanent_dir if is_live else output_dir
+    assert (expected_root / module.name / "channels.sqlite").exists()
+    module.shutdown_gracefully()
+
+
 def test_continuing_reports_grow_logarithmically_and_allow_c2_upgrade() -> None:
     """Reduce repeated findings and classifications without delaying a checked C2 upgrade."""
     module = ModuleFactory().create_beacon_detector_obj()

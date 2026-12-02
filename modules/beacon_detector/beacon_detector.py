@@ -16,6 +16,9 @@ from modules.supported_module_names import Modules
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.input_type import InputType
 from slips_files.common.mac import normalize_mac
+from slips_files.common.output_paths import (
+    get_this_filepath_inside_permanent_dir,
+)
 from slips_files.common.slips_utils import utils
 from slips_files.core.structures.evidence import (
     Attacker,
@@ -115,11 +118,20 @@ class BeaconDetector(IModule):
         saved by an earlier run, and loads the C2 model.
         """
         utils.drop_root_privs_permanently()
-        # the file is inside the output dir, so every run of slips has
-        # its own unless the user reuses the output dir
-        self.store = ChannelStore(
-            Path(self.parent_output_dir) / self.name / "channels.sqlite"
-        )
+        # a live run keeps its channels in the permanent dir, so they
+        # survive restarts. a file or pcap analysis keeps them in its own
+        # output dir, so what it learns doesn't leak into the live data.
+        if self.is_live:
+            store_path = Path(
+                get_this_filepath_inside_permanent_dir(
+                    str(Path(self.name) / "channels.sqlite")
+                )
+            )
+        else:
+            store_path = (
+                Path(self.parent_output_dir) / self.name / "channels.sqlite"
+            )
+        self.store = ChannelStore(store_path)
         # channels saved from a PCAP or old logs are not loaded, their
         # timestamps have nothing to do with the new input
         if self.is_live:

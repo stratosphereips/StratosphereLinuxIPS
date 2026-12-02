@@ -131,13 +131,13 @@ Messages about the limits:
 
 ### Saved state
 
-- The module saves its channels in `<output>/beacon_detector/channels.sqlite`.
+- On an interface, or with a growing Zeek directory, the module saves its channels in `<permanent_dir>/beacon_detector/channels.sqlite` (`permanent_dir` is set in `slips.yaml`, default `permanent`). When reading a file or PCAP, it saves them in `<output>/beacon_detector/channels.sqlite` instead.
 - Only channels that changed are saved, every 30 seconds, and not once per flow.
 - If the database is busy, the changes are kept and saved on a later try.
 - Old records are removed after `retention_hours`, and the number of saved channels is limited.
 - No new Redis keys are used and old flows are never read again from the database.
 - When reading a file, the module starts empty.
-- On an interface, or with a growing Zeek directory, the module loads the recent state of that output directory. It also remembers what it already reported.
+- On an interface, or with a growing Zeek directory, the module loads the recent state saved in the permanent directory. It also remembers what it already reported.
 - Files saved by an older version of the module can still be loaded.
 
 ### How often evidence is repeated
