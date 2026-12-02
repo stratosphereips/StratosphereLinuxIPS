@@ -430,16 +430,14 @@ Enable the run-specific local interface with `-w`:
 ./slips.py -e 1 -f dataset/test7-malicious.pcap -w
 ```
 
-Then open `http://localhost:55000/`. You can also enable it with `web_interface.enabled: true` in `config/slips.yaml` and change `web_interface.port`.
-Use `-w --web-port 55002` to select a different port for one run without
-changing that file. The flag accepts 1–65535 and overrides the configured port.
-It does not enable the page by itself: use `-w` or `web_interface.enabled: true`.
-
-The interface is read-only, binds only to `127.0.0.1`, and shows exactly the run that launched it. It is not a receiver for remote Slips systems and is not a multi-instance database selector. It reads this run's Redis database, `output/<run>/databases/flows.sqlite`, `output/<run>/error.log`, and current process metrics. Its own operational log is `output/<run>/web_interface/server.log`.
-
-The Overview, Alerts, Evidence, and Hosts tabs provide sorting, search, filters, module health, alert-to-evidence-to-flow drill-down, all evidence including records outside alerts, and host identity/DNS/TI/traffic context. See [Local web interface](web_interface.md) for exact data sources and behavior.
-
-On Linux, a Docker container must use `--net=host` to reach the intentionally loopback-only listener. Ordinary Docker port publishing cannot forward to a service bound to the container's own loopback address.
+- Open `http://localhost:55000/`.
+- Or enable it in `config/slips.yaml` with `web_interface.enabled: true`. The port is `web_interface.port`.
+- Use `-w --web-port 55002` to select a different port for one run without changing that file. The flag accepts 1–65535 and overrides the configured port.
+- `--web-port` does not enable the page by itself: use `-w` or `web_interface.enabled: true`.
+- Tabs: Overview, Alerts, Evidence and Hosts, with search, sorting and filters.
+- You can click from an alert to its evidence to its flows.
+- More details: [Local web interface](web_interface.md).
+- Docker on Linux: use `--net=host`. The web interface only listens on localhost, so normal port publishing can't reach it.
 
 ## Saving the database
 
