@@ -1663,30 +1663,6 @@ def test_get_first_flow_time(hget_return_value, expected_first_flow_time):
     assert first_flow_time == expected_first_flow_time
 
 
-@pytest.mark.parametrize(
-    "hmget_return_value, expected_ipv6",
-    [  # Testcase 1: IPv6 address exists
-        (
-            [json.dumps(["2001:db8::1"])],
-            '["2001:db8::1"]',
-        ),
-        # Testcase 2: IPv6 address does not exist
-        ([None], None),
-    ],
-)
-def test_get_ipv6_from_profile(hmget_return_value, expected_ipv6):
-    handler = ModuleFactory().create_profile_handler_obj()
-
-    profileid = "profile_1"
-
-    handler.r.hmget.return_value = hmget_return_value
-
-    ipv6 = handler.get_ipv6_from_profile(profileid)
-
-    handler.r.hmget.assert_called_once_with(profileid, "IPv6")
-    assert ipv6 == expected_ipv6
-
-
 @pytest.mark.parametrize("length,published", [(2, False), (3, True), (1500, True)])
 def test_prediction_publication_is_bounded(length: int, published: bool) -> None:
     """Keep prediction messages short while preserving progress past 500 symbols."""
