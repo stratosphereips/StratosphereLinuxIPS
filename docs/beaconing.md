@@ -173,23 +173,13 @@ Every option also has an explanation beside it in `config/slips.yaml`.
 |---|---|
 | `enabled` (`true`) | Starts this module on the next Slips launch. Disable it to remove its work and findings. |
 | `min_connections` (`12`) | Requires this many connections before checking a channel. More reduces accidental matches and delays slow-beacon detection. |
-| `window_connections` (`128`) | Keeps only this many recent connections per channel. More remembers longer behavior and uses more memory. Must cover `min_connections`. |
 | `min_span_seconds` (`30`) | Requires observations to span this many seconds, reducing findings from brief request bursts. Lower it for short tests. |
 | `min_period_seconds` (`0.1`) | Smallest recurring interval to examine. Smaller values include faster application loops. |
 | `max_period_seconds` (`86400`) | Largest recurring interval to examine. Longer intervals need enough retention to collect the required connections. |
 | `jitter_tolerance` (`0.25`) | Allows timing error up to 25% of one interval. Raising it tolerates less regular callbacks and more ordinary traffic. |
 | `min_support` (`0.8`) | Requires 80% of the observed gaps to match. Lower values tolerate interruptions but increase chance matches. |
-| `max_missed` (`2`) | Allows up to two missing callbacks between observed connections. Longer gaps count against support. |
-| `evaluate_every` (`4`) | Requires four new connections between checks. Raising it reduces work and delays detection of changed behavior. |
-| `evaluate_interval_seconds` (`5`) | Minimum time between checks of one channel. Uses the processing clock live and packet time offline, so accelerated PCAP playback still gets repeated checks. |
-| `max_channels` (`2048`) | Caps retained endpoint combinations. Raising it reduces evictions and increases memory and checkpoint size. |
-| `max_candidates` (`4096`) | Separately caps sequences below `min_connections`, with at most that many records each. Keeps one-off connections from evicting mature windows; raising it remembers more potential slow beacons. |
-| `report_growth_factor` (`10`) | Spaces continuing evidence at powers of the cumulative connection count, normally 12, then near 100, 1,000, 10,000. Larger values reduce evidence writes. Separate suspected-C2 progress allows upgrades. |
-| `stable_evaluate_every` (`32`) | Requires this many new connections between checks once a pattern is found. Uses the larger of this value and `evaluate_every`; reduces repeated fitting and classification. |
-| `stable_evaluate_interval_seconds` (`60`) | Minimum seconds between checks once a pattern is found. Uses the larger of this value and `evaluate_interval_seconds`. Higher values save CPU and delay change detection. |
 | `retention_hours` (`72`) | Removes older observations and inactive channels. Must cover the period being sought: 12 daily callbacks require at least 264 hours. |
 | `alert_cooldown_seconds` (`3600`) | Limits re-reporting after a pattern was lost and found again. Growth milestones and changed rhythms can report earlier; suspected C2 has separate progress. Together with the observed period, also defines when a silence starts fresh collection. |
-| `flush_interval_seconds` (`30`) | Time between saving changed windows. Larger values reduce disk work but lose more recent observations after a crash. |
 | `model_file` (`modules/beaconing/model.json`) | Loads a reviewed C2-pattern classifier. An empty value keeps only the numeric periodicity detector. |
 | `c2_score_threshold` (`0.5`) | Minimum similarity score for suspected C2. Raising it reduces findings and recall. The model's validation threshold is also enforced; neither is a malware probability. |
 
