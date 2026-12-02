@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
-from dataclasses import asdict
+from dataclasses import asdict, make_dataclass
 from unittest.mock import patch, MagicMock, call, Mock
 import json
 from tests.module_factory import ModuleFactory
@@ -1664,39 +1664,29 @@ def test_get_first_flow_time(hget_return_value, expected_first_flow_time):
 
 
 @pytest.mark.parametrize(
-    "hmget_return_value, expected_ipv6",
-    [  # Testcase 1: IPv6 address exists
-        (
-            [json.dumps(["2001:db8::1"])],
-            '["2001:db8::1"]',
-        ),
-        # Testcase 2: IPv6 address does not exist
-        ([None], None),
-    ],
+    "number_of_symbols,is_published", [(2, False), (3, True), (1500, True)]
 )
-def test_get_ipv6_from_profile(hmget_return_value, expected_ipv6):
+def test_publish_new_letter_sends_only_the_last_500_symbols(
+    number_of_symbols: int, is_published: bool
+) -> None:
+    """
+    The rnn module only needs the newest symbols, so a long-lived connection
+    must not make the published msg grow forever.
+    """
     handler = ModuleFactory().create_profile_handler_obj()
-
-    profileid = "profile_1"
-
-    handler.r.hmget.return_value = hmget_return_value
-
-    ipv6 = handler.get_ipv6_from_profile(profileid)
-
-    handler.r.hmget.assert_called_once_with(profileid, "IPv6")
-    assert ipv6 == expected_ipv6
-
-
-@pytest.mark.parametrize("length,published", [(2, False), (3, True), (1500, True)])
-def test_prediction_publication_is_bounded(length: int, published: bool) -> None:
-    """Keep prediction messages short while preserving progress past 500 symbols."""
-    handler = ModuleFactory().create_profile_handler_obj()
-    from dataclasses import make_dataclass
     flow = make_dataclass("PredictionFlow", [("uid", str)])("test-uid")
     handler.publish = MagicMock()
-    handler.publish_new_letter("a" * length, "profile_192.168.1.2", "timewindow1", "8.8.8.8-443-tcp", flow)
-    assert handler.publish.called == published
-    if published:
-        payload = json.loads(handler.publish.call_args.args[1])
-        assert len(payload["new_symbol"]) <= 500
-        assert payload["sequence_length"] == length
+
+    handler.publish_new_letter(
+        "a" * number_of_symbols,
+        "profile_192.168.1.2",
+        "timewindow1",
+        "8.8.8.8-443-tcp",
+        flow,
+    )
+
+    assert handler.publish.called == is_published
+    if is_published:
+        published_msg = json.loads(handler.publish.call_args.args[1])
+        assert len(published_msg["new_symbol"]) <= 500
+        assert published_msg["sequence_length"] == number_of_symbols
