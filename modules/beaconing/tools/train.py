@@ -1,6 +1,6 @@
 """
 Trains the C2 model of the beaconing module from a report written by
-tools/beaconing/evaluate.py, and saves it as a json file.
+modules/beaconing/tools/evaluate.py, and saves it as a json file.
 """
 
 import argparse
@@ -19,7 +19,7 @@ from modules.beaconing.model import (
     PatternModel,
     build_feature_vector,
 )
-from tools.beaconing import MIN_ANSWERED_FRACTION
+from modules.beaconing.tools import MIN_ANSWERED_FRACTION
 
 # a window with its label (1 for c2, 0 for benign) and the name of the
 # capture it came from
