@@ -12,7 +12,8 @@ creates one T Cell per:
 
 Main behavior:
 
-- only `PAMP` evidence starts antigen recognition and cell creation
+- `PAMP` and `DAMP` evidence with an extracted antigen can create a cell;
+  accepted regex matches start recognition, with weaker priming for `DAMP`
 - antigens are extracted from evidence fields plus linked DNS/HTTP/SSL altflows
 - accepted regexes come from the existing RegexGenerator SQLite store
 - `evidence.profile.ip` is the related host context, while containment and
@@ -46,9 +47,8 @@ stateDiagram-v2
     state "4 - effector" as S4
     state "5 - memory" as S5
 
-    S0 --> S1 : PAMP + antigen + regex match
-    S0 --> S2 : PAMP + antigen + no regex match
-    S0 --> S0 : DAMP only or no antigen
+    S0 --> S1 : PAMP or DAMP + antigen + regex match
+    S0 --> S0 : no regex match or no antigen
     S2 --> S0 : anergy TTL expired
     S1 --> S3 : co-stimulation threshold met
     S1 --> S1 : later PAMP or DAMP re-check
@@ -105,3 +105,8 @@ What the report tells you:
 
 See [docs/t_cell_module.md](../../docs/t_cell_module.md) for the full design,
 configuration, formulas, and DB schema.
+
+The live web **T Cell** tab shows current state counts, waiting stages, the
+latest 100 non-mature cells, and the latest 100 transitions. Open a cell or
+transition's details to see its saved regex match, scores, wait deadline, and
+triggering evidence ID when available.

@@ -592,11 +592,8 @@ def categorize_observation(observation: dict, transition_map: dict[int, list[dic
         matches = observation.get("matched_regexes") or []
         if matches:
             return "DAMP with regex match"
-        transitions = transition_map.get(observation["id"], [])
-        if any(item.get("reason") == "no_regex_match" for item in transitions):
-            return "DAMP with no regex match"
         if observation.get("antigen_count", 0) > 0:
-            return "DAMP with extracted antigens"
+            return "DAMP with no regex match"
         return "DAMP with no antigen"
 
     if observation.get("antigen_count", 0) <= 0:
@@ -606,10 +603,7 @@ def categorize_observation(observation: dict, transition_map: dict[int, list[dic
     if matches:
         return "PAMP with regex match"
 
-    transitions = transition_map.get(observation["id"], [])
-    if any(item.get("reason") == "no_regex_match" for item in transitions):
-        return "PAMP with no regex match"
-    return "PAMP with antigens but no stored match"
+    return "PAMP with no regex match"
 
 
 def top_counts(counter: Counter, limit: int = 12) -> list[dict]:
@@ -837,8 +831,8 @@ def build_findings(report: dict) -> list[str]:
     if categories.get("DAMP with no regex match", 0):
         findings.append(
             f"{categories['DAMP with no regex match']} DAMP observations reached "
-            "antigen extraction but did not match any accepted regex, so the "
-            "cell became anergic."
+            "antigen extraction but did not match any accepted regex. The "
+            "cell stayed in its current state."
         )
     if totals["cells"] == 0 and totals["transitions"] == 0:
         findings.append(
@@ -2312,14 +2306,6 @@ def render_state_machine_graph(report: dict) -> str:
             "label_y": 116,
         },
         {
-            "from": 0,
-            "to": 2,
-            "trigger": "no accepted regex match",
-            "path": "M 250 156 C 275 156, 286 286, 320 278",
-            "label_x": 236,
-            "label_y": 252,
-        },
-        {
             "from": 2,
             "to": 0,
             "trigger": "anergy TTL",
@@ -2457,8 +2443,7 @@ def render_state_machine_graph(report: dict) -> str:
       </svg>
       <ul class="legend">
         <li><span class="swatch" style="background:{STATE_COLORS['state-recognized']};"></span><strong>0 - mature -> 1 - antigen-recognized</strong>: `PAMP` or `DAMP` with an extracted antigen and an accepted regex match. `DAMP` creates a weaker priming profile.</li>
-        <li><span class="swatch" style="background:{STATE_COLORS['state-anergic']};"></span><strong>0 - mature -> 2 - anergic</strong>: `PAMP` or `DAMP` with extracted antigen but no accepted regex match.</li>
-        <li><span class="swatch" style="background:{STATE_COLORS['state-mature']};"></span><strong>0 - mature -> 0 - mature</strong>: any evidence with no extracted antigen leaves the mature cell unchanged, so no recognition transition happens.</li>
+        <li><span class="swatch" style="background:{STATE_COLORS['state-mature']};"></span><strong>0 - mature stays mature</strong>: evidence without an extracted antigen or accepted regex match causes no recognition transition.</li>
         <li><span class="swatch" style="background:{STATE_COLORS['state-recognized']};"></span><strong>1 - antigen-recognized -> 1 - antigen-recognized</strong>: co-stimulation is still below threshold, so the cell stays recognized and waits for re-evaluation.</li>
         <li><span class="swatch" style="background:{STATE_COLORS['state-anergic']};"></span><strong>1 - antigen-recognized -> 2 - anergic</strong>: co-stimulation never reached threshold before the waiting window expired.</li>
       </ul>
@@ -2612,7 +2597,7 @@ def render_decision_reference(report: dict) -> str:
             ],
             "gate_lines": [
                 "PAMP or DAMP + extracted antigen + accepted regex => 0 -> 1",
-                "PAMP or DAMP + extracted antigen + no accepted regex => 0 -> 2",
+                "PAMP or DAMP + extracted antigen + no accepted regex => stay in 0",
                 "no extracted antigen => stay in 0 - mature",
             ],
             "notes": [
@@ -3172,9 +3157,9 @@ def render_decision_reference(report: dict) -> str:
             "description": "Both signals can create a recognized cell, but the stored priming profile marks whether that cell is PAMP-primed or DAMP-primed.",
         },
         {
-            "title": "Signal-Specific No-Match",
-            "rule": "PAMP or DAMP no-match => 0 -> 2 when an extracted antigen has no accepted regex",
-            "description": "If a mature cell receives an extracted antigen but no accepted regex matches it, the cell becomes anergic regardless of whether the evidence was PAMP or DAMP.",
+            "title": "No Regex Match",
+            "rule": "PAMP or DAMP without an accepted regex match => no state change",
+            "description": "An extracted value without a matching accepted regex leaves the mature cell mature. Only a recognized cell can become anergic after its co-stimulation wait expires.",
         },
         {
             "title": "Consumed Transition Evidence",

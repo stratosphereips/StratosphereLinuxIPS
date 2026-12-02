@@ -356,7 +356,7 @@ def test_t_cell_damp_can_prime_antigen_recognized_cell(tmp_path):
     assert transition["scores"]["memory_threshold"] == 0.65
 
 
-def test_t_cell_damp_no_regex_match_becomes_anergic(tmp_path):
+def test_t_cell_damp_no_regex_match_stays_mature(tmp_path):
     t_cell, storage = _prepare_t_cell(tmp_path)
     evidence = _build_evidence(
         "damp-no-match-1",
@@ -373,15 +373,14 @@ def test_t_cell_damp_no_regex_match_becomes_anergic(tmp_path):
         t_cell._process_evidence_message(_message_for(evidence))
 
     cell = storage.get_all_cells()[0]
-    assert cell["state"] == STATE_ANERGIC
-    assert cell["anergic_until"] == 2150.0 + t_cell.anergy_ttl_seconds
+    assert cell["state"] == STATE_MATURE
+    assert cell["anergic_until"] is None
     transitions = storage.get_transitions(cell["cell_key"])
-    assert len(transitions) == 1
-    assert transitions[0]["reason"] == "no_regex_match"
+    assert transitions == []
     with open(t_cell.log_file_path, encoding="utf-8") as log_file:
         log_contents = log_file.read()
     assert "action=no_regex_match" in log_contents
-    assert "state=2 - anergic" in log_contents
+    assert "state=0 - mature" in log_contents
 
 
 def test_t_cell_damp_priming_uses_stricter_co_stimulation_threshold(tmp_path):
@@ -467,7 +466,7 @@ def test_t_cell_skips_pamp_without_antigens(tmp_path):
         assert "no_antigen_extracted" in log_file.read()
 
 
-def test_t_cell_no_match_becomes_anergic_and_expires(tmp_path):
+def test_t_cell_no_match_stays_mature_and_matches_later(tmp_path):
     t_cell, storage = _prepare_t_cell(tmp_path)
     evidence = _build_evidence("anergy-1", uids=["http-1"])
     t_cell.db.get_altflow_from_uid.return_value = {
@@ -481,14 +480,14 @@ def test_t_cell_no_match_becomes_anergic_and_expires(tmp_path):
         t_cell._process_evidence_message(_message_for(evidence))
 
     cell = storage.get_all_cells()[0]
-    assert cell["state"] == STATE_ANERGIC
-    assert cell["anergic_until"] == 4000.0 + t_cell.anergy_ttl_seconds
+    assert cell["state"] == STATE_MATURE
+    assert cell["anergic_until"] is None
 
     evidence2 = _build_evidence("anergy-2", uids=["http-1"])
     t_cell.db.get_generated_regexes.return_value = _accepted_domain_regex()
     with patch(
         "modules.t_cell.t_cell.time.time",
-        return_value=4000.0 + t_cell.anergy_ttl_seconds + 1,
+        return_value=4001.0,
     ):
         t_cell._process_evidence_message(_message_for(evidence2))
 
@@ -497,7 +496,8 @@ def test_t_cell_no_match_becomes_anergic_and_expires(tmp_path):
         transition["reason"]
         for transition in storage.get_transitions(cell["cell_key"])
     ]
-    assert "anergy_expired" in transitions
+    assert "anergy_expired" not in transitions
+    assert "no_regex_match" not in transitions
     assert cell["state"] == STATE_ANTIGEN_RECOGNIZED
 
 
