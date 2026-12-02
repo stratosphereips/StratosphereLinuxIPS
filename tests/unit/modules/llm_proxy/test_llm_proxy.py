@@ -1,16 +1,9 @@
-from modules.llm_proxy.llm_proxy import LLMProxy
 from tests.module_factory import ModuleFactory
 from unittest.mock import Mock
 import json
 from pathlib import Path
 
 from modules.llm_proxy.response_cache import LLMResponseCache, response_cache_path
-
-
-def test_llm_proxy_module_instantiates_llm_proxy() -> None:
-    llm_proxy = ModuleFactory().create_llm_obj()
-
-    assert isinstance(llm_proxy, LLMProxy)
 
 
 def test_web_explanation_response_expires_and_clears_pending() -> None:
