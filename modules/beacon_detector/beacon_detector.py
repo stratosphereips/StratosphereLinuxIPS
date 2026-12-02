@@ -487,7 +487,9 @@ class BeaconDetector(IModule):
             # nothing is lost, the next save writes what this one could not
             if now >= self.next_warning_time:
                 self.print(
-                    "Beaconing checkpoint busy; retaining changed windows for retry.",
+                    "Could not save beaconing progress to disk because the "
+                    "database is busy. No data was lost, Slips will try "
+                    "again at the next save.",
                     0,
                     1,
                 )
