@@ -297,7 +297,7 @@ modules:
   # ml_linear_model, ml_online_model
   disable:
     - template
-    # Numeric beaconing replaces the legacy RNN by default. Remove to compare both.
+    # The beaconing module replaces this old module. Remove this line to run both.
     - rnn_cc_detection
 
   # For each line in timeline file there is a timestamp.
@@ -913,60 +913,59 @@ network_discovery:
 #############################
 
 beaconing:
-  # Analyze numeric connection timing and sizes. Restart Slips to change this.
-  # Disable rnn_cc_detection in modules.disable to avoid running two C2 detectors and TensorFlow.
+  # Finds connections that repeat on a regular schedule, like malware calling
+  # its C2 server. Restart Slips after changing this.
   enabled: true
 
   packet_timing:
-    # Collect bounded packet timing summaries inside individual TCP connections.
+    # Also look for small messages that repeat inside one long TCP connection.
+    # Uses some extra CPU per packet.
     enabled: true
-    # Also examine pure ACKs and TCP keepalive probes. These produce info only.
-    # Leave off to reduce ordinary transport-maintenance records.
+    # Also look at pure ACKs and TCP keepalives. They can only set info
+    # evidence. Leave off for less noise.
     include_acks: false
-    # On these server ports, regular small client data without a recognized
-    # application protocol is suspicious. Requires handshake and server data;
-    # recognized TLS/HTTP/etc., ACKs and keepalives remain informational.
+    # Ports where TLS is expected. Regular small messages with no known
+    # protocol on these ports set a stronger evidence. Empty list turns it off.
     expected_tls_ports: [443]
-    # Severity of the stronger heartbeat finding. Lower it to reduce its impact
-    # on the source host score.
+    # Threat level of that stronger evidence: info, low, medium, high or
+    # critical. Lower it so it adds less to the score of the host.
     suspicious_threat_level: medium
 
-  # Connections needed in a channel before judging repetition. More reduces
-  # accidental patterns but takes longer to detect slow beacons. Range: 6-512.
+  # How many connections are needed before Slips checks for a schedule.
+  # Higher gives fewer false matches, but slow beacons take longer to find.
+  # Range: 6-512.
   min_connections: 12
-  # Seconds the observations must span. Prevents a brief burst of requests from
-  # appearing to be a sustained beacon; lower for short tests. Range: 0-31536000.
+  # Seconds the connections must cover. This stops a short burst from looking
+  # like a beacon. Lower it for short tests. Range: 0-31536000.
   min_span_seconds: 30.0
-  # Shortest repeating interval to examine, in seconds. Smaller values include
-  # faster request loops and can find more ordinary application traffic. Range: 0.001-86400.
+  # Shortest repeat interval to look for, in seconds. Lower also matches fast
+  # loops of normal programs. Range: 0.001-86400.
   min_period_seconds: 0.1
-  # Longest repeating interval, in seconds. Daily callbacks need many days of
-  # observations; increase retention_hours to cover those observations. Range: 0.001-604800.
+  # Longest repeat interval to look for, in seconds. For beacons that are
+  # days apart, raise retention_hours too. Range: 0.001-604800.
   max_period_seconds: 86400.0
-  # Allowed timing error as a fraction of one interval: 0.25 permits +/-25%.
-  # Larger values tolerate more irregular timing but also match more benign traffic.
-  # Range: 0.01-0.45. Applies to start times, delays after replies, and burst starts.
+  # How far a connection can be from its schedule. 0.25 allows 25% earlier or
+  # later. Higher finds less regular beacons, and more normal traffic.
+  # Range: 0.01-0.45.
   jitter_tolerance: 0.25
-  # Fraction of intervals that must follow the recurring pattern. 0.8 requires
-  # 80%. Lower values tolerate interruptions but produce more chance matches.
-  # Range: 0.6-1. At least half must still be single, directly observed cycles.
+  # Part of the connections that must follow the schedule. 0.8 means 80%.
+  # Lower allows more interruptions, and gives more false matches.
+  # Range: 0.6-1.
   min_support: 0.8
-  # Hours of packet history retained across time windows and restarts of this
-  # output directory. Expired windows are removed at checkpoint. Range: 1-8760.
-  # Must cover max_period_seconds; twelve daily connections need at least 264 hours.
+  # Hours that connections are remembered, also after a restart with the same
+  # output directory. Can't be shorter than max_period_seconds. 12 connections
+  # that are one day apart need at least 264. Range: 1-8760.
   retention_hours: 72.0
-  # Seconds before re-reporting a pattern lost and then found again in one channel.
-  # Continuing count milestones, a changed timing method or a period changing by
-  # at least 2x can report earlier. A silence longer than this value and four
-  # periods starts fresh observation collection.
+  # Seconds before a beacon that stopped and came back is reported again.
+  # A beacon that keeps going, or changes its schedule, is reported sooner.
   # Range: 1-2592000.
   alert_cooldown_seconds: 3600.0
-  # Reviewed numeric classifier for resemblance to C2 examples. Empty string
-  # disables classification while retaining strong-periodicity findings. No pickle is loaded.
+  # Model used to check if a beacon looks like known malware C2.
+  # Set to '' to only report the beacons, without this check.
   model_file: modules/beaconing/model.json
-  # Minimum pattern score for a LOW suspected-C2 finding, never a malware probability.
-  # Slips also enforces the model's validation threshold and trained protocols.
-  # Raising this reduces findings but misses more C2 examples. Range: 0.5-1.
+  # Lowest score needed to report a beacon as suspected C2. The score is not
+  # the chance of an infection. Higher gives fewer evidence and misses more
+  # C2. Range: 0.5-1.
   c2_score_threshold: 0.5
 
 #############################
