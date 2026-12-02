@@ -347,3 +347,25 @@ def test_internal_tuning_values_are_not_read_from_yaml() -> None:
     conf.read_configuration.side_effect = lambda s, k, d: {"min_events": 9}
     with pytest.raises(ValueError):
         PacketTimingSettings.from_config(conf)
+
+
+def test_settings_are_read_from_the_old_beaconing_section() -> None:
+    """slips.yaml files written before the rename must keep working."""
+    from modules.beacon_detector.settings import (
+        BeaconingSettings,
+        PacketTimingSettings,
+    )
+    from slips_files.common.parsers.config_parser import ConfigParser
+
+    parser = object.__new__(ConfigParser)
+    parser.config = {
+        "beaconing": {
+            "min_connections": 20,
+            "packet_timing": {"enabled": False},
+        }
+    }
+    assert BeaconingSettings.from_config(parser).min_connections == 20
+    assert PacketTimingSettings.from_config(parser).enabled is False
+
+    parser.config["beacon_detector"] = {"min_connections": 30}
+    assert BeaconingSettings.from_config(parser).min_connections == 30

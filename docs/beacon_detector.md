@@ -54,6 +54,7 @@ modules:
 If you use your own configuration file, for example `-c permanent/pcap-analysis/slips.yaml`:
 
 - Add the `beacon_detector` section to it. Files copied before this module existed don't get it automatically.
+- A `beaconing:` section from an older config file is still read when the same option is not in `beacon_detector:`. Rename it when you can.
 - Without the section, the module still runs with its built-in defaults.
 - The Configuration tab of the web interface only shows what is in the file. A missing section there doesn't mean the module is off.
 

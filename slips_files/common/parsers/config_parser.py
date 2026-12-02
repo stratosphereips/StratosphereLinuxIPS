@@ -666,12 +666,14 @@ class ConfigParser(object):
         Returns True if beacon_detector.enabled is set to true in slips.yaml.
         Anything other than a real boolean true counts as disabled.
         """
-        return (
-            self.read_configuration(
-                Modules.BEACON_DETECTOR.value, "enabled", True
-            )
-            is True
+        missing = object()
+        enabled = self.read_configuration(
+            Modules.BEACON_DETECTOR.value, "enabled", missing
         )
+        if enabled is missing:
+            # the old section name, from before the module was renamed
+            enabled = self.read_configuration("beaconing", "enabled", True)
+        return enabled is True
 
     def use_local_p2p(self):
         return self.read_configuration("local_p2p", "use_p2p", False)

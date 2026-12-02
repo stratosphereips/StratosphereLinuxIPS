@@ -28,6 +28,30 @@ PACKET_TIMING_USER_OPTIONS = (
     "suspicious_threat_level",
 )
 
+# slips.yaml sections used before this module was called beacon_detector.
+# Still read, so that existing config files keep working.
+LEGACY_SECTION = "beaconing"
+
+
+def read_option(conf: Any, name: str, default: Any) -> Any:
+    """
+    Reads one option from the beacon_detector section of slips.yaml. If
+    the option is not there, it is read from the old beaconing section.
+
+    Parameters:
+        conf: the ConfigParser of slips.
+        name: the option to read.
+        default: returned when neither section has the option.
+    """
+    missing = object()
+    value = conf.read_configuration(
+        Modules.BEACON_DETECTOR.value, name, missing
+    )
+    if value is missing:
+        return conf.read_configuration(LEGACY_SECTION, name, default)
+    return value
+
+
 # lowest and highest value accepted for each number in BeaconingSettings
 BEACONING_ALLOWED_RANGES = {
     "min_connections": (6, 512),
@@ -127,9 +151,7 @@ class BeaconingSettings:
             conf: the ConfigParser of slips.
         """
         options_from_config = {
-            option.name: conf.read_configuration(
-                Modules.BEACON_DETECTOR.value, option.name, option.default
-            )
+            option.name: read_option(conf, option.name, option.default)
             for option in fields(cls)
             if option.name in USER_OPTIONS
         }
@@ -233,9 +255,7 @@ class PacketTimingSettings:
         Parameters:
             conf: the ConfigParser of slips.
         """
-        options_from_config = conf.read_configuration(
-            Modules.BEACON_DETECTOR.value, "packet_timing", {}
-        )
+        options_from_config = read_option(conf, "packet_timing", {})
         if not isinstance(options_from_config, dict) or set(
             options_from_config
         ) - set(PACKET_TIMING_USER_OPTIONS):

@@ -357,3 +357,35 @@ def test_is_beacon_detector_enabled_accepts_only_a_real_boolean(
     parser = object.__new__(ConfigParser)
     with patch.object(parser, "read_configuration", return_value=configured_value):
         assert parser.is_beacon_detector_enabled() is expected
+
+
+@pytest.mark.parametrize(
+    "config,expected",
+    [
+        ({"beaconing": {"enabled": False}}, False),
+        ({"beaconing": {"enabled": True}}, True),
+        ({}, True),
+        # the new section wins over the old one
+        (
+            {
+                "beacon_detector": {"enabled": True},
+                "beaconing": {"enabled": False},
+            },
+            True,
+        ),
+        (
+            {
+                "beacon_detector": {"enabled": False},
+                "beaconing": {"enabled": True},
+            },
+            False,
+        ),
+    ],
+)
+def test_is_beacon_detector_enabled_reads_the_old_beaconing_section(
+    config: dict, expected: bool
+) -> None:
+    """slips.yaml files written before the rename must keep working."""
+    parser = object.__new__(ConfigParser)
+    parser.config = config
+    assert parser.is_beacon_detector_enabled() is expected
