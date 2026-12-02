@@ -16,7 +16,7 @@ from typing import Any, Iterator
 from modules.beaconing.detector import BeaconingDetector, ConnectionSummary
 from modules.beaconing.model import PatternModel
 from modules.beaconing.settings import BeaconingSettings
-from tools.beaconing import MIN_ANSWERED_FRACTION
+from modules.beaconing.tools import MIN_ANSWERED_FRACTION
 
 
 def parse_zeek_number(zeek_conn: dict[str, Any], field: str) -> float:
