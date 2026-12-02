@@ -393,16 +393,16 @@ Enable the run-specific local interface with `-w`:
 ./slips.py -e 1 -f dataset/test7-malicious.pcap -w
 ```
 
-Then open `http://localhost:55000/`. You can also enable it with `web_interface.enabled: true` in `config/slips.yaml` and change `web_interface.port`.
+- Open `http://localhost:55000/`.
+- Or enable it in `config/slips.yaml` with `web_interface.enabled: true`. The port is `web_interface.port`.
+- Tabs: Overview, Alerts, Evidence and Hosts, with search, sorting and filters.
+- You can click from an alert to its evidence to its flows.
+- More details: [Local web interface](web_interface.md).
+- Docker on Linux: use `--net=host`. The web interface only listens on localhost, so normal port publishing can't reach it.
+
 Use `-w --web-port 55002` to select a different port for one run without
 changing that file. The flag accepts 1–65535 and overrides the configured port.
 It does not enable the page by itself: use `-w` or `web_interface.enabled: true`.
-
-The interface is read-only, binds only to `127.0.0.1`, and shows exactly the run that launched it. It is not a receiver for remote Slips systems and is not a multi-instance database selector. It reads this run's Redis database, `output/<run>/databases/flows.sqlite`, `output/<run>/error.log`, and current process metrics. Its own operational log is `output/<run>/web_interface/server.log`.
-
-The Overview, Alerts, Evidence, and Hosts tabs provide sorting, search, filters, module health, alert-to-evidence-to-flow drill-down, all evidence including records outside alerts, and host identity/DNS/TI/traffic context. See [Local web interface](web_interface.md) for exact data sources and behavior.
-
-On Linux, a Docker container must use `--net=host` to reach the intentionally loopback-only listener. Ordinary Docker port publishing cannot forward to a service bound to the container's own loopback address.
 
 ## Saving the database
 
@@ -976,8 +976,8 @@ or
 - ```-D``` or  ```--daemon``` Run slips in daemon mode
 - ```-k``` or  ```--killall``` Kill all unused redis servers
 - `--list-instances` List accessible running Slips instances from all checkouts.
-- `--stop [PID|all]` Gracefully stop the sole running instance, a selected PID, or all instances from this checkout.
-- `--restart [PID]` Stop a running daemon and start it again with its original arguments and working directory, using the Python environment invoking this command.
+- `--stop [PID|all]` Stop the only running instance, a chosen PID, or all instances from this folder.
+- `--restart [PID]` Stop a running daemon and start it again with its original arguments.
 - ```-m``` or  ```--multiinstance``` Run multiple instances of slips, don't overwrite the old one
 - ```-P``` or  ```--port``` The redis-server port to use
 - ```--keep-history``` Keep the previous live run's detections and web history in the same `-o` folder (starts fresh if there is none). Redis DB 0 is cleared.
