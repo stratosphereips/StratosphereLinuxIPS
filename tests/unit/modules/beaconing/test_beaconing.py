@@ -153,7 +153,10 @@ def test_checkpoint_busy_preserves_dirty_and_shutdown_closes(code: int | None, f
     module.store = Mock()
     store = module.store
     module.store.save.side_effect = error
-    module._checkpoint(force=True)
+    if factory == "create_beaconing_obj":
+        module._save_channels(force=True)
+    else:
+        module._checkpoint(force=True)
     assert module.print.called
     module.shutdown_gracefully()
     store.close.assert_called_once()

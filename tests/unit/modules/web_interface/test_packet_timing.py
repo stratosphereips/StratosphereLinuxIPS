@@ -28,7 +28,7 @@ def test_packet_gaps_and_saved_decision_render_in_real_investigation(
         starttime=base + 304, times=[base + i * 30 for i in range(11)] + [base + 304],
         lengths=[124] + [28] * 10 + [52], is_orig=False, service=["ssl"],
     )
-    finding = module.packet_detector.process(flow, "network")
+    finding = module.packet_timing_detector.check_packet_timing(flow, "network")
     assert finding is not None
     record = {
         "id": "packet-gap-test", "evidence_type": finding["evidence_type"],

@@ -108,7 +108,7 @@ from slips_files.common.p2p_reports import (
     get_first_evidence_in_peer_report,
     extract_all_evidence_from_peer_report,
 )
-from slips_files.core.database.sqlite_db.packet_flows import find_packet_flow
+from slips_files.core.database.sqlite_db.database import SQLiteDB
 from slips_files.common.web_auth import (
     SESSION_TTL_SECONDS,
     is_locked_out,
@@ -5930,7 +5930,9 @@ class RunDataReader:
                         packet = evidence.get("detection_details", {}).get(
                             "packet", {}
                         )
-                        matched = find_packet_flow(connection, packet)
+                        matched = SQLiteDB.find_flow_containing_packet(
+                            connection, packet
+                        )
                         if matched:
                             uids = [matched["uid"]]
         if not total_uids:
