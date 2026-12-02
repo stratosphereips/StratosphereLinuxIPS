@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from statistics import median
 from typing import Any
 
-from slips_files.common.anomaly_detection import robust_location_scale
+from modules.anomaly_detection_services.utils import get_median_and_spread
 from slips_files.common.flow_direction import is_tcp_initiator_known
 from .settings import Settings
 
@@ -157,7 +157,7 @@ def rhythm(gaps: list[float], settings: Settings) -> dict[str, float]:
         if direct < 0.5 or support < settings.min_support:
             continue
         adjusted = [gaps[i] / multiples[i] for i in matches]
-        center, scale = robust_location_scale(adjusted, 0)
+        center, scale = get_median_and_spread(adjusted, 0)
         missed = sum(multiples[i] > 1 for i in matches) / len(gaps)
         result = {
             "period": center,
@@ -248,7 +248,7 @@ def features(events: list[Observation], settings: Settings) -> dict[str, Any]:
         ("packets_sent", [e.packets_sent for e in events]),
         ("packets_received", [e.packets_received for e in events]),
     ):
-        center, scale = robust_location_scale(values, 0)
+        center, scale = get_median_and_spread(values, 0)
         result[name] = center
         result[name + "_variation"] = min(100.0, scale / max(center, 1e-6))
         result[name + "_peak_ratio"] = max(values) / max(center, 1.0)
