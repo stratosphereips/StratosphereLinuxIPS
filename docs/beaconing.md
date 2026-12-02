@@ -287,9 +287,9 @@ Run the commands from the root of the repository.
 3. Extract the numbers, train, then test:
 
    ```bash
-   python -m tools.beaconing.evaluate manifest.json --output output/beaconing/features.json
-   python -m tools.beaconing.train output/beaconing/features.json --output output/beaconing/candidate.json
-   python -m tools.beaconing.evaluate test-manifest.json --model output/beaconing/candidate.json \
+   python -m modules.beaconing.tools.evaluate manifest.json --output output/beaconing/features.json
+   python -m modules.beaconing.tools.train output/beaconing/features.json --output output/beaconing/candidate.json
+   python -m modules.beaconing.tools.evaluate test-manifest.json --model output/beaconing/candidate.json \
      --output output/beaconing/test-results.json
    ```
 
