@@ -581,21 +581,15 @@ class ZeekInputUtils:
         cmd.extend(self._get_packet_timing_zeek_args())
         return cmd
 
-    def _is_packet_timing_enabled(self) -> bool:
+    def _is_beaconing_module_going_to_run(self) -> bool:
         """
-        Returns True if the beaconing module is going to run and the user
-        left beaconing.packet_timing.enabled set to true in slips.yaml.
+        Returns True if beaconing.enabled is true in slips.yaml and the
+        module is not listed in modules.disable.
         """
         conf = self.input.conf
-        packet_timing_config = conf.read_configuration(
-            Modules.BEACONING.value, "packet_timing", {}
-        )
-        if not isinstance(packet_timing_config, dict):
-            return False
         disabled_modules = conf.read_configuration("modules", "disable", [])
         return (
-            packet_timing_config.get("enabled") is True
-            and conf.is_beaconing_enabled()
+            conf.is_beaconing_enabled()
             and Modules.BEACONING.value not in disabled_modules
         )
 
@@ -606,15 +600,21 @@ class ZeekInputUtils:
         when packet timing is disabled, so zeek doesn't do work nobody
         reads.
         """
-        if not self._is_packet_timing_enabled():
+        if not self._is_beaconing_module_going_to_run():
             return []
         # imported here because importing the beaconing module at the top
         # of this file would load it even when it's disabled
         from modules.beaconing.settings import PacketTimingSettings
 
+        # read the settings the same way the beaconing module does, so a
+        # config file without a packet_timing section gets the same default
+        # here and there. otherwise the module waits for a log that zeek
+        # never writes.
         packet_timing_settings = PacketTimingSettings.from_config(
             self.input.conf
         )
+        if not packet_timing_settings.enabled:
+            return []
         return [
             os.path.join(os.getcwd(), "zeek-scripts", "packet-timing.zeek"),
             "-e",
