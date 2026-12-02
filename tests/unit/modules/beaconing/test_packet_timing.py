@@ -291,27 +291,36 @@ def test_packet_summary_parser_and_channel_roundtrip(format_: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "packet_enabled,beacon_enabled,module_disabled",
+    "packet_timing_section,beacon_enabled,module_disabled,expected_loaded",
     [
-        (False, True, False),
-        (True, True, False),
-        (True, False, False),
-        (True, True, True),
+        ({"enabled": False}, True, False, False),
+        ({"enabled": True}, True, False, True),
+        ({"enabled": True}, False, False, False),
+        ({"enabled": True}, True, True, False),
+        # a config file without the packet_timing section uses the default,
+        # which is enabled, exactly like the beaconing module does
+        (None, True, False, True),
+        (None, False, False, False),
     ],
 )
-def test_packet_collector_is_loaded_only_when_explicitly_enabled(
-    packet_enabled: bool, beacon_enabled: bool, module_disabled: bool
+def test_zeek_loads_packet_timing_script_when_the_module_expects_it(
+    packet_timing_section: dict | None,
+    beacon_enabled: bool,
+    module_disabled: bool,
+    expected_loaded: bool,
 ) -> None:
-    """Keep packet events out of the default capture path.
-
-    Parameters:
-        packet_enabled: Nested collector switch.
-        beacon_enabled: Parent module switch.
-        module_disabled: Whether the module is explicitly disabled by name.
+    """
+    Zeek must load packet-timing.zeek exactly when the beaconing module is
+    going to read packet_timing.log, also when slips.yaml has no
+    packet_timing section.
     """
     factory = ModuleFactory()
-    module = factory.create_beaconing_obj(
-        packet_timing={"enabled": packet_enabled}
+    settings = {}
+    if packet_timing_section is not None:
+        settings["packet_timing"] = packet_timing_section
+    module = factory.create_beaconing_obj(**settings)
+    assert module.packet_timing_settings.enabled is (
+        packet_timing_section is None or packet_timing_section["enabled"]
     )
     input_process = factory.create_input_obj("", InputType.PCAP)
     input_process.conf = module.conf
@@ -330,12 +339,10 @@ def test_packet_collector_is_loaded_only_when_explicitly_enabled(
     ) as builder:
         builder.return_value.build.return_value = ["zeek"]
         command = input_process.zeek_utils._construct_zeek_cmd("test.pcap")
-    loaded = any(
+    is_loaded = any(
         argument.endswith("packet-timing.zeek") for argument in command
     )
-    assert loaded is (
-        packet_enabled and beacon_enabled and not module_disabled
-    )
+    assert is_loaded is expected_loaded
 
 
 def test_internal_tuning_values_are_not_read_from_yaml() -> None:
