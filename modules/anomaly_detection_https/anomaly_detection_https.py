@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Dict, Optional, Set, List, Any
 
 from slips_files.common.abstracts.imodule import IModule
-from slips_files.common.anomaly_detection import (
-    quantile,
-    robust_location_scale,
+from modules.anomaly_detection_services.utils import (
+    get_quantile,
+    get_median_and_spread,
 )
 from slips_files.common.flow_classifier import FlowClassifier
 from slips_files.common.log_rotation import RotatingTextLog
@@ -123,14 +123,14 @@ class EWMAStats:
         Returns:
             Interpolated sample quantile.
         """
-        return quantile(values, q)
+        return get_quantile(values, q)
 
     def update_min_std_floor(self) -> None:
         """Update the bounded, smoothed scale floor from recent residuals."""
         if len(self.residuals) < 5:
             return
         q10 = self._quantile(self.residuals, 0.10)
-        _, sigma_mad = robust_location_scale(self.residuals, min_scale=0.0)
+        _, sigma_mad = get_median_and_spread(self.residuals, min_spread=0.0)
         candidate = self.floor_scale * max(q10, sigma_mad, self.floor_min)
         candidate = min(self.floor_max, max(self.floor_min, candidate))
         beta = min(1.0, max(0.0, self.floor_update_beta))
@@ -159,7 +159,7 @@ class EWMAStats:
         values = self.value_window
         if len(values) < 7:
             return self.zscore(value)
-        med, robust_sigma = robust_location_scale(values, self.min_std_floor)
+        med, robust_sigma = get_median_and_spread(values, self.min_std_floor)
         return abs(float(value) - med) / robust_sigma
 
     def calibrate_empirical_threshold(
@@ -175,7 +175,7 @@ class EWMAStats:
             self.empirical_threshold = float(default_threshold)
             return
 
-        med, robust_sigma = robust_location_scale(
+        med, robust_sigma = get_median_and_spread(
             self.training_values, self.min_std_floor
         )
         if robust_sigma <= 0:
