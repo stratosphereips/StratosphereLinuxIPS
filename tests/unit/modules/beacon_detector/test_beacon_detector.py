@@ -190,19 +190,19 @@ def test_continuing_reports_grow_logarithmically_and_allow_c2_upgrade() -> None:
         module.check_conn_flow(payload(i))
     records = [call.args[0] for call in module.db.set_evidence.call_args_list]
     assert [
-        record.detection_details["beacon_detector"]["connections"] for record in records
+        record.detection_details["beaconing"]["connections"] for record in records
     ] == [12, 108, 1004, 10028]
     assert len(records) == 4
     assert module.model.score.call_count < 320
     assert all(len(record.uid) <= 32 for record in records)
-    assert records[-1].detection_details["beacon_detector"]["window_connections"] == 128
+    assert records[-1].detection_details["beaconing"]["window_connections"] == 128
     assert "Continuing" in records[-1].description
     module.model.score.return_value = 0.999
     for i in range(10032, 10064):
         module.check_conn_flow(payload(i))
     upgrade = module.db.set_evidence.call_args.args[0]
     assert upgrade.evidence_type == EvidenceType.SUSPECTED_C2_CHANNEL
-    assert not upgrade.detection_details["beacon_detector"]["continuation"]
+    assert not upgrade.detection_details["beaconing"]["continuation"]
 
 
 def test_capacity_notice_requires_new_evictions() -> None:
