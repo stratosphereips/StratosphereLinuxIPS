@@ -41,7 +41,7 @@ analyzed directly when it already includes this log.
 
 Keep `parameters.tcp_inactivity_timeout` longer than the expected callback gap.
 Slips defaults to 60 minutes. Zeek's own five-minute default would split callbacks
-spaced 300.7 seconds apart into separate connections. Lowering `min_events` can
+spaced 300.7 seconds apart into separate connections. Lowering the minimum event count can
 speed experiments, but a conservative configuration retains the default 12
 events and requires strong timing and size agreement.
 
@@ -158,31 +158,18 @@ be viewed later but ordinary flow history cannot replace missing packet timings.
 ## Parameters
 
 All options below are under `beaconing.packet_timing` and require restarting
-Slips to change collection. The existing beaconing period range and maximum
-missed cycles also apply to fitting packet intervals.
+Slips to change collection. The technical thresholds (minimum events 12, window
+64, summary every 8 events, 2048 tracked connections, 30 s minimum age, 1 s minimum
+interval, 60 s minimum span, 512 byte payload limit, support 0.9 and jitter 0.1,
+stronger rule support 0.95, jitter 0.05, 128 byte messages, 0.9 same-size fraction,
+confidence 0.85 and 0.6) are fixed in `modules/beaconing/settings.py`.
 
 | Option | Default | What it does and why |
 |---|---|---|
 | `enabled` | `false` | Loads the Zeek collector and consumes its summaries. Opt in to the packet-event processing cost. |
 | `include_acks` | `false` | Also collect pure ACK and non-advancing one-byte probe timing. Keep off to reduce transport-maintenance noise; these findings always remain info. |
-| `min_events` | `12` | Require this many events in one direction of one connection. More reduces chance patterns and delays slow-beacon detection. Range 8–256. |
-| `window_events` | `64` | Maximum recent timestamps and lengths retained per direction/category. Must cover `min_events`; range 12–256. |
-| `emit_every` | `8` | Additional events between collector summaries. Larger values reduce log/Redis/database work and delay recognizing changes. Range 1–256. |
-| `max_connections` | `2048` | Maximum concurrent collector states; additional connections are skipped until space becomes available. Range 16–16384. |
-| `min_connection_age_seconds` | `30` | Ignore early connection traffic before collecting events, keeping handshakes and startup exchanges out of timing windows. Range 0–86400. |
-| `min_interval_seconds` | `1` | Minimum spacing between retained events. A faster burst resets the window; it is not downsampled into artificial regularity. Range 0.01–86400. |
-| `min_span_seconds` | `60` | Minimum elapsed time across the window, avoiding findings from a brief burst. Range 0–604800. |
-| `max_payload_bytes` | `512` | Larger data packets reset their directional window, excluding bulk transfers from sparse heartbeat analysis. Range 1–65535. |
-| `min_support` | `0.9` | Fraction of gaps required to follow the fitted interval for ordinary periodicity. Range 0.8–1. |
-| `jitter_tolerance` | `0.1` | Allowed timing error relative to the period; 0.1 allows ±10%. Range 0.01–0.25. |
-| `suspicious_min_support` | `0.95` | Stricter fraction of fitting gaps required for scored heartbeat evidence. Range 0.9–1. |
-| `suspicious_max_jitter` | `0.05` | Largest robust timing variation allowed for scored heartbeats, relative to the period. Range 0.001–0.1. |
-| `small_payload_bytes` | `128` | Largest median application message size for the stronger rule; must not exceed `max_payload_bytes`. Range 1–4096. |
-| `uniform_size_fraction` | `0.9` | Fraction of events with the same payload length required for the stronger rule. Range 0.8–1. |
 | `expected_tls_ports` | `[443]` | Ports where a regular small-data channel with no recognized application protocol deserves closer attention. Recognized TLS/HTTP/etc. are excluded from the stronger rule. Up to 64 ports; an empty list disables this escalation. |
 | `suspicious_threat_level` | `medium` | Severity assigned to the stronger finding. Supports info, low, medium, high or critical. Lower it to reduce its contribution to host scoring. |
-| `suspicious_confidence` | `0.85` | Confidence used for the stronger finding; multiplied by threat weight for scoring. Range 0–1. |
-| `periodic_confidence` | `0.6` | Confidence for informational rhythms. Their zero threat weight still gives a zero score contribution. Range 0–1. |
 
 Zeek documents the processing cost and sequence-number semantics of its
 [`tcp_packet` event](https://docs.zeek.org/en/v8.0.5/scripts/base/bif/plugins/Zeek_TCP.events.bif.zeek.html#id-tcp_packet).
