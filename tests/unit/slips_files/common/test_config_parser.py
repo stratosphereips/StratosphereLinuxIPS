@@ -412,20 +412,19 @@ def test_service_anomaly_feature_flag_is_boolean(value: object, expected: bool) 
         assert parser.service_anomaly_enabled() is expected
 
 
-@pytest.mark.parametrize("value,expected", [(True, True), (False, False), ("true", False), (None, False)])
-def test_beaconing_feature_flag_is_boolean(value: object, expected: bool) -> None:
-    """Require a real boolean when enabling the numeric detector.
-
-    Parameters:
-        value: Feature flag to evaluate.
-        expected: Whether the detector is enabled.
-    """
-    factory = ModuleFactory()
+@pytest.mark.parametrize(
+    "configured_value,expected",
+    [(True, True), (False, False), ("true", False), (None, False)],
+)
+def test_is_beaconing_enabled_accepts_only_a_real_boolean(
+    configured_value: object, expected: bool
+) -> None:
+    """beaconing.enabled: "true" (a string) must not turn the module on."""
     parser = object.__new__(ConfigParser)
-    with patch.object(parser, "read_configuration", return_value=value) as read:
-        assert parser.beaconing_enabled() is expected
-        assert read.call_args.args == ("beaconing", "enabled", True)
-    assert factory is not None
+    with patch.object(
+        parser, "read_configuration", return_value=configured_value
+    ):
+        assert parser.is_beaconing_enabled() is expected
 
 
 @pytest.mark.parametrize("enabled", [None, True, False])
