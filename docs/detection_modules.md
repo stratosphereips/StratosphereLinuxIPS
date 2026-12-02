@@ -989,14 +989,14 @@ of vertical port scan.
 
 ### Horizontal port scans
 
-Slips detects TCP and UDP horizontal port scans. It considers an IP performing a horizontal port scan if it contacted 6 or more destination IPs on the same port with not established connections.
+- Slips counts the different IPs a source tries on the same port, in the last minute and in the last 30 minutes. These periods don't depend on Slips time windows.
+- It reads the TCP flags of each flow to tell new connection attempts apart from what's left of old connections.
+- Connections with no data, ACK/FIN probes and UDP with no answer are checked separately.
+- IPs that the source connected to successfully a short while ago are treated as reconnections, not as new targets.
+- The confidence depends on what the traffic looks like, not on the number of packets.
+- Detection starts right away, and no port is skipped, 443 included.
 
-Slips reports evidence of a horizontal portscan based on a log scale.
-meaning every 10, 100, 1000 ports scanned will generate an evidence.
-This avoids generating one port scan alert per flow in a long scan.
-
-To minimize false positives, Slips ignores the broadcast IP 255.255.255.255 if it's the source or the
-destination of horizontal port scans, and ignores all resolved IPs if they're the destination of port scans.
+See [Horizontal port scans](horizontal_port_scans.md) for the exact rules, settings and limits.
 
 
 ### PING Sweeps

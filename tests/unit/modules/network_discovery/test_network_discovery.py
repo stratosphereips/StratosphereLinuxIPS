@@ -1,224 +1,94 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
+import json
 import pytest
 from unittest.mock import (
     Mock,
+    patch,
 )
 
-from slips_files.core.flows.zeek import (
-    DHCP,
-)
-from slips_files.core.structures.evidence import (
-    EvidenceType,
-)
 from tests.module_factory import ModuleFactory
+from tests.unit.modules.network_discovery.test_dhcp_scan import (
+    dhcp_request,
+)
+from tests.unit.modules.network_discovery.test_horizontal_portscans import (
+    conn,
+)
 
 
 @pytest.mark.parametrize(
-    "flow_info, existing_dhcp_flows, "
-    "expected_set_dhcp_flow_calls, "
-    "expected_get_dhcp_flows_calls",
+    "scan_type,dropped_count_attribute,setting_in_warning",
     [
-        # Testcase 1: First DHCP request in timewindow
         (
-            {
-                "flow": DHCP(
-                    starttime="1726676568.14378",
-                    uids=["1234"],
-                    client_addr="",
-                    server_addr="",
-                    host_name="",
-                    smac="",
-                    requested_addr="192.168.1.100",
-                ),
-                "twid": "timewindow5",
-            },
-            {},
-            1,
-            1,
+            "horizontal",
+            "dropped_due_to_memory_limit",
+            "horizontal_max_source_port_pairs",
         ),
-        # Testcase 2: Multiple DHCP requests,
-        # but not enough to trigger evidence
         (
-            {
-                "flow": DHCP(
-                    starttime="1726676568.14378",
-                    uids=["1234"],
-                    client_addr="192.168.1.2",
-                    server_addr="",
-                    host_name="",
-                    smac="",
-                    requested_addr="192.168.1.101",
-                ),
-                "twid": "timewindow5",
-            },
-            {
-                "192.168.1.100": ["uid1234", "uid2345"],
-                "192.168.1.102": ["uid3456", "uid4567"],
-            },
-            1,
-            2,
+            "vertical",
+            "dropped_due_to_memory_limit",
+            "vertical_max_source_destination_pairs",
         ),
     ],
 )
-def test_check_dhcp_scan_no_evidence(
-    flow_info,
-    existing_dhcp_flows,
-    expected_set_dhcp_flow_calls,
-    expected_get_dhcp_flows_calls,
-):
-    network_discovery = ModuleFactory().create_network_discovery_obj()
-    network_discovery.minimum_requested_addrs = 4
-
-    network_discovery.db.get_dhcp_requested_addrs = Mock()
-    network_discovery.db.get_dhcp_requested_addrs.return_value = (
-        existing_dhcp_flows
+def test_memory_limit_warning_is_printed_once_a_minute(
+    scan_type: str, dropped_count_attribute: str, setting_in_warning: str
+) -> None:
+    """
+    When a port scan detector drops what it follows because it's full, the
+    user is told which settings to raise, but not on every flow.
+    """
+    module = ModuleFactory().create_network_discovery_obj()
+    new_flow = dict(
+        data=json.dumps(
+            dict(
+                profileid="profile_192.168.1.2",
+                twid="timewindow0",
+                flow=conn(0),
+            )
+        )
     )
-    network_discovery.db.add_dhcp_requested_addr = Mock()
-    network_discovery.db.set_evidence = Mock()
-    profileid = flow_info["flow"].saddr
-    network_discovery.check_dhcp_scan(
-        profileid, flow_info["twid"], flow_info["flow"]
-    )
+    # each main() reads the 4 channels, only new_flow has a msg
+    module.get_msg = Mock(side_effect=[new_flow, None, None, None] * 2)
+    module.horizontal_ps.check = Mock()
+    module.vertical_ps.check = Mock()
+    module.print = Mock()
+    detector = getattr(module, f"{scan_type}_ps").detector
 
-    assert (
-        network_discovery.db.get_dhcp_requested_addrs.call_count
-        == expected_get_dhcp_flows_calls
-    )
-    assert (
-        network_discovery.db.add_dhcp_requested_addr.call_count
-        == expected_set_dhcp_flow_calls
-    )
-    assert network_discovery.db.set_evidence.call_count == 0
+    with patch(
+        "modules.network_discovery.network_discovery.time.monotonic"
+    ) as clock:
+        clock.return_value = 0
+        setattr(detector, dropped_count_attribute, 4)
+        module.main()
+        # more is dropped a second later
+        clock.return_value = 1
+        setattr(detector, dropped_count_attribute, 8)
+        module.main()
 
-    network_discovery.db.add_dhcp_requested_addr.assert_called_with(
-        profileid,
-        flow_info["twid"],
-        flow_info["flow"].requested_addr,
-    )
-
-
-def test_check_dhcp_scan_with_evidence():
-    flow = DHCP(
-        starttime="1726676568.14378",
-        uids=["1234"],
-        client_addr="192.168.1.2",
-        server_addr="",
-        host_name="",
-        smac="",
-        requested_addr="192.168.1.104",
-    )
-    twid = "timewindow5"
-
-    existing_dhcp_flows = {
-        "192.168.1.100": ["uid1234"],
-        "192.168.1.101": ["uid5678"],
-        "192.168.1.102": ["uid3456"],
-        "192.168.1.103": ["uid7890"],
-    }
-
-    network_discovery = ModuleFactory().create_network_discovery_obj()
-    network_discovery.minimum_requested_addrs = 4
-
-    network_discovery.db.get_dhcp_requested_addrs = Mock()
-    network_discovery.db.get_dhcp_requested_addrs.return_value = (
-        existing_dhcp_flows
-    )
-    network_discovery.db.add_dhcp_requested_addr = Mock()
-    network_discovery.db.set_evidence = Mock()
-    profileid = f"profile_{flow.saddr}"
-    network_discovery.check_dhcp_scan(profileid, twid, flow)
-
-    assert network_discovery.db.get_dhcp_requested_addrs.call_count == 2
-    assert network_discovery.db.add_dhcp_requested_addr.call_count == 1
-    assert network_discovery.db.set_evidence.call_count == 1
-    network_discovery.db.add_dhcp_requested_addr.assert_called_with(
-        profileid,
-        twid,
-        flow.requested_addr,
-    )
-
-    called_evidence = network_discovery.db.set_evidence.call_args[0][0]
-    assert called_evidence.evidence_type == EvidenceType.DHCP_SCAN
-    assert called_evidence.attacker.value == flow.saddr
-    assert called_evidence.profile.ip == flow.saddr
-    assert called_evidence.timewindow.number == int(
-        twid.replace("timewindow", "")
-    )
-    assert set(called_evidence.uid) == set()
-    assert called_evidence.timestamp == flow.starttime
+    warnings = [
+        call.args[0]
+        for call in module.print.call_args_list
+        if setting_in_warning in call.args[0]
+    ]
+    assert len(warnings) == 1
+    assert warnings[0].startswith(f"The {scan_type} port scan detection")
+    # the flows are still checked
+    assert module.vertical_ps.check.call_count == 2
 
 
-@pytest.mark.parametrize(
-    "timestamp, profileid, twid, uids, "
-    "number_of_requested_addrs, expected_description",
-    [
-        # Testcase 1: Minimum DHCP requests
-        (
-            "2023-04-01 12:00:00",
-            "profile_192.168.1.100",
-            "timewindow5",
-            ["uid1234", "uid5678"],
-            4,
-            "Performing a DHCP scan by requesting 4 "
-            "different IP addresses. Confidence: 0.8. by Slips",
-        ),
-        # Testcase 2: Multiple DHCP requests
-        (
-            "2023-04-01 13:00:00",
-            "profile_10.0.0.1",
-            "timewindow10",
-            ["uid9012", "uid1357"],
-            8,
-            "Performing a DHCP scan by requesting 8 "
-            "different IP addresses. Confidence: 0.8. by Slips",
-        ),
-        # Testcase 3: Large number of DHCP requests
-        (
-            "2023-04-02 10:00:00",
-            "profile_172.16.1.50",
-            "timewindow25",
-            ["uid1111", "uid2222", "uid3333"],
-            16,
-            "Performing a DHCP scan by requesting 16 "
-            "different IP addresses. Confidence: 0.8. by Slips",
-        ),
-    ],
-)
-def test_set_evidence_dhcp_scan(
-    timestamp,
-    profileid,
-    twid,
-    uids,
-    number_of_requested_addrs,
-    expected_description,
-):
-    network_discovery = ModuleFactory().create_network_discovery_obj()
-    network_discovery.db.set_evidence = Mock()
-    saddr = profileid.split("_")[-1]
-    flow = DHCP(
-        starttime=timestamp,
-        uids=uids,
-        client_addr=saddr,
-        server_addr="",
-        host_name="",
-        smac="",
-        requested_addr="",
-    )
+def test_closed_timewindow_is_forgotten_by_the_dhcp_scan() -> None:
+    """
+    The DHCP requests counted in a timewindow are dropped when it closes,
+    the ones of other timewindows are kept.
+    """
+    module = ModuleFactory().create_network_discovery_obj()
+    for twid in ("timewindow1", "timewindow2"):
+        module.dhcp_scan.check("profile_192.0.2.1", twid, dhcp_request(0))
 
-    network_discovery.set_evidence_dhcp_scan(
-        profileid, twid, flow, number_of_requested_addrs
-    )
+    module.cleanup_cache_dicts(["profile", "192.0.2.1", "timewindow1"])
 
-    assert network_discovery.db.set_evidence.call_count == 1
-
-    called_evidence = network_discovery.db.set_evidence.call_args[0][0]
-    assert called_evidence.evidence_type == EvidenceType.DHCP_SCAN
-    assert called_evidence.attacker.value == profileid.split("_")[-1]
-    assert called_evidence.profile.ip == profileid.split("_")[-1]
-    assert called_evidence.timewindow.number == int(
-        twid.replace("timewindow", "")
-    )
-    assert set(called_evidence.uid) == set(uids)
-    assert called_evidence.timestamp == timestamp
-    assert called_evidence.description == expected_description
+    remaining_timewindows = [
+        client[3] for client in module.dhcp_scan.requests_of_clients
+    ]
+    assert remaining_timewindows == ["timewindow2"]

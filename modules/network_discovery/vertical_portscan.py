@@ -2,6 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 from slips_files.common.slips_utils import utils
+from collections.abc import Callable
+import time
+
+from .scan_detector import Finding, ScanFlow
+from .scan_settings import ScanSettings
+from .vertical_detector import VerticalDetector
 from slips_files.core.structures.evidence import (
     Evidence,
     ProfileID,
@@ -19,28 +25,44 @@ from slips_files.core.structures.flow_attributes import (
     Protocol,
 )
 
+# how often slips' own P2P connections are read from the database again
+P2P_REFRESH_SECONDS = 5
+MAX_P2P_TUPLES = 8192
+# an evidence lists at most this many flow uids
+MAX_EVIDENCE_UIDS = 20
+
 
 class VerticalPortscan:
     """
-    Here's how the detection of vertical portscans is done
-    1. Slips retrieves all destination IPs of the not
-    established flows on TCP and UDP protocols
-    2. For each dst IP, slips checks the amount of
-    destination ports we connected to
-    3. then we trigger evidence based on a log scaled of the pkts seen
-        during the attack
-        so we set an evidence every 10, 100, 1000 etc.
-            log(10 pkts) = one evidence
-            log(100 pkts) = another evidence
-
-        this scaled is done to avoid duplicate evidence
-
-    4. Once the timewindow ends, Slips resets
-     all counters, we go back to step 1
+    Gives each flow to the VerticalDetector once, and sets a
+    VERTICAL_PORT_SCAN evidence when a source fails to reach many ports of
+    the same host.
     """
 
-    def __init__(self, db):
+    def __init__(
+        self,
+        db: object,
+        settings: ScanSettings | None = None,
+        get_network_id: Callable | None = None,
+    ) -> None:
+        """
+        Parameters:
+            db: the slips database manager.
+            settings: the network_discovery settings. the defaults are
+                used if not given.
+            get_network_id: HorizontalPortscan.get_network_id(), to tell which
+                network a flow was seen in. the interface of the flow is
+                used if not given.
+        """
         self.db = db
+        self.settings = settings or ScanSettings()
+        self.settings.validate()
+        self.detector = VerticalDetector(self.settings)
+        self.get_network_id = get_network_id
+        # slips' own P2P connections in both directions, as
+        # (src ip, src port, dst ip, dst port)
+        self.p2p_connection_tuples: set[tuple] = set()
+        self.next_p2p_refresh_time = 0.0
         # to keep track of the max dports reported per timewindow
         self.cached_thresholds_per_tw = {}
         # The minimum amount of scanned ports to trigger an evidence
@@ -129,10 +151,28 @@ class VerticalPortscan:
             )
         )
 
-    def check(self, profileid: ProfileID, twid: TimeWindow):
+    def check(
+        self,
+        profileid: ProfileID,
+        twid: TimeWindow,
+        flow: dict | None = None,
+        interpreted_state: str = "",
+    ) -> None:
         """
-        sets an evidence if a vertical portscan is detected
+        Checks for vertical port scans by the given profile.
+
+        Parameters:
+            profileid: the profile of the source IP.
+            twid: the timewindow the evidence is set in.
+            flow: the flow as sent in the new_flow channel. only this flow
+                is checked. when not given, all the destinations of the
+                profile are checked using the database instead.
+            interpreted_state: "Established" or "Not Established" as decided by
+                the profiler. used for flows without packet history.
         """
+        if flow is not None:
+            self.check_flow(profileid, twid, flow, interpreted_state)
+            return
         # When scanning an open port, the connection will appear as
         # ESTABLISHED.
         # Open ports are typically very few compared to the full port range.
@@ -211,3 +251,140 @@ class VerticalPortscan:
                     }
 
                     self.set_evidence_vertical_portscan(evidence_details)
+
+    def check_flow(
+        self,
+        profileid: ProfileID,
+        twid: TimeWindow,
+        profiler_flow: dict,
+        interpreted_state: str = "",
+    ) -> None:
+        """
+        Checks if a flow makes its source a vertical port scanner, using
+        only what the detector remembers (nothing is read from redis).
+
+        Parameters:
+            profileid: the profile of the source IP of the flow.
+            twid: the timewindow the evidence is set in.
+            profiler_flow: the flow as sent in the new_flow channel.
+            interpreted_state: "Established" or "Not Established" as decided by
+                the profiler. used for flows without packet history.
+        """
+        if (
+            not isinstance(profiler_flow, dict)
+            or profiler_flow.get("saddr") != profileid.ip
+        ):
+            return
+        flow = ScanFlow.build_from_flow(
+            profiler_flow,
+            interpreted_state or profiler_flow.get("interpreted_state", ""),
+        )
+        if flow is None:
+            return
+        if self.get_network_id:
+            network_id = self.get_network_id(flow)
+        else:
+            network_id = flow.interface
+        if network_id is None:
+            return
+        if self._is_p2p_flow(flow):
+            return
+        finding = self.detector.process_flow(flow, network_id)
+        if finding is None:
+            return
+        self._set_evidence_of_finding(profileid, twid, flow, finding)
+        if finding.threat_level in {"medium", "high"}:
+            self.db.mark_ip_as_port_scanner(flow.src, str(twid))
+
+    def _is_p2p_flow(self, flow: ScanFlow) -> bool:
+        """
+        Checks if a TCP flow is one of slips' own P2P connections, those
+        aren't port scans.
+        """
+        if flow.proto != "tcp":
+            return False
+        now = time.monotonic()
+        if now >= self.next_p2p_refresh_time:
+            self.next_p2p_refresh_time = now + P2P_REFRESH_SECONDS
+            self._refresh_p2p_connections()
+        return (
+            flow.src,
+            flow.sport,
+            flow.dst,
+            flow.dport,
+        ) in self.p2p_connection_tuples
+
+    def _refresh_p2p_connections(self) -> None:
+        """
+        Reads slips' own P2P connections from the database again. It's
+        done every few seconds instead of on every flow to keep the checks
+        cheap.
+        """
+        self.p2p_connection_tuples.clear()
+        for connection in self.db.get_authenticated_p2p_connections():
+            try:
+                local_ip = str(connection["local_ip"])
+                local_port = int(connection["local_port"])
+                remote_ip = str(connection["remote_ip"])
+                remote_port = int(connection["remote_port"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            self.p2p_connection_tuples.add(
+                (local_ip, local_port, remote_ip, remote_port)
+            )
+            self.p2p_connection_tuples.add(
+                (remote_ip, remote_port, local_ip, local_port)
+            )
+            if len(self.p2p_connection_tuples) >= MAX_P2P_TUPLES:
+                break
+
+    def _set_evidence_of_finding(
+        self,
+        profileid: ProfileID,
+        twid: TimeWindow,
+        flow: ScanFlow,
+        finding: Finding,
+    ) -> None:
+        """
+        Sets a VERTICAL_PORT_SCAN evidence for a scan found by the detector.
+
+        Parameters:
+            profileid: the profile of the scanning IP.
+            twid: the timewindow the evidence is set in.
+            flow: the flow that triggered the finding.
+            finding: the scan to report.
+        """
+        scanned_port_count = finding.target_count or len(finding.probes)
+        uids = list(
+            finding.sample_uids
+            or tuple(
+                probe.uid for probe in finding.probes[-MAX_EVIDENCE_UIDS:]
+            )
+        )
+        if finding.is_count_estimated:
+            count_prefix = "approximately "
+            period_text = "over the continuing scan"
+        else:
+            count_prefix = ""
+            period_text = "within"
+        description = (
+            f"Vertical port scan from {flow.src} to {flow.dst}: "
+            f"{count_prefix}{scanned_port_count} distinct {flow.proto.upper()} destination ports "
+            f"{period_text} {finding.window_seconds:g} seconds. "
+            f"{finding.reason}. Confidence: {finding.confidence:g}."
+        )
+        self.db.set_evidence(
+            Evidence(
+                evidence_type=EvidenceType.VERTICAL_PORT_SCAN,
+                attacker=Attacker(Direction.SRC, IoCType.IP, flow.src),
+                victim=Victim(Direction.DST, IoCType.IP, flow.dst),
+                threat_level=ThreatLevel[finding.threat_level.upper()],
+                confidence=finding.confidence,
+                description=description,
+                profile=profileid,
+                timewindow=twid,
+                uid=uids,
+                timestamp=flow.start_time,
+                proto=Proto(flow.proto),
+            )
+        )
