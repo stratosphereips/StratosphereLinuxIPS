@@ -4,12 +4,13 @@ from dataclasses import asdict
 from unittest.mock import Mock, patch
 
 import pytest
+
+from modules.supported_module_names import Modules
 from slips_files.common.flow_classifier import FlowClassifier
-from slips_files.common.slips_utils import utils
 from slips_files.common.input_type import InputType
+from slips_files.common.slips_utils import utils
 from slips_files.core.input_profilers.zeek import ZeekJSON, ZeekTabs
 from tests.module_factory import ModuleFactory
-from modules.supported_module_names import Modules
 
 
 def summary(**changes: object) -> dict:
@@ -72,9 +73,7 @@ def test_periodic_packets_require_context_for_suspicion(
     module = ModuleFactory().create_beacon_detector_obj(
         packet_timing={"enabled": True, "include_acks": True}
     )
-    finding = module.packet_timing_detector.check_packet_timing(
-        summary(**changes), "network"
-    )
+    finding = module.packet_finder.check_packet_timing(summary(**changes), "network")
     assert finding["evidence_type"] == expected
     assert finding["details"]["period"] == pytest.approx(300)
     assert finding["threat"] == (
@@ -104,33 +103,30 @@ def test_invalid_or_nonperiodic_summaries_are_ignored(changes: dict) -> None:
     """
     module = ModuleFactory().create_beacon_detector_obj(packet_timing={"enabled": True})
     assert (
-        module.packet_timing_detector.check_packet_timing(summary(**changes), "network")
-        is None
+        module.packet_finder.check_packet_timing(summary(**changes), "network") is None
     )
 
 
 def test_packet_progress_suppresses_repeats_and_downgrades() -> None:
     """Keep count-spaced reporting independent of the rolling window size."""
     module = ModuleFactory().create_beacon_detector_obj(packet_timing={"enabled": True})
-    assert module.packet_timing_detector.check_packet_timing(summary(), "network")
+    assert module.packet_finder.check_packet_timing(summary(), "network")
+    assert module.packet_finder.check_packet_timing(summary(), "network") is None
     assert (
-        module.packet_timing_detector.check_packet_timing(summary(), "network") is None
-    )
-    assert (
-        module.packet_timing_detector.check_packet_timing(
+        module.packet_finder.check_packet_timing(
             summary(times=[4000 + i * 300 for i in range(12)], event_count=20),
             "network",
         )
         is None
     )
-    continuation = module.packet_timing_detector.check_packet_timing(
+    continuation = module.packet_finder.check_packet_timing(
         summary(times=[40000 + i * 300 for i in range(12)], event_count=100),
         "network",
     )
     assert continuation["details"]["continuation"]
     assert continuation["details"]["next_report_events"] == 1000
     assert (
-        module.packet_timing_detector.check_packet_timing(
+        module.packet_finder.check_packet_timing(
             summary(
                 service=["ssl"],
                 times=[50000 + i * 300 for i in range(12)],
@@ -183,9 +179,9 @@ def test_packet_rule_configuration_changes_ports_and_scoring() -> None:
             "suspicious_confidence": 0.4,
         }
     )
-    ordinary = module.packet_timing_detector.check_packet_timing(summary(), "network")
+    ordinary = module.packet_finder.check_packet_timing(summary(), "network")
     assert ordinary["threat"] == "info"
-    configured = module.packet_timing_detector.check_packet_timing(
+    configured = module.packet_finder.check_packet_timing(
         summary(uid="C8443", dport=8443), "network"
     )
     assert configured["threat"] == "low"
@@ -217,7 +213,9 @@ def test_invalid_packet_options_fail_at_startup(changes: dict) -> None:
 
 
 @pytest.mark.parametrize("format_", ["json", "tsv"])
-def test_packet_summary_parser_and_channel_roundtrip(format_: str) -> None:
+def test_packet_summary_parser_and_redis_channel_roundtrip(
+    format_: str,
+) -> None:
     """Route summary records without publishing individual packets.
 
     Parameters:
@@ -327,33 +325,34 @@ def test_zeek_loads_packet_timing_script_when_the_module_expects_it(
 def test_internal_tuning_values_are_not_read_from_yaml() -> None:
     """Keep technical thresholds fixed: they are hardcoded, not user options."""
     from unittest.mock import Mock
-    from modules.beacon_detector.settings import (
-        PacketTimingSettings,
-        BeaconingSettings,
+
+    from modules.beacon_detector.detection_settings_reader import (
+        RepeatingConnectionSettings,
+        RepeatingPacketSettings,
     )
 
     conf = Mock()
     conf.read_configuration.side_effect = lambda section, key, default: (
-        1 if key in ("max_channels", "evaluate_every") else default
+        1 if key in ("max_checked_histories", "evaluate_every") else default
     )
     assert (
-        BeaconingSettings.from_config(conf).max_channels
-        == BeaconingSettings().max_channels
+        RepeatingConnectionSettings.from_config(conf).max_checked_histories
+        == RepeatingConnectionSettings().max_checked_histories
     )
     assert (
-        BeaconingSettings.from_config(conf).evaluate_every
-        == BeaconingSettings().evaluate_every
+        RepeatingConnectionSettings.from_config(conf).evaluate_every
+        == RepeatingConnectionSettings().evaluate_every
     )
     conf.read_configuration.side_effect = lambda s, k, d: {"min_events": 9}
     with pytest.raises(ValueError):
-        PacketTimingSettings.from_config(conf)
+        RepeatingPacketSettings.from_config(conf)
 
 
 def test_settings_are_read_from_the_old_beaconing_section() -> None:
     """slips.yaml files written before the rename must keep working."""
-    from modules.beacon_detector.settings import (
-        BeaconingSettings,
-        PacketTimingSettings,
+    from modules.beacon_detector.detection_settings_reader import (
+        RepeatingConnectionSettings,
+        RepeatingPacketSettings,
     )
     from slips_files.common.parsers.config_parser import ConfigParser
 
@@ -364,8 +363,8 @@ def test_settings_are_read_from_the_old_beaconing_section() -> None:
             "packet_timing": {"enabled": False},
         }
     }
-    assert BeaconingSettings.from_config(parser).min_connections == 20
-    assert PacketTimingSettings.from_config(parser).enabled is False
+    assert RepeatingConnectionSettings.from_config(parser).min_connections == 20
+    assert RepeatingPacketSettings.from_config(parser).enabled is False
 
     parser.config["beacon_detector"] = {"min_connections": 30}
-    assert BeaconingSettings.from_config(parser).min_connections == 30
+    assert RepeatingConnectionSettings.from_config(parser).min_connections == 30

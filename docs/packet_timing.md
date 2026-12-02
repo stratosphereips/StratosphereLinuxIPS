@@ -98,7 +98,7 @@ All options are under `beacon_detector.packet_timing` in `config/slips.yaml`. Re
 | `expected_tls_ports` | `[443]` | Ports where TLS is expected. Regular small messages with no known protocol on these ports set `SUSPICIOUS_PACKET_HEARTBEAT`. Up to 64 ports. An empty list turns that evidence off. |
 | `suspicious_threat_level` | `medium` | Threat level of `SUSPICIOUS_PACKET_HEARTBEAT`: `info`, `low`, `medium`, `high` or `critical`. Lower it so it adds less to the score of the host. |
 
-The values below are fixed in `modules/beacon_detector/settings.py`. They are not options of `config/slips.yaml`.
+The values below are fixed in `modules/beacon_detector/detection_settings_reader.py`. They are not options of `config/slips.yaml`.
 
 | Fixed value | Meaning |
 |---|---|

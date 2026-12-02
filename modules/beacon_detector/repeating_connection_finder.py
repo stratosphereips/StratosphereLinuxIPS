@@ -11,7 +11,8 @@ from typing import Any
 
 from modules.anomaly_detection_services.utils import get_median_and_spread
 from slips_files.common.flow_direction import is_tcp_initiator_known
-from .settings import BeaconingSettings
+
+from .detection_settings_reader import RepeatingConnectionSettings
 
 # a time so far in the past that it means "this never happened"
 NEVER = -1e30
@@ -23,7 +24,7 @@ MAX_TIMESTAMP = 253402300799
 MAX_FLOW_NUMBER = 1e16
 # zeek connection states where the destination replied to the source
 ANSWERED_TCP_STATES = {"sf", "s1", "s2", "s3", "rsto", "rstr", "established"}
-# the evidence kinds that channels remember their last alert time for
+# the evidence kinds that histories remember their last alert time for
 EVIDENCE_KINDS = {"periodic", "c2"}
 
 
@@ -53,12 +54,20 @@ def _is_multicast_mac(mac: Any) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
-class ConnectionSummary:
+class ConnectionMeasurements:
     """
     The few numbers of one connection that are needed to look for
     beaconing. src is the IP that started the connection.
-    The packet timing detector also uses this class to describe one
-    packet, so that it can use the same math.
+
+    Usage:
+    - Built from a conn flow with from_flow(), then given to
+      RepeatingConnectionFinder.add_connection().
+    - RepeatingPacketFinder also uses it to describe one packet, so that
+      it can use the same math.
+
+    Why it is needed:
+    - Thousands of connections are kept in memory, and a whole flow is
+      much bigger than these numbers.
     """
 
     uid: str
@@ -81,9 +90,11 @@ class ConnectionSummary:
     timewindow: int = 0
 
     @classmethod
-    def from_flow(cls, flow: dict[str, Any]) -> "ConnectionSummary | None":
+    def from_flow(
+        cls, flow: dict[str, Any]
+    ) -> "ConnectionMeasurements | None":
         """
-        Builds a ConnectionSummary from a conn flow.
+        Builds a ConnectionMeasurements from a conn flow.
 
         Parameters:
             flow: a slips conn flow as a dict.
@@ -208,7 +219,7 @@ def _pick_periods_to_try(sorted_gaps: list[float]) -> set[float]:
 
 
 def _measure_fit_to_period(
-    gaps: list[float], period: float, settings: BeaconingSettings
+    gaps: list[float], period: float, settings: RepeatingConnectionSettings
 ) -> dict[str, float]:
     """
     Checks how well the gaps follow the given period.
@@ -257,7 +268,7 @@ def _measure_fit_to_period(
 
 
 def find_repeating_interval(
-    gaps: list[float], settings: BeaconingSettings
+    gaps: list[float], settings: RepeatingConnectionSettings
 ) -> dict[str, float]:
     """
     Looks for one period (in seconds) that most of the gaps follow.
@@ -300,7 +311,9 @@ def find_repeating_interval(
 
 
 def _find_burst_start_times(
-    start_times: list[float], gaps: list[float], settings: BeaconingSettings
+    start_times: list[float],
+    gaps: list[float],
+    settings: RepeatingConnectionSettings,
 ) -> list[float]:
     """
     Some beacons open a few connections quickly one after the other, then
@@ -336,7 +349,7 @@ def _find_burst_start_times(
 
 
 def _summarise_sizes_and_durations(
-    connections: list[ConnectionSummary],
+    connections: list[ConnectionMeasurements],
 ) -> dict[str, float]:
     """
     Returns, for the bytes, packets and duration of the connections:
@@ -364,7 +377,8 @@ def _summarise_sizes_and_durations(
 
 
 def extract_timing_features(
-    connections: list[ConnectionSummary], settings: BeaconingSettings
+    connections: list[ConnectionMeasurements],
+    settings: RepeatingConnectionSettings,
 ) -> dict[str, Any]:
     """
     Checks if the given connections repeat on a regular schedule, and
@@ -376,7 +390,7 @@ def extract_timing_features(
     - burst-to-burst: time between groups of connections.
 
     Parameters:
-        connections: connections of one channel, oldest first.
+        connections: connections of one history, oldest first.
         settings: the limits to use.
 
     Returns:
@@ -440,19 +454,27 @@ def extract_timing_features(
 
 
 @dataclass
-class Channel:
+class ConnectionHistory:
     """
     The latest connections from one source IP to one destination IP, port
     and protocol, plus what we already reported about them.
-    A channel is not tied to a slips time window, because a slow beacon
-    needs connections from many time windows to be seen.
+
+    Usage:
+    - Created and updated by RepeatingConnectionFinder.
+    - Read by BeaconDetector to build the evidence, and by
+      ConnectionHistorySaver to save it to disk.
+
+    Why it is needed:
+    - A schedule is visible only across many connections. A history is
+      not tied to a slips time window, because a slow beacon needs
+      connections from many time windows to be seen.
     """
 
     # oldest first. the deque drops the oldest when it is full.
-    connections: deque[ConnectionSummary]
+    connections: deque[ConnectionMeasurements]
     # start time of the newest connection
     last_seen: float
-    # connections added since the last time we checked this channel
+    # connections added since the last time we checked this history
     new_connections_since_check: int = 0
     last_check_time: float = NEVER
     # evidence kind ("periodic" or "c2") -> time of the last evidence
@@ -465,46 +487,57 @@ class Channel:
     reports: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
-class BeaconEngine:
+class RepeatingConnectionFinder:
     """
-    Groups connections into channels and checks each channel for beaconing
-    every few new connections.
-    To never use too much memory, it keeps a limited number of channels
-    and a limited number of connections in each. When full, the channels
-    that were not used for the longest time are dropped.
+    Groups connections into histories and checks each history for
+    beaconing every few new connections.
+
+    Usage:
+    - BeaconDetector and tools/capture_replay_evaluator.py call
+      add_connection() for every conn flow, then should_alert() for the
+      histories that turn out to be regular.
+
+    Why it is needed:
+    - It never uses too much memory or CPU: it keeps a limited number of
+      histories and of connections in each, and drops the histories that
+      were not used for the longest time when full.
     """
 
-    def __init__(self, settings: BeaconingSettings) -> None:
+    def __init__(self, settings: RepeatingConnectionSettings) -> None:
         settings.validate()
         self.settings = settings
-        # channels with at least min_connections connections. these are
+        # histories with at least min_connections connections. these are
         # the ones we check for beaconing.
         # both dicts are ordered from the least to the most recently used
-        self.channels: OrderedDict[str, Channel] = OrderedDict()
-        # channels that do not have min_connections connections yet. kept
+        self.checked_histories: OrderedDict[str, ConnectionHistory] = (
+            OrderedDict()
+        )
+        # histories that do not have min_connections connections yet. kept
         # in their own dict so that a scan to thousands of IPs can not
-        # push the real channels out of memory.
-        self.candidates: OrderedDict[str, Channel] = OrderedDict()
+        # push the real histories out of memory.
+        self.short_histories: OrderedDict[str, ConnectionHistory] = (
+            OrderedDict()
+        )
         # uids of the flows we already added, to skip repeated ones
         self.seen_uids: OrderedDict[str, None] = OrderedDict()
-        # keys of the channels that changed, or were removed, since the
+        # keys of the histories that changed, or were removed, since the
         # last save to disk
-        self.changed_channel_keys: set[str] = set()
-        self.deleted_channel_keys: set[str] = set()
+        self.changed_history_keys: set[str] = set()
+        self.deleted_history_keys: set[str] = set()
         # start time of the newest flow seen so far. used as "now" when
         # deciding what is too old, so that old PCAPs work too.
         self.newest_flow_time = 0.0
-        # how many channels and candidates were dropped for lack of space
-        self.evictions = 0
-        self.candidate_evictions = 0
+        # how many histories and short histories were dropped for lack of space
+        self.dropped_checked_histories = 0
+        self.dropped_short_histories = 0
         # flows that arrived out of order or were too old to use
         self.late_flows = 0
 
     def add_connection(
-        self, connection: ConnectionSummary, network_id: str, now: float
+        self, connection: ConnectionMeasurements, network_id: str, now: float
     ) -> tuple[str, dict[str, Any]] | None:
         """
-        Adds a connection to its channel, and checks the channel for
+        Adds a connection to its history, and checks the history for
         beaconing if enough new connections were added since the last
         check. Checking on every single flow would cost too much CPU.
 
@@ -516,11 +549,11 @@ class BeaconEngine:
                 checks.
 
         Returns:
-            (key of the channel, dict of extract_timing_features()) when
-            the channel was checked and is beaconing. otherwise None.
+            (key of the history, dict of extract_timing_features()) when
+            the history was checked and is beaconing. otherwise None.
         """
         settings = self.settings
-        channel_key = json.dumps(
+        history_key = json.dumps(
             [
                 network_id,
                 connection.src,
@@ -541,36 +574,38 @@ class BeaconEngine:
         if connection.timestamp < oldest_time_to_keep:
             self.late_flows += 1
             return None
-        channel = self._get_or_create_channel(
-            channel_key, connection, oldest_time_to_keep
+        history = self._get_or_create_history(
+            history_key, connection, oldest_time_to_keep
         )
-        if channel_key in self.channels:
-            self.channels.move_to_end(channel_key)
+        if history_key in self.checked_histories:
+            self.checked_histories.move_to_end(history_key)
         else:
-            self.candidates.move_to_end(channel_key)
-        self._drop_old_connections(channel, connection, oldest_time_to_keep)
-        if any(c.uid == connection.uid for c in channel.connections):
+            self.short_histories.move_to_end(history_key)
+        self._drop_old_connections(history, connection, oldest_time_to_keep)
+        if any(c.uid == connection.uid for c in history.connections):
             return None
-        self._insert_connection(channel, connection)
-        self.changed_channel_keys.add(channel_key)
+        self._insert_connection(history, connection)
+        self.changed_history_keys.add(history_key)
         if (
-            channel_key in self.candidates
-            and len(channel.connections) >= settings.min_connections
+            history_key in self.short_histories
+            and len(history.connections) >= settings.min_connections
         ):
-            self._promote_candidate(channel_key, channel, oldest_time_to_keep)
-        if not self._is_check_due(channel, now):
+            self._move_to_checked_histories(
+                history_key, history, oldest_time_to_keep
+            )
+        if not self._is_check_due(history, now):
             return None
-        channel.new_connections_since_check = 0
-        channel.last_check_time = now
-        stats = extract_timing_features(list(channel.connections), settings)
-        channel.is_beaconing = bool(stats)
+        history.new_connections_since_check = 0
+        history.last_check_time = now
+        stats = extract_timing_features(list(history.connections), settings)
+        history.is_beaconing = bool(stats)
         if not stats:
             # the beaconing stopped. if it comes back it is reported as a
             # new pattern, not as the old one continuing.
-            for report in channel.reports.values():
+            for report in history.reports.values():
                 report["interrupted"] = True
             return None
-        return channel_key, stats
+        return history_key, stats
 
     @staticmethod
     def _get_uid_key(network_id: str, uid: str) -> str:
@@ -581,7 +616,8 @@ class BeaconEngine:
         """Forgets the oldest uids when we remember too many."""
         max_uids = min(
             MAX_SEEN_UIDS,
-            self.settings.max_channels * self.settings.window_connections,
+            self.settings.max_checked_histories
+            * self.settings.window_connections,
         )
         while len(self.seen_uids) > max_uids:
             self.seen_uids.popitem(last=False)
@@ -600,135 +636,142 @@ class BeaconEngine:
         self._trim_seen_uids()
         return True
 
-    def _get_or_create_channel(
+    def _get_or_create_history(
         self,
-        channel_key: str,
-        connection: ConnectionSummary,
+        history_key: str,
+        connection: ConnectionMeasurements,
         oldest_time_to_keep: float,
-    ) -> Channel:
+    ) -> ConnectionHistory:
         """
-        Returns the channel with this key. A new channel starts as a
-        candidate. If there is no space for it, the candidate that was not
+        Returns the history with this key. A new history starts as a
+        short history. If there is no space, the short history not
         used for the longest time is dropped.
         """
-        channel = self.channels.get(channel_key) or self.candidates.get(
-            channel_key
-        )
-        if channel is not None:
-            return channel
-        if len(self.candidates) >= self.settings.max_candidates:
-            dropped_key, dropped_channel = self.candidates.popitem(last=False)
-            self.mark_channel_deleted(dropped_key)
-            # dropping a channel that expired anyway is not worth counting
-            if dropped_channel.last_seen >= oldest_time_to_keep:
-                self.candidate_evictions += 1
-        channel = Channel(
+        history = self.checked_histories.get(
+            history_key
+        ) or self.short_histories.get(history_key)
+        if history is not None:
+            return history
+        if len(self.short_histories) >= self.settings.max_short_histories:
+            dropped_key, dropped_history = self.short_histories.popitem(
+                last=False
+            )
+            self.mark_history_as_deleted(dropped_key)
+            # dropping a history that expired anyway is not worth counting
+            if dropped_history.last_seen >= oldest_time_to_keep:
+                self.dropped_short_histories += 1
+        history = ConnectionHistory(
             deque(maxlen=self.settings.min_connections), connection.timestamp
         )
-        self.candidates[channel_key] = channel
-        self.deleted_channel_keys.discard(channel_key)
-        return channel
+        self.short_histories[history_key] = history
+        self.deleted_history_keys.discard(history_key)
+        return history
 
     def _drop_old_connections(
         self,
-        channel: Channel,
-        new_connection: ConnectionSummary,
+        history: ConnectionHistory,
+        new_connection: ConnectionMeasurements,
         oldest_time_to_keep: float,
     ) -> None:
         """
-        Removes the connections of the channel that should not be mixed
+        Removes the connections of the history that should not be mixed
         with the new connection:
-        - all of them, if the channel was beaconing and then went quiet
+        - all of them, if the history was beaconing and then went quiet
           for much longer than its period. what comes now is a new
           pattern.
         - the ones older than the retention time.
-        A channel left with no connections starts from zero again.
+        A history left with no connections starts from zero again.
         """
         settings = self.settings
         reported_period = max(
-            (report["period"] for report in channel.reports.values()),
+            (report["period"] for report in history.reports.values()),
             default=0,
         )
         if (
-            channel.connections
+            history.connections
             and reported_period
-            and new_connection.timestamp - channel.last_seen
+            and new_connection.timestamp - history.last_seen
             > max(
                 settings.alert_cooldown_seconds,
                 reported_period * (settings.max_missed + 2),
             )
         ):
-            channel.connections.clear()
+            history.connections.clear()
         while (
-            channel.connections
-            and channel.connections[0].timestamp < oldest_time_to_keep
+            history.connections
+            and history.connections[0].timestamp < oldest_time_to_keep
         ):
-            channel.connections.popleft()
-        if not channel.connections:
-            channel.total_connections = 0
-            channel.new_connections_since_check = 0
-            channel.is_beaconing = False
-            channel.reports.clear()
-            channel.last_alert.clear()
-            channel.last_check_time = NEVER
+            history.connections.popleft()
+        if not history.connections:
+            history.total_connections = 0
+            history.new_connections_since_check = 0
+            history.is_beaconing = False
+            history.reports.clear()
+            history.last_alert.clear()
+            history.last_check_time = NEVER
 
     def _insert_connection(
-        self, channel: Channel, connection: ConnectionSummary
+        self, history: ConnectionHistory, connection: ConnectionMeasurements
     ) -> None:
         """
-        Adds the connection to the channel, keeping the connections sorted
+        Adds the connection to the history, keeping the connections sorted
         by start time even when flows arrive out of order.
         """
         if (
-            channel.connections
-            and connection.timestamp < channel.connections[-1].timestamp
+            history.connections
+            and connection.timestamp < history.connections[-1].timestamp
         ):
             self.late_flows += 1
             sorted_connections = sorted(
-                [*channel.connections, connection],
+                [*history.connections, connection],
                 key=lambda c: c.timestamp,
             )
-            max_connections = channel.connections.maxlen
-            channel.connections = deque(
+            max_connections = history.connections.maxlen
+            history.connections = deque(
                 sorted_connections[-max_connections:],
                 maxlen=max_connections,
             )
         else:
-            channel.connections.append(connection)
-        channel.last_seen = max(channel.last_seen, connection.timestamp)
-        channel.total_connections += 1
-        channel.new_connections_since_check += 1
+            history.connections.append(connection)
+        history.last_seen = max(history.last_seen, connection.timestamp)
+        history.total_connections += 1
+        history.new_connections_since_check += 1
 
-    def _promote_candidate(
-        self, channel_key: str, channel: Channel, oldest_time_to_keep: float
+    def _move_to_checked_histories(
+        self,
+        history_key: str,
+        history: ConnectionHistory,
+        oldest_time_to_keep: float,
     ) -> None:
         """
-        Moves a candidate that now has enough connections to
-        self.channels, and lets it keep up to window_connections
-        connections. If self.channels is full, the channel that was not
+        Moves a short history that now has enough connections to
+        self.checked_histories, and lets it keep up to window_connections
+        connections. If self.checked_histories is full, the history that was not
         used for the longest time is dropped.
         """
-        if len(self.channels) >= self.settings.max_channels:
-            dropped_key, dropped_channel = self.channels.popitem(last=False)
-            self.mark_channel_deleted(dropped_key)
-            if dropped_channel.last_seen >= oldest_time_to_keep:
-                self.evictions += 1
-        self.candidates.pop(channel_key)
-        channel.connections = deque(
-            channel.connections, maxlen=self.settings.window_connections
+        if len(self.checked_histories) >= self.settings.max_checked_histories:
+            dropped_key, dropped_history = self.checked_histories.popitem(
+                last=False
+            )
+            self.mark_history_as_deleted(dropped_key)
+            if dropped_history.last_seen >= oldest_time_to_keep:
+                self.dropped_checked_histories += 1
+        self.short_histories.pop(history_key)
+        history.connections = deque(
+            history.connections, maxlen=self.settings.window_connections
         )
-        self.channels[channel_key] = channel
+        self.checked_histories[history_key] = history
 
-    def _is_check_due(self, channel: Channel, now: float) -> bool:
+    def _is_check_due(self, history: ConnectionHistory, now: float) -> bool:
         """
-        Returns True if the channel has enough connections, and enough new
+        Returns True if the history has enough connections, and enough new
         connections and time passed since it was last checked.
-        Channels that are already beaconing are checked less often.
+        Histories that are already beaconing are checked less often.
         """
         settings = self.settings
         min_new_connections = settings.evaluate_every
         min_seconds_between_checks = settings.evaluate_interval_seconds
-        if channel.is_beaconing:
+        if history.is_beaconing:
             min_new_connections = max(
                 min_new_connections, settings.stable_evaluate_every
             )
@@ -737,32 +780,33 @@ class BeaconEngine:
                 settings.stable_evaluate_interval_seconds,
             )
         return not (
-            len(channel.connections) < settings.min_connections
-            or channel.new_connections_since_check < min_new_connections
-            or now - channel.last_check_time < min_seconds_between_checks
+            len(history.connections) < settings.min_connections
+            or history.new_connections_since_check < min_new_connections
+            or now - history.last_check_time < min_seconds_between_checks
         )
 
-    def mark_channel_deleted(self, channel_key: str) -> None:
+    def mark_history_as_deleted(self, history_key: str) -> None:
         """
-        Remembers that this channel was dropped from memory, so that the
+        Remembers that this history was dropped from memory, so that the
         next save also deletes it from disk.
         """
-        self.changed_channel_keys.discard(channel_key)
-        self.deleted_channel_keys.add(channel_key)
+        self.changed_history_keys.discard(history_key)
+        self.deleted_history_keys.add(history_key)
         # keep this set small too. it is fine to lose one, because saving
-        # also deletes every saved channel that is no longer in memory.
+        # also deletes every saved history that is no longer in memory.
         if (
-            len(self.deleted_channel_keys)
-            > self.settings.max_channels + self.settings.max_candidates
+            len(self.deleted_history_keys)
+            > self.settings.max_checked_histories
+            + self.settings.max_short_histories
         ):
-            self.deleted_channel_keys.pop()
+            self.deleted_history_keys.pop()
 
     @staticmethod
     def _has_pattern_changed(
         previous_report: dict[str, Any] | None, period: float, mode: str
     ) -> bool:
         """
-        Returns True if the channel now beacons in a different way than
+        Returns True if the history now beacons in a different way than
         what we last reported: the period at least doubled or halved, or
         the period is now measured in another way (mode).
         """
@@ -782,32 +826,32 @@ class BeaconEngine:
 
     def should_alert(
         self,
-        channel_key: str,
+        history_key: str,
         evidence_kind: str,
         timestamp: float,
         stats: dict[str, Any] | None = None,
     ) -> bool:
         """
-        Decides if a beaconing channel should be reported now, so that
+        Decides if a beaconing history should be reported now, so that
         the same beacon does not set an evidence on every check.
-        A channel is reported when:
+        A history is reported when:
         - it is the first time, or the pattern changed, or it stopped and
           came back (after alert_cooldown_seconds).
         - it keeps beaconing and its number of connections reached the
           next step (10, 100, 1000, ... with the default growth factor).
         When the answer is True, this also remembers what is being
-        reported in channel.reports, so call it only when the evidence
+        reported in history.reports, so call it only when the evidence
         is really going to be set.
 
         Parameters:
-            channel_key: key of a channel in self.channels.
+            history_key: key of a history in self.checked_histories.
             evidence_kind: "periodic" or "c2". each kind is tracked on
                 its own.
             timestamp: start time of the newest connection.
-            stats: the dict of extract_timing_features() for the channel.
+            stats: the dict of extract_timing_features() for the history.
         """
-        channel = self.channels[channel_key]
-        previous_report = channel.reports.get(evidence_kind)
+        history = self.checked_histories[history_key]
+        previous_report = history.reports.get(evidence_kind)
         period = float((stats or {}).get("period", 0))
         mode = str((stats or {}).get("mode", ""))
         has_changed = self._has_pattern_changed(previous_report, period, mode)
@@ -818,25 +862,25 @@ class BeaconEngine:
         )
         if is_continuation:
             # count from where the reported pattern started
-            count = channel.total_connections - previous_report["origin"]
+            count = history.total_connections - previous_report["origin"]
             if count < previous_report["next_count"]:
                 return False
         else:
             if (
                 not has_changed
-                and timestamp - channel.last_alert.get(evidence_kind, NEVER)
+                and timestamp - history.last_alert.get(evidence_kind, NEVER)
                 < self.settings.alert_cooldown_seconds
             ):
                 return False
-            count = len(channel.connections)
+            count = len(history.connections)
             previous_report = {
-                # connections the channel had before this pattern started
-                "origin": channel.total_connections - count,
-                "started": channel.connections[0].timestamp,
+                # connections the history had before this pattern started
+                "origin": history.total_connections - count,
+                "started": history.connections[0].timestamp,
                 "period": period,
                 "mode": mode,
             }
-        channel.reports[evidence_kind] = {
+        history.reports[evidence_kind] = {
             **previous_report,
             "next_count": get_next_report_count(
                 count, self.settings.report_growth_factor
@@ -845,21 +889,25 @@ class BeaconEngine:
             "continuation": is_continuation,
             "interrupted": False,
         }
-        channel.last_alert[evidence_kind] = timestamp
-        self.changed_channel_keys.add(channel_key)
+        history.last_alert[evidence_kind] = timestamp
+        self.changed_history_keys.add(history_key)
         return True
 
-    def get_channel_snapshot(self, channel_key: str) -> dict[str, Any]:
+    def convert_history_to_saved_dict(
+        self, history_key: str
+    ) -> dict[str, Any]:
         """
-        Returns everything needed to save one channel to disk, as a dict
-        that can be turned into json. restore() reads the same format.
+        Returns everything needed to save one history to disk, as a dict
+        that can be turned into json. load_saved_histories() reads the same
+        format.
         The IPs, port, protocol and interface are the same for all the
-        connections of a channel, so they are stored once in "endpoint".
+        connections of a history, so they are stored once in "endpoint".
         """
-        channel = (
-            self.channels.get(channel_key) or self.candidates[channel_key]
+        history = (
+            self.checked_histories.get(history_key)
+            or self.short_histories[history_key]
         )
-        newest_connection = channel.connections[-1]
+        newest_connection = history.connections[-1]
         return {
             "endpoint": [
                 newest_connection.src,
@@ -880,23 +928,23 @@ class BeaconEngine:
                     c.answered,
                     c.timewindow,
                 ]
-                for c in channel.connections
+                for c in history.connections
             ],
-            "last_alert": channel.last_alert,
-            "count": channel.total_connections,
-            "reports": channel.reports,
+            "last_alert": history.last_alert,
+            "count": history.total_connections,
+            "reports": history.reports,
         }
 
     def _rebuild_connections(
-        self, saved_channel: dict[str, Any]
-    ) -> list[ConnectionSummary | None]:
+        self, saved_history: dict[str, Any]
+    ) -> list[ConnectionMeasurements | None]:
         """
-        Turns the connections of a saved channel back into
-        ConnectionSummary objects. They go through from_flow() again so
+        Turns the connections of a saved history back into
+        ConnectionMeasurements objects. They go through from_flow() again so
         that broken values in the file are refused the same way broken
         flows are. A connection that is refused is returned as None.
         """
-        src, dst, port, proto, interface = saved_channel["endpoint"]
+        src, dst, port, proto, interface = saved_history["endpoint"]
         connections = []
         for (
             uid,
@@ -908,8 +956,8 @@ class BeaconEngine:
             packets_received,
             answered,
             timewindow,
-        ) in saved_channel["events"][-self.settings.window_connections :]:
-            connection = ConnectionSummary.from_flow(
+        ) in saved_history["events"][-self.settings.window_connections :]:
+            connection = ConnectionMeasurements.from_flow(
                 {
                     "type_": "conn",
                     "uid": uid,
@@ -932,28 +980,28 @@ class BeaconEngine:
             connections.append(connection)
         return connections
 
-    def restore(
-        self, saved_channels: list[tuple[str, dict[str, Any]]]
+    def load_saved_histories(
+        self, saved_histories: list[tuple[str, dict[str, Any]]]
     ) -> None:
         """
-        Fills the detector with channels that were saved to disk by an
+        Fills the finder with histories that were saved to disk by an
         earlier run. The time of the last check is not saved, so every
-        restored channel is checked again soon.
+        restored history is checked again soon.
 
         Parameters:
-            saved_channels: list of (channel key, dict made by
-                get_channel_snapshot()), newest channel first.
+            saved_histories: list of (history key, dict made by
+                convert_history_to_saved_dict()), newest history first.
         """
         settings = self.settings
-        max_channels_to_restore = (
-            settings.max_channels + settings.max_candidates
+        max_histories_to_load = (
+            settings.max_checked_histories + settings.max_short_histories
         )
-        # go from the oldest to the newest, so that the newest channels
+        # go from the oldest to the newest, so that the newest histories
         # end up as the most recently used ones
-        for channel_key, saved_channel in reversed(
-            saved_channels[:max_channels_to_restore]
+        for history_key, saved_history in reversed(
+            saved_histories[:max_histories_to_load]
         ):
-            connections = self._rebuild_connections(saved_channel)
+            connections = self._rebuild_connections(saved_history)
             if not connections or any(c is None for c in connections):
                 continue
             connections.sort(key=lambda c: c.timestamp)
@@ -964,12 +1012,12 @@ class BeaconEngine:
                 max_connections = settings.window_connections
             else:
                 max_connections = settings.min_connections
-            channel = Channel(
+            history = ConnectionHistory(
                 deque(connections, maxlen=max_connections),
                 connections[-1].timestamp,
                 last_alert={
                     evidence_kind: float(alert_time)
-                    for evidence_kind, alert_time in saved_channel.get(
+                    for evidence_kind, alert_time in saved_history.get(
                         "last_alert", {}
                     ).items()
                     if evidence_kind in EVIDENCE_KINDS
@@ -978,25 +1026,25 @@ class BeaconEngine:
                 # files saved by older versions have no count or reports
                 total_connections=max(
                     len(connections),
-                    int(saved_channel.get("count", len(connections))),
+                    int(saved_history.get("count", len(connections))),
                 ),
-                reports=saved_channel.get("reports", {}),
+                reports=saved_history.get("reports", {}),
             )
             if has_enough_connections:
-                channels_or_candidates = self.channels
-                capacity = settings.max_channels
+                histories_to_fill = self.checked_histories
+                capacity = settings.max_checked_histories
             else:
-                channels_or_candidates = self.candidates
-                capacity = settings.max_candidates
-            channels_or_candidates[channel_key] = channel
-            if len(channels_or_candidates) > capacity:
-                dropped_key, _ = channels_or_candidates.popitem(last=False)
-                self.mark_channel_deleted(dropped_key)
+                histories_to_fill = self.short_histories
+                capacity = settings.max_short_histories
+            histories_to_fill[history_key] = history
+            if len(histories_to_fill) > capacity:
+                dropped_key, _ = histories_to_fill.popitem(last=False)
+                self.mark_history_as_deleted(dropped_key)
             self.newest_flow_time = max(
-                self.newest_flow_time, channel.last_seen
+                self.newest_flow_time, history.last_seen
             )
-            # the network id is the first part of the channel key
-            network_id = json.loads(channel_key)[0]
+            # the network id is the first part of the history key
+            network_id = json.loads(history_key)[0]
             for connection in connections:
                 self.seen_uids[
                     self._get_uid_key(network_id, connection.uid)

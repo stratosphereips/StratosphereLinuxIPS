@@ -10,7 +10,7 @@ module SlipsPacketTiming;
 export {
     redef enum Log::ID += { LOG };
     # slips overrides these values at startup, see
-    # modules/beacon_detector/settings.py
+    # modules/beacon_detector/detection_settings_reader.py
 
     # packets needed in one direction before anything is logged
     const min_events: count = 12 &redef;

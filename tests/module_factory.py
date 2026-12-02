@@ -76,7 +76,9 @@ class ModuleFactory:
         return ModuleProcess(module, *args, **kwargs)
 
     def create_beacon_detector_obj(
-        self, output_dir: str = "output/unit_beacon_detector", **settings: object
+        self,
+        output_dir: str = "output/unit_beacon_detector",
+        **settings: object,
     ) -> object:
         """
         Creates a Beaconing module that does not need redis and does not
@@ -90,7 +92,7 @@ class ModuleFactory:
                 set in slips.yaml.
         """
         from dataclasses import fields as dc_fields
-        from modules.beacon_detector import settings as beaconing_settings
+        from modules.beacon_detector import detection_settings_reader
         from modules.beacon_detector.beacon_detector import BeaconDetector
 
         conf = Mock()
@@ -106,15 +108,21 @@ class ModuleFactory:
         }
         # tests may override the fixed internal tuning values too
         all_options = tuple(
-            f.name for f in dc_fields(beaconing_settings.BeaconingSettings)
+            f.name
+            for f in dc_fields(
+                detection_settings_reader.RepeatingConnectionSettings
+            )
         )
         all_packet_options = tuple(
-            f.name for f in dc_fields(beaconing_settings.PacketTimingSettings)
+            f.name
+            for f in dc_fields(
+                detection_settings_reader.RepeatingPacketSettings
+            )
         )
         with patch(MODULE_DB_MANAGER, return_value=db), patch.object(
-            beaconing_settings, "USER_OPTIONS", all_options
+            detection_settings_reader, "USER_OPTIONS", all_options
         ), patch.object(
-            beaconing_settings,
+            detection_settings_reader,
             "PACKET_TIMING_USER_OPTIONS",
             all_packet_options,
         ):
@@ -881,7 +889,9 @@ class ModuleFactory:
         unblocker = MagicMock(requests={})
         return CatchupMixin(
             db=Mock(get_blocking_timestamp=Mock(return_value=None)),
-            blocking_whitelist=Mock(is_whitelisted_from_blocking=Mock(return_value=False)),
+            blocking_whitelist=Mock(
+                is_whitelisted_from_blocking=Mock(return_value=False)
+            ),
             unblocker=unblocker,
             block_ip=Mock(return_value=True),
             is_blocked_in_firewall=Mock(return_value=False),
@@ -1351,7 +1361,9 @@ class ModuleFactory:
         return flow_handler
 
     @patch(DB_MANAGER, name="mock_db")
-    def create_horizontal_portscan_obj(self, mock_db: Mock, **options: object) -> object:
+    def create_horizontal_portscan_obj(
+        self, mock_db: Mock, **options: object
+    ) -> object:
         """Create scan analysis with a mocked database and real limits.
 
         Parameters:
@@ -1367,13 +1379,17 @@ class ModuleFactory:
 
         from modules.network_discovery.scan_settings import ScanSettings
 
-        mock_db.is_p2p_related_flow_batch.side_effect = lambda flows: [False] * len(flows)
+        mock_db.is_p2p_related_flow_batch.side_effect = lambda flows: [
+            False
+        ] * len(flows)
         mock_db.get_port_info.return_value = ""
         horizontal_ps = HorizontalPortscan(mock_db, ScanSettings(**options))
         return horizontal_ps
 
     @patch(DB_MANAGER, name="mock_db")
-    def create_vertical_portscan_obj(self, mock_db: Mock, **options: object) -> object:
+    def create_vertical_portscan_obj(
+        self, mock_db: Mock, **options: object
+    ) -> object:
         """Create bounded vertical analysis with a mocked database.
 
         Parameters:
@@ -1410,7 +1426,9 @@ class ModuleFactory:
         return dhcp_scan
 
     @patch(DB_MANAGER, name="mock_db")
-    def create_icmp_sweep_obj(self, mock_db: Mock, **options: object) -> object:
+    def create_icmp_sweep_obj(
+        self, mock_db: Mock, **options: object
+    ) -> object:
         """Create the ICMP scan check with a mocked database.
 
         Parameters:
@@ -1554,7 +1572,9 @@ class ModuleFactory:
         )
 
         conf = Mock()
-        conf.read_configuration.side_effect = lambda section, key, default: default
+        conf.read_configuration.side_effect = (
+            lambda section, key, default: default
+        )
         network_discovery = NetworkDiscovery(
             logger=self.logger,
             output_dir="dummy_output_dir",

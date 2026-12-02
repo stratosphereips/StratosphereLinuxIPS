@@ -52,7 +52,8 @@ def read_option(conf: Any, name: str, default: Any) -> Any:
     return value
 
 
-# lowest and highest value accepted for each number in BeaconingSettings
+# lowest and highest value accepted for each number in
+# RepeatingConnectionSettings
 BEACONING_ALLOWED_RANGES = {
     "min_connections": (6, 512),
     "window_connections": (12, 512),
@@ -64,8 +65,8 @@ BEACONING_ALLOWED_RANGES = {
     "max_missed": (0, 4),
     "evaluate_every": (1, 128),
     "evaluate_interval_seconds": (0, 3600),
-    "max_channels": (16, 16384),
-    "max_candidates": (16, 65536),
+    "max_checked_histories": (16, 16384),
+    "max_short_histories": (16, 65536),
     "report_growth_factor": (2, 100),
     "stable_evaluate_every": (1, 512),
     "stable_evaluate_interval_seconds": (0, 3600),
@@ -75,7 +76,7 @@ BEACONING_ALLOWED_RANGES = {
     "c2_score_threshold": (0.5, 1),
 }
 
-# lowest and highest value accepted for each number in PacketTimingSettings
+# lowest and highest value accepted for each number in RepeatingPacketSettings
 PACKET_TIMING_ALLOWED_RANGES = {
     "min_events": (8, 256),
     "window_events": (12, 256),
@@ -99,16 +100,25 @@ ALLOWED_THREAT_LEVELS = {"info", "low", "medium", "high", "critical"}
 
 
 @dataclass(frozen=True)
-class BeaconingSettings:
+class RepeatingConnectionSettings:
     """
-    Options used when looking for connections that repeat on a schedule.
-    A "channel" here is all the connections from one source IP to one
-    destination IP, port and protocol.
+    The options used when looking for connections that repeat on a
+    schedule. A "connection history" is all the connections from one
+    source IP to one destination IP, port and protocol.
     The options listed in USER_OPTIONS are explained in config/slips.yaml.
+
+    Usage:
+    - Created with from_config() by BeaconDetector, then given to
+      RepeatingConnectionFinder and RepeatingPacketFinder.
+    - The tools/ scripts use the default values.
+
+    Why it is needed:
+    - It keeps all the limits in one place and refuses bad values before
+      any traffic is looked at.
     """
 
     min_connections: int = 12
-    # how many of the latest connections we keep for each channel
+    # how many of the latest connections we keep for each history
     window_connections: int = 128
     min_span_seconds: float = 30.0
     min_period_seconds: float = 0.1
@@ -118,30 +128,30 @@ class BeaconingSettings:
     # how many beacons in a row may be missing and the gap still counts
     # as following the schedule
     max_missed: int = 2
-    # a channel is checked again after this many new connections, and not
+    # a history is checked again after this many new connections, and not
     # sooner than this many seconds after the last check
     evaluate_every: int = 4
     evaluate_interval_seconds: float = 5.0
-    # how many channels with at least min_connections we keep in memory
-    max_channels: int = 2048
-    # how many channels with fewer than min_connections we keep in memory
-    max_candidates: int = 4096
-    # a channel that keeps beaconing is reported again each time its number
+    # how many histories with at least min_connections we keep in memory
+    max_checked_histories: int = 2048
+    # how many histories with fewer than min_connections we keep in memory
+    max_short_histories: int = 4096
+    # a history that keeps beaconing is reported again each time its number
     # of connections grows by this factor (10, 100, 1000, ...)
     report_growth_factor: int = 10
-    # same as evaluate_every and evaluate_interval_seconds, but for channels
+    # same as evaluate_every and evaluate_interval_seconds, but for histories
     # that already beacon. they are checked less often to save CPU.
     stable_evaluate_every: int = 32
     stable_evaluate_interval_seconds: float = 60.0
     retention_hours: float = 72.0
     alert_cooldown_seconds: float = 3600.0
-    # how often the channels are saved to disk
+    # how often the histories are saved to disk
     flush_interval_seconds: float = 30.0
-    model_file: str = "modules/beacon_detector/model.json"
+    model_file: str = "modules/beacon_detector/c2_pattern_model.json"
     c2_score_threshold: float = 0.5
 
     @classmethod
-    def from_config(cls, conf: Any) -> "BeaconingSettings":
+    def from_config(cls, conf: Any) -> "RepeatingConnectionSettings":
         """
         Reads the beaconing options that users are allowed to set from
         slips.yaml. Options missing from the file keep their default.
@@ -203,13 +213,22 @@ class BeaconingSettings:
 
 
 @dataclass(frozen=True)
-class PacketTimingSettings:
+class RepeatingPacketSettings:
     """
-    Options used when looking for packets that repeat on a schedule inside
-    one TCP connection. Some of them are passed to the zeek script that
-    collects the packet times, see get_zeek_overrides().
+    The options used when looking for packets that repeat on a schedule
+    inside one TCP connection.
     The options listed in PACKET_TIMING_USER_OPTIONS are explained in
     config/slips.yaml.
+
+    Usage:
+    - BeaconDetector gives them to RepeatingPacketFinder.
+    - The zeek input process reads them to decide whether to load
+      zeek-scripts/packet-timing.zeek, and passes the limits to it with
+      get_zeek_overrides().
+
+    Why it is needed:
+    - Zeek and slips must use the same limits, so both read them from
+      here.
     """
 
     enabled: bool = True
@@ -246,7 +265,7 @@ class PacketTimingSettings:
     periodic_confidence: float = 0.6
 
     @classmethod
-    def from_config(cls, conf: Any) -> "PacketTimingSettings":
+    def from_config(cls, conf: Any) -> "RepeatingPacketSettings":
         """
         Reads the options under beacon_detector -> packet_timing in slips.yaml.
         Raises ValueError if there is an option users are not allowed to

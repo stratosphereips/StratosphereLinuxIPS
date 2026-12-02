@@ -1,36 +1,36 @@
-"""Saves the channels of the beaconing detector to a sqlite file, so that
-slow beacons are still found after slips restarts."""
+"""Saves the connection histories of the beacon detector to a sqlite file,
+so that slow beacons are still found after slips restarts."""
 
 import fcntl
 import json
 import sqlite3
 from pathlib import Path
 
-from .detector import BeaconEngine
+from .repeating_connection_finder import RepeatingConnectionFinder
 
 
-class ConnectionHistoryStore:
+class ConnectionHistorySaver:
     """
-    Reads and writes the channels of a BeaconEngine in a sqlite file.
+    Saves the connection histories of a RepeatingConnectionFinder in a
+    sqlite file, and loads them back. Only the histories that changed are
+    written, and the expired or dropped ones are removed.
 
-    What it does:
-    - Saves each channel (the connections between one source and one
-      destination) as one row, and loads them back into a new BeaconEngine.
-    - Writes only the channels that changed, and removes the ones that
-      expired or were dropped.
+    Usage:
+    - BeaconDetector calls load() when it starts on live traffic, save()
+      every few seconds, and close() on shutdown.
 
-    Why it exists:
-    - The BeaconEngine keeps its channels only in memory. Slow beacons
-      (for example one connection per hour) need hours or days of history,
-      so without this file every restart of slips would throw that history
-      away and the beacon would have to be learned again.
+    Why it is needed:
+    - The finder keeps its histories only in memory. Slow beacons (for
+      example one connection per hour) need days of connections, so
+      without this file every restart of slips would lose them.
 
     Where the file is:
     - On live traffic it is inside the permanent dir, so it survives
       restarts. When reading a file or PCAP it is inside the output dir,
       so what is learned there does not leak into the live data.
     - Only one process can use it at a time (see the lock in __init__).
-    - It is a different file than the main slips sqlite db.
+    - It is a different file than the main slips sqlite db. Its name and
+      table are still called "channels", so older saved files load.
     """
 
     def __init__(self, path: Path) -> None:
@@ -55,8 +55,8 @@ class ConnectionHistoryStore:
             # read it
             path.chmod(0o600)
             self._create_tables()
-            # keys of the channels that are in the file right now
-            self.saved_channel_keys = {
+            # keys of the histories that are in the file right now
+            self.saved_history_keys = {
                 key
                 for (key,) in self.connection.execute(
                     "SELECT key FROM channels"
@@ -68,11 +68,11 @@ class ConnectionHistoryStore:
 
     def _create_tables(self) -> None:
         """
-        Creates the channels table if this is a new file. The table has
-        one row per channel:
-        - key: the channel key.
-        - updated: start time of the newest connection of the channel.
-        - data: the json of get_channel_snapshot().
+        Creates the histories table if this is a new file. The table has
+        one row per history:
+        - key: the history key.
+        - updated: start time of the newest connection of the history.
+        - data: the json of convert_history_to_saved_dict().
         The format version is kept in sqlite's user_version: 0 is a new
         file, 1 is the current format. Raises ValueError for any other.
         """
@@ -96,65 +96,67 @@ class ConnectionHistoryStore:
         self.connection.execute("PRAGMA user_version=1")
         self.connection.commit()
 
-    def load(self, detector: BeaconEngine, now: float) -> None:
+    def load(self, finder: RepeatingConnectionFinder, now: float) -> None:
         """
-        Reads the saved channels into the detector. Channels with no
+        Reads the saved histories into the finder. Histories with no
         connection in the last retention_hours are skipped, and when
-        there are more channels than the detector can hold, the newest
+        there are more histories than the finder can hold, the newest
         ones are used.
 
         Parameters:
-            detector: a new detector with no channels yet.
+            finder: a new finder with no histories yet.
             now: the current time as a unix timestamp.
         """
-        settings = detector.settings
+        settings = finder.settings
         saved_rows = self.connection.execute(
             "SELECT key, data FROM channels WHERE updated >= ? ORDER BY updated DESC LIMIT ?",
             (
                 now - settings.retention_hours * 3600,
-                settings.max_channels + settings.max_candidates,
+                settings.max_checked_histories + settings.max_short_histories,
             ),
         )
-        detector.restore(
+        finder.load_saved_histories(
             [
-                (channel_key, json.loads(channel_json))
-                for channel_key, channel_json in saved_rows
+                (history_key, json.loads(history_json))
+                for history_key, history_json in saved_rows
             ]
         )
 
-    def save(self, detector: BeaconEngine) -> None:
+    def save(self, finder: RepeatingConnectionFinder) -> None:
         """
-        Writes the channels that changed since the last save, and deletes
-        from the file the channels the detector no longer has.
-        Before that, it drops from the detector the channels and
+        Writes the histories that changed since the last save, and deletes
+        from the file the histories the finder no longer has.
+        Before that, it drops from the finder the histories and
         connections that are older than retention_hours.
-        If the write fails, the detector still remembers what changed, so
+        If the write fails, the finder still remembers what changed, so
         the next save tries again.
         """
-        self._drop_expired_connections(detector)
-        keys_in_memory = detector.channels.keys() | detector.candidates.keys()
-        # also delete what is in the file but not in memory anymore, in
-        # case the detector lost track of some of its deleted channels
-        keys_to_delete = detector.deleted_channel_keys | (
-            self.saved_channel_keys - keys_in_memory
+        self._drop_expired_connections(finder)
+        keys_in_memory = (
+            finder.checked_histories.keys() | finder.short_histories.keys()
         )
-        if not detector.changed_channel_keys and not keys_to_delete:
+        # also delete what is in the file but not in memory anymore, in
+        # case the finder lost track of some of its deleted histories
+        keys_to_delete = finder.deleted_history_keys | (
+            self.saved_history_keys - keys_in_memory
+        )
+        if not finder.changed_history_keys and not keys_to_delete:
             return
         rows_to_write = []
-        for channel_key in detector.changed_channel_keys:
-            if channel_key not in keys_in_memory:
+        for history_key in finder.changed_history_keys:
+            if history_key not in keys_in_memory:
                 continue
-            channel = (
-                detector.channels.get(channel_key)
-                or detector.candidates[channel_key]
+            history = (
+                finder.checked_histories.get(history_key)
+                or finder.short_histories[history_key]
             )
-            channel_json = json.dumps(
-                detector.get_channel_snapshot(channel_key),
+            history_json = json.dumps(
+                finder.convert_history_to_saved_dict(history_key),
                 separators=(",", ":"),
                 allow_nan=False,
             )
             rows_to_write.append(
-                (channel_key, channel.last_seen, channel_json)
+                (history_key, history.last_seen, history_json)
             )
         # both statements are in one transaction: all of it is written or
         # none of it
@@ -165,38 +167,37 @@ class ConnectionHistoryStore:
             )
             self.connection.executemany(
                 "DELETE FROM channels WHERE key=?",
-                ((channel_key,) for channel_key in keys_to_delete),
+                ((history_key,) for history_key in keys_to_delete),
             )
-        detector.changed_channel_keys.clear()
-        detector.deleted_channel_keys.clear()
-        self.saved_channel_keys = keys_in_memory
+        finder.changed_history_keys.clear()
+        finder.deleted_history_keys.clear()
+        self.saved_history_keys = keys_in_memory
 
     @staticmethod
-    def _drop_expired_connections(detector: BeaconEngine) -> None:
+    def _drop_expired_connections(finder: RepeatingConnectionFinder) -> None:
         """
-        Removes from the detector the channels whose newest connection is
+        Removes from the finder the histories whose newest connection is
         older than retention_hours, and the connections older than that
-        from the channels that stay.
+        from the histories that stay.
         """
         oldest_time_to_keep = (
-            detector.newest_flow_time
-            - detector.settings.retention_hours * 3600
+            finder.newest_flow_time - finder.settings.retention_hours * 3600
         )
-        for channels in (detector.channels, detector.candidates):
-            for channel_key, channel in list(channels.items()):
-                if channel.last_seen < oldest_time_to_keep:
-                    del channels[channel_key]
-                    detector.mark_channel_deleted(channel_key)
+        for histories in (finder.checked_histories, finder.short_histories):
+            for history_key, history in list(histories.items()):
+                if history.last_seen < oldest_time_to_keep:
+                    del histories[history_key]
+                    finder.mark_history_as_deleted(history_key)
                     continue
                 dropped_any = False
                 while (
-                    channel.connections
-                    and channel.connections[0].timestamp < oldest_time_to_keep
+                    history.connections
+                    and history.connections[0].timestamp < oldest_time_to_keep
                 ):
-                    channel.connections.popleft()
+                    history.connections.popleft()
                     dropped_any = True
                 if dropped_any:
-                    detector.changed_channel_keys.add(channel_key)
+                    finder.changed_history_keys.add(history_key)
 
     def close(self) -> None:
         """Closes the sqlite file and lets other processes use it."""

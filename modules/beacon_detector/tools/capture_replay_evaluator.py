@@ -1,5 +1,5 @@
 """
-Runs the beaconing detector on saved captures and writes what it found
+Runs the beaconing finder on saved captures and writes what it found
 to a json report, which is used to train and check the C2 model.
 """
 
@@ -13,9 +13,14 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Iterator
 
-from modules.beacon_detector.detector import BeaconEngine, ConnectionSummary
-from modules.beacon_detector.model import PatternModel
-from modules.beacon_detector.settings import BeaconingSettings
+from modules.beacon_detector.c2_pattern_scorer import C2PatternScorer
+from modules.beacon_detector.detection_settings_reader import (
+    RepeatingConnectionSettings,
+)
+from modules.beacon_detector.repeating_connection_finder import (
+    ConnectionMeasurements,
+    RepeatingConnectionFinder,
+)
 from modules.beacon_detector.tools import MIN_ANSWERED_FRACTION
 
 
@@ -35,7 +40,7 @@ def convert_zeek_conn_to_slips_flow(
 ) -> dict[str, Any]:
     """
     Renames the fields of one conn.log line to the names slips uses for
-    a conn flow, which is what the beaconing detector reads.
+    a conn flow, which is what the beaconing finder reads.
     """
     return {
         "type_": "conn",
@@ -112,8 +117,8 @@ def read_flows(path: Path) -> Iterator[dict[str, Any]]:
 
 
 def score_with_model(
-    model: PatternModel | None,
-    settings: BeaconingSettings,
+    c2_scorer: C2PatternScorer | None,
+    settings: RepeatingConnectionSettings,
     protocol: str,
     timing_features: dict[str, Any],
 ) -> tuple[float, bool]:
@@ -125,22 +130,23 @@ def score_with_model(
         (score, is_suspected_c2). the score is 0 when no model is given
         or the model was not trained on this protocol.
     """
-    if model and protocol in model.protocols:
-        score = model.score(timing_features)
+    if c2_scorer and protocol in c2_scorer.protocols:
+        score = c2_scorer.score(timing_features)
     else:
         score = 0.0
     is_suspected_c2 = bool(
-        model
-        and protocol in model.protocols
-        and score >= max(model.minimum_threshold, settings.c2_score_threshold)
+        c2_scorer
+        and protocol in c2_scorer.protocols
+        and score
+        >= max(c2_scorer.minimum_threshold, settings.c2_score_threshold)
         and timing_features["answered"] >= MIN_ANSWERED_FRACTION
     )
     return score, is_suspected_c2
 
 
 def get_evidence_kind_to_report(
-    detector: BeaconEngine,
-    channel_key: str,
+    finder: RepeatingConnectionFinder,
+    history_key: str,
     is_suspected_c2: bool,
     timing_features: dict[str, Any],
 ) -> str | None:
@@ -153,9 +159,9 @@ def get_evidence_kind_to_report(
         evidence_kind = "c2"
     else:
         evidence_kind = "periodic"
-    latest_connection = detector.channels[channel_key].connections[-1]
-    if detector.should_alert(
-        channel_key,
+    latest_connection = finder.checked_histories[history_key].connections[-1]
+    if finder.should_alert(
+        history_key,
         evidence_kind,
         latest_connection.timestamp,
         timing_features,
@@ -165,30 +171,32 @@ def get_evidence_kind_to_report(
 
 
 def replay_capture(
-    path: Path, settings: BeaconingSettings, model: PatternModel | None = None
+    path: Path,
+    settings: RepeatingConnectionSettings,
+    c2_scorer: C2PatternScorer | None = None,
 ) -> dict[str, Any]:
     """
-    Gives every flow of a capture to the beaconing detector, the same
+    Gives every flow of a capture to the beaconing finder, the same
     way the beaconing module does when slips runs. The flows are kept in
     the order they are in the file and not sorted by time, because zeek
     writes a connection when it ends and slips gets them in that order.
 
     Parameters:
         path: a zeek conn.log, or the flows.sqlite of a slips run.
-        settings: the beaconing settings to run the detector with.
-        model: trained C2 model to score what the detector finds. when
+        settings: the beaconing settings to run the finder with.
+        c2_scorer: trained C2 model to score what the finder finds. when
             not given, every score is 0.
 
     Returns:
         dict with what was found in the capture. "windows" has one entry
-        for every time the detector found a repeating connection, with
+        for every time the finder found a repeating connection, with
         its timing features and score. the rest are counters and how
         long the run took.
     """
-    detector = BeaconEngine(settings)
+    finder = RepeatingConnectionFinder(settings)
     flows_count = accepted_flows_count = 0
     windows = []
-    recurring_channels: set[str] = set()
+    recurring_history_keys: set[str] = set()
     evidence_count_per_kind: Counter[str] = Counter()
     latest_flow_time = 0.0
     # hash of all the flows, so the training tool can tell when the same
@@ -202,29 +210,29 @@ def replay_capture(
             json.dumps(flow, sort_keys=True, separators=(",", ":")).encode()
         )
         capture_hash.update(b"\n")
-        connection_summary = ConnectionSummary.from_flow(flow)
+        connection_summary = ConnectionMeasurements.from_flow(flow)
         if connection_summary is None:
             continue
         accepted_flows_count += 1
         latest_flow_time = max(latest_flow_time, connection_summary.timestamp)
-        repeating_connection = detector.add_connection(
+        repeating_connection = finder.add_connection(
             connection_summary, "offline", latest_flow_time
         )
         if not repeating_connection:
             continue
-        channel_key, timing_features = repeating_connection
-        recurring_channels.add(channel_key)
+        history_key, timing_features = repeating_connection
+        recurring_history_keys.add(history_key)
         score, is_suspected_c2 = score_with_model(
-            model, settings, connection_summary.proto, timing_features
+            c2_scorer, settings, connection_summary.proto, timing_features
         )
         evidence_kind = get_evidence_kind_to_report(
-            detector, channel_key, is_suspected_c2, timing_features
+            finder, history_key, is_suspected_c2, timing_features
         )
         if evidence_kind:
             evidence_count_per_kind[evidence_kind] += 1
         windows.append(
             {
-                "channel": channel_key,
+                "history": history_key,
                 "timestamp": connection_summary.timestamp,
                 "features": timing_features,
                 "score": score,
@@ -235,13 +243,13 @@ def replay_capture(
         "sha256": capture_hash.hexdigest(),
         "flows": flows_count,
         "accepted": accepted_flows_count,
-        "channels_retained": len(detector.channels),
-        "candidates_retained": len(detector.candidates),
-        "recurring_channels": len(recurring_channels),
+        "checked_histories_kept": len(finder.checked_histories),
+        "short_histories_kept": len(finder.short_histories),
+        "recurring_history_keys": len(recurring_history_keys),
         "findings": dict(evidence_count_per_kind),
-        "evictions": detector.evictions,
-        "candidate_evictions": detector.candidate_evictions,
-        "out_of_order": detector.late_flows,
+        "dropped_checked_histories": finder.dropped_checked_histories,
+        "dropped_short_histories": finder.dropped_short_histories,
+        "out_of_order": finder.late_flows,
         "wall_seconds": time.perf_counter() - wall_clock_at_start,
         "cpu_seconds": time.process_time() - cpu_time_at_start,
         "windows": windows,
@@ -263,16 +271,16 @@ def main() -> None:
     )
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument(
-        "--model", default="", help="Optional reviewed model.json"
+        "--model", default="", help="Optional reviewed c2_pattern_model.json"
     )
     args = parser.parse_args()
-    settings = BeaconingSettings()
-    model = PatternModel(args.model) if args.model else None
+    settings = RepeatingConnectionSettings()
+    c2_scorer = C2PatternScorer(args.model) if args.model else None
     full_report = {"settings": asdict(settings), "captures": []}
     for capture in json.loads(args.manifest.read_text()):
         capture_path = Path(capture["path"])
         print(f"Replaying {capture['name']}", flush=True)
-        capture_report = replay_capture(capture_path, settings, model)
+        capture_report = replay_capture(capture_path, settings, c2_scorer)
         # copy the name, split, label... of the capture to its report
         capture_report.update(
             {key: value for key, value in capture.items() if key != "path"}

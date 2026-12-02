@@ -962,7 +962,7 @@ beacon_detector:
   alert_cooldown_seconds: 3600.0
   # Model used to check if a beacon looks like known malware C2.
   # Set to '' to only report the beacons, without this check.
-  model_file: modules/beacon_detector/model.json
+  model_file: modules/beacon_detector/c2_pattern_model.json
   # Lowest score needed to report a beacon as suspected C2. The score is not
   # the chance of an infection. Higher gives fewer evidence and misses more
   # C2. Range: 0.5-1.

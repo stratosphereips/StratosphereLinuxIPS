@@ -604,13 +604,15 @@ class ZeekInputUtils:
             return []
         # imported here because importing the beaconing module at the top
         # of this file would load it even when it's disabled
-        from modules.beacon_detector.settings import PacketTimingSettings
+        from modules.beacon_detector.detection_settings_reader import (
+            RepeatingPacketSettings,
+        )
 
         # read the settings the same way the beaconing module does, so a
         # config file without a packet_timing section gets the same default
         # here and there. otherwise the module waits for a log that zeek
         # never writes.
-        packet_timing_settings = PacketTimingSettings.from_config(
+        packet_timing_settings = RepeatingPacketSettings.from_config(
             self.input.conf
         )
         if not packet_timing_settings.enabled:
