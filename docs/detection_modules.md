@@ -29,14 +29,14 @@ tr:nth-child(even) {
 
 <table>
   <tr>
-    <td>beaconing</td>
-    <td>Numeric recurring-connection detection and low-severity suspected C2 patterns. See <a href="beaconing.html">configuration, data checks and limitations</a>.</td>
-    <td>Enabled by default; legacy RNN disabled by default</td>
-  </tr>
-  <tr>
     <th>Module</th>
     <th>Description</th>
     <th>Status</th>
+  </tr>
+  <tr>
+    <td>Beaconing</td>
+    <td>Finds connections that repeat on a regular schedule, and the ones that look like malware C2. Replaces the RNN C&C Detection module, which is now disabled by default. See <a href="beaconing.html">the beaconing docs</a>.</td>
+    <td>✅</td>
   </tr>
   <tr>
     <td>ARP</td>
@@ -369,9 +369,9 @@ The path of the file can be modified by changing the ```RiskIQ_credentials_path`
 
 ## RNN C&C Detection Module
 
-See the [numeric C2 detector](beaconing.md) and [original audit](cc_detection_strategy.md)
-for implemented settings, data checks and known limitations. The description
-below covers the legacy letter-based module, which remains available for comparison.
+- This old module is disabled by default. The [beaconing module](beaconing.md) replaces it.
+- It is still there, so that the two can be compared. The text below describes it.
+- The [original review](cc_detection_strategy.md) explains what was wrong with it.
 
 This module is used to detect command and control channels in a network by analyzing the features of the network flows and representing them as Stratosphere Behavioral Letters(Stratoletters). This is achieved through the use of a recurrent neural network, which is trained on these letters to identify and classify potential C&C traffic.
 
