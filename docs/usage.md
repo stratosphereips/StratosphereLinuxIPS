@@ -976,8 +976,8 @@ or
 - ```-D``` or  ```--daemon``` Run slips in daemon mode
 - ```-k``` or  ```--killall``` Kill all unused redis servers
 - `--list-instances` List accessible running Slips instances from all checkouts.
-- `--stop [PID|all]` Gracefully stop the sole running instance, a selected PID, or all instances from this checkout.
-- `--restart [PID]` Stop a running daemon and start it again with its original arguments and working directory, using the Python environment invoking this command.
+- `--stop [PID|all]` Stop the only running instance, a chosen PID, or all instances from this folder.
+- `--restart [PID]` Stop a running daemon and start it again with its original arguments.
 - ```-m``` or  ```--multiinstance``` Run multiple instances of slips, don't overwrite the old one
 - ```-P``` or  ```--port``` The redis-server port to use
 - ```--keep-history``` Keep the previous live run's detections and web history in the same `-o` folder (starts fresh if there is none). Redis DB 0 is cleared.
