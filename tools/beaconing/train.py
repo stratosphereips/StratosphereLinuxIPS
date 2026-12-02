@@ -1,4 +1,7 @@
-"""Train a portable C2-pattern classifier on explicit capture-grouped labels."""
+"""
+Trains the C2 model of the beaconing module from a report written by
+tools/beaconing/evaluate.py, and saves it as a json file.
+"""
 
 import argparse
 import hashlib
@@ -11,95 +14,172 @@ from typing import Any
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier
 
-from modules.beaconing.model import FEATURE_NAMES, PatternModel, vector
+from modules.beaconing.model import (
+    FEATURE_NAMES,
+    PatternModel,
+    build_feature_vector,
+)
+from tools.beaconing import MIN_ANSWERED_FRACTION
+
+# a window with its label (1 for c2, 0 for benign) and the name of the
+# capture it came from
+LabeledWindow = tuple[dict[str, Any], int, str]
+
+# settings of the random forest. the note saved in the model file
+# mentions these numbers.
+TREES_COUNT = 32
+MAX_TREE_DEPTH = 3
+MIN_WINDOWS_PER_LEAF = 3
+# fixed so that training twice on the same report gives the same model
+RANDOM_SEED = 17
+# the threshold is never set lower than this
+LOWEST_ALLOWED_THRESHOLD = 0.5
+# how far above the highest benign score the threshold is put
+THRESHOLD_MARGIN = 0.02
 
 
-def labeled_windows(
+def select_labeled_windows(
     capture: dict[str, Any],
 ) -> list[tuple[dict[str, Any], int]]:
-    """Select benign windows and explicitly curated C2 endpoints only.
+    """
+    Picks the windows of a capture that we know the right label of.
+    Every window of a benign capture is benign. In a malicious capture
+    only the windows to the servers listed in "c2_endpoints" are C2, and
+    the rest are left out because infected machines also do a lot of
+    normal traffic.
 
     Parameters:
-        capture: Replay report with capture-level split and endpoint annotations.
+        capture: the report of one capture as written by evaluate.py.
 
     Returns:
-        Feature windows and binary labels; unreviewed malware traffic is excluded.
+        list of (window, label) where label is 1 for C2 and 0 for benign.
     """
-    selected = []
+    labeled_windows = []
     for window in capture["windows"]:
+        # the channel is a json list that ends with daddr, dport, proto
         channel = json.loads(window["channel"])
         endpoint = f"{channel[2]}:{channel[3]}/{channel[4]}"
         if capture["label"] == "benign":
-            selected.append((window, 0))
+            labeled_windows.append((window, 0))
         elif endpoint in capture.get("c2_endpoints", []):
-            selected.append((window, 1))
-    return selected
+            labeled_windows.append((window, 1))
+    return labeled_windows
 
 
-def train(report: dict[str, Any], output: Path) -> dict[str, Any]:
-    """Fit on training captures and set a conservative threshold on validation only.
+def collect_training_and_validation_windows(
+    report: dict[str, Any],
+) -> tuple[list[LabeledWindow], list[LabeledWindow]]:
+    """
+    Goes over the captures of the report and collects the labeled
+    windows of the "train" and "validation" captures. Captures of any
+    other split, like "test", are not opened at all.
 
-    Parameters:
-        report: Runtime replay features; captures assigned to disjoint splits.
-        output: Reviewed portable model JSON destination.
+    It refuses a report where the same capture, or two captures of the
+    same group, are in different splits. Otherwise the model would be
+    checked on traffic it already saw in training.
 
     Returns:
-        Validation measurements, without opening or using test-window features.
+        (training windows, validation windows)
     """
-    groups: dict[str, str] = {}
-    capture_groups: dict[str, str] = {}
-    samples = []
-    validation = []
+    split_of_each_capture_hash: dict[str, str] = {}
+    split_of_each_capture_group: dict[str, str] = {}
+    training_windows = []
+    validation_windows = []
     for capture in report["captures"]:
-        fingerprint = capture["sha256"]
+        capture_hash = capture["sha256"]
         split = capture["split"]
-        if fingerprint in groups and groups[fingerprint] != split:
+        if (
+            capture_hash in split_of_each_capture_hash
+            and split_of_each_capture_hash[capture_hash] != split
+        ):
             raise ValueError("A capture appears in more than one split")
-        groups[fingerprint] = split
-        group = capture.get("group", capture["name"])
-        if group in capture_groups and capture_groups[group] != split:
+        split_of_each_capture_hash[capture_hash] = split
+        # captures without a group are a group of their own
+        capture_group = capture.get("group", capture["name"])
+        if (
+            capture_group in split_of_each_capture_group
+            and split_of_each_capture_group[capture_group] != split
+        ):
             raise ValueError(
                 "Related capture group appears in more than one split"
             )
-        capture_groups[group] = split
+        split_of_each_capture_group[capture_group] = split
         if split not in {"train", "validation"}:
             continue
-        labeled = labeled_windows(capture)
-        for window, label in labeled:
-            if window["features"]["answered"] < 0.8:
+        for window, label in select_labeled_windows(capture):
+            if window["features"]["answered"] < MIN_ANSWERED_FRACTION:
                 continue
-            record = (window, label, capture["name"])
-            (samples if split == "train" else validation).append(record)
-    if (
-        not samples
-        or not validation
-        or {s[1] for s in samples} != {0, 1}
-        or {s[1] for s in validation} != {0, 1}
-    ):
-        raise ValueError(
-            "Both classes are required in training and validation captures"
-        )
-    # One long channel must not outweigh many independent channels.
-    counts = Counter(
-        (group, window["channel"]) for window, _, group in samples
+            labeled_window = (window, label, capture["name"])
+            if split == "train":
+                training_windows.append(labeled_window)
+            else:
+                validation_windows.append(labeled_window)
+    return training_windows, validation_windows
+
+
+def get_training_weights(
+    training_windows: list[LabeledWindow], labels: np.ndarray
+) -> np.ndarray:
+    """
+    Returns how much each training window counts when fitting the model.
+
+    A connection that lasted long gives many windows, so each window
+    counts less the more windows its channel has. This way one long
+    connection does not matter more than many short ones. Then the
+    weights are scaled so that benign and C2 windows matter the same in
+    total, even when there are far more benign ones.
+    """
+    windows_per_channel = Counter(
+        (capture_name, window["channel"])
+        for window, _, capture_name in training_windows
     )
     weights = np.asarray(
-        [1 / counts[group, window["channel"]] for window, _, group in samples]
+        [
+            1 / windows_per_channel[capture_name, window["channel"]]
+            for window, _, capture_name in training_windows
+        ]
     )
-    labels = np.asarray([label for _, label, _ in samples])
     for label in (0, 1):
-        mask = labels == label
-        weights[mask] /= weights[mask].sum()
+        has_this_label = labels == label
+        weights[has_this_label] /= weights[has_this_label].sum()
     weights *= len(weights) / 2
-    x = np.asarray([vector(window["features"]) for window, _, _ in samples])
-    classifier = RandomForestClassifier(
-        n_estimators=32,
-        max_depth=3,
-        min_samples_leaf=3,
+    return weights
+
+
+def fit_random_forest(
+    training_windows: list[LabeledWindow],
+) -> RandomForestClassifier:
+    """Trains a random forest on the timing features of the windows."""
+    labels = np.asarray([label for _, label, _ in training_windows])
+    weights = get_training_weights(training_windows, labels)
+    features_of_each_window = np.asarray(
+        [
+            build_feature_vector(window["features"])
+            for window, _, _ in training_windows
+        ]
+    )
+    return RandomForestClassifier(
+        n_estimators=TREES_COUNT,
+        max_depth=MAX_TREE_DEPTH,
+        min_samples_leaf=MIN_WINDOWS_PER_LEAF,
         max_features=1.0,
-        random_state=17,
+        random_state=RANDOM_SEED,
         n_jobs=1,
-    ).fit(x, labels, sample_weight=weights)
+    ).fit(features_of_each_window, labels, sample_weight=weights)
+
+
+def convert_forest_to_lists(
+    classifier: RandomForestClassifier,
+) -> list[list[list[float]]]:
+    """
+    Converts the trained trees to plain lists that can be saved as json,
+    so slips can use the model without having scikit-learn installed.
+
+    Returns:
+        one list per tree. each node of a tree is [index of the feature
+        it checks, threshold, index of the left child, index of the
+        right child, fraction of C2 windows that reached this node].
+    """
     trees = []
     for estimator in classifier.estimators_:
         tree = estimator.tree_
@@ -115,92 +195,171 @@ def train(report: dict[str, Any], output: Path) -> dict[str, Any]:
                 for i in range(tree.node_count)
             ]
         )
-    data = {
+    return trees
+
+
+def describe_model(
+    report: dict[str, Any],
+    training_windows: list[LabeledWindow],
+    trees: list[list[list[float]]],
+) -> dict[str, Any]:
+    """
+    Builds the content of the model file: the trees, plus what is needed
+    to use them and to know which captures they were trained on.
+    """
+    return {
         "schema": 1,
         "algorithm": "random_forest",
         "version": "numeric-c2-2026-10-25",
         "features": list(FEATURE_NAMES),
         "trees": trees,
+        # the model is only used for the protocols it saw C2 on
         "protocols": sorted(
             {
-                json.loads(w["channel"])[4]
-                for w, label, _ in samples
+                json.loads(window["channel"])[4]
+                for window, label, _ in training_windows
                 if label == 1
             }
         ),
-        "minimum_threshold": 0.5,
+        "minimum_threshold": LOWEST_ALLOWED_THRESHOLD,
         "training": [
             {
-                "name": c["name"],
-                "sha256": c["sha256"],
-                "split": c["split"],
-                "label": c["label"],
-                "c2_endpoints": c.get("c2_endpoints", []),
+                "name": capture["name"],
+                "sha256": capture["sha256"],
+                "split": capture["split"],
+                "label": capture["label"],
+                "c2_endpoints": capture.get("c2_endpoints", []),
             }
-            for c in report["captures"]
-            if c["split"] in {"train", "validation"}
+            for capture in report["captures"]
+            if capture["split"] in {"train", "validation"}
         ],
         "note": "Experimental pattern score, not malware probability. Labels are curated capture endpoints, not all flows in malicious captures. No IP/port/name features. Selected depth 3 with 32 trees and minimum 3 windows per leaf on validation captures; no test-set model selection.",
     }
-    output.parent.mkdir(parents=True, exist_ok=True)
+
+
+def load_as_slips_would(
+    model_description: dict[str, Any], output_dir: Path
+) -> PatternModel:
+    """
+    Writes the model to a temporary file and loads it with the same code
+    slips uses, so the scores we check are the scores slips will give.
+    """
+    with TemporaryDirectory(dir=output_dir, prefix=".beaconing-") as temp_dir:
+        temp_model_path = Path(temp_dir) / "model.json"
+        temp_model_path.write_text(
+            json.dumps(model_description, allow_nan=False)
+        )
+        return PatternModel(str(temp_model_path))
+
+
+def get_validation_scores(
+    model: PatternModel, validation_windows: list[LabeledWindow], label: int
+) -> list[float]:
+    """Returns the model score of each validation window with this label."""
+    return [
+        model.score(window["features"])
+        for window, window_label, _ in validation_windows
+        if window_label == label
+        and window["features"]["answered"] >= MIN_ANSWERED_FRACTION
+    ]
+
+
+def write_model_file(model_description: dict[str, Any], output: Path) -> None:
+    """
+    Saves the model. It is written to a temporary file first and then
+    moved, so a half written model file is never left behind.
+    """
     with TemporaryDirectory(
         dir=output.parent, prefix=".beaconing-"
-    ) as temporary:
-        candidate = Path(temporary) / "model.json"
-        candidate.write_text(json.dumps(data, allow_nan=False))
-        model = PatternModel(str(candidate))
-    negatives = [
-        model.score(w["features"])
-        for w, label, _ in validation
-        if label == 0 and w["features"]["answered"] >= 0.8
-    ]
-    threshold = max(0.5, max(negatives, default=0) + 0.02)
+    ) as temp_dir:
+        temp_model_path = Path(temp_dir) / "model.json"
+        temp_model_path.write_text(
+            json.dumps(model_description, indent=2, allow_nan=False) + "\n"
+        )
+        temp_model_path.replace(output)
+
+
+def train_and_save_model(
+    report: dict[str, Any], output: Path
+) -> dict[str, Any]:
+    """
+    Trains the C2 model on the "train" captures of the report, picks its
+    threshold with the "validation" captures and saves it. The "test"
+    captures are never looked at here.
+
+    The threshold is put a bit above the highest score any benign
+    validation window got, so the model gives no false alarm on the
+    benign captures we have.
+
+    Parameters:
+        report: the json report written by evaluate.py, where every
+            capture has a split and a label.
+        output: where to save the model json file.
+
+    Returns:
+        how the model did on the validation captures: how many benign
+        and C2 windows there were, how many of each scored over the
+        threshold, and the threshold.
+    """
+    training_windows, validation_windows = (
+        collect_training_and_validation_windows(report)
+    )
+    if (
+        not training_windows
+        or not validation_windows
+        or {label for _, label, _ in training_windows} != {0, 1}
+        or {label for _, label, _ in validation_windows} != {0, 1}
+    ):
+        raise ValueError(
+            "Both classes are required in training and validation captures"
+        )
+    classifier = fit_random_forest(training_windows)
+    model_description = describe_model(
+        report, training_windows, convert_forest_to_lists(classifier)
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    model = load_as_slips_would(model_description, output.parent)
+    benign_scores = get_validation_scores(model, validation_windows, 0)
+    threshold = max(
+        LOWEST_ALLOWED_THRESHOLD,
+        max(benign_scores, default=0) + THRESHOLD_MARGIN,
+    )
     if threshold >= 1:
         raise ValueError(
             "No usable conservative threshold; more labeled data is required"
         )
-    data["minimum_threshold"] = threshold
-    positives = [
-        model.score(w["features"])
-        for w, label, _ in validation
-        if label == 1 and w["features"]["answered"] >= 0.8
-    ]
-    data["validation"] = {
-        "benign_windows": len(negatives),
-        "c2_windows": len(positives),
+    model_description["minimum_threshold"] = threshold
+    c2_scores = get_validation_scores(model, validation_windows, 1)
+    model_description["validation"] = {
+        "benign_windows": len(benign_scores),
+        "c2_windows": len(c2_scores),
         "c2_windows_over_threshold": sum(
-            score >= threshold for score in positives
+            score >= threshold for score in c2_scores
         ),
         "benign_windows_over_threshold": sum(
-            score >= threshold for score in negatives
+            score >= threshold for score in benign_scores
         ),
         "threshold": threshold,
     }
-    data["id"] = hashlib.sha256(
-        json.dumps(data, sort_keys=True).encode()
+    # the id is a hash of the whole model, so two different models never
+    # share an id
+    model_description["id"] = hashlib.sha256(
+        json.dumps(model_description, sort_keys=True).encode()
     ).hexdigest()
-    with TemporaryDirectory(
-        dir=output.parent, prefix=".beaconing-"
-    ) as temporary:
-        candidate = Path(temporary) / "model.json"
-        candidate.write_text(
-            json.dumps(data, indent=2, allow_nan=False) + "\n"
-        )
-        candidate.replace(output)
-    return data["validation"]
+    write_model_file(model_description, output)
+    return model_description["validation"]
 
 
 def main() -> None:
-    """Train only from an explicit grouped replay report."""
+    """Trains a model from the report file given on the command line."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    print(
-        json.dumps(
-            train(json.loads(args.report.read_text()), args.output), indent=2
-        )
+    validation_results = train_and_save_model(
+        json.loads(args.report.read_text()), args.output
     )
+    print(json.dumps(validation_results, indent=2))
 
 
 if __name__ == "__main__":
