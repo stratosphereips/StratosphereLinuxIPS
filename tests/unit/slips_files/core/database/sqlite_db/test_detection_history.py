@@ -53,7 +53,7 @@ def test_existing_archive_preserves_new_ignore_flag(tmp_path: Path) -> None:
     db.execute("ALTER TABLE evidence_reviews ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0")
     db.execute("INSERT INTO evidence_reviews VALUES ('kept','false_positive','checked',1,1)")
     with history._open_archive_db(filename) as archive:
-        assert history._copy_row(archive, "evidence_reviews", "evidence_id", "kept")
+        assert history._copy_row_to_archive(archive, "evidence_reviews", "evidence_id", "kept")
         assert archive.execute("SELECT status,note,ignored FROM evidence_reviews WHERE evidence_id='kept'").fetchone() == (
             "false_positive", "checked", 1)
     db.close()

@@ -56,6 +56,43 @@ All the input flows are converted to an internal format. So once read, Slips wor
 - The commands below work the same in [Docker](https://stratospherelinuxips.readthedocs.io/en/develop/installation.html#slips-in-docker) and [native installs](https://stratospherelinuxips.readthedocs.io/en/develop/installation.html#installing-slips-natively).
 
 
+## Lite profile
+
+Add `--profile lite` to reduce resource use. Slips selects the settings
+from the input. Running without the flag uses your normal configuration.
+
+```bash
+# Isolated analysis of a PCAP or PCAPNG file
+./slips.py --profile lite -m -f capture.pcap -o output/lite-pcap
+
+# Live capture with LAN P2P (use eth0 or wlan0 as appropriate on Linux)
+./slips.py --profile lite -i en0 -o output/lite-live --keep-history
+```
+
+- **PCAP (`-f`)** keeps network and ARP scan detection, SSH, DNS, HTTP and
+  SMB rules, connection checks, YARA leak detection, and periodic connection
+  detection. It disables P2P, the beaconing classifier, and packet timing.
+- **Live interface (`-i`)** keeps network and ARP scans and flow rules
+  including SSH and DNS. It loads a smaller Zeek policy and starts with one
+  profiler and one evidence worker. The profiler can add workers under load.
+  It keeps ordinary flows for one hour and linked flows for three days, with
+  a 128 MiB size target for the flow database.
+- **LAN P2P** runs with live capture and needs the native Pigeon binary at
+  `p2p4slips/p2p4slips`. Live reports still go to and from peers. Automatic
+  per-flow queries, history catch-up, agreement-based trust rewards, global
+  P2P, and firewall blocking are disabled.
+
+Lite skips ML, LLM and immune modules, baseline learning, and online
+enrichment. Add `-w` to start the web interface. You can pass
+`-c config/my-config.yaml` for custom settings such as the whitelist,
+permanent directory, or P2P listen port and discovery group. The profile
+takes precedence for its module and resource settings and honors additional
+modules you disable. Slips applies these settings in memory.
+
+For a live daemon, add `-D` to the launch command. `--restart` reuses the
+original arguments, including the profile. To change the arguments, stop
+the daemon and start it with the new command.
+
 ## Reading the input
 
 The table below shows the different parameter Slips uses for different inputs.
@@ -393,16 +430,14 @@ Enable the run-specific local interface with `-w`:
 ./slips.py -e 1 -f dataset/test7-malicious.pcap -w
 ```
 
-Then open `http://localhost:55000/`. You can also enable it with `web_interface.enabled: true` in `config/slips.yaml` and change `web_interface.port`.
-Use `-w --web-port 55002` to select a different port for one run without
-changing that file. The flag accepts 1–65535 and overrides the configured port.
-It does not enable the page by itself: use `-w` or `web_interface.enabled: true`.
-
-The interface is read-only, binds only to `127.0.0.1`, and shows exactly the run that launched it. It is not a receiver for remote Slips systems and is not a multi-instance database selector. It reads this run's Redis database, `output/<run>/databases/flows.sqlite`, `output/<run>/error.log`, and current process metrics. Its own operational log is `output/<run>/web_interface/server.log`.
-
-The Overview, Alerts, Evidence, and Hosts tabs provide sorting, search, filters, module health, alert-to-evidence-to-flow drill-down, all evidence including records outside alerts, and host identity/DNS/TI/traffic context. See [Local web interface](web_interface.md) for exact data sources and behavior.
-
-On Linux, a Docker container must use `--net=host` to reach the intentionally loopback-only listener. Ordinary Docker port publishing cannot forward to a service bound to the container's own loopback address.
+- Open `http://localhost:55000/`.
+- Or enable it in `config/slips.yaml` with `web_interface.enabled: true`. The port is `web_interface.port`.
+- Use `-w --web-port 55002` to select a different port for one run without changing that file. The flag accepts 1–65535 and overrides the configured port.
+- `--web-port` does not enable the page by itself: use `-w` or `web_interface.enabled: true`.
+- Tabs: Overview, Alerts, Evidence and Hosts, with search, sorting and filters.
+- You can click from an alert to its evidence to its flows.
+- More details: [Local web interface](web_interface.md).
+- Docker on Linux: use `--net=host`. The web interface only listens on localhost, so normal port publishing can't reach it.
 
 ## Saving the database
 
@@ -519,15 +554,6 @@ The default file includes destination-specific WHOIS exceptions, for example:
 ip,165.160.32.149:43,dst,alerts
 ip,54.151.0.246:43,dst,alerts
 ```
-
-These rules exclude detections for connections to port 43 on those servers;
-their flows remain available. They do not whitelist every destination using
-port 43, or other ports on those IPs. The default file has no blanket port-43
-exception. When updating an existing personal whitelist, remove any
-`ip,*:43,both,alerts` entry if you want only the destination-specific rules
-above. Rules apply independently: a narrow rule
-does not cancel an existing broader IP, domain, organization or port rule.
-Adding a rule does not delete historical detections.
 
 Example:
 

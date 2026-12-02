@@ -36,9 +36,7 @@ def test_arp_request_does_not_confirm_target_presence(
         daddr="192.168.1.248", src_hw="02:00:00:00:00:20",
         dst_hw="02:00:00:00:00:48" if expected_target else
         "00:00:00:00:00:00"))
-    seen = HostProfileStore.observation_times(
-        path, ["gateway:aa:bb:cc:dd:ee:01"]
-    )
+    seen = store.get_last_observation_times(["gateway:aa:bb:cc:dd:ee:01"])
     assert seen["192.168.1.20"] == 100
     assert ("192.168.1.248" in seen) is expected_target
     facts = store.get_host_profiles("192.168.1.248")[0]["facts"]

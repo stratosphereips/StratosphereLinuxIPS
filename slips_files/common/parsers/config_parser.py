@@ -19,6 +19,10 @@ from slips_files.common.parsers.arg_parser import (
     ArgumentParser,
     get_web_port_override,
 )
+from slips_files.common.parsers.run_profiles import (
+    apply_lite_profile,
+    get_run_profile,
+)
 from slips_files.common.input_type import InputType
 from slips_files.common.slips_utils import utils
 
@@ -43,9 +47,10 @@ class ConfigParser(object):
         if self._initialized:
             return
         configfile: str = self.get_config_file()
-        # only holds what slips.yaml says. values decided at runtime (e.g.
-        # whether this is an isolated analysis) are stored in Redis
         self.config = self.read_config_file(configfile)
+        self.run_profile, self.lite_live = get_run_profile()
+        if self.run_profile:
+            self.config = apply_lite_profile(self.config, self.lite_live)
         self.home_network_ranges = (
             "192.168.0.0/16",
             "172.16.0.0/12",

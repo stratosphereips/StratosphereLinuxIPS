@@ -52,6 +52,10 @@ git submodule update --init p2p4slips
 go -C p2p4slips build -buildvcs=false
 ```
 
+When starting with P2P enabled, Slips tries to build a missing Pigeon
+executable if the submodule is checked out. If startup fails, the P2P tab
+shows the stopped worker and the Logs tab has the error.
+
 Rebuild after updating the submodule, then restart Slips to run the new binary.
 `git submodule update` changes the source files but does not replace a compiled
 `p2p4slips/p2p4slips` binary.

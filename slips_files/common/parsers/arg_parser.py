@@ -7,6 +7,11 @@ import sys
 import argparse
 import textwrap
 
+from slips_files.common.parsers.run_profiles import (
+    LITE,
+    add_run_profile_argument,
+)
+
 
 def parse_web_port(value: str) -> int:
     """Check that the web port given on the command line is valid.
@@ -278,6 +283,7 @@ class ArgumentParser(argparse.ArgumentParser):
 
     def parse_arguments(self):
         # Parse the parameters
+        add_run_profile_argument(self)
         slips_conf_path = os.path.join(os.getcwd(), "config/slips.yaml")
         self.add_argument(
             "-c",
@@ -497,4 +503,24 @@ class ArgumentParser(argparse.ArgumentParser):
             )
         except argparse.ArgumentError:
             pass
-        return self.parse_args()
+        args = self.parse_args()
+        if args.profile == LITE and not (
+            getattr(args, "help", False) or args.version
+        ):
+            if args.blocking or args.clearblocking:
+                self.error("--profile cannot be used with firewall options")
+            if (
+                bool(args.filepath) == bool(args.interface)
+                or args.growing
+                or args.access_point
+                or args.input_module
+                or args.db
+            ):
+                self.error(
+                    "--profile lite requires -f PCAP or one interface (-i)"
+                )
+            if args.filepath and not os.path.isfile(args.filepath):
+                self.error(
+                    "--profile lite requires an existing PCAP or PCAPNG file with -f"
+                )
+        return args

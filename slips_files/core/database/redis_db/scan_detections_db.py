@@ -77,7 +77,13 @@ class ScanDetectionsHandler:
     max_uids_per_portscan = 20
 
     def setup(self, *args, **kwargs):
-        self.use_local_p2p: bool = self.conf.use_local_p2p()
+        self.use_local_p2p: bool = (
+            self.conf.use_local_p2p()
+            and self.conf.read_configuration(
+                "local_p2p", "query_on_flow", True
+            )
+            is not False
+        )
         self.ask_ip_cache = TTLCache(
             maxsize=10_000,
             ttl=self.twid_width,

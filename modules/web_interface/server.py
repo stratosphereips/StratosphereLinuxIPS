@@ -6949,7 +6949,8 @@ class RunDataReader:
             live_identity: Optional freshly read profile fields to verify MACs.
         """
         network_ids = self._annotation_networks(query)
-        stored = read_host_profiles(HostProfileStore.get_identities_of_ips,
+        stored = read_host_profiles(
+            HostProfileStore.get_identities_of_ips,
             getattr(
                 self,
                 "host_profiles_path",
@@ -6993,7 +6994,9 @@ class RunDataReader:
                 host["hostname"] = (
                     fields.get("host_name", "")
                     if not scoped_local
-                    or HostProfileStore._normalize_unicast_mac(fields.get("MAC", ""))
+                    or HostProfileStore._normalize_unicast_mac(
+                        fields.get("MAC", "")
+                    )
                     == identity.get("mac")
                     else ""
                 )
@@ -7121,7 +7124,8 @@ class RunDataReader:
         if not ips:
             return {"names": {}}
         network_ids = self._annotation_networks(query)
-        annotations = read_host_profiles(HostProfileStore.get_annotations_of_ips,
+        annotations = read_host_profiles(
+            HostProfileStore.get_annotations_of_ips,
             getattr(
                 self,
                 "host_profiles_path",
@@ -7187,7 +7191,9 @@ class RunDataReader:
             trusted_snapshot = bool(
                 stored.get(ip, {}).get("mac")
                 and stored[ip]["mac"]
-                == HostProfileStore._normalize_unicast_mac(snapshot.get("mac", ""))
+                == HostProfileStore._normalize_unicast_mac(
+                    snapshot.get("mac", "")
+                )
             )
             identity_changed = (
                 bool(stored.get(ip, {}).get("identity_changed"))
@@ -12847,27 +12853,40 @@ class RunDataReader:
                 item["peer_id"],
             )
         )
-        p2p_log = self.output_dir / Modules.P2P_TRUST.value / "p2p.log"
+        worker_pid = self.redis.hget("PIDs", Modules.P2P_TRUST)
+        worker_running = False
+        if worker_pid:
+            try:
+                worker = psutil.Process(int(worker_pid))
+                worker_running = worker.status() not in {
+                    psutil.STATUS_ZOMBIE,
+                    psutil.STATUS_DEAD,
+                } and worker.ppid() == int(self.redis.hget("PIDs", "main"))
+            except (TypeError, ValueError, psutil.Error):
+                pass
+
         listener = ""
         local_peer_id = ""
-        multiaddress = str(self.redis.get("multiAddress") or "").strip()
-        matches = re.findall(
-            r"(/(?:ip4|ip6)/[^\s]+/p2p/([^\s/]+))", multiaddress
-        )
-        if matches:
-            listener, local_peer_id = matches[-1]
-        else:
-            try:
-                log_tail = p2p_log.read_text(
-                    encoding="utf-8", errors="replace"
-                )[-65536:]
-                matches = re.findall(
-                    r"(/(?:ip4|ip6)/[^\s]+/p2p/([^\s/]+))", log_tail
-                )
-                if matches:
-                    listener, local_peer_id = matches[-1]
-            except OSError:
-                pass
+        if worker_running:
+            multiaddress = str(self.redis.get("multiAddress") or "").strip()
+            matches = re.findall(
+                r"(/(?:ip4|ip6)/[^\s]+/p2p/([^\s/]+))", multiaddress
+            )
+            if matches:
+                listener, local_peer_id = matches[-1]
+            else:
+                p2p_log = self.output_dir / Modules.P2P_TRUST.value / "p2p.log"
+                try:
+                    with p2p_log.open("rb") as log:
+                        log.seek(max(0, p2p_log.stat().st_size - 65536))
+                        log_tail = log.read(65536).decode("utf-8", "replace")
+                    matches = re.findall(
+                        r"(/(?:ip4|ip6)/[^\s]+/p2p/([^\s/]+))", log_tail
+                    )
+                    if matches:
+                        listener, local_peer_id = matches[-1]
+                except OSError:
+                    pass
         current_reports = self._scoped_p2p_events(
             [item for item in reports if item["this_run"]]
         )
@@ -12896,7 +12915,8 @@ class RunDataReader:
         ][:100]
         catchup["connected_peers"] = len(connected)
         return {
-            "enabled": bool(self.redis.hget("PIDs", Modules.P2P_TRUST)),
+            "enabled": bool(worker_pid),
+            "worker_running": worker_running,
             "listener": listener,
             "local_peer_id": local_peer_id,
             "peers": peers,
