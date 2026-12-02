@@ -1,70 +1,108 @@
-"""Resolve packet findings to an unambiguous stored connection."""
+"""Finds the stored flow that a single packet belongs to."""
 
 import json
 import math
 import sqlite3
 from typing import Any
 
+# packet and flow timestamps come from different zeek logs, so allow them
+# to be off by a microsecond when comparing
+TIMESTAMP_ROUNDING_SECONDS = 0.000001
 
-def find_packet_flow(
-    connection: sqlite3.Connection, packet: dict[str, Any]
-) -> dict[str, Any] | None:
-    """Match both directions of a packet's five-tuple and connection interval.
+FLOW_CONTAINING_PACKET_QUERY = (
+    "SELECT uid,flow,profileid,twid FROM flows "
+    "WHERE profileid IN (?,?) AND event_time<=? AND json_valid(flow) "
+    "AND LOWER(json_extract(flow,'$.proto'))=? "
+    "AND COALESCE(json_extract(flow,'$.endtime'), "
+    "event_time+COALESCE(json_extract(flow,'$.dur'),0))>=? "
+    "AND ((json_extract(flow,'$.saddr')=? AND json_extract(flow,'$.daddr')=? "
+    "AND CAST(json_extract(flow,'$.sport') AS INTEGER)=? "
+    "AND CAST(json_extract(flow,'$.dport') AS INTEGER)=?) OR "
+    "(json_extract(flow,'$.saddr')=? AND json_extract(flow,'$.daddr')=? "
+    "AND CAST(json_extract(flow,'$.sport') AS INTEGER)=? "
+    "AND CAST(json_extract(flow,'$.dport') AS INTEGER)=?)) LIMIT 2"
+)
+
+
+def _read_packet_fields(
+    packet: dict[str, Any],
+) -> tuple[str, str, int, int, str, float] | None:
+    """
+    Reads the fields we need from the packet and checks that they make sense.
 
     Parameters:
-        connection: Readable run database containing flows.
-        packet: Source, destination, ports, transport and packet timestamp.
+        packet: dict with saddr, daddr, sport, dport, proto and timestamp.
 
     Returns:
-        Stored UID, flow, profile and time window, or None for absent or ambiguous matches.
+        (saddr, daddr, sport, dport, proto, packet_time), or None if a
+        field is missing or invalid.
     """
     try:
-        src, dst = str(packet["saddr"]), str(packet["daddr"])
+        saddr, daddr = str(packet["saddr"]), str(packet["daddr"])
         sport, dport = int(packet["sport"]), int(packet["dport"])
-        proto, stamp = str(packet["proto"]).lower(), float(packet["timestamp"])
+        proto = str(packet["proto"]).lower()
+        packet_time = float(packet["timestamp"])
     except (KeyError, TypeError, ValueError):
         return None
-    if proto not in {"tcp", "udp"} or not math.isfinite(stamp):
+
+    if proto not in {"tcp", "udp"} or not math.isfinite(packet_time):
         return None
     if not (0 <= sport <= 65535 and 0 <= dport <= 65535):
         return None
+    return saddr, daddr, sport, dport, proto, packet_time
+
+
+def find_flow_containing_packet(
+    connection: sqlite3.Connection, packet: dict[str, Any]
+) -> dict[str, Any] | None:
+    """
+    Finds the stored flow that was open when the given packet was seen.
+    The packet may be going in either direction of the flow.
+
+    Parameters:
+        connection: sqlite connection to the flows database of this run.
+        packet: dict with saddr, daddr, sport, dport, proto and timestamp.
+
+    Returns:
+        dict with the uid, flow, profileid and twid of the flow. None if no
+        flow matches, or if more than one does, because then we can't tell
+        which one the packet belongs to.
+    """
+    packet_fields = _read_packet_fields(packet)
+    if packet_fields is None:
+        return None
+    saddr, daddr, sport, dport, proto, packet_time = packet_fields
+
     try:
-        rows = connection.execute(
-            "SELECT uid,flow,profileid,twid FROM flows "
-            "WHERE profileid IN (?,?) AND event_time<=? AND json_valid(flow) "
-            "AND LOWER(json_extract(flow,'$.proto'))=? "
-            "AND COALESCE(json_extract(flow,'$.endtime'), "
-            "event_time+COALESCE(json_extract(flow,'$.dur'),0))>=? "
-            "AND ((json_extract(flow,'$.saddr')=? AND json_extract(flow,'$.daddr')=? "
-            "AND CAST(json_extract(flow,'$.sport') AS INTEGER)=? "
-            "AND CAST(json_extract(flow,'$.dport') AS INTEGER)=?) OR "
-            "(json_extract(flow,'$.saddr')=? AND json_extract(flow,'$.daddr')=? "
-            "AND CAST(json_extract(flow,'$.sport') AS INTEGER)=? "
-            "AND CAST(json_extract(flow,'$.dport') AS INTEGER)=?)) LIMIT 2",
+        matching_flows = connection.execute(
+            FLOW_CONTAINING_PACKET_QUERY,
             (
-                f"profile_{src}",
-                f"profile_{dst}",
-                stamp + 0.000001,
+                f"profile_{saddr}",
+                f"profile_{daddr}",
+                packet_time + TIMESTAMP_ROUNDING_SECONDS,
                 proto,
-                stamp - 0.000001,
-                src,
-                dst,
+                packet_time - TIMESTAMP_ROUNDING_SECONDS,
+                # the packet goes in the same direction as the flow
+                saddr,
+                daddr,
                 sport,
                 dport,
-                dst,
-                src,
+                # the packet is a reply
+                daddr,
+                saddr,
                 dport,
                 sport,
             ),
         ).fetchall()
     except sqlite3.Error:
         return None
-    if len(rows) != 1:
+
+    if len(matching_flows) != 1:
         return None
-    row = rows[0]
+    uid, flow, profileid, twid = matching_flows[0]
     return {
-        "uid": str(row[0]),
-        "flow": json.loads(row[1]),
-        "profileid": row[2],
-        "twid": row[3],
+        "uid": str(uid),
+        "flow": json.loads(flow),
+        "profileid": profileid,
+        "twid": twid,
     }
