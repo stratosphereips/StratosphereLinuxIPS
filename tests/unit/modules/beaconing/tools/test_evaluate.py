@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from tools.beaconing.evaluate import read_flows, replay_capture
-from tools.beaconing.train import select_labeled_windows, train_and_save_model
+from modules.beaconing.tools.evaluate import read_flows, replay_capture
+from modules.beaconing.tools.train import select_labeled_windows, train_and_save_model
 from modules.beaconing.model import PatternModel
 from tests.module_factory import ModuleFactory
 
@@ -161,7 +161,7 @@ def test_exported_model_matches_training_forest(tmp_path: Path) -> None:
     )
     output = tmp_path / "model.json"
     with patch(
-        "tools.beaconing.train.RandomForestClassifier", return_value=forest
+        "modules.beaconing.tools.train.RandomForestClassifier", return_value=forest
     ):
         metrics = train_and_save_model({"captures": captures}, output)
     model = PatternModel(str(output))
