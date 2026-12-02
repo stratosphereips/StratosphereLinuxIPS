@@ -175,7 +175,7 @@ class Detector:
         key = (scope, flow["saddr"], kind, destination)
         previous, previous_confidence = self.cooldowns.get(key, (-math.inf, 0))
         confidence = details.get(
-            "get_scan_confidence", self.settings.rule(kind)[2]
+            "scan_confidence", self.settings.rule(kind)[2]
         )
         if (
             ts < previous + self.settings.cooldown_seconds
@@ -242,10 +242,10 @@ class Detector:
             context.scan_seen = max(context.scan_seen, ts)
         output: list[Finding] = []
         if not self.settings.rule(kind)[0]:
-            if progress.due():
-                progress.reported()
+            if progress.is_due():
+                progress.mark_reported()
             return output
-        if progress.due():
+        if progress.is_due():
             count = progress.counter.estimate()
             self._emit(
                 output,
@@ -254,14 +254,14 @@ class Detector:
                 flow,
                 f"Continuing previously confirmed {'SMB scan' if kind == 'SMB_SCAN' else 'SMB share sweep'} by {flow['saddr']}: approximately {count} distinct {progress.unit} over {ts-progress.started:g}s.",
                 [(ts, "", "", uid) for uid in progress.samples.values()],
-                get_scan_confidence=1.0,
+                scan_confidence=1.0,
                 continuation=True,
                 approximate=True,
                 distinct_count=count,
                 count_unit=progress.unit,
             )
             if output:
-                progress.reported()
+                progress.mark_reported()
         return output
 
     def _analyze(
@@ -307,7 +307,7 @@ class Detector:
                 probes,
                 distinct_hosts=len(probes),
                 failed_hosts=failures,
-                get_scan_confidence=confidence,
+                scan_confidence=confidence,
                 confirmation=full,
             )
             if full and (
@@ -355,7 +355,7 @@ class Detector:
                 shares,
                 distinct_hosts=len(hosts),
                 distinct_share_names=len(share_names),
-                get_scan_confidence=confidence,
+                scan_confidence=confidence,
                 confirmation=full_hosts or full_names,
             )
             if (full_hosts or full_names) and (
