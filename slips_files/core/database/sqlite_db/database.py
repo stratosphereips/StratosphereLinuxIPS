@@ -637,33 +637,52 @@ class SQLiteDB(ISQLite):
             dict with the uid, flow, profileid and twid of the flow, or None
             if no flow matches or more than one does.
         """
+        with self.conn_lock:
+            return SQLiteDB.find_flow_containing_packet(self.conn, packet)
+
+    @staticmethod
+    def find_flow_containing_packet(
+        connection: sqlite3.Connection, packet: dict
+    ) -> dict | None:
+        """
+        Same lookup as get_flow_for_packet(), but on any open connection to
+        a flows database. The web interface uses it to read the database of
+        a run without creating a SQLiteDB object.
+
+        Parameters:
+            connection: sqlite connection to the flows database of a run.
+            packet: dict with saddr, daddr, sport, dport, proto and timestamp.
+
+        Returns:
+            dict with the uid, flow, profileid and twid of the flow, or None
+            if no flow matches or more than one does.
+        """
         packet_fields = SQLiteDB._read_packet_fields(packet)
         if packet_fields is None:
             return None
         saddr, daddr, sport, dport, proto, packet_time = packet_fields
 
         try:
-            with self.conn_lock:
-                matching_flows = self.conn.execute(
-                    FLOW_CONTAINING_PACKET_QUERY,
-                    (
-                        f"profile_{saddr}",
-                        f"profile_{daddr}",
-                        packet_time + TIMESTAMP_ROUNDING_SECONDS,
-                        proto,
-                        packet_time - TIMESTAMP_ROUNDING_SECONDS,
-                        # the packet goes in the same direction as the flow
-                        saddr,
-                        daddr,
-                        sport,
-                        dport,
-                        # the packet is a reply
-                        daddr,
-                        saddr,
-                        dport,
-                        sport,
-                    ),
-                ).fetchall()
+            matching_flows = connection.execute(
+                FLOW_CONTAINING_PACKET_QUERY,
+                (
+                    f"profile_{saddr}",
+                    f"profile_{daddr}",
+                    packet_time + TIMESTAMP_ROUNDING_SECONDS,
+                    proto,
+                    packet_time - TIMESTAMP_ROUNDING_SECONDS,
+                    # the packet goes in the same direction as the flow
+                    saddr,
+                    daddr,
+                    sport,
+                    dport,
+                    # the packet is a reply
+                    daddr,
+                    saddr,
+                    dport,
+                    sport,
+                ),
+            ).fetchall()
         except sqlite3.Error:
             return None
 

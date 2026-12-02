@@ -12,7 +12,7 @@ from slips_files.common.flow_classifier import FlowClassifier
 from slips_files.common.slips_utils import utils
 from slips_files.common.input_type import InputType
 from slips_files.core.database.sqlite_db.database import SQLiteDB
-from slips_files.core.flows.packet_timing import PacketTiming
+from slips_files.core.flows.zeek import PacketTiming
 from slips_files.core.input_profilers.zeek import ZeekJSON, ZeekTabs
 from tests.module_factory import ModuleFactory
 from modules.supported_module_names import Modules
