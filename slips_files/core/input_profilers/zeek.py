@@ -45,6 +45,7 @@ from slips_files.core.input_profilers.zeek_to_slips_maps import (
 )
 
 from slips_files.core.flows.packet_timing import PacketTiming
+
 LOG_MAP = {
     "packet_timing.log": {
         "ts": "starttime",

@@ -661,7 +661,6 @@ class ConfigParser(object):
             permanent_dir = "permanent"
         return os.path.normpath(permanent_dir)
 
-
     def beaconing_enabled(self) -> bool:
         """Check the numeric recurring connection detector feature flag.
 
@@ -672,6 +671,7 @@ class ConfigParser(object):
             self.read_configuration(Modules.BEACONING.value, "enabled", True)
             is True
         )
+
     def use_local_p2p(self):
         return self.read_configuration("local_p2p", "use_p2p", False)
 

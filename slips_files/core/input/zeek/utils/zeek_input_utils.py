@@ -13,6 +13,7 @@ from pathlib import Path
 from re import split
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from modules.supported_module_names import Modules
 from slips_files.common.parsers.analysis_config import (
     is_isolated_run,
 )
