@@ -95,7 +95,19 @@ class ModuleFactory:
         db = Mock()
         db.get_input_type.return_value = InputType.INTERFACE
         db.get_network_state.return_value = {"gateway_mac": "aa:bb:cc:dd:ee:ff", "local_network": "192.168.1.0/24", "changed_at": 0}
-        with patch(MODULE_DB_MANAGER, return_value=db):
+        # tests may override the fixed internal tuning values too
+        from dataclasses import fields as dc_fields
+        from modules.beaconing import settings as beaconing_settings
+
+        all_options = tuple(f.name for f in dc_fields(beaconing_settings.Settings))
+        all_packet_options = tuple(
+            f.name for f in dc_fields(beaconing_settings.PacketTimingSettings)
+        )
+        with patch(MODULE_DB_MANAGER, return_value=db), patch.object(
+            beaconing_settings, "USER_OPTIONS", all_options
+        ), patch.object(
+            beaconing_settings, "PACKET_TIMING_USER_OPTIONS", all_packet_options
+        ):
             module = Beaconing(logger=Mock(), output_dir=output_dir, redis_port=6379, termination_event=Mock(), slips_args=SimpleNamespace(interface=["eth0"], growing=False), conf=conf, ppid=12345, bloom_filters_manager=Mock())
             module._setup()
         module.print = Mock()
