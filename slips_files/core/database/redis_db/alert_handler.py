@@ -458,14 +458,18 @@ class AlertHandler:
                 entity.CNAME = domain_info.get("CNAME", [])
                 entity.DNS_resolution = domain_info.get("IPs", [])
                 # can be a dict, a serialized dict, or a plain source name
-                threat_info = domain_info.get("threatintelligence")
-                if isinstance(threat_info, str):
+                ti_info = domain_info.get("threatintelligence", {})
+                if isinstance(ti_info, str):
+                    # the TI info may be stored as a str, see #1873
                     try:
-                        threat_info = json.loads(threat_info)
+                        ti_info = json.loads(ti_info)
                     except json.JSONDecodeError:
-                        entity.TI = threat_info
-                if isinstance(threat_info, dict):
-                    entity.TI = threat_info.get("source")
+                        ti_info = {"source": ti_info}
+                entity.TI = (
+                    ti_info.get("source")
+                    if isinstance(ti_info, dict)
+                    else None
+                )
                 # if any of the domain's ips have an asn, set it here to
                 # check if it's whitelisted later
                 for ip in entity.DNS_resolution:
