@@ -1,9 +1,10 @@
 """Tests for reading and checking the ARP scan settings."""
 
+from dataclasses import fields
 from unittest.mock import Mock
 import pytest
 
-from modules.arp.scan_settings import ARPScanSettings
+from modules.arp.scan_settings import ARP_SCAN_EXPLANATIONS, ARPScanSettings
 from tests.module_factory import ModuleFactory
 
 
@@ -53,13 +54,12 @@ def test_settings_are_read_from_the_arp_section() -> None:
     assert sections_read == {"arp"}
 
 
-def test_all_arp_options_have_plain_web_explanations() -> None:
-    """Expose the meaning of every detector option in the Configuration tab."""
-    _factory = ModuleFactory()
-    from dataclasses import fields
-    from modules.arp.scan_settings import ARP_SCAN_EXPLANATIONS
+def test_every_arp_setting_is_explained_in_the_web_interface() -> None:
+    """The Configuration tab shows an explanation for each arp setting."""
     from modules.web_interface.server import RunDataReader
-    assert set(ARP_SCAN_EXPLANATIONS) == {item.name for item in fields(ARPScanSettings)}
-    assert "alone never" in RunDataReader._setting_explanation("arp", "scan_min_targets")
-    assert "application bytes" in RunDataReader._setting_explanation("arp", "scan_familiar_min_interval_seconds")
-    assert "does not increase scores" in RunDataReader._setting_explanation("arp", "scan_broad_targets")
+
+    setting_names = {setting.name for setting in fields(ARPScanSettings)}
+    assert set(ARP_SCAN_EXPLANATIONS) == setting_names
+    for name in setting_names:
+        shown = RunDataReader._setting_explanation("arp", name)
+        assert shown == ARP_SCAN_EXPLANATIONS[name]
