@@ -8,9 +8,9 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from slips_files.common.anomaly_detection import (
-    quantile,
-    robust_location_scale,
+from modules.anomaly_detection_services.utils import (
+    get_quantile,
+    get_median_and_spread,
 )
 
 from .models import Observation, Settings
@@ -151,11 +151,13 @@ class ClientBaseline:
         if len(self.durations) < settings.duration_min_samples:
             return None
         samples = sorted(self.durations)
-        center, sigma = robust_location_scale(samples, min_scale=0.25)
+        center, sigma = get_median_and_spread(samples, min_spread=0.25)
         value = math.log1p(duration)
         zscore = abs(value - center) / sigma
-        low = math.expm1(quantile(samples, 0.01, "lower", presorted=True))
-        high = math.expm1(quantile(samples, 0.99, "higher", presorted=True))
+        low = math.expm1(get_quantile(samples, 0.01, "lower", presorted=True))
+        high = math.expm1(
+            get_quantile(samples, 0.99, "higher", presorted=True)
+        )
         reference = high if duration > high else low
         long = duration > high * settings.duration_ratio
         short = duration * settings.duration_ratio < low

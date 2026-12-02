@@ -5,9 +5,9 @@ from copy import deepcopy
 import pytest
 
 from modules.anomaly_detection_https.anomaly_detection_https import EWMAStats
-from slips_files.common.anomaly_detection import (
-    quantile,
-    robust_location_scale,
+from modules.anomaly_detection_services.utils import (
+    get_quantile,
+    get_median_and_spread,
 )
 from tests.module_factory import ModuleFactory
 
@@ -38,8 +38,8 @@ def test_quantile_methods_preserve_input(
     """
     _module = ModuleFactory().create_service_anomaly_obj()
     original = deepcopy(values)
-    assert quantile(values, probability, method) == pytest.approx(expected)
-    assert quantile(
+    assert get_quantile(values, probability, method) == pytest.approx(expected)
+    assert get_quantile(
         sorted(values), probability, method, presorted=True
     ) == pytest.approx(expected)
     assert values == original
@@ -53,7 +53,7 @@ def test_quantile_rejects_unsupported_method() -> None:
     """Reject misspelled methods instead of silently changing tail behavior."""
     _module = ModuleFactory().create_service_anomaly_obj()
     with pytest.raises(ValueError, match="quantile method"):
-        quantile([1.0, 2.0], 0.5, "nearest")
+        get_quantile([1.0, 2.0], 0.5, "nearest")
 
 
 @pytest.mark.parametrize(
@@ -79,7 +79,7 @@ def test_robust_location_and_scale(
         scale: Expected MAD-based scale.
     """
     _module = ModuleFactory().create_service_anomaly_obj()
-    assert robust_location_scale(values, floor) == pytest.approx(
+    assert get_median_and_spread(values, floor) == pytest.approx(
         (center, scale)
     )
 
