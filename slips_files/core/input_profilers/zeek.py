@@ -42,6 +42,7 @@ from slips_files.core.input_profilers.zeek_to_slips_maps import (
     software_fields_to_slips_fields_map,
     weird_fields_to_slips_fields_map,
     login_fields_to_slips_fields_map,
+    packet_timing_fields_to_slips_fields_map,
 )
 
 from slips_files.core.flows.smb import (
@@ -57,28 +58,7 @@ from slips_files.core.input_profilers.zeek_to_slips_maps import (
 )
 
 LOG_MAP = {
-    "packet_timing.log": {
-        "ts": "starttime",
-        "uid": "uid",
-        "id.orig_h": "saddr",
-        "id.resp_h": "daddr",
-        "id.orig_p": "sport",
-        "id.resp_p": "dport",
-        **{
-            name: name
-            for name in (
-                "is_orig",
-                "kind",
-                "history",
-                "service",
-                "times",
-                "lengths",
-                "event_count",
-                "orig_bytes",
-                "resp_bytes",
-            )
-        },
-    },
+    "packet_timing.log": packet_timing_fields_to_slips_fields_map,
     **{
         name + ".log": smb_fields_to_slips_fields_map
         for name in ("smb_mapping", "smb_files", "smb_cmd", "ntlm", "dce_rpc")
