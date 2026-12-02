@@ -1,6 +1,5 @@
 """Packet timing decisions, metadata routing and conservative scoring."""
 
-import json
 from dataclasses import asdict
 from unittest.mock import Mock, patch
 
@@ -179,3 +178,19 @@ def test_packet_collector_is_loaded_only_when_explicitly_enabled(packet_enabled:
         command = input_process.zeek_utils._construct_zeek_cmd("test.pcap")
     loaded = any(argument.endswith("packet-timing.zeek") for argument in command)
     assert loaded is (packet_enabled and beacon_enabled and not module_disabled)
+
+
+def test_internal_tuning_values_are_not_read_from_yaml() -> None:
+    """Keep technical thresholds fixed: they are hardcoded, not user options."""
+    from unittest.mock import Mock
+    from modules.beaconing.settings import PacketTimingSettings, Settings
+
+    conf = Mock()
+    conf.read_configuration.side_effect = lambda section, key, default: (
+        1 if key in ("max_channels", "evaluate_every") else default
+    )
+    assert Settings.from_config(conf).max_channels == Settings().max_channels
+    assert Settings.from_config(conf).evaluate_every == Settings().evaluate_every
+    conf.read_configuration.side_effect = lambda s, k, d: {"min_events": 9}
+    with pytest.raises(ValueError):
+        PacketTimingSettings.from_config(conf)
