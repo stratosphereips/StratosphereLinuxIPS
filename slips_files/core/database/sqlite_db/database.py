@@ -32,7 +32,9 @@ from slips_files.core.database.sqlite_db.detection_history import (
     DetectionHistory,
     initialize_detection_history,
 )
-from slips_files.core.database.sqlite_db.packet_flows import find_packet_flow
+from slips_files.core.database.sqlite_db.packet_flows import (
+    find_flow_containing_packet,
+)
 
 
 class SQLiteDB(ISQLite):
@@ -605,16 +607,18 @@ class SQLiteDB(ISQLite):
         return {uid: res}
 
     def get_flow_for_packet(self, packet: dict) -> dict | None:
-        """Resolve a packet to its stored connection in either direction.
+        """
+        Returns the stored flow that the given packet belongs to.
 
         Parameters:
-            packet: Packet endpoints, transport and timestamp.
+            packet: dict with saddr, daddr, sport, dport, proto and timestamp.
 
         Returns:
-            Unambiguous stored connection context, or None.
+            dict with the uid, flow, profileid and twid of the flow, or None
+            if no flow matches or more than one does.
         """
         with self.conn_lock:
-            return find_packet_flow(self.conn, packet)
+            return find_flow_containing_packet(self.conn, packet)
 
     @staticmethod
     def _flow_event_time(flow) -> float:

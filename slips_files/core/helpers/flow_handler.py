@@ -225,7 +225,9 @@ class FlowHandler:
         self.db.add_altflow(self.flow, self.profileid, self.twid, "benign")
 
     def handle_packet_timing(self) -> None:
-        """Store and route one bounded Zeek summary to its detection worker."""
+        """
+        Stores the packet timing line and tells the beaconing module about it.
+        """
         self.db.add_altflow(self.flow, self.profileid, self.twid, "benign")
         self.db.publish(
             "new_packet_timing",

@@ -42,33 +42,13 @@ from slips_files.core.input_profilers.zeek_to_slips_maps import (
     software_fields_to_slips_fields_map,
     weird_fields_to_slips_fields_map,
     login_fields_to_slips_fields_map,
+    packet_timing_fields_to_slips_fields_map,
 )
 
 from slips_files.core.flows.packet_timing import PacketTiming
 
 LOG_MAP = {
-    "packet_timing.log": {
-        "ts": "starttime",
-        "uid": "uid",
-        "id.orig_h": "saddr",
-        "id.resp_h": "daddr",
-        "id.orig_p": "sport",
-        "id.resp_p": "dport",
-        **{
-            name: name
-            for name in (
-                "is_orig",
-                "kind",
-                "history",
-                "service",
-                "times",
-                "lengths",
-                "event_count",
-                "orig_bytes",
-                "resp_bytes",
-            )
-        },
-    },
+    "packet_timing.log": packet_timing_fields_to_slips_fields_map,
     "conn.log": conn_fields_to_slips_fields_map,
     "dns.log": dns_fields_to_slips_fields_map,
     "http.log": http_fields_to_slips_fields_map,
