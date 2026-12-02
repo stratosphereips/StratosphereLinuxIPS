@@ -37,7 +37,7 @@ from .detector import BeaconEngine, ConnectionSummary
 from .model import PatternModel
 from .settings import BeaconingSettings, PacketTimingSettings
 from .packet_timing import PacketTimingDetector
-from .store import ChannelStore
+from .store import ConnectionHistoryStore
 
 # how many msgs of each channel are read in one main() loop, so that one
 # busy channel can not keep the module from saving and shutting down
@@ -84,7 +84,7 @@ class BeaconDetector(IModule):
         )
         # both are set in pre_main()
         self.model: PatternModel | None = None
-        self.store: ChannelStore | None = None
+        self.store: ConnectionHistoryStore | None = None
         # True when the traffic is happening now (an interface, or zeek
         # logs that are still growing) and not read from an old file
         self.is_live = self.db.get_input_type() == InputType.INTERFACE or bool(
@@ -131,7 +131,7 @@ class BeaconDetector(IModule):
             store_path = (
                 Path(self.parent_output_dir) / self.name / "channels.sqlite"
             )
-        self.store = ChannelStore(store_path)
+        self.store = ConnectionHistoryStore(store_path)
         # channels saved from a PCAP or old logs are not loaded, their
         # timestamps have nothing to do with the new input
         if self.is_live:

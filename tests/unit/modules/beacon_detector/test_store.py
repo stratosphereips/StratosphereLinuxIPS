@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from modules.beacon_detector.detector import BeaconEngine
-from modules.beacon_detector.store import ChannelStore
+from modules.beacon_detector.store import ConnectionHistoryStore
 from tests.module_factory import ModuleFactory
 from tests.unit.modules.beacon_detector.test_detector import event
 
@@ -20,7 +20,7 @@ def test_checkpoint_restore_and_writer_ownership(tmp_path: Path) -> None:
     """
     module = ModuleFactory().create_beacon_detector_obj()
     path = tmp_path / "channels.sqlite"
-    store = ChannelStore(path)
+    store = ConnectionHistoryStore(path)
     try:
         for i in range(20):
             module.detector.add_connection(event(i), "network", i)
@@ -29,7 +29,7 @@ def test_checkpoint_restore_and_writer_ownership(tmp_path: Path) -> None:
         store.save(module.detector)
         assert not module.detector.changed_channel_keys
         with pytest.raises(BlockingIOError):
-            ChannelStore(path)
+            ConnectionHistoryStore(path)
         restored = BeaconEngine(module.settings)
         store.load(restored, event(19).timestamp)
         assert restored.get_channel_snapshot(
@@ -39,7 +39,7 @@ def test_checkpoint_restore_and_writer_ownership(tmp_path: Path) -> None:
     finally:
         store.close()
     assert path.stat().st_mode & 0o777 == 0o600
-    store = ChannelStore(path)
+    store = ConnectionHistoryStore(path)
     store.close()
 
 
@@ -52,7 +52,7 @@ def test_expiration_capacity_and_busy_retry(tmp_path: Path) -> None:
     module = ModuleFactory().create_beacon_detector_obj(
         max_channels=16, max_candidates=16
     )
-    store = ChannelStore(tmp_path / "channels.sqlite")
+    store = ConnectionHistoryStore(tmp_path / "channels.sqlite")
     try:
         for i in range(30):
             module.detector.add_connection(
@@ -92,7 +92,7 @@ def test_evicted_channel_returning_before_checkpoint(tmp_path: Path) -> None:
     module = ModuleFactory().create_beacon_detector_obj(
         max_channels=16, max_candidates=16
     )
-    store = ChannelStore(tmp_path / "channels.sqlite")
+    store = ConnectionHistoryStore(tmp_path / "channels.sqlite")
     try:
         module.detector.add_connection(event(0), "network", 0)
         original = next(iter(module.detector.candidates))
@@ -126,7 +126,7 @@ def test_progress_restore_and_unchanged_checkpoint_avoids_writes(
         stable_evaluate_every=4, stable_evaluate_interval_seconds=0
     )
     detector = module.detector
-    with_store = ChannelStore(tmp_path / "channels.sqlite")
+    with_store = ConnectionHistoryStore(tmp_path / "channels.sqlite")
     try:
         for i in range(90):
             result = detector.add_connection(event(i), "network", i * 60)
@@ -168,7 +168,7 @@ def test_legacy_checkpoint_restores_candidates_and_mature_channels(
     for i in range(20):
         module.detector.add_connection(event(i), "network", i)
     module.detector.add_connection(event(100, dst="10.0.0.1"), "network", 100)
-    store = ChannelStore(tmp_path / "channels.sqlite")
+    store = ConnectionHistoryStore(tmp_path / "channels.sqlite")
     try:
         for key in [*module.detector.channels, *module.detector.candidates]:
             snapshot = module.detector.get_channel_snapshot(key)
@@ -199,7 +199,7 @@ def test_candidate_churn_cannot_restore_stale_saved_windows(
     module = ModuleFactory().create_beacon_detector_obj(
         max_channels=16, max_candidates=16
     )
-    store = ChannelStore(tmp_path / "channels.sqlite")
+    store = ConnectionHistoryStore(tmp_path / "channels.sqlite")
     try:
         for i in range(16):
             module.detector.add_connection(event(i, dst=f"10.0.0.{i+1}"), "network", i)

@@ -9,11 +9,28 @@ from pathlib import Path
 from .detector import BeaconEngine
 
 
-class ChannelStore:
+class ConnectionHistoryStore:
     """
     Reads and writes the channels of a BeaconEngine in a sqlite file.
-    Each output directory has its own file, and only one process can use
-    it at a time. This is a different file than the main slips sqlite db.
+
+    What it does:
+    - Saves each channel (the connections between one source and one
+      destination) as one row, and loads them back into a new BeaconEngine.
+    - Writes only the channels that changed, and removes the ones that
+      expired or were dropped.
+
+    Why it exists:
+    - The BeaconEngine keeps its channels only in memory. Slow beacons
+      (for example one connection per hour) need hours or days of history,
+      so without this file every restart of slips would throw that history
+      away and the beacon would have to be learned again.
+
+    Where the file is:
+    - On live traffic it is inside the permanent dir, so it survives
+      restarts. When reading a file or PCAP it is inside the output dir,
+      so what is learned there does not leak into the live data.
+    - Only one process can use it at a time (see the lock in __init__).
+    - It is a different file than the main slips sqlite db.
     """
 
     def __init__(self, path: Path) -> None:
