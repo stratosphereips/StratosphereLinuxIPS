@@ -1212,6 +1212,9 @@ class ProfileHandler:
             return
 
         to_send = {
+            # the rnn model only reads the last 500 letters, so the older
+            # ones are not sent to keep this msg small. the full length is
+            # sent so the module knows how many letters are new.
             "new_symbol": new_symbol[-500:],
             "sequence_length": len(new_symbol),
             "profileid": profileid,
