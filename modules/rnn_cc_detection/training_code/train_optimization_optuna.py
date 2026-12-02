@@ -1,4 +1,4 @@
-"""Train letters with explicit C2 labels and separate capture groups per split."""
+"""Trains the RNN C&C model on letters that are labeled benign or c2."""
 
 import argparse
 import csv
@@ -9,88 +9,141 @@ from typing import Any
 
 import numpy as np
 
-from modules.rnn_cc_detection.preprocessing import VOCABULARY, encode_letters
+from modules.rnn_cc_detection.preprocessing import (
+    MODEL_INPUT_LENGTH,
+    VOCABULARY,
+    encode_letters,
+)
+
+DATASET_COLUMNS = {"group", "split", "label", "state"}
+SPLIT_NAMES = ("train", "validation", "test")
 
 
-def load_splits(path: Path) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    """Read reviewed TSV labels and reject overlapping captures or encoded inputs.
+def read_labeled_examples(
+    dataset_path: Path,
+) -> dict[str, list[tuple[np.ndarray, int]]]:
+    """
+    Reads the dataset file and puts every line in the split it is
+    labeled with. It refuses datasets where the test split could have
+    examples the model already saw in training, because then the test
+    result would look better than it really is.
 
     Parameters:
-        path: TSV with group, split, label (benign/c2), state columns.
+        dataset_path: tab separated file with the columns group, split,
+            label and state. group is the capture the line came from,
+            split is train, validation or test, label is benign or c2
+            and state has the behavioral letters.
 
     Returns:
-        Independent train, validation and test arrays using padding schema 2.
+        for each split, a list of (letters converted to numbers, label)
+        where label is 1 for c2 and 0 for benign.
     """
-    groups: dict[str, str] = {}
-    inputs: dict[bytes, tuple[str, str]] = {}
-    splits: dict[str, list[tuple[np.ndarray, int]]] = {
-        s: [] for s in ("train", "validation", "test")
+    split_of_each_group: dict[str, str] = {}
+    # to find the same letters used twice. the key is a hash of the
+    # converted letters
+    split_and_label_of_each_input: dict[bytes, tuple[str, str]] = {}
+    examples_per_split: dict[str, list[tuple[np.ndarray, int]]] = {
+        split_name: [] for split_name in SPLIT_NAMES
     }
-    with path.open() as source:
-        reader = csv.DictReader(source, delimiter="\t")
-        if not {"group", "split", "label", "state"}.issubset(
-            reader.fieldnames or []
-        ):
+    with dataset_path.open() as dataset_file:
+        reader = csv.DictReader(dataset_file, delimiter="\t")
+        if not DATASET_COLUMNS.issubset(reader.fieldnames or []):
             raise ValueError(
                 "Training requires group, split, label, state TSV columns; broad Botnet/Malware labels are not C2 labels"
             )
-        for row in reader:
-            group, split, label = row["group"], row["split"], row["label"]
+        for line in reader:
+            group, split, label = line["group"], line["split"], line["label"]
             if (
                 not group
-                or split not in splits
+                or split not in examples_per_split
                 or label not in {"benign", "c2"}
             ):
                 raise ValueError(
                     "Use a capture/session group, explicit split, and benign or c2 label"
                 )
-            if group in groups and groups[group] != split:
+            if (
+                group in split_of_each_group
+                and split_of_each_group[group] != split
+            ):
                 raise ValueError("Capture group occurs in multiple splits")
-            groups[group] = split
-            encoded = encode_letters(row["state"], schema=2)[0]
-            digest = hashlib.sha256(encoded.tobytes()).digest()
-            if digest in inputs and inputs[digest] != (split, label):
+            split_of_each_group[group] = split
+            encoded_letters = encode_letters(line["state"], encoding_schema=2)[
+                0
+            ]
+            input_hash = hashlib.sha256(encoded_letters.tobytes()).digest()
+            if (
+                input_hash in split_and_label_of_each_input
+                and split_and_label_of_each_input[input_hash] != (split, label)
+            ):
                 raise ValueError(
                     "Identical encoded input has conflicting labels or occurs in multiple splits"
                 )
-            inputs[digest] = (split, label)
-            splits[split].append((encoded, int(label == "c2")))
+            split_and_label_of_each_input[input_hash] = (split, label)
+            examples_per_split[split].append(
+                (encoded_letters, int(label == "c2"))
+            )
+    return examples_per_split
+
+
+def load_dataset_splits(
+    dataset_path: Path,
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """
+    Loads the train, validation and test parts of the dataset, and
+    makes sure each of them has both benign and c2 examples.
+
+    Parameters:
+        dataset_path: the file read by read_labeled_examples().
+
+    Returns:
+        for each of "train", "validation" and "test", a tuple of
+        (letters converted to numbers, labels).
+    """
+    examples_per_split = read_labeled_examples(dataset_path)
     if any(
-        {label for _, label in values} != {0, 1} for values in splits.values()
+        {label for _, label in examples} != {0, 1}
+        for examples in examples_per_split.values()
     ):
         raise ValueError(
             "Each independent split requires benign and confirmed C2 examples"
         )
     return {
         split: (
-            np.asarray([x for x, _ in values]),
-            np.asarray([y for _, y in values]),
+            np.asarray([encoded_letters for encoded_letters, _ in examples]),
+            np.asarray([label for _, label in examples]),
         )
-        for split, values in splits.items()
+        for split, examples in examples_per_split.items()
     }
 
 
 def build_model(
     embed_dim: int, units: int, dropout: float, learning_rate: float
 ) -> Any:
-    """Build an RNN with a real padding token and matching input shape.
+    """
+    Builds the RNN that reads the letters of one connection and returns
+    a score between 0 (benign) and 1 (c2). The number 0 in the input
+    means "no letter here" and is skipped by the model.
 
     Parameters:
-        embed_dim: Embedding width.
-        units: Bidirectional GRU width.
-        dropout: Regularization fraction.
-        learning_rate: Adam learning rate.
+        embed_dim: how many numbers each letter is turned into by the
+            first layer.
+        units: size of the GRU layer that reads the letters in both
+            directions.
+        dropout: fraction of values randomly dropped while training, to
+            keep the model from memorizing the training set.
+        learning_rate: how big each training step of Adam is.
 
     Returns:
-        Compiled Keras binary classifier.
+        keras model ready to be trained.
     """
     import tensorflow as tf
 
     layers = tf.keras.layers
     model = tf.keras.Sequential(
         [
-            layers.Input(shape=(500, 1), dtype="int32"),
-            layers.Reshape((500,)),
+            layers.Input(shape=(MODEL_INPUT_LENGTH, 1), dtype="int32"),
+            layers.Reshape((MODEL_INPUT_LENGTH,)),
+            # +1 because 0 is kept for "no letter here"
             layers.Embedding(len(VOCABULARY) + 1, embed_dim, mask_zero=True),
             layers.Bidirectional(layers.GRU(units)),
             layers.Dense(24, activation="relu"),
@@ -106,8 +159,64 @@ def build_model(
     return model
 
 
-def main() -> None:
-    """Tune on validation only and evaluate the untouched test split once."""
+def find_best_parameters(
+    train_inputs: np.ndarray,
+    train_labels: np.ndarray,
+    validation_inputs: np.ndarray,
+    validation_labels: np.ndarray,
+    epochs: int,
+    trials: int,
+) -> dict[str, Any]:
+    """
+    Tries several model settings with optuna and returns the ones with
+    the lowest loss on the validation split. The test split is never
+    used here, so it stays a fair check of the final model.
+
+    Parameters:
+        epochs: how many times each tried model goes over the training
+            split.
+        trials: how many different settings to try.
+
+    Returns:
+        the best arguments for build_model().
+    """
+    import optuna
+    import tensorflow as tf
+
+    def get_validation_loss(trial: Any) -> float:
+        """
+        Trains one model with the settings optuna suggests for this
+        trial and returns its loss on the validation split.
+        """
+        tf.keras.backend.clear_session()
+        suggested_parameters = {
+            "embed_dim": trial.suggest_categorical("embed_dim", [16, 32, 64]),
+            "units": trial.suggest_categorical("units", [8, 16, 32]),
+            "dropout": trial.suggest_float("dropout", 0.1, 0.5),
+            "learning_rate": trial.suggest_float(
+                "learning_rate", 0.0001, 0.01, log=True
+            ),
+        }
+        model = build_model(**suggested_parameters)
+        model.fit(
+            train_inputs,
+            train_labels,
+            validation_data=(validation_inputs, validation_labels),
+            epochs=epochs,
+            batch_size=100,
+            verbose=0,
+        )
+        return float(
+            model.evaluate(validation_inputs, validation_labels, verbose=0)[0]
+        )
+
+    study = optuna.create_study(direction="minimize")
+    study.optimize(get_validation_loss, n_trials=trials)
+    return study.best_params
+
+
+def parse_arguments() -> argparse.Namespace:
+    """Reads the command line arguments of this script."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-D", "--dataset-file", type=Path, required=True)
     parser.add_argument("-S", "--model-file", type=Path, required=True)
@@ -118,10 +227,19 @@ def main() -> None:
         default=0,
         help="Optional Optuna trials; test data is excluded",
     )
-    args = parser.parse_args()
-    splits = load_splits(args.dataset_file)
-    train_x, train_y = splits["train"]
-    val_x, val_y = splits["validation"]
+    return parser.parse_args()
+
+
+def main() -> None:
+    """
+    Trains the model, checks it once on the test split, and saves it
+    together with a json file that says how its letters were converted
+    to numbers. Slips needs that json file to use the model.
+    """
+    args = parse_arguments()
+    dataset_splits = load_dataset_splits(args.dataset_file)
+    train_inputs, train_labels = dataset_splits["train"]
+    validation_inputs, validation_labels = dataset_splits["validation"]
     parameters = {
         "embed_dim": 32,
         "units": 16,
@@ -129,60 +247,31 @@ def main() -> None:
         "learning_rate": 0.001,
     }
     if args.trials:
-        import optuna
-        import tensorflow as tf
-
-        def objective(trial: Any) -> float:
-            """Evaluate one model on validation captures only.
-
-            Parameters:
-                trial: Optuna trial suggesting model parameters.
-
-            Returns:
-                Validation loss to minimize.
-            """
-            tf.keras.backend.clear_session()
-            params = {
-                "embed_dim": trial.suggest_categorical(
-                    "embed_dim", [16, 32, 64]
-                ),
-                "units": trial.suggest_categorical("units", [8, 16, 32]),
-                "dropout": trial.suggest_float("dropout", 0.1, 0.5),
-                "learning_rate": trial.suggest_float(
-                    "learning_rate", 0.0001, 0.01, log=True
-                ),
-            }
-            model = build_model(**params)
-            model.fit(
-                train_x,
-                train_y,
-                validation_data=(val_x, val_y),
-                epochs=args.epochs,
-                batch_size=100,
-                verbose=0,
-            )
-            return float(model.evaluate(val_x, val_y, verbose=0)[0])
-
-        study = optuna.create_study(direction="minimize")
-        study.optimize(objective, n_trials=args.trials)
-        parameters = study.best_params
+        parameters = find_best_parameters(
+            train_inputs,
+            train_labels,
+            validation_inputs,
+            validation_labels,
+            args.epochs,
+            args.trials,
+        )
     model = build_model(**parameters)
     model.fit(
-        train_x,
-        train_y,
-        validation_data=(val_x, val_y),
+        train_inputs,
+        train_labels,
+        validation_data=(validation_inputs, validation_labels),
         epochs=args.epochs,
         batch_size=100,
         verbose=1,
     )
-    test = model.evaluate(*splits["test"], verbose=0)
+    test_loss_and_accuracy = model.evaluate(*dataset_splits["test"], verbose=0)
     model.save(args.model_file)
     args.model_file.with_suffix(args.model_file.suffix + ".json").write_text(
         json.dumps(
             {
                 "encoding_schema": 2,
-                "test_loss": float(test[0]),
-                "test_accuracy": float(test[1]),
+                "test_loss": float(test_loss_and_accuracy[0]),
+                "test_accuracy": float(test_loss_and_accuracy[1]),
                 "parameters": parameters,
             },
             indent=2,
