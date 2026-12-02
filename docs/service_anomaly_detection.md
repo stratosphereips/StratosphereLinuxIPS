@@ -332,11 +332,11 @@ uses some CPU; measure its cost on the computer that will run the capture.
 
 ## Code shared with the HTTPS detector
 
-Both modules use `slips_files/common/anomaly_detection.py`:
+Both modules use `modules/anomaly_detection_services/utils.py`:
 
-- `quantile()` finds a value at a chosen position among sorted past values,
+- `get_quantile()` finds a value at a chosen position among sorted past values,
   such as the lower or upper end of usual connection lengths.
-- `robust_location_scale()` finds a middle value and how much nearby values
+- `get_median_and_spread()` finds a middle value and how much nearby values
   vary, while limiting the effect of a few extreme observations.
 
 They share these calculations. Each module keeps its own learned information
