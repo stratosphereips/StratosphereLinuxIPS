@@ -1,1 +1,1 @@
-"""Bounded numeric analysis of recurring network connections."""
+"""Detects connections and packets that repeat on a regular schedule."""

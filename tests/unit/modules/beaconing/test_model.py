@@ -5,26 +5,33 @@ from pathlib import Path
 
 import pytest
 
-from modules.beaconing.detector import features
-from modules.beaconing.model import FEATURE_NAMES, PatternModel, vector
+from modules.beaconing.detector import extract_timing_features
+from modules.beaconing.model import (
+    FEATURE_NAMES,
+    PatternModel,
+    build_feature_vector,
+)
 from tests.module_factory import ModuleFactory
 from tests.unit.modules.beaconing.test_detector import event
 
 
 def test_shipped_forest_and_feature_schema() -> None:
-    """Shipped forest and feature schema.
-    """
+    """Shipped forest and feature schema."""
     module = ModuleFactory().create_beaconing_obj()
     model = PatternModel(module.settings.model_file)
-    stats = features([event(i) for i in range(32)], module.settings)
-    assert len(vector(stats)) == len(FEATURE_NAMES)
+    stats = extract_timing_features(
+        [event(i) for i in range(32)], module.settings
+    )
+    assert len(build_feature_vector(stats)) == len(FEATURE_NAMES)
     score = model.score(stats)
     assert 0 <= score <= 1
     stats["duration"] = float("nan")
     assert model.score(stats) == 0
 
 
-@pytest.mark.parametrize("corruption", ["schema", "cycle", "score", "feature", "threshold"])
+@pytest.mark.parametrize(
+    "corruption", ["schema", "cycle", "score", "feature", "threshold"]
+)
 def test_reject_invalid_model(tmp_path: Path, corruption: str) -> None:
     """Reject invalid model.
 
