@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 import pytest
 
-from slips_files.core.probes.zeek import (
+from slips_files.core.flows.zeek import (
     DHCP,
 )
 from slips_files.core.structures.evidence import (

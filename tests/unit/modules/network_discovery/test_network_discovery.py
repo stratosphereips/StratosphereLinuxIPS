@@ -17,14 +17,22 @@ from tests.unit.modules.network_discovery.test_horizontal_portscans import (
 
 
 @pytest.mark.parametrize(
-    "scan_type,dropped_count_attribute",
+    "scan_type,dropped_count_attribute,setting_in_warning",
     [
-        ("horizontal", "dropped_due_to_memory_limit"),
-        ("vertical", "dropped_due_to_memory_limit"),
+        (
+            "horizontal",
+            "dropped_due_to_memory_limit",
+            "horizontal_max_source_port_pairs",
+        ),
+        (
+            "vertical",
+            "dropped_due_to_memory_limit",
+            "vertical_max_source_destination_pairs",
+        ),
     ],
 )
 def test_memory_limit_warning_is_printed_once_a_minute(
-    scan_type: str, dropped_count_attribute: str
+    scan_type: str, dropped_count_attribute: str, setting_in_warning: str
 ) -> None:
     """
     When a port scan detector drops what it follows because it's full, the
@@ -61,7 +69,7 @@ def test_memory_limit_warning_is_printed_once_a_minute(
     warnings = [
         call.args[0]
         for call in module.print.call_args_list
-        if f"{scan_type}_max_groups" in call.args[0]
+        if setting_in_warning in call.args[0]
     ]
     assert len(warnings) == 1
     assert warnings[0].startswith(f"The {scan_type} port scan detection")
