@@ -75,39 +75,62 @@ class ModuleFactory:
 
         return ModuleProcess(module, *args, **kwargs)
 
-    def create_beaconing_obj(self, output_dir: str = "output/unit_beaconing", **settings: object) -> object:
-        """Create the numeric detector without Redis or checkpoint files.
+    def create_beaconing_obj(
+        self, output_dir: str = "output/unit_beaconing", **settings: object
+    ) -> object:
+        """
+        Creates a Beaconing module that does not need redis and does not
+        write any file. Only the db is mocked, the detection code is the
+        real one.
 
         Parameters:
-            output_dir: Isolated test output directory.
-            settings: Detector settings overrides.
-
-        Returns:
-            Module with real numeric analysis and mocked external services.
+            output_dir: the output dir the module thinks it is using.
+            settings: beaconing options to use instead of the defaults.
+                tests can also set the options users are not allowed to
+                set in slips.yaml.
         """
-        from modules.beaconing.beaconing import Beaconing
-        conf = Mock()
-        conf.read_configuration.side_effect = lambda section, key, default: settings.get(key, default)
-        db = Mock()
-        db.get_input_type.return_value = InputType.INTERFACE
-        db.get_network_state.return_value = {"gateway_mac": "aa:bb:cc:dd:ee:ff", "local_network": "192.168.1.0/24", "changed_at": 0}
-        # tests may override the fixed internal tuning values too
         from dataclasses import fields as dc_fields
         from modules.beaconing import settings as beaconing_settings
+        from modules.beaconing.beaconing import Beaconing
 
-        all_options = tuple(f.name for f in dc_fields(beaconing_settings.Settings))
+        conf = Mock()
+        conf.read_configuration.side_effect = (
+            lambda section, key, default: settings.get(key, default)
+        )
+        db = Mock()
+        db.get_input_type.return_value = InputType.INTERFACE
+        db.get_network_state.return_value = {
+            "gateway_mac": "aa:bb:cc:dd:ee:ff",
+            "local_network": "192.168.1.0/24",
+            "changed_at": 0,
+        }
+        # tests may override the fixed internal tuning values too
+        all_options = tuple(
+            f.name for f in dc_fields(beaconing_settings.BeaconingSettings)
+        )
         all_packet_options = tuple(
             f.name for f in dc_fields(beaconing_settings.PacketTimingSettings)
         )
         with patch(MODULE_DB_MANAGER, return_value=db), patch.object(
             beaconing_settings, "USER_OPTIONS", all_options
         ), patch.object(
-            beaconing_settings, "PACKET_TIMING_USER_OPTIONS", all_packet_options
+            beaconing_settings,
+            "PACKET_TIMING_USER_OPTIONS",
+            all_packet_options,
         ):
-            module = Beaconing(logger=Mock(), output_dir=output_dir, redis_port=6379, termination_event=Mock(), slips_args=SimpleNamespace(interface=["eth0"], growing=False), conf=conf, ppid=12345, bloom_filters_manager=Mock())
+            module = Beaconing(
+                logger=Mock(),
+                output_dir=output_dir,
+                redis_port=6379,
+                termination_event=Mock(),
+                slips_args=SimpleNamespace(interface=["eth0"], growing=False),
+                conf=conf,
+                ppid=12345,
+                bloom_filters_manager=Mock(),
+            )
+            module._setup()
         module.print = Mock()
         return module
-
 
     def __init__(self):
         self.profiler_queue = Queue()
