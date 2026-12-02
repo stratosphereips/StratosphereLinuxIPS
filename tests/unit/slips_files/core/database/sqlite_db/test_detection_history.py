@@ -49,11 +49,11 @@ def test_existing_archive_preserves_new_ignore_flag(tmp_path: Path) -> None:
     db = SQLiteDB(factory.logger, str(tmp_path), 12345)
     history = DetectionHistory(db.conn, str(tmp_path))
     filename = "detections-2033-05-0001.sqlite"
-    history._open_archive(filename).close()
+    history._open_archive_db(filename).close()
     db.execute("ALTER TABLE evidence_reviews ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0")
     db.execute("INSERT INTO evidence_reviews VALUES ('kept','false_positive','checked',1,1)")
-    with history._open_archive(filename) as archive:
-        assert history._copy_row(archive, "evidence_reviews", "evidence_id", "kept")
+    with history._open_archive_db(filename) as archive:
+        assert history._copy_row_to_archive(archive, "evidence_reviews", "evidence_id", "kept")
         assert archive.execute("SELECT status,note,ignored FROM evidence_reviews WHERE evidence_id='kept'").fetchone() == (
             "false_positive", "checked", 1)
     db.close()
