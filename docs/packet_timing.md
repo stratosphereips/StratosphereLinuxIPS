@@ -68,8 +68,8 @@ beaconing:
     enabled: true
 ```
 
-- The Zeek collector is loaded only when `beaconing` is enabled, is not in `modules.disable`, and `packet_timing.enabled` is `true` in the configuration file.
-- If your configuration file has no `packet_timing` section, the collector is not loaded.
+- The Zeek collector is loaded when `beaconing` is enabled, is not in `modules.disable`, and `packet_timing.enabled` is not `false`.
+- If your configuration file has no `packet_timing` section, the default is used, which is enabled.
 - Set `beaconing.packet_timing.enabled: false` to turn it off.
 - Enabling another evidence type or opening a web page doesn't turn it on.
 - Restart Slips after changing these options.
