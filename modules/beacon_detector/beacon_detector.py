@@ -14,7 +14,6 @@ from typing import Any
 
 from modules.supported_module_names import Modules
 from slips_files.common.abstracts.imodule import IModule
-from slips_files.common.input_type import InputType
 from slips_files.common.mac import normalize_mac
 from slips_files.common.output_paths import (
     get_this_filepath_inside_permanent_dir,
@@ -87,7 +86,7 @@ class BeaconDetector(IModule):
     """
 
     name = Modules.BEACON_DETECTOR.value
-    description = "Detects recurring connections and suspected C2 patterns"
+    description = "Detects repeating connections and suspected C2 servers"
     authors = ["Sebastian Garcia"]
 
     def init(self) -> None:
@@ -104,9 +103,7 @@ class BeaconDetector(IModule):
         self.history_saver: ConnectionHistorySaver | None = None
         # True when the traffic is happening now (an interface, or zeek
         # logs that are still growing) and not read from an old file
-        self.is_live = self.db.get_input_type() == InputType.INTERFACE or bool(
-            self.args.growing
-        )
+        self.is_running_non_stop = self.db.is_running_non_stop()
         self.interfaces = list(self.args.interface or [])
         # used as the network id when we do not know which network we are
         # in. it is different for every run of slips.
@@ -135,10 +132,11 @@ class BeaconDetector(IModule):
         saved by an earlier run, and loads the C2 model.
         """
         utils.drop_root_privs_permanently()
+
         # a live run keeps its histories in the permanent dir, so they
         # survive restarts. a file or pcap analysis keeps them in its own
         # output dir, so what it learns doesn't leak into the live data.
-        if self.is_live:
+        if self.is_running_non_stop:
             history_file_path = Path(
                 get_this_filepath_inside_permanent_dir(
                     str(Path(self.name) / "channels.sqlite")
@@ -148,15 +146,20 @@ class BeaconDetector(IModule):
             history_file_path = (
                 Path(self.parent_output_dir) / self.name / "channels.sqlite"
             )
+
         self.history_saver = ConnectionHistorySaver(history_file_path)
         # histories saved from a PCAP or old logs are not loaded, their
         # timestamps have nothing to do with the new input
-        if self.is_live:
+        if self.is_running_non_stop:
             self.history_saver.load(self.connection_finder, time.time())
         if self.settings.model_file:
             self.c2_scorer = C2PatternScorer(self.settings.model_file)
         self.print(
-            f"Numeric beaconing: {len(self.connection_finder.checked_histories)} restored connection histories; minimum {self.settings.min_connections} connections; C2 model {self.c2_scorer.version if self.c2_scorer else 'disabled'}",
+            f"Numeric beaconing: "
+            f"{len(self.connection_finder.checked_histories)} restored "
+            f"connection histories; minimum {self.settings.min_connections} "
+            f"connections; "
+            f"C2 model {self.c2_scorer.version if self.c2_scorer else 'disabled'}",
             1,
             0,
         )
@@ -254,7 +257,7 @@ class BeaconDetector(IModule):
             local network, which should be ignored.
         """
         # IPs are not reused inside one PCAP or one zeek dir
-        if not self.is_live:
+        if not self.is_running_non_stop:
             return self.run_id
         interface = connection.interface
         if interface == "default" and len(self.interfaces) == 1:
@@ -329,16 +332,18 @@ class BeaconDetector(IModule):
             timewindow_number = self._parse_timewindow_number(flow_msg["twid"])
         except (ValueError, TypeError, KeyError):
             return
+
         connection = ConnectionMeasurements.from_flow(flow)
         if connection is None:
             return
+
         connection = replace(connection, timewindow=timewindow_number)
         network_id = self._get_network_id(connection, flow)
         if network_id is None:
             return
         # when reading a file, time passes as fast as the flows are read,
         # so use the time of the flow as the clock
-        if self.is_live:
+        if self.is_running_non_stop:
             now = time.monotonic()
         else:
             now = connection.timestamp
@@ -438,6 +443,7 @@ class BeaconDetector(IModule):
             evidence_type = EvidenceType.PERIODIC_CONNECTION
             threat_level = ThreatLevel.INFO
             max_confidence = MAX_PERIODIC_CONFIDENCE
+
         # more regular and more connections give more confidence
         confidence = min(
             max_confidence,
