@@ -73,6 +73,7 @@ class ModuleFactory:
             module = SMBAnalyzer(logger=Mock(), output_dir="output/unit_smb", redis_port=6379,
                 termination_event=Mock(), slips_args=SimpleNamespace(interface=[], growing=False),
                 conf=conf, ppid=12345, bloom_filters_manager=Mock())
+            module._setup()
         module.print = Mock()
         return module
 
