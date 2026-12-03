@@ -9,7 +9,6 @@ from typing import Any
 
 from modules.supported_module_names import Modules
 from slips_files.common.abstracts.imodule import IModule
-from slips_files.common.input_type import InputType
 from slips_files.common.slips_utils import utils
 from slips_files.core.structures.evidence import (
     Attacker,
@@ -57,7 +56,8 @@ class SMBAnalyzer(IModule):
         """Reads the settings and starts with an empty history."""
         self.settings = SMBDetectionSettings.from_config(self.conf)
         self.behavior_finder = SMBBehaviorFinder(self.settings)
-        self.is_live_capture = self.db.get_input_type() == InputType.INTERFACE
+        # True for an interface or a growing zeek dir, not for old files
+        self.is_running_non_stop = self.db.is_running_non_stop()
         # {interface: (time when it expires, network state)}
         self.cached_network_states: OrderedDict = OrderedDict()
         self.next_warning_time = 0.0
@@ -151,7 +151,7 @@ class SMBAnalyzer(IModule):
             a text that identifies the network the flow was seen on.
         """
         interface = self._get_interface_name(flow)
-        if not self.is_live_capture:
+        if not self.is_running_non_stop:
             return interface
         network_state = self._get_network_state_at(
             self._get_cached_network_state(interface),

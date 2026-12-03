@@ -73,7 +73,7 @@ class ModuleFactory:
             lambda section, key, default: settings.get(key, default)
         )
         db = Mock()
-        db.get_input_type.return_value = InputType.PCAP
+        db.is_running_non_stop.return_value = False
         with patch(MODULE_DB_MANAGER, return_value=db):
             module = SMBAnalyzer(
                 logger=Mock(),

@@ -230,3 +230,27 @@ def test_connections_to_non_smb_ports_are_skipped() -> None:
     )
 
     module._get_network_id.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "is_running_non_stop, are_networks_separated",
+    [(True, True), (False, False)],
+)
+def test_hosts_are_separated_by_network_only_when_running_non_stop(
+    is_running_non_stop: bool, are_networks_separated: bool
+) -> None:
+    """
+    An interface or a growing zeek dir can move between networks. An old
+    file can't use the network the machine is in now.
+    """
+    module = ModuleFactory().create_smb_analyzer_obj()
+    module.is_running_non_stop = is_running_non_stop
+    module.db.get_network_state.return_value = {
+        "gateway_mac": "aa:bb:cc:dd:ee:ff",
+        "local_network": "192.168.1.0/24",
+        "changed_at": 100,
+    }
+
+    network_id = module._get_network_id({"starttime": 200.0})
+
+    assert ("aa:bb:cc:dd:ee:ff" in network_id) is are_networks_separated
