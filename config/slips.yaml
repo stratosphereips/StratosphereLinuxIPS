@@ -924,39 +924,39 @@ smb_analyzer:
   log_authentication_failures: true
 
   # Server ports that are treated as SMB.
-  ports: [139, 445]
+  smb_server_ports: [139, 445]
 
   ## Time settings, in seconds of capture time
 
   # Hosts, shares, failed logins and changed files are counted over this long.
-  window_seconds: 60
+  counting_window_seconds: 60
   # How far apart two related actions can be, like a scan and a later upload,
   # or writing a program and then starting it as a service.
-  correlation_seconds: 900
+  max_seconds_between_related_actions: 900
   # Flows that arrive later than this, compared to the newest one, are ignored.
-  max_lateness_seconds: 1800
+  max_flow_delay_seconds: 1800
   # The same evidence is not repeated for the same client for this long, unless
   # its confidence goes up or a confirmed scan grows a lot.
-  cooldown_seconds: 300
+  seconds_before_repeating_evidence: 300
   # How often scans are checked while only connections arrive. They are also
-  # checked after every scan_min_hosts connection attempts.
-  evaluation_interval_seconds: 1
+  # checked after every scan_min_servers connection attempts.
+  connection_check_interval_seconds: 1
 
   ## Scans and shares
 
   # A scan needs this many different servers...
-  scan_min_hosts: 20
+  scan_min_servers: 20
   # ...and at least this share (0 to 1) of the connections must fail.
   scan_min_failure_ratio: 0.8
   # A share sweep needs this many servers, or this many different share names.
-  share_min_hosts: 8
-  share_min_names: 10
+  share_sweep_min_servers: 8
+  share_sweep_min_share_names: 10
   # The same IP written in a share path must be sent to this many different
   # servers. A single case is already reported as SMB_SHARE_IP_MISMATCH.
-  mismatch_min_hosts: 3
+  path_mismatch_min_servers: 3
   # Spreading (propagation) is suspected when the mismatch above comes with
   # this many scanned or opened servers.
-  propagation_min_hosts: 20
+  propagation_min_servers: 20
 
   ## Files and data
 
@@ -965,22 +965,22 @@ smb_analyzer:
   # A file of this size or bigger (100 MiB) that is read, written or closed.
   large_file_bytes: 104857600
   # This many different files written, renamed or deleted.
-  file_change_min_files: 30
+  rapid_changes_min_files: 30
   # Possible ransomware needs BOTH this many renamed files and this many
   # written or deleted files.
-  ransomware_min_renames: 20
-  ransomware_min_other_changes: 10
+  ransomware_min_renamed_files: 20
+  ransomware_min_written_or_deleted_files: 10
 
   ## Failed logins
 
   # This many connections with a failed login are reported as password guessing.
-  auth_min_failures: 10
+  password_guessing_min_failed_logins: 10
   # SMB reply statuses that count as a failed login.
   authentication_failure_statuses: [LOGON_FAILURE, WRONG_PASSWORD, NO_SUCH_USER]
   # It is reported as password spraying if the failures use this many accounts
   # or hit this many servers.
-  spray_min_accounts: 5
-  spray_min_hosts: 5
+  password_spraying_min_accounts: 5
+  password_spraying_min_servers: 5
 
   ## Remote execution
 
@@ -998,21 +998,22 @@ smb_analyzer:
   ## and Slips prints a warning.
 
   # Clients tracked at the same time.
-  max_sources: 256
+  max_clients_kept_in_memory: 256
   # Servers, files, logins, etc. remembered per client.
-  max_events_per_source: 2048
-  # The same, for all clients together.
-  max_total_events: 32768
+  max_actions_kept_per_client: 2048
+  # The same, for all clients together. Also limits how many already checked
+  # flows are remembered.
+  max_actions_kept_for_all_clients: 32768
   # SMB connections remembered.
-  max_sessions: 4096
+  max_smb_connections_kept_in_memory: 4096
   # Recently sent evidence remembered, to avoid repeating it.
-  max_cooldowns: 4096
+  max_reported_evidence_kept_in_memory: 4096
 
   # Change the threat level and confidence of each evidence. To turn an
   # evidence off, add it to DisabledAlerts.disabled_detections.
   # Confidence is how clearly the logs show the behavior, not how likely
   # malware is. For SMB_SCAN and SMB_SHARE_SWEEP it is only the starting value.
-  rules:
+  threat_level_and_confidence_per_evidence:
     SMB_SCAN: {threat_level: medium, confidence: 0.85}
     SMB_SHARE_SWEEP: {threat_level: medium, confidence: 0.8}
     SMB_SHARE_PATH_MISMATCH: {threat_level: medium, confidence: 0.75}

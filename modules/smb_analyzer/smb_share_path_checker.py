@@ -176,7 +176,7 @@ class SMBSharePathChecker:
             True if the client reached many servers or recently did a
             confirmed scan.
         """
-        enough_servers = self.settings.propagation_min_hosts
+        enough_servers = self.settings.propagation_min_servers
         if max(attempted_count, opened_count, mismatched_count) >= (
             enough_servers
         ):
@@ -184,7 +184,7 @@ class SMBSharePathChecker:
         return (
             "SMB_SCAN" in history.confirmed_scans
             and timestamp - history.last_scan_time
-            <= self.settings.correlation_seconds
+            <= self.settings.max_seconds_between_related_actions
         )
 
     def check_mismatched_paths(
@@ -212,7 +212,7 @@ class SMBSharePathChecker:
         mismatches = self._get_most_repeated_mismatch(history, timestamp)
         if (
             len({mismatch.target for mismatch in mismatches})
-            < self.settings.mismatch_min_hosts
+            < self.settings.path_mismatch_min_servers
         ):
             return
         path_ip = mismatches[0].value
@@ -270,8 +270,8 @@ class SMBSharePathChecker:
                 history,
                 MISMATCHED_PATH,
                 end_time,
-                self.settings.correlation_seconds,
+                self.settings.max_seconds_between_related_actions,
             )
             if mismatch.value == connection.path_server_ip
         }
-        return len(servers) >= self.settings.mismatch_min_hosts
+        return len(servers) >= self.settings.path_mismatch_min_servers

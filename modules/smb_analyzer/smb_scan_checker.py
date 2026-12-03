@@ -92,7 +92,7 @@ class SMBScanChecker:
     ) -> None:
         """
         Stops following the confirmed scans that had no new target for
-        cooldown_seconds.
+        seconds_before_repeating_evidence.
 
         Parameters:
             history: the client's history.
@@ -100,7 +100,7 @@ class SMBScanChecker:
         """
         for evidence_type_name, scan in tuple(history.confirmed_scans.items()):
             if timestamp - scan.last_flow_time >= (
-                self.settings.cooldown_seconds
+                self.settings.seconds_before_repeating_evidence
             ):
                 del history.confirmed_scans[evidence_type_name]
 
@@ -278,13 +278,13 @@ class SMBScanChecker:
             attempt.value == FAILED_AFTER_SYN for attempt in attempts
         ) / len(attempts)
         confidence = get_scan_confidence(
-            self.settings.get_rule_options("SMB_SCAN")[1],
+            self.settings.get_threat_level_and_confidence("SMB_SCAN")[1],
             len(attempts),
-            self.settings.scan_min_hosts,
+            self.settings.scan_min_servers,
             failed_after_syn_ratio,
         )
         is_confirmed = (
-            len(attempts) >= max(100, 10 * self.settings.scan_min_hosts)
+            len(attempts) >= max(100, 10 * self.settings.scan_min_servers)
             and failed_after_syn_ratio >= 0.95
         )
         return confidence, is_confirmed
@@ -307,7 +307,7 @@ class SMBScanChecker:
             flow: the flow being checked.
             attempts: recent connection attempts, one per server.
         """
-        if len(attempts) < self.settings.scan_min_hosts:
+        if len(attempts) < self.settings.scan_min_servers:
             return
         failed_count = sum(
             attempt.value in {FAILED_AFTER_SYN, FAILED_WITHOUT_SYN}
@@ -324,7 +324,7 @@ class SMBScanChecker:
             "SMB_SCAN",
             flow,
             f"{flow['saddr']} tried to connect to {len(attempts)} different "
-            f"SMB servers in {self.settings.window_seconds:g}s, and "
+            f"SMB servers in {self.settings.counting_window_seconds:g}s, and "
             f"{failed_count} of those connections failed.",
             attempts,
             distinct_hosts=len(attempts),
@@ -352,13 +352,19 @@ class SMBScanChecker:
         Return:
             confidence of the sweep, from whichever of the two is stronger.
         """
-        base_confidence = self.settings.get_rule_options("SMB_SHARE_SWEEP")[1]
+        base_confidence = self.settings.get_threat_level_and_confidence(
+            "SMB_SHARE_SWEEP"
+        )[1]
         return max(
             get_scan_confidence(
-                base_confidence, server_count, self.settings.share_min_hosts
+                base_confidence,
+                server_count,
+                self.settings.share_sweep_min_servers,
             ),
             get_scan_confidence(
-                base_confidence, name_count, self.settings.share_min_names
+                base_confidence,
+                name_count,
+                self.settings.share_sweep_min_share_names,
             ),
         )
 
@@ -415,15 +421,15 @@ class SMBScanChecker:
         servers = {share.target for share in opened_shares}
         share_names = {share.value for share in opened_shares}
         if (
-            len(servers) < self.settings.share_min_hosts
-            and len(share_names) < self.settings.share_min_names
+            len(servers) < self.settings.share_sweep_min_servers
+            and len(share_names) < self.settings.share_sweep_min_share_names
         ):
             return
         has_enough_servers = len(servers) >= max(
-            100, 10 * self.settings.share_min_hosts
+            100, 10 * self.settings.share_sweep_min_servers
         )
         has_enough_names = len(share_names) >= max(
-            100, 10 * self.settings.share_min_names
+            100, 10 * self.settings.share_sweep_min_share_names
         )
         is_confirmed = has_enough_servers or has_enough_names
         was_added = self.reporter.add_finding(
@@ -433,7 +439,7 @@ class SMBScanChecker:
             flow,
             f"{flow['saddr']} opened {len(share_names)} different SMB share "
             f"names on {len(servers)} servers in "
-            f"{self.settings.window_seconds:g}s.",
+            f"{self.settings.counting_window_seconds:g}s.",
             opened_shares,
             distinct_hosts=len(servers),
             distinct_share_names=len(share_names),

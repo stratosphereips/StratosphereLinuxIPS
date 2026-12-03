@@ -8,8 +8,8 @@ from typing import Any
 from modules.supported_module_names import Modules
 
 # {evidence name: (threat level, confidence)} used when slips.yaml has no
-# other value in smb_analyzer.rules
-DEFAULT_RULE_OPTIONS = {
+# other value in smb_analyzer.threat_level_and_confidence_per_evidence
+DEFAULT_THREAT_LEVELS_AND_CONFIDENCES = {
     "SMB_SCAN": ("medium", 0.85),
     "SMB_SHARE_SWEEP": ("medium", 0.8),
     "SMB_SHARE_PATH_MISMATCH": ("medium", 0.75),
@@ -39,27 +39,27 @@ TEXT_LIST_OPTIONS = (
 )
 # these counts must be reachable with what is remembered about one client
 MINIMUM_COUNT_OPTIONS = (
-    "scan_min_hosts",
-    "share_min_hosts",
-    "share_min_names",
-    "mismatch_min_hosts",
-    "propagation_min_hosts",
-    "auth_min_failures",
-    "file_change_min_files",
-    "ransomware_min_renames",
-    "ransomware_min_other_changes",
-    "spray_min_accounts",
-    "spray_min_hosts",
+    "scan_min_servers",
+    "share_sweep_min_servers",
+    "share_sweep_min_share_names",
+    "path_mismatch_min_servers",
+    "propagation_min_servers",
+    "password_guessing_min_failed_logins",
+    "rapid_changes_min_files",
+    "ransomware_min_renamed_files",
+    "ransomware_min_written_or_deleted_files",
+    "password_spraying_min_accounts",
+    "password_spraying_min_servers",
 )
 MEMORY_LIMIT_OPTIONS = (
-    "max_sources",
-    "max_events_per_source",
-    "max_total_events",
-    "max_sessions",
-    "max_cooldowns",
+    "max_clients_kept_in_memory",
+    "max_actions_kept_per_client",
+    "max_actions_kept_for_all_clients",
+    "max_smb_connections_kept_in_memory",
+    "max_reported_evidence_kept_in_memory",
 )
 HIGHEST_MEMORY_LIMIT = 1_000_000
-THREAT_LEVELS = {"info", "low", "medium", "high", "critical"}
+VALID_THREAT_LEVELS = {"info", "low", "medium", "high", "critical"}
 
 
 @dataclass(frozen=True)
@@ -80,19 +80,19 @@ class SMBDetectionSettings:
     enabled: bool = True
     log_file_operations: bool = True
     log_authentication_failures: bool = True
-    ports: list[int] = field(default_factory=lambda: [139, 445])
-    window_seconds: float = 60
-    correlation_seconds: float = 900
-    max_lateness_seconds: float = 1800
-    scan_min_hosts: int = 20
+    smb_server_ports: list[int] = field(default_factory=lambda: [139, 445])
+    counting_window_seconds: float = 60
+    max_seconds_between_related_actions: float = 900
+    max_flow_delay_seconds: float = 1800
+    scan_min_servers: int = 20
     scan_min_failure_ratio: float = 0.8
-    share_min_hosts: int = 8
-    share_min_names: int = 10
-    mismatch_min_hosts: int = 3
-    propagation_min_hosts: int = 20
+    share_sweep_min_servers: int = 8
+    share_sweep_min_share_names: int = 10
+    path_mismatch_min_servers: int = 3
+    propagation_min_servers: int = 20
     large_connection_bytes: int = 4 * 1024 * 1024
     large_file_bytes: int = 100 * 1024 * 1024
-    auth_min_failures: int = 10
+    password_guessing_min_failed_logins: int = 10
     authentication_failure_statuses: list[str] = field(
         default_factory=lambda: [
             "LOGON_FAILURE",
@@ -100,11 +100,11 @@ class SMBDetectionSettings:
             "NO_SUCH_USER",
         ]
     )
-    spray_min_accounts: int = 5
-    spray_min_hosts: int = 5
-    file_change_min_files: int = 30
-    ransomware_min_renames: int = 20
-    ransomware_min_other_changes: int = 10
+    password_spraying_min_accounts: int = 5
+    password_spraying_min_servers: int = 5
+    rapid_changes_min_files: int = 30
+    ransomware_min_renamed_files: int = 20
+    ransomware_min_written_or_deleted_files: int = 10
     executable_extensions: list[str] = field(
         default_factory=lambda: [
             ".exe",
@@ -128,14 +128,16 @@ class SMBDetectionSettings:
             "StartServiceA",
         ]
     )
-    cooldown_seconds: float = 300
-    evaluation_interval_seconds: float = 1
-    max_sources: int = 256
-    max_events_per_source: int = 2048
-    max_total_events: int = 32768
-    max_sessions: int = 4096
-    max_cooldowns: int = 4096
-    rules: dict[str, dict] = field(default_factory=dict)
+    seconds_before_repeating_evidence: float = 300
+    connection_check_interval_seconds: float = 1
+    max_clients_kept_in_memory: int = 256
+    max_actions_kept_per_client: int = 2048
+    max_actions_kept_for_all_clients: int = 32768
+    max_smb_connections_kept_in_memory: int = 4096
+    max_reported_evidence_kept_in_memory: int = 4096
+    threat_level_and_confidence_per_evidence: dict[str, dict] = field(
+        default_factory=dict
+    )
 
     @classmethod
     def from_config(cls, conf: Any) -> "SMBDetectionSettings":
@@ -173,10 +175,11 @@ class SMBDetectionSettings:
         self._validate_text_lists()
         self._validate_minimum_counts()
         self._validate_memory_limits()
-        self._validate_rules()
+        self._validate_threat_lvls_and_confidence()
 
     def _validate_value_types(self) -> None:
-        """Checks that each option has the same kind of value as its default."""
+        """Checks that each option has the same kind of value as its
+        default."""
         defaults = SMBDetectionSettings()
         for option in fields(self):
             value = getattr(self, option.name)
@@ -186,9 +189,9 @@ class SMBDetectionSettings:
                     raise ValueError(
                         f"smb_analyzer.{option.name} must be boolean"
                     )
-            elif option.name == "rules":
+            elif option.name == "threat_level_and_confidence_per_evidence":
                 if not isinstance(value, dict) or set(value) - set(
-                    DEFAULT_RULE_OPTIONS
+                    DEFAULT_THREAT_LEVELS_AND_CONFIDENCES
                 ):
                     raise ValueError("Unknown SMB rule configuration")
             elif isinstance(default, list):
@@ -228,18 +231,20 @@ class SMBDetectionSettings:
         if self.scan_min_failure_ratio > 1:
             raise ValueError("scan_min_failure_ratio must be at most 1")
         if (
-            self.correlation_seconds < self.window_seconds
-            or self.max_lateness_seconds < self.window_seconds
+            self.max_seconds_between_related_actions
+            < self.counting_window_seconds
+            or self.max_flow_delay_seconds < self.counting_window_seconds
         ):
             raise ValueError(
-                "SMB correlation and lateness must cover window_seconds"
+                "SMB correlation and lateness must cover "
+                "counting_window_seconds"
             )
 
     def _validate_ports(self) -> None:
         """Checks that there is at least one port and all of them exist."""
-        if not self.ports or any(
+        if not self.smb_server_ports or any(
             type(port) is not int or not 1 <= port <= 65535
-            for port in self.ports
+            for port in self.smb_server_ports
         ):
             raise ValueError("SMB ports must be between 1 and 65535")
 
@@ -247,8 +252,8 @@ class SMBDetectionSettings:
         """Checks the lists of names and networks."""
         for option_name in TEXT_LIST_OPTIONS:
             if any(
-                not isinstance(item, str) or not item
-                for item in getattr(self, option_name)
+                not isinstance(list_entry, str) or not list_entry
+                for list_entry in getattr(self, option_name)
             ):
                 raise ValueError(
                     f"{option_name} must contain nonempty strings"
@@ -263,10 +268,10 @@ class SMBDetectionSettings:
         """
         for option_name in MINIMUM_COUNT_OPTIONS:
             count = getattr(self, option_name)
-            if count < 2 or count > self.max_events_per_source:
+            if count < 2 or count > self.max_actions_kept_per_client:
                 raise ValueError(
                     f"{option_name} must be between 2 and "
-                    "max_events_per_source"
+                    "max_actions_kept_per_client"
                 )
 
     def _validate_memory_limits(self) -> None:
@@ -276,20 +281,29 @@ class SMBDetectionSettings:
                 raise ValueError(
                     f"{option_name} cannot exceed {HIGHEST_MEMORY_LIMIT}"
                 )
-        if self.max_total_events < self.max_events_per_source:
+        if (
+            self.max_actions_kept_for_all_clients
+            < self.max_actions_kept_per_client
+        ):
             raise ValueError(
-                "max_total_events must cover max_events_per_source"
+                "max_actions_kept_for_all_clients must cover "
+                "max_actions_kept_per_client"
             )
 
-    def _validate_rules(self) -> None:
-        """Checks what the user changed in smb_analyzer.rules."""
+    def _validate_threat_lvls_and_confidence(self) -> None:
+        """Checks the threat levels and confidences the user changed."""
         allowed_keys = {"threat_level", "confidence"}
-        for evidence_name, options in self.rules.items():
+        for (
+            evidence_name,
+            options,
+        ) in self.threat_level_and_confidence_per_evidence.items():
             if not isinstance(options, dict) or set(options) - allowed_keys:
                 raise ValueError(f"Invalid options for {evidence_name}")
-            threat_level, confidence = self.get_rule_options(evidence_name)
+            threat_level, confidence = self.get_threat_level_and_confidence(
+                evidence_name
+            )
             if (
-                threat_level not in THREAT_LEVELS
+                threat_level not in VALID_THREAT_LEVELS
                 or type(confidence) not in (float, int)
                 or not math.isfinite(confidence)
                 or not 0 <= confidence <= 1
@@ -298,7 +312,9 @@ class SMBDetectionSettings:
                     f"Invalid threat_level/confidence for {evidence_name}"
                 )
 
-    def get_rule_options(self, evidence_name: str) -> tuple[str, float]:
+    def get_threat_level_and_confidence(
+        self, evidence_name: str
+    ) -> tuple[str, float]:
         """
         Parameters:
             evidence_name: name of the SMB evidence, e.g. "SMB_SCAN".
@@ -307,8 +323,12 @@ class SMBDetectionSettings:
             (threat level, confidence) of this evidence. for
             scans the confidence is only the starting value.
         """
-        configured_options = self.rules.get(evidence_name, {})
-        threat_level, confidence = DEFAULT_RULE_OPTIONS[evidence_name]
+        configured_options = self.threat_level_and_confidence_per_evidence.get(
+            evidence_name, {}
+        )
+        threat_level, confidence = DEFAULT_THREAT_LEVELS_AND_CONFIDENCES[
+            evidence_name
+        ]
         return (
             configured_options.get("threat_level", threat_level),
             configured_options.get("confidence", confidence),

@@ -173,7 +173,7 @@ class SMBBehaviorFinder:
         sent_bytes = float(flow.get("sbytes") or 0)
         has_recent_scan = (
             abs(history.last_scan_time - started_at)
-            <= self.settings.correlation_seconds
+            <= self.settings.max_seconds_between_related_actions
         )
         has_repeated_mismatch = (
             self.share_path_checker.has_recent_repeated_mismatch(
@@ -284,7 +284,10 @@ class SMBBehaviorFinder:
         ):
             return None
         # service requests use other ports than SMB itself
-        if flow_type != "dce_rpc" and port not in self.settings.ports:
+        if (
+            flow_type != "dce_rpc"
+            and port not in self.settings.smb_server_ports
+        ):
             return None
         # "^" means zeek guessed which side started the connection
         if flow_type == "conn" and (
@@ -297,7 +300,7 @@ class SMBBehaviorFinder:
     def _is_counting_due(self, checked: FlowBeingChecked) -> bool:
         """
         Counting on every connection is slow, so for connections it is done
-        every evaluation_interval_seconds or every scan_min_hosts attempts.
+        every connection_check_interval_seconds or every scan_min_servers attempts.
 
         Parameters:
             checked: the flow being checked.
@@ -310,8 +313,9 @@ class SMBBehaviorFinder:
             checked.flow.get("type_") != "conn"
             or checked.timestamp
             >= history.last_counted_at
-            + self.settings.evaluation_interval_seconds
-            or history.connection_attempt_count % self.settings.scan_min_hosts
+            + self.settings.connection_check_interval_seconds
+            or history.connection_attempt_count
+            % self.settings.scan_min_servers
             == 0
         )
 

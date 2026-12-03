@@ -237,7 +237,7 @@ class SMBFileChecker:
             if change.value in {"WRITE", "DELETE"}
         }
         changed_files = {change.target for change in changes}
-        if len(changed_files) >= self.settings.file_change_min_files:
+        if len(changed_files) >= self.settings.rapid_changes_min_files:
             self.reporter.add_finding(
                 findings,
                 network_id,
@@ -245,16 +245,16 @@ class SMBFileChecker:
                 flow,
                 f"{flow['saddr']} wrote, renamed or deleted "
                 f"{len(changed_files)} different SMB files in "
-                f"{self.settings.window_seconds:g}s.",
+                f"{self.settings.counting_window_seconds:g}s.",
                 changes,
                 distinct_files=len(changed_files),
                 renames=len(renamed_files),
                 other_changes=len(written_or_deleted_files),
             )
         if (
-            len(renamed_files) >= self.settings.ransomware_min_renames
+            len(renamed_files) >= self.settings.ransomware_min_renamed_files
             and len(written_or_deleted_files)
-            >= self.settings.ransomware_min_other_changes
+            >= self.settings.ransomware_min_written_or_deleted_files
         ):
             self.reporter.add_finding(
                 findings,
@@ -316,7 +316,7 @@ class SMBFileChecker:
             history,
             SERVICE_REQUEST,
             history.latest_flow_time,
-            self.settings.correlation_seconds,
+            self.settings.max_seconds_between_related_actions,
         ):
             programs = [
                 program
@@ -324,7 +324,7 @@ class SMBFileChecker:
                     history,
                     WRITTEN_PROGRAM,
                     request.timestamp,
-                    self.settings.correlation_seconds,
+                    self.settings.max_seconds_between_related_actions,
                 )
                 if program.target == request.target
             ]

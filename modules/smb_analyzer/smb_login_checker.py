@@ -109,7 +109,10 @@ class SMBLoginChecker:
         failed_logins = self.history_keeper.get_recent_observations(
             history, FAILED_LOGIN, float(flow["starttime"])
         )
-        if len(failed_logins) < self.settings.auth_min_failures:
+        if (
+            len(failed_logins)
+            < self.settings.password_guessing_min_failed_logins
+        ):
             return
         accounts = {login.value for login in failed_logins if login.value}
         servers = {login.target for login in failed_logins}
@@ -119,7 +122,7 @@ class SMBLoginChecker:
             "SMB_PASSWORD_GUESSING",
             flow,
             f"{flow['saddr']} had {len(failed_logins)} SMB connections with "
-            f"a failed login in {self.settings.window_seconds:g}s, on "
+            f"a failed login in {self.settings.counting_window_seconds:g}s, on "
             f"{len(servers)} servers and with {len(accounts)} known accounts.",
             failed_logins,
             failures=len(failed_logins),
@@ -127,8 +130,8 @@ class SMBLoginChecker:
             hosts=len(servers),
         )
         if (
-            len(accounts) < self.settings.spray_min_accounts
-            and len(servers) < self.settings.spray_min_hosts
+            len(accounts) < self.settings.password_spraying_min_accounts
+            and len(servers) < self.settings.password_spraying_min_servers
         ):
             return
         self.reporter.add_finding(

@@ -91,7 +91,7 @@ class SMBFindingReporter:
         Return:
             True if the finding was added.
         """
-        _, default_confidence = self.settings.get_rule_options(
+        _, default_confidence = self.settings.get_threat_level_and_confidence(
             evidence_type_name
         )
         timestamp = float(flow["starttime"])
@@ -101,7 +101,8 @@ class SMBFindingReporter:
         )
         confidence = details.get("scan_confidence", default_confidence)
         if (
-            timestamp < last_time + self.settings.cooldown_seconds
+            timestamp
+            < last_time + self.settings.seconds_before_repeating_evidence
             and confidence <= last_confidence
             and not details.get("continuation")
             and not details.get("confirmation")
@@ -115,7 +116,7 @@ class SMBFindingReporter:
                 description,
                 self._collect_uids(flow, observations or []),
                 {
-                    "window_seconds": self.settings.window_seconds,
+                    "window_seconds": self.settings.counting_window_seconds,
                     "connection_uid": flow["uid"],
                     **details,
                 },
@@ -136,7 +137,10 @@ class SMBFindingReporter:
         """
         self.last_report_per_evidence[report_key] = (timestamp, confidence)
         self.last_report_per_evidence.move_to_end(report_key)
-        while len(self.last_report_per_evidence) > self.settings.max_cooldowns:
+        while (
+            len(self.last_report_per_evidence)
+            > self.settings.max_reported_evidence_kept_in_memory
+        ):
             self.last_report_per_evidence.popitem(last=False)
 
     @staticmethod

@@ -139,7 +139,9 @@ def test_checked_flows_blame_the_client_and_uses_the_configured_rating() -> (
     the connections, with the threat level and confidence set by the user.
     """
     module = ModuleFactory().create_smb_analyzer_obj(
-        rules={"SMB_SCAN": {"threat_level": "low", "confidence": 0.6}}
+        threat_level_and_confidence_per_evidence={
+            "SMB_SCAN": {"threat_level": "low", "confidence": 0.6}
+        }
     )
     for host_number in range(1, 21):
         module.check_smb_flow(

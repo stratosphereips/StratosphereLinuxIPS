@@ -182,7 +182,7 @@ class SMBAnalyzer(IModule):
         except (TypeError, ValueError):
             return True
         return (
-            port not in self.settings.ports
+            port not in self.settings.smb_server_ports
             or str(flow.get("proto", "")).lower() != "tcp"
         )
 
@@ -239,8 +239,10 @@ class SMBAnalyzer(IModule):
             twid_number: time window of the flow that triggered it.
         """
         flow = finding.flow
-        threat_level, confidence = self.settings.get_rule_options(
-            finding.evidence_type_name
+        threat_level, confidence = (
+            self.settings.get_threat_level_and_confidence(
+                finding.evidence_type_name
+            )
         )
         confidence = finding.details.get("scan_confidence", confidence)
         self.db.set_evidence(

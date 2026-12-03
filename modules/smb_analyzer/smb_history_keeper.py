@@ -22,7 +22,7 @@ RENAMED_FILE = "renamed_file"
 OPEN_FILE = "open_file"
 WRITTEN_PROGRAM = "written_program"
 SERVICE_REQUEST = "service_request"
-# these are kept for correlation_seconds, the rest for window_seconds
+# these are kept for max_seconds_between_related_actions, the rest for counting_window_seconds
 LONG_KEPT_KINDS = {WRITTEN_PROGRAM, SERVICE_REQUEST}
 
 # old entries looked at after each flow, so cleaning never takes long
@@ -190,15 +190,15 @@ class SMBHistoryKeeper:
         """
         self.newest_flow_time = max(self.newest_flow_time, timestamp)
         return timestamp < (
-            self.newest_flow_time - self.settings.max_lateness_seconds
+            self.newest_flow_time - self.settings.max_flow_delay_seconds
         )
 
     def get_oldest_useful_time(self) -> float:
         """Entries older than this can't be related to any new flow."""
         return (
             self.newest_flow_time
-            - self.settings.max_lateness_seconds
-            - self.settings.correlation_seconds
+            - self.settings.max_flow_delay_seconds
+            - self.settings.max_seconds_between_related_actions
         )
 
     def delete_expired_entries(self) -> None:
@@ -226,9 +226,11 @@ class SMBHistoryKeeper:
             islice(history.observations, CLEANUP_BATCH_SIZE)
         ):
             if observation_key[0] in LONG_KEPT_KINDS:
-                kept_seconds = self.settings.correlation_seconds
+                kept_seconds = (
+                    self.settings.max_seconds_between_related_actions
+                )
             else:
-                kept_seconds = self.settings.window_seconds
+                kept_seconds = self.settings.counting_window_seconds
             observation = history.observations[observation_key]
             if observation.timestamp < self.newest_flow_time - kept_seconds:
                 del history.observations[observation_key]
@@ -242,11 +244,17 @@ class SMBHistoryKeeper:
         Parameters:
             history: the client that just got a new observation.
         """
-        while len(history.observations) > self.settings.max_events_per_source:
+        while (
+            len(history.observations)
+            > self.settings.max_actions_kept_per_client
+        ):
             history.observations.popitem(last=False)
             self.total_observation_count -= 1
             self.dropped_context_count += 1
-        while self.total_observation_count > self.settings.max_total_events:
+        while (
+            self.total_observation_count
+            > self.settings.max_actions_kept_for_all_clients
+        ):
             oldest_client = next(iter(self.history_per_client))
             oldest_history = self.history_per_client[oldest_client]
             if not oldest_history.observations:
@@ -297,7 +305,7 @@ class SMBHistoryKeeper:
             history: the client's history.
             kind: the kind of observations wanted.
             end_time: newest capture time to include.
-            seconds: how far back to look. defaults to window_seconds.
+            seconds: how far back to look. defaults to counting_window_seconds.
 
         Return:
             the observations of this kind in that time range.
@@ -305,7 +313,7 @@ class SMBHistoryKeeper:
         if kind not in history.observation_kinds:
             return []
         if seconds is None:
-            seconds = self.settings.window_seconds
+            seconds = self.settings.counting_window_seconds
         return [
             observation
             for (stored_kind, _), observation in history.observations.items()
@@ -346,8 +354,10 @@ class SMBHistoryKeeper:
         history.latest_flow_time = max(history.latest_flow_time, timestamp)
         self.history_per_client.move_to_end(client_key)
         while (
-            len(self.history_per_client) > self.settings.max_sources
-            or self.total_observation_count > self.settings.max_total_events
+            len(self.history_per_client)
+            > self.settings.max_clients_kept_in_memory
+            or self.total_observation_count
+            > self.settings.max_actions_kept_for_all_clients
         ):
             _, dropped = self.history_per_client.popitem(last=False)
             self.total_observation_count -= len(dropped.observations)
@@ -375,7 +385,10 @@ class SMBHistoryKeeper:
         if record_key in self.checked_record_ids:
             return True
         self.checked_record_ids[record_key] = timestamp
-        while len(self.checked_record_ids) > self.settings.max_total_events:
+        while (
+            len(self.checked_record_ids)
+            > self.settings.max_actions_kept_for_all_clients
+        ):
             self.checked_record_ids.popitem(last=False)
         return False
 
@@ -408,7 +421,10 @@ class SMBHistoryKeeper:
         if is_worth_keeping:
             self.smb_connections[connection_key] = connection
             self.smb_connections.move_to_end(connection_key)
-        while len(self.smb_connections) > self.settings.max_sessions:
+        while (
+            len(self.smb_connections)
+            > self.settings.max_smb_connections_kept_in_memory
+        ):
             self.smb_connections.popitem(last=False)
             self.dropped_context_count += 1
         return connection

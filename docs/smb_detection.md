@@ -45,7 +45,7 @@ The general port scan detector keeps working next to this module.
 
 | What you want | Where |
 | --- | --- |
-| Change the threat level or confidence of one evidence | `smb_analyzer.rules` in `config/slips.yaml` |
+| Change the threat level or confidence of one evidence | `smb_analyzer.threat_level_and_confidence_per_evidence` in `config/slips.yaml` |
 | Turn one evidence off | `DisabledAlerts.disabled_detections` in `config/slips.yaml`. This is the only place to turn a detection off. |
 | Ignore known, allowed activity | `config/whitelist.conf` |
 | Allow SMB to a known public server | `smb_analyzer.external_allowed_networks`. Only silences `SMB_EXTERNAL_CONNECTION`. |
@@ -61,7 +61,7 @@ A client connects to `192.168.1.135` but asks for the share
   many servers.
 - `SMB_SHARE_IP_MISMATCH` reports it right away.
 - `SMB_SHARE_PATH_MISMATCH` waits until the same path IP is used with
-  `mismatch_min_hosts` different servers.
+  `path_mismatch_min_servers` different servers.
 - Paths with a server name instead of an IP are not compared, and no DNS
   lookups are done.
 - See Microsoft's
@@ -84,7 +84,8 @@ A client connects to `192.168.1.135` but asks for the share
 - Once confidence reaches 1.0, Slips stops keeping every server or share. It
   keeps a small count and the last 20 connection IDs.
 - After that, a new evidence is raised near 1,000, 10,000, and so on.
-- Tracking starts again after `cooldown_seconds` without new activity.
+- Tracking starts again after `seconds_before_repeating_evidence` without new
+  activity.
 - All other SMB detections keep their configured confidence.
 
 ## Logs it needs
@@ -120,7 +121,8 @@ Every setting is explained next to its value in `config/slips.yaml`.
 
 - All time settings use the time in the capture, so old PCAPs work the same.
 - There is no training period.
-- `cooldown_seconds` stops the same evidence from repeating too often.
+- `seconds_before_repeating_evidence` stops the same evidence from repeating
+  too often.
 - The `max_*` settings limit memory use.
   - When a limit is reached, the oldest information is forgotten and Slips
     prints a warning.

@@ -3,7 +3,7 @@
 import pytest
 
 from modules.smb_analyzer.detection_settings_reader import (
-    DEFAULT_RULE_OPTIONS,
+    DEFAULT_THREAT_LEVELS_AND_CONFIDENCES,
 )
 from modules.smb_analyzer.smb_analyzer import SMBAnalyzer
 from modules.smb_analyzer.smb_finding_reporter import SMBFinding
@@ -807,11 +807,11 @@ def test_changing_one_file_many_times_is_not_many_files(
 def test_memory_use_stays_within_configured_limits() -> None:
     """Busy clients and floods of new clients cannot grow memory forever."""
     analyzer = ModuleFactory().create_smb_analyzer_obj(
-        max_sources=4,
-        max_events_per_source=40,
-        max_total_events=80,
-        max_sessions=16,
-        max_cooldowns=8,
+        max_clients_kept_in_memory=4,
+        max_actions_kept_per_client=40,
+        max_actions_kept_for_all_clients=80,
+        max_smb_connections_kept_in_memory=16,
+        max_reported_evidence_kept_in_memory=8,
     )
     finder = analyzer.behavior_finder
     history_keeper = finder.history_keeper
@@ -846,14 +846,14 @@ def test_memory_use_stays_within_configured_limits() -> None:
 @pytest.mark.parametrize(
     "bad_settings",
     [
-        {"window_seconds": 0},
-        {"scan_min_hosts": 1},
-        {"ports": [0]},
-        {"max_sources": True},
+        {"counting_window_seconds": 0},
+        {"scan_min_servers": 1},
+        {"smb_server_ports": [0]},
+        {"max_clients_kept_in_memory": True},
         {"scan_min_failure_ratio": 2},
         {"external_allowed_networks": ["bad"]},
-        {"rules": {"BAD": {}}},
-        {"rules": {"SMB_SCAN": {"confidence": 2}}},
+        {"threat_level_and_confidence_per_evidence": {"BAD": {}}},
+        {"threat_level_and_confidence_per_evidence": {"SMB_SCAN": {"confidence": 2}}},
     ],
 )
 def test_invalid_configuration_is_rejected_at_startup(
@@ -874,15 +874,15 @@ def test_invalid_configuration_is_rejected_at_startup(
 def test_every_rule_threat_level_and_confidence_can_be_changed() -> None:
     """Users choose how serious each rule is and how sure it is."""
     analyzer = ModuleFactory().create_smb_analyzer_obj(
-        rules={
+        threat_level_and_confidence_per_evidence={
             rule_name: {
                 "threat_level": "info",
                 "confidence": 0.3,
             }
-            for rule_name in DEFAULT_RULE_OPTIONS
+            for rule_name in DEFAULT_THREAT_LEVELS_AND_CONFIDENCES
         }
     )
     assert all(
-        analyzer.settings.get_rule_options(rule_name) == ("info", 0.3)
-        for rule_name in DEFAULT_RULE_OPTIONS
+        analyzer.settings.get_threat_level_and_confidence(rule_name) == ("info", 0.3)
+        for rule_name in DEFAULT_THREAT_LEVELS_AND_CONFIDENCES
     )
