@@ -101,9 +101,9 @@ A client connects to `192.168.1.135` but asks for the share
   - at most one read and one write line per open file, plus the close
   - failed logins in `smb_cmd.log`. Other SMB commands are left out.
 - `log_file_operations` and `log_authentication_failures` turn these extras off.
-  `smb_analyzer.enabled: false` turns them off too.
-- Existing Zeek folders are read as they are. To get the extra details, run
-  Slips on the PCAP again.
+- They are also off when the module doesn't run: `smb_analyzer.enabled` is
+  anything other than `true` (leaving the whole option out counts as `true`),
+  or `smb_analyzer` is listed in `modules.disable`.
 
 ## What it can't see
 

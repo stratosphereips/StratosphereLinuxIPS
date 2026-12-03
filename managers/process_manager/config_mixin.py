@@ -10,6 +10,7 @@ import yaml
 
 from modules.supported_module_names import Modules
 from slips_files.common.input_type import InputType
+from slips_files.common.slips_utils import utils
 
 ModuleDependencyMap = Dict[Modules, Tuple[Modules, ...]]
 
@@ -111,13 +112,7 @@ class ConfigMixin:
             return ""
         if isinstance(module_name, Enum):
             module_name = module_name.value
-        return (
-            str(module_name)
-            .replace(" ", "")
-            .replace("_", "")
-            .replace("-", "")
-            .lower()
-        )
+        return utils.normalize_module_name(str(module_name))
 
     def _convert_to_modules_enum_member(
         self, module_name: str
