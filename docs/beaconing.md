@@ -74,12 +74,6 @@ modules:
 - To only find repeating connections, without the C2 check, set `model_file: ''`.
 - Restart Slips after changing these settings.
 
-If you use your own configuration file, for example `-c permanent/pcap-analysis/slips.yaml`:
-
-- Add the `beaconing` section to it. Files copied before this module existed don't get it automatically.
-- Without the section, the module still runs with its built-in defaults.
-- The Configuration tab of the web interface only shows what is in the file. A missing section there doesn't mean the module is off.
-
 How long until the first evidence:
 
 - There is no training period, and no traffic is assumed to be clean.
