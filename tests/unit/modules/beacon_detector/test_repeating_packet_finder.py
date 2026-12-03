@@ -141,7 +141,7 @@ def test_packet_progress_suppresses_repeats_and_downgrades() -> None:
 def test_packet_evidence_uses_original_flow_and_worker_scoring() -> None:
     """Publish evidence with source attribution and a direct link to its summary."""
     module = ModuleFactory().create_beacon_detector_obj(packet_timing={"enabled": True})
-    module.is_live = False
+    module.is_running_non_stop = False
     module.check_packet_timing_flow(
         {
             "profileid": "profile_10.0.0.1",

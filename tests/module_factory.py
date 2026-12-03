@@ -100,7 +100,7 @@ class ModuleFactory:
             lambda section, key, default: settings.get(key, default)
         )
         db = Mock()
-        db.get_input_type.return_value = InputType.INTERFACE
+        db.is_running_non_stop.return_value = True
         db.get_network_state.return_value = {
             "gateway_mac": "aa:bb:cc:dd:ee:ff",
             "local_network": "192.168.1.0/24",
