@@ -6,6 +6,9 @@ from unittest.mock import Mock, patch
 import pytest
 
 from modules.beacon_detector.c2_pattern_scorer import C2PatternScorer
+from modules.beacon_detector.connection_history_saver import (
+    ConnectionHistorySaver,
+)
 from modules.beacon_detector.repeating_connection_finder import (
     ConnectionMeasurements,
 )
@@ -180,6 +183,32 @@ def test_store_location_depends_on_live_input(
     expected_root = permanent_dir if is_running_non_stop else output_dir
     assert (expected_root / module.name / "channels.sqlite").exists()
     module.shutdown_gracefully()
+
+
+def test_second_live_run_saves_histories_in_its_output_dir(
+    tmp_path: Path,
+) -> None:
+    """A live run must still start while another slips holds the permanent file.
+
+    Parameters:
+        tmp_path: Isolated test directory.
+    """
+    output_dir = tmp_path / "output"
+    permanent_dir = tmp_path / "permanent"
+    module = ModuleFactory().create_beacon_detector_obj(output_dir=str(output_dir))
+    other_run_saver = ConnectionHistorySaver(
+        permanent_dir / module.name / "channels.sqlite"
+    )
+    with patch(
+        "modules.beacon_detector.beacon_detector.utils.drop_root_privs_permanently"
+    ), patch(
+        "modules.beacon_detector.beacon_detector.get_this_filepath_inside_permanent_dir",
+        side_effect=lambda name: str(permanent_dir / name),
+    ):
+        module.pre_main()
+    assert (output_dir / module.name / "channels.sqlite").exists()
+    module.shutdown_gracefully()
+    other_run_saver.close()
 
 
 def test_continuing_reports_grow_logarithmically_and_allow_c2_upgrade() -> None:

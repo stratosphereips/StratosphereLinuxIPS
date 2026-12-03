@@ -126,32 +126,50 @@ class BeaconDetector(IModule):
                 "new_packet_timing"
             )
 
+    def _open_history_saver(self) -> None:
+        """
+        Opens the file the connection histories are saved in.
+        A live run keeps it in the permanent dir, so the histories survive
+        restarts. A file or PCAP analysis keeps it in its own output dir,
+        so what it learns doesn't leak into the live data. A live run also
+        uses its output dir when another running slips already has the
+        permanent file.
+        """
+        output_dir_file = (
+            Path(self.parent_output_dir) / self.name / "channels.sqlite"
+        )
+        # histories saved from a PCAP or old logs are never loaded, their
+        # timestamps have nothing to do with the new input
+        if not self.is_running_non_stop:
+            self.history_saver = ConnectionHistorySaver(output_dir_file)
+            return
+
+        permanent_file = Path(
+            get_this_filepath_inside_permanent_dir(
+                str(Path(self.name) / "channels.sqlite")
+            )
+        )
+        try:
+            self.history_saver = ConnectionHistorySaver(permanent_file)
+        except BlockingIOError:
+            self.print(
+                f"Warning: another running Slips is using {permanent_file}. "
+                f"This run starts with no saved connection histories and "
+                f"saves them in {output_dir_file} instead.",
+                1,
+                0,
+            )
+            self.history_saver = ConnectionHistorySaver(output_dir_file)
+            return
+        self.history_saver.load(self.connection_finder, time.time())
+
     def pre_main(self) -> None:
         """
         Opens the file where the connection histories are saved, loads the ones
         saved by an earlier run, and loads the C2 model.
         """
         utils.drop_root_privs_permanently()
-
-        # a live run keeps its histories in the permanent dir, so they
-        # survive restarts. a file or pcap analysis keeps them in its own
-        # output dir, so what it learns doesn't leak into the live data.
-        if self.is_running_non_stop:
-            history_file_path = Path(
-                get_this_filepath_inside_permanent_dir(
-                    str(Path(self.name) / "channels.sqlite")
-                )
-            )
-        else:
-            history_file_path = (
-                Path(self.parent_output_dir) / self.name / "channels.sqlite"
-            )
-
-        self.history_saver = ConnectionHistorySaver(history_file_path)
-        # histories saved from a PCAP or old logs are not loaded, their
-        # timestamps have nothing to do with the new input
-        if self.is_running_non_stop:
-            self.history_saver.load(self.connection_finder, time.time())
+        self._open_history_saver()
         if self.settings.model_file:
             self.c2_scorer = C2PatternScorer(self.settings.model_file)
         self.print(

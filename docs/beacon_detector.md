@@ -132,6 +132,7 @@ Messages about the limits:
 ### Saved state
 
 - On an interface, or with a growing Zeek directory, the module saves its connection histories in `<permanent_dir>/beacon_detector/channels.sqlite` (`permanent_dir` is set in `slips.yaml`, default `permanent`). When reading a file or PCAP, it saves them in `<output>/beacon_detector/channels.sqlite` instead.
+- Only one Slips run can use the file in the permanent directory at a time. A second live run prints a warning, starts empty and saves its histories in its own `<output>/beacon_detector/channels.sqlite`.
 - Only connection histories that changed are saved, every 30 seconds, and not once per flow.
 - If the database is busy, the changes are kept and saved on a later try.
 - Old records are removed after `retention_hours`, and the number of saved connection histories is limited.
