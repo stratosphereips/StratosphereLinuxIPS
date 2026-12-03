@@ -8,20 +8,33 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from slips_files.common.flow_direction import is_tcp_initiator_known
-from .detector import (
-    ConnectionSummary,
+
+from .detection_settings_reader import (
+    RepeatingConnectionSettings,
+    RepeatingPacketSettings,
+)
+from .repeating_connection_finder import (
+    ConnectionMeasurements,
     extract_timing_features,
     get_next_report_count,
 )
-from .settings import BeaconingSettings, PacketTimingSettings
 
 # the kinds of packets zeek-scripts/packet-timing.zeek logs
 PACKET_KINDS = {"data", "ack", "keepalive"}
 
 
 @dataclass(frozen=True)
-class PacketTimingFlow:
-    """The values of a packet_timing flow, after they were checked."""
+class CheckedPacketTimingFlow:
+    """
+    The values of a packet_timing flow, after they were checked.
+
+    Usage:
+    - Built and read only inside RepeatingPacketFinder.
+
+    Why it is needed:
+    - The flow comes from a zeek log as unchecked text and lists. After
+      this point the code can trust the types and values.
+    """
 
     uid: str
     # "data", "ack" or "keepalive"
@@ -46,22 +59,29 @@ class PacketTimingFlow:
     server_bytes: float
 
 
-class PacketTimingDetector:
+class RepeatingPacketFinder:
     """
     Looks for packets that repeat on a schedule inside one long TCP
-    connection. The beaconing detector can not see these, because it only
-    gets one flow for the whole connection.
+    connection.
+
+    Usage:
+    - BeaconDetector calls check_packet_timing() for every packet_timing
+      flow and sets an evidence for what it returns.
+
+    Why it is needed:
+    - RepeatingConnectionFinder can not see these beacons, because it
+      only gets one flow for the whole connection.
     """
 
     def __init__(
         self,
-        settings: PacketTimingSettings,
-        connection_settings: BeaconingSettings,
+        settings: RepeatingPacketSettings,
+        connection_settings: RepeatingConnectionSettings,
     ) -> None:
         """
         Parameters:
             settings: the packet timing options.
-            connection_settings: the options of the beaconing detector.
+            connection_settings: the options of the repeating connection finder.
                 the ones that have no packet timing version are used from
                 here, e.g. the longest period and report_growth_factor.
         """
@@ -144,7 +164,7 @@ class PacketTimingDetector:
 
     def _parse_packet_timing_flow(
         self, flow: dict[str, Any]
-    ) -> PacketTimingFlow | None:
+    ) -> CheckedPacketTimingFlow | None:
         """
         Checks every value we need from the flow.
 
@@ -202,7 +222,7 @@ class PacketTimingDetector:
         else:
             sender, receiver = str(server_ip), str(client_ip)
             sender_port, receiver_port = server_port, client_port
-        return PacketTimingFlow(
+        return CheckedPacketTimingFlow(
             uid=flow["uid"],
             packet_kind=packet_kind,
             packet_times=packet_times,
@@ -219,7 +239,7 @@ class PacketTimingDetector:
         )
 
     def _extract_packet_timing_features(
-        self, packets: PacketTimingFlow
+        self, packets: CheckedPacketTimingFlow
     ) -> dict[str, Any]:
         """
         Looks for a schedule in the packets with the same function used
@@ -231,7 +251,7 @@ class PacketTimingDetector:
             are not regular.
         """
         packets_as_connections = [
-            ConnectionSummary(
+            ConnectionMeasurements(
                 uid=str(packet_index),
                 timestamp=packet_time,
                 duration=0,
@@ -255,7 +275,7 @@ class PacketTimingDetector:
 
     def _is_suspicious_heartbeat(
         self,
-        packets: PacketTimingFlow,
+        packets: CheckedPacketTimingFlow,
         flow: dict[str, Any],
         stats: dict[str, Any],
         same_size_fraction: float,
@@ -293,7 +313,7 @@ class PacketTimingDetector:
 
     def _mark_reported(
         self,
-        packets: PacketTimingFlow,
+        packets: CheckedPacketTimingFlow,
         network_id: str,
         evidence_type: str,
         period: float,
@@ -372,7 +392,9 @@ class PacketTimingDetector:
 
     @staticmethod
     def _describe_pattern(
-        packets: PacketTimingFlow, stats: dict[str, Any], is_suspicious: bool
+        packets: CheckedPacketTimingFlow,
+        stats: dict[str, Any],
+        is_suspicious: bool,
     ) -> str:
         """Returns the description of the evidence."""
         if is_suspicious:
