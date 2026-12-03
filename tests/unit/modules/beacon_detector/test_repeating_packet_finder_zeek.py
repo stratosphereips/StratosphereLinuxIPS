@@ -40,9 +40,7 @@ def packet(
     ip = struct.pack(
         "!BBHHHBBH4s4s", 0x45, 0, 40 + len(payload), 1, 0, 64, 6, 0, src, dst
     )
-    tcp = struct.pack(
-        "!HHIIBBHHH", sport, dport, seq, ack, 0x50, flags, 65535, 0, 0
-    )
+    tcp = struct.pack("!HHIIBBHHH", sport, dport, seq, ack, 0x50, flags, 65535, 0, 0)
     return ethernet + ip + tcp + payload
 
 
@@ -97,7 +95,7 @@ def test_native_packet_windows_exclude_retransmissions_and_keep_bounded_sizes(
         tmp_path: Isolated capture and logs.
         acks: Whether pure ACK windows should be included.
     """
-    module = ModuleFactory().create_beaconing_obj(
+    module = ModuleFactory().create_beacon_detector_obj(
         packet_timing={
             "enabled": True,
             "include_acks": acks,

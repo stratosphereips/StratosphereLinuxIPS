@@ -297,7 +297,7 @@ modules:
   # ml_linear_model, ml_online_model
   disable:
     - template
-    # The beaconing module replaces this old module. Remove this line to run both.
+    # The beacon_detector module replaces this old module. Remove this line to run both.
     - rnn_cc_detection
 
   # For each line in timeline file there is a timestamp.
@@ -1040,7 +1040,7 @@ smb_analyzer:
     SMB_RAPID_FILE_CHANGES: {enabled: true, threat_level: medium, confidence: 0.8}
     SMB_RANSOMWARE_BEHAVIOR: {enabled: true, threat_level: high, confidence: 0.85}
 
-beaconing:
+beacon_detector:
   # Finds connections that repeat on a regular schedule, like malware calling
   # its C2 server. Restart Slips after changing this.
   enabled: true
@@ -1090,7 +1090,7 @@ beaconing:
   alert_cooldown_seconds: 3600.0
   # Model used to check if a beacon looks like known malware C2.
   # Set to '' to only report the beacons, without this check.
-  model_file: modules/beaconing/model.json
+  model_file: modules/beacon_detector/c2_pattern_model.json
   # Lowest score needed to report a beacon as suspected C2. The score is not
   # the chance of an infection. Higher gives fewer evidence and misses more
   # C2. Range: 0.5-1.

@@ -5,23 +5,25 @@ from pathlib import Path
 
 import pytest
 
-from modules.beaconing.detector import extract_timing_features
-from modules.beaconing.model import (
+from modules.beacon_detector.c2_pattern_scorer import (
     FEATURE_NAMES,
-    PatternModel,
+    C2PatternScorer,
     build_feature_vector,
 )
+from modules.beacon_detector.repeating_connection_finder import (
+    extract_timing_features,
+)
 from tests.module_factory import ModuleFactory
-from tests.unit.modules.beaconing.test_detector import event
+from tests.unit.modules.beacon_detector.test_repeating_connection_finder import (
+    event,
+)
 
 
 def test_shipped_forest_and_feature_schema() -> None:
     """Shipped forest and feature schema."""
-    module = ModuleFactory().create_beaconing_obj()
-    model = PatternModel(module.settings.model_file)
-    stats = extract_timing_features(
-        [event(i) for i in range(32)], module.settings
-    )
+    module = ModuleFactory().create_beacon_detector_obj()
+    model = C2PatternScorer(module.settings.model_file)
+    stats = extract_timing_features([event(i) for i in range(32)], module.settings)
     assert len(build_feature_vector(stats)) == len(FEATURE_NAMES)
     score = model.score(stats)
     assert 0 <= score <= 1
@@ -39,7 +41,7 @@ def test_reject_invalid_model(tmp_path: Path, corruption: str) -> None:
         tmp_path: Isolated test directory.
         corruption: Model field to corrupt.
     """
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     data = json.loads(Path(module.settings.model_file).read_text())
     if corruption == "schema":
         data["features"] = []
@@ -54,4 +56,4 @@ def test_reject_invalid_model(tmp_path: Path, corruption: str) -> None:
     path = tmp_path / "invalid.json"
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError):
-        PatternModel(str(path))
+        C2PatternScorer(str(path))

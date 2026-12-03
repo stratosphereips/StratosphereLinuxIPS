@@ -1,4 +1,4 @@
-"""Loads the trained random forest from model.json and uses it to score
+"""Loads the trained random forest from c2_pattern_model.json and uses it to score
 how much a beaconing pattern looks like known C2 traffic."""
 
 import json
@@ -55,13 +55,22 @@ def build_feature_vector(stats: dict[str, Any]) -> list[float]:
     return feature_vector
 
 
-class PatternModel:
+class C2PatternScorer:
     """
     A small random forest that scores how much a beaconing pattern looks
-    like the C2 traffic it was trained on. The score is not the probability
-    of the traffic being malware.
-    The trees are plain lists in a json file, so slips does not need
-    sklearn or any other ML library to use it.
+    like the C2 traffic it was trained on. The score is not the
+    probability of the traffic being malware.
+
+    Usage:
+    - BeaconDetector loads c2_pattern_model.json with it and calls
+      score() for every repeating connection history.
+    - The tools/ scripts use it to check a newly trained model.
+
+    Why it is needed:
+    - A lot of normal software is periodic too, so a schedule alone does
+      not mean C2.
+    - The trees are plain lists in a json file, so slips does not need
+      sklearn or any other ML library to use them.
     """
 
     def __init__(self, path: str) -> None:

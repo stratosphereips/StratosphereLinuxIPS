@@ -5,9 +5,9 @@ from dataclasses import replace
 
 import pytest
 
-from modules.beaconing.detector import (
-    BeaconingDetector,
-    ConnectionSummary,
+from modules.beacon_detector.repeating_connection_finder import (
+    ConnectionMeasurements,
+    RepeatingConnectionFinder,
     extract_timing_features,
     find_repeating_interval,
 )
@@ -16,19 +16,19 @@ from tests.module_factory import ModuleFactory
 
 def event(
     index: int, timestamp: float | None = None, **changes: object
-) -> ConnectionSummary:
+) -> ConnectionMeasurements:
     """Build an original-direction connection.
 
     Parameters:
         index: Unique flow number.
         timestamp: Optional packet start time.
-        changes: ConnectionSummary field overrides.
+        changes: ConnectionMeasurements field overrides.
 
     Returns:
         Independent numeric observation.
     """
     return replace(
-        ConnectionSummary(
+        ConnectionMeasurements(
             str(index),
             1700000000 + index * 60 if timestamp is None else timestamp,
             0.2,
@@ -63,7 +63,7 @@ def test_rhythm(gaps: list[float], expected: bool) -> None:
         gaps: Observed interval test case.
         expected: Whether the intervals should form a recurring pattern.
     """
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     result = find_repeating_interval(gaps, module.settings)
     assert bool(result) == expected
     if result:
@@ -79,7 +79,7 @@ def test_numeric_features(mode: str) -> None:
     Parameters:
         mode: Traffic pattern being exercised.
     """
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     rng = random.Random(73)
     if mode == "bursts":
         events = [
@@ -111,78 +111,72 @@ def test_numeric_features(mode: str) -> None:
 
 def test_pauses_resume_and_changed_behavior() -> None:
     """Pauses resume and changed behavior."""
-    module = ModuleFactory().create_beaconing_obj(
-        evaluate_interval_seconds=0.0
-    )
-    detector = module.detector
+    module = ModuleFactory().create_beacon_detector_obj(evaluate_interval_seconds=0.0)
+    finder = module.connection_finder
     results = []
     for i in range(32):
-        if result := detector.add_connection(event(i), "wifi", i):
+        if result := finder.add_connection(event(i), "wifi", i):
             results.append(result)
     assert results
     key = results[-1][0]
-    assert detector.should_alert(key, "periodic", event(31).timestamp)
-    assert not detector.should_alert(key, "periodic", event(32).timestamp)
-    assert detector.should_alert(key, "c2", event(32).timestamp)
+    assert finder.should_alert(key, "periodic", event(31).timestamp)
+    assert not finder.should_alert(key, "periodic", event(32).timestamp)
+    assert finder.should_alert(key, "c2", event(32).timestamp)
     for i in range(32, 80):
-        detector.add_connection(
-            event(i, 1700000000 + 86400 + i * 60), "wifi", i
-        )
+        finder.add_connection(event(i, 1700000000 + 86400 + i * 60), "wifi", i)
     assert extract_timing_features(
-        list(detector.channels[key].connections), module.settings
+        list(finder.checked_histories[key].connections), module.settings
     )["period"] == pytest.approx(60)
     rng = random.Random(92)
     times = sorted(rng.uniform(0, 5000) for _ in range(128))
     for i, offset in enumerate(times, 100):
-        detector.add_connection(
-            event(i, 1700000000 + 200000 + offset), "wifi", i
-        )
+        finder.add_connection(event(i, 1700000000 + 200000 + offset), "wifi", i)
     assert not extract_timing_features(
-        list(detector.channels[key].connections), module.settings
+        list(finder.checked_histories[key].connections), module.settings
     )
 
 
 def test_dedup_network_rollover_capacity_and_restore() -> None:
     """Dedup network rollover capacity and restore."""
-    module = ModuleFactory().create_beaconing_obj(
-        max_channels=16,
-        max_candidates=16,
+    module = ModuleFactory().create_beacon_detector_obj(
+        max_checked_histories=16,
+        max_short_histories=16,
         window_connections=16,
         evaluate_interval_seconds=0.0,
     )
-    detector = module.detector
+    finder = module.connection_finder
     for i in range(20):
-        detector.add_connection(event(i), "wifi", i)
-        detector.add_connection(event(i), "wifi", i)
-    key = next(iter(detector.channels))
-    assert len(detector.channels[key].connections) == 16
-    detector.add_connection(event(20), "phone", 21)
-    assert len(detector.channels) == 1
-    assert len(detector.candidates) == 1
-    detector.add_connection(event(200, event(18).timestamp + 1), "wifi", 22)
-    assert len(detector.channels[key].connections) == 16
-    assert detector.late_flows == 1
-    detector.should_alert(key, "periodic", event(20).timestamp)
+        finder.add_connection(event(i), "wifi", i)
+        finder.add_connection(event(i), "wifi", i)
+    key = next(iter(finder.checked_histories))
+    assert len(finder.checked_histories[key].connections) == 16
+    finder.add_connection(event(20), "phone", 21)
+    assert len(finder.checked_histories) == 1
+    assert len(finder.short_histories) == 1
+    finder.add_connection(event(200, event(18).timestamp + 1), "wifi", 22)
+    assert len(finder.checked_histories[key].connections) == 16
+    assert finder.late_flows == 1
+    finder.should_alert(key, "periodic", event(20).timestamp)
     records = [
-        (k, detector.get_channel_snapshot(k))
-        for k in reversed([*detector.channels, *detector.candidates])
+        (k, finder.convert_history_to_saved_dict(k))
+        for k in reversed([*finder.checked_histories, *finder.short_histories])
     ]
-    restored = BeaconingDetector(module.settings)
-    restored.restore(records)
-    assert restored.get_channel_snapshot(key) == detector.get_channel_snapshot(
+    restored = RepeatingConnectionFinder(module.settings)
+    restored.load_saved_histories(records)
+    assert restored.convert_history_to_saved_dict(
         key
-    )
+    ) == finder.convert_history_to_saved_dict(key)
     restored.add_connection(event(19), "wifi", 23)
-    assert len(restored.channels[key].connections) == 16
+    assert len(restored.checked_histories[key].connections) == 16
     for i in range(1000):
-        detector.add_connection(
+        finder.add_connection(
             event(i + 1000, dst=f"10.0.{i // 250}.{i % 250 + 1}"), "wifi", i
         )
-    assert len(detector.channels) <= 16
-    assert len(detector.candidates) <= 16
-    assert len(detector.deleted_channel_keys) <= 32
-    assert len(detector.changed_channel_keys) <= 32
-    assert len(detector.seen_uids) <= 16 * 16
+    assert len(finder.checked_histories) <= 16
+    assert len(finder.short_histories) <= 16
+    assert len(finder.deleted_history_keys) <= 32
+    assert len(finder.changed_history_keys) <= 32
+    assert len(finder.seen_uids) <= 16 * 16
 
 
 @pytest.mark.parametrize(
@@ -202,7 +196,7 @@ def test_reject_invalid_flow(changes: dict) -> None:
     Parameters:
         changes: Invalid values or field overrides being tested.
     """
-    module = ModuleFactory().create_beaconing_obj()
+    module = ModuleFactory().create_beacon_detector_obj()
     flow = {
         "type_": "conn",
         "uid": "x",
@@ -214,8 +208,8 @@ def test_reject_invalid_flow(changes: dict) -> None:
         "proto": "tcp",
         **changes,
     }
-    assert ConnectionSummary.from_flow(flow) is None
-    assert not module.detector.channels
+    assert ConnectionMeasurements.from_flow(flow) is None
+    assert not module.connection_finder.checked_histories
 
 
 @pytest.mark.parametrize(
@@ -223,11 +217,11 @@ def test_reject_invalid_flow(changes: dict) -> None:
     [
         {"min_connections": 1},
         {"jitter_tolerance": True},
-        {"max_channels": 16.5},
+        {"max_checked_histories": 16.5},
         {"max_period_seconds": float("inf")},
         {"window_connections": 16, "min_connections": 20},
         {"max_period_seconds": 86400, "retention_hours": 1},
-        {"max_candidates": 0},
+        {"max_short_histories": 0},
         {"report_growth_factor": 1},
     ],
 )
@@ -239,39 +233,37 @@ def test_reject_invalid_settings(changes: dict) -> None:
     """
     factory = ModuleFactory()
     with pytest.raises(ValueError):
-        factory.create_beaconing_obj(**changes)
+        factory.create_beacon_detector_obj(**changes)
 
 
 def test_runtime_cadence_and_constant_epochs() -> None:
     """Runtime cadence and constant epochs."""
-    module = ModuleFactory().create_beaconing_obj()
-    detector = module.detector
+    module = ModuleFactory().create_beacon_detector_obj()
+    finder = module.connection_finder
     result = None
     for i in range(20):
         result = (
-            detector.add_connection(
-                event(i, 1700000000 + i * 0.001), "scope", 0
-            )
+            finder.add_connection(event(i, 1700000000 + i * 0.001), "scope", 0)
             or result
         )
     assert result is None
-    key = next(iter(detector.channels))
-    assert len({e.timestamp for e in detector.channels[key].connections}) == 20
+    key = next(iter(finder.checked_histories))
+    assert len({e.timestamp for e in finder.checked_histories[key].connections}) == 20
     assert not find_repeating_interval([0] * 30, module.settings)
 
 
-def test_short_connection_flood_preserves_mature_channels() -> None:
+def test_short_connection_flood_preserves_checked_histories() -> None:
     """One-off destinations and short retry bursts cannot evict a mature window."""
-    module = ModuleFactory().create_beaconing_obj(
-        max_channels=16, max_candidates=16
+    module = ModuleFactory().create_beacon_detector_obj(
+        max_checked_histories=16, max_short_histories=16
     )
-    detector = module.detector
+    finder = module.connection_finder
     for i in range(20):
-        detector.add_connection(event(i), "network", i)
-    key = next(iter(detector.channels))
+        finder.add_connection(event(i), "network", i)
+    key = next(iter(finder.checked_histories))
     for i in range(100):
         for retry in range(4):
-            detector.add_connection(
+            finder.add_connection(
                 event(
                     1000 + i * 4 + retry,
                     timestamp=1700002000 + i,
@@ -280,56 +272,52 @@ def test_short_connection_flood_preserves_mature_channels() -> None:
                 "network",
                 100 + i,
             )
-    assert key in detector.channels
-    assert len(detector.channels) == 1
-    assert detector.evictions == 0
-    assert detector.candidate_evictions == 84
-    assert len(detector.candidates) == 16
+    assert key in finder.checked_histories
+    assert len(finder.checked_histories) == 1
+    assert finder.dropped_checked_histories == 0
+    assert finder.dropped_short_histories == 84
+    assert len(finder.short_histories) == 16
     assert all(
-        len(channel.connections) == 4
-        for channel in detector.candidates.values()
+        len(history.connections) == 4 for history in finder.short_histories.values()
     )
     assert all(
-        channel.connections.maxlen == 12
-        for channel in detector.candidates.values()
+        history.connections.maxlen == 12 for history in finder.short_histories.values()
     )
 
 
 def test_long_silence_requires_new_observations() -> None:
-    """A resumed channel earns a new finding from fresh connections."""
-    module = ModuleFactory().create_beaconing_obj()
-    detector = module.detector
+    """A resumed history earns a new finding from fresh connections."""
+    module = ModuleFactory().create_beacon_detector_obj()
+    finder = module.connection_finder
     for i in range(12):
-        result = detector.add_connection(event(i), "network", i * 60)
+        result = finder.add_connection(event(i), "network", i * 60)
     key, stats = result
-    assert detector.should_alert(key, "periodic", event(11).timestamp, stats)
+    assert finder.should_alert(key, "periodic", event(11).timestamp, stats)
     for i in range(11):
         assert (
-            detector.add_connection(
+            finder.add_connection(
                 event(i + 100, timestamp=1700010000 + i * 60),
                 "network",
                 10000 + i * 60,
             )
             is None
         )
-    result = detector.add_connection(
-        event(111, timestamp=1700010660), "network", 10660
-    )
+    result = finder.add_connection(event(111, timestamp=1700010660), "network", 10660)
     assert result
     key, stats = result
-    assert detector.should_alert(key, "periodic", 1700010660, stats)
-    assert detector.channels[key].reports["periodic"]["count"] == 12
-    assert not detector.channels[key].reports["periodic"]["continuation"]
+    assert finder.should_alert(key, "periodic", 1700010660, stats)
+    assert finder.checked_histories[key].reports["periodic"]["count"] == 12
+    assert not finder.checked_histories[key].reports["periodic"]["continuation"]
 
 
-def test_mature_capacity_still_bounds_retained_windows() -> None:
+def test_checked_history_capacity_still_bounds_retained_windows() -> None:
     """Promotion at a full mature pool discards one window and records the loss."""
-    module = ModuleFactory().create_beaconing_obj(
-        max_channels=16, max_candidates=16
+    module = ModuleFactory().create_beacon_detector_obj(
+        max_checked_histories=16, max_short_histories=16
     )
     for destination in range(17):
         for i in range(12):
-            module.detector.add_connection(
+            module.connection_finder.add_connection(
                 event(
                     destination * 100 + i,
                     timestamp=1700000000 + destination * 1000 + i * 60,
@@ -338,10 +326,10 @@ def test_mature_capacity_still_bounds_retained_windows() -> None:
                 "network",
                 destination * 1000 + i * 60,
             )
-    assert len(module.detector.channels) == 16
-    assert not module.detector.candidates
-    assert module.detector.evictions == 1
-    assert len(module.detector.deleted_channel_keys) == 1
+    assert len(module.connection_finder.checked_histories) == 16
+    assert not module.connection_finder.short_histories
+    assert module.connection_finder.dropped_checked_histories == 1
+    assert len(module.connection_finder.deleted_history_keys) == 1
 
 
 @pytest.mark.parametrize("change", ["period", "mode", "interrupted"])
@@ -351,24 +339,22 @@ def test_changed_rhythm_and_interrupted_progress(change: str) -> None:
     Parameters:
         change: New period, new timing method, or recovery after a failed check.
     """
-    module = ModuleFactory().create_beaconing_obj()
-    detector = module.detector
+    module = ModuleFactory().create_beacon_detector_obj()
+    finder = module.connection_finder
     for i in range(12):
-        result = detector.add_connection(event(i), "network", i * 60)
+        result = finder.add_connection(event(i), "network", i * 60)
     key, stats = result
-    assert detector.should_alert(key, "periodic", event(11).timestamp, stats)
-    channel = detector.channels[key]
+    assert finder.should_alert(key, "periodic", event(11).timestamp, stats)
+    history = finder.checked_histories[key]
     if change == "period":
         stats = {**stats, "period": stats["period"] * 2}
     elif change == "mode":
         stats = {**stats, "mode": "after-reply"}
     else:
-        channel.reports["periodic"]["interrupted"] = True
-    assert detector.should_alert(
-        key, "periodic", event(12).timestamp, stats
-    ) is (change != "interrupted")
+        history.reports["periodic"]["interrupted"] = True
+    assert finder.should_alert(key, "periodic", event(12).timestamp, stats) is (
+        change != "interrupted"
+    )
     if change == "interrupted":
-        assert detector.should_alert(
-            key, "periodic", event(12).timestamp + 3600, stats
-        )
-    assert not channel.reports["periodic"]["continuation"]
+        assert finder.should_alert(key, "periodic", event(12).timestamp + 3600, stats)
+    assert not history.reports["periodic"]["continuation"]
