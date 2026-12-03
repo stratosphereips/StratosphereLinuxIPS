@@ -238,7 +238,7 @@ def test_long_scan_reports_growth_without_keeping_every_probe() -> None:
         dbytes=100,
     )
     findings = analyze_records(analyzer, [upload])
-    assert "SMB_SUSPICIOUS_TRANSFER" in get_rule_names(findings)
+    assert "SMB_SUSPICIOUS_UPLOAD" in get_rule_names(findings)
 
 
 def test_scan_without_packet_history_never_gains_confidence() -> None:
@@ -514,13 +514,13 @@ def test_large_upload_after_scanning_is_suspicious(first_record: str) -> None:
         upload_records.reverse()
     findings = analyze_records(analyzer, upload_records)
 
-    assert {"SMB_LARGE_TRANSFER", "SMB_SUSPICIOUS_TRANSFER"} <= (
+    assert {"SMB_LARGE_CONNECTION", "SMB_SUSPICIOUS_UPLOAD"} <= (
         get_rule_names(findings)
     )
     suspicious = next(
         finding
         for finding in findings
-        if finding.evidence_type_name == "SMB_SUSPICIOUS_TRANSFER"
+        if finding.evidence_type_name == "SMB_SUSPICIOUS_UPLOAD"
     )
     assert suspicious.details["sent_bytes"] == 5410965
     assert "the client sent 5,410,965 bytes" in suspicious.description
@@ -530,9 +530,12 @@ def test_large_upload_after_scanning_is_suspicious(first_record: str) -> None:
 @pytest.mark.parametrize(
     "share_path, expected_rules",
     [
-        (r"\\server\data", {"SMB_LARGE_TRANSFER"}),
+        (r"\\server\data", {"SMB_LARGE_CONNECTION"}),
         # one wrong server IP is not enough to call the copy suspicious
-        (r"\\10.8.8.8\data", {"SMB_LARGE_TRANSFER", "SMB_SHARE_IP_MISMATCH"}),
+        (
+            r"\\10.8.8.8\data",
+            {"SMB_LARGE_CONNECTION", "SMB_SHARE_IP_MISMATCH"},
+        ),
     ],
 )
 def test_large_copy_alone_is_only_informational(
@@ -556,12 +559,12 @@ def test_large_copy_alone_is_only_informational(
     findings = analyze_records(analyzer, [mapping])
     assert get_rule_names(findings) == expected_rules
 
-    transfer = next(
+    large_connection = next(
         finding
         for finding in findings
-        if finding.evidence_type_name == "SMB_LARGE_TRANSFER"
+        if finding.evidence_type_name == "SMB_LARGE_CONNECTION"
     )
-    analyzer.set_smb_evidence(transfer, 1)
+    analyzer.set_smb_evidence(large_connection, 1)
     evidence = analyzer.db.set_evidence.call_args.args[0]
     assert evidence.threat_level.name == "INFO"
 

@@ -21,9 +21,9 @@ The numbers below are the defaults.
 | `SMB_SHARE_PATH_MISMATCH` | The same IP written in the share path is sent to 3 different servers in 60 seconds. | Medium / 0.75 |
 | `SMB_SUSPECTED_PROPAGATION` | The mismatch above, together with connections to, or shares on, 20 servers, or a recent confirmed SMB scan. | High / 0.90 |
 | `SMB_EXTERNAL_CONNECTION` | SMB is used with a public IP that isn't in `external_allowed_networks`. A connection attempt alone isn't enough. | Low / 0.80 |
-| `SMB_LARGE_TRANSFER` | One SMB connection sends or receives 4 MiB or more. | Info / 0.95 |
+| `SMB_LARGE_CONNECTION` | One SMB connection sends or receives 4 MiB or more. | Info / 0.95 |
 | `SMB_LARGE_FILE` | A client reads, writes or closes a file of 100 MiB or more. | Info / 0.80 |
-| `SMB_SUSPICIOUS_TRANSFER` | A client sends 4 MiB or more over SMB, and it recently scanned or keeps sending a mismatched share path. | High / 0.85 |
+| `SMB_SUSPICIOUS_UPLOAD` | A client sends 4 MiB or more over SMB, and it recently scanned or keeps sending a mismatched share path. | High / 0.85 |
 | `SMB_REMOTE_EXECUTION` | A client writes a program file to an admin share, then asks the same server to create or start a service within 15 minutes. | High / 0.85 |
 | `SMB_PASSWORD_GUESSING` | 10 connections with a failed login in 60 seconds. | Medium / 0.85 |
 | `SMB_PASSWORD_SPRAYING` | The failed logins above use 5 or more accounts, or hit 5 or more servers. | High / 0.85 |

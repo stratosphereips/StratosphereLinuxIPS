@@ -1018,9 +1018,9 @@ smb_analyzer:
     SMB_SHARE_IP_MISMATCH: {enabled: true, threat_level: low, confidence: 0.9}
     SMB_SUSPECTED_PROPAGATION: {enabled: true, threat_level: high, confidence: 0.9}
     SMB_EXTERNAL_CONNECTION: {enabled: true, threat_level: low, confidence: 0.8}
-    SMB_LARGE_TRANSFER: {enabled: true, threat_level: info, confidence: 0.95}
+    SMB_LARGE_CONNECTION: {enabled: true, threat_level: info, confidence: 0.95}
     SMB_LARGE_FILE: {enabled: true, threat_level: info, confidence: 0.8}
-    SMB_SUSPICIOUS_TRANSFER: {enabled: true, threat_level: high, confidence: 0.85}
+    SMB_SUSPICIOUS_UPLOAD: {enabled: true, threat_level: high, confidence: 0.85}
     SMB_REMOTE_EXECUTION: {enabled: true, threat_level: high, confidence: 0.85}
     SMB_PASSWORD_GUESSING: {enabled: true, threat_level: medium, confidence: 0.85}
     SMB_PASSWORD_SPRAYING: {enabled: true, threat_level: high, confidence: 0.85}
@@ -1401,7 +1401,7 @@ DisabledAlerts:
   # INCOMPATIBLE_USER_AGENT, EXECUTABLE_MIME_TYPE, MULTIPLE_USER_AGENT,
   # SMB_SCAN, SMB_SHARE_SWEEP, SMB_SHARE_IP_MISMATCH, SMB_SHARE_PATH_MISMATCH,
   # SMB_SUSPECTED_PROPAGATION,
-  # SMB_EXTERNAL_CONNECTION, SMB_LARGE_TRANSFER, SMB_LARGE_FILE, SMB_SUSPICIOUS_TRANSFER,
+  # SMB_EXTERNAL_CONNECTION, SMB_LARGE_CONNECTION, SMB_LARGE_FILE, SMB_SUSPICIOUS_UPLOAD,
   # SMB_REMOTE_EXECUTION, SMB_PASSWORD_GUESSING, SMB_PASSWORD_SPRAYING,
   # SMB_RAPID_FILE_CHANGES, SMB_RANSOMWARE_BEHAVIOR,
   # HTTP_TRAFFIC, MALICIOUS_JARM, NETWORK_GPS_LOCATION_LEAKED,

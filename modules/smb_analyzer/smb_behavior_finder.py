@@ -100,7 +100,7 @@ class SMBBehaviorFinder:
         )
         return findings
 
-    def _check_transfer(
+    def _check_large_connection(
         self,
         network_id: str,
         history: ClientHistory,
@@ -115,7 +115,7 @@ class SMBBehaviorFinder:
             connection: what we know about the connection.
 
         Return:
-            a large transfer finding, plus a suspicious one if the client
+            a large connection finding, plus a suspicious upload if the client
             also scanned or repeated a wrong share path.
         """
         findings: list[SMBFinding] = []
@@ -134,7 +134,7 @@ class SMBBehaviorFinder:
         self.reporter.add_finding(
             findings,
             network_id,
-            "SMB_LARGE_TRANSFER",
+            "SMB_LARGE_CONNECTION",
             flow,
             f"SMB connection {flow['saddr']} → {flow['daddr']}: the client "
             f"sent {sent_bytes:,.0f} bytes and received "
@@ -189,9 +189,9 @@ class SMBBehaviorFinder:
         self.reporter.add_finding(
             findings,
             network_id,
-            "SMB_SUSPICIOUS_TRANSFER",
+            "SMB_SUSPICIOUS_UPLOAD",
             flow,
-            f"Suspicious SMB data transfer from {flow['saddr']} to "
+            f"Suspicious SMB upload from {flow['saddr']} to "
             f"{flow['daddr']}: the client sent {sent_bytes:,.0f} bytes, and "
             f"{reason}.",
             connection.share_observations,
@@ -380,7 +380,9 @@ class SMBBehaviorFinder:
                 history.last_counted_at, checked.timestamp
             )
         findings.extend(
-            self._check_transfer(checked.network_id, history, connection)
+            self._check_large_connection(
+                checked.network_id, history, connection
+            )
         )
         return findings
 
