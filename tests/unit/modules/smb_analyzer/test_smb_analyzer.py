@@ -69,7 +69,7 @@ def queue_fake_messages(
     }
     handled_start_times: list[float] = []
     module.get_msg = lambda channel: next(waiting_messages[channel], None)
-    module.handle = lambda message: handled_start_times.append(
+    module.check_smb_flow = lambda message: handled_start_times.append(
         message["flow"]["starttime"]
     )
     return handled_start_times
@@ -131,7 +131,9 @@ def test_smb_log_record_is_parsed_and_published_unchanged(
     flow_handler.db.add_altflow.assert_called_once()
 
 
-def test_handle_blames_the_client_and_uses_the_configured_rating() -> None:
+def test_checked_flows_blame_the_client_and_uses_the_configured_rating() -> (
+    None
+):
     """
     A scan found in incoming flows is reported against the host that started
     the connections, with the threat level and confidence set by the user.
@@ -140,7 +142,7 @@ def test_handle_blames_the_client_and_uses_the_configured_rating() -> None:
         rules={"SMB_SCAN": {"threat_level": "low", "confidence": 0.6}}
     )
     for host_number in range(1, 21):
-        module.handle(
+        module.check_smb_flow(
             {
                 "profileid": "profile_192.168.1.120",
                 "twid": "timewindow1",
@@ -203,15 +205,15 @@ def test_shutdown_handles_the_flow_that_was_read_but_not_handled_yet() -> None:
     assert handled_start_times == [*range(64), 105]
 
 
-def test_handle_skips_connections_to_non_smb_ports() -> None:
+def test_connections_to_non_smb_ports_are_skipped() -> None:
     """
     Most traffic isn't SMB, so it should be dropped before the module looks
     up any network info.
     """
     module = ModuleFactory().create_smb_analyzer_obj()
-    module.scope = Mock()
+    module._get_network_id = Mock()
 
-    module.handle(
+    module.check_smb_flow(
         {
             "profileid": "profile_192.168.1.120",
             "twid": "timewindow1",
@@ -227,4 +229,4 @@ def test_handle_skips_connections_to_non_smb_ports() -> None:
         }
     )
 
-    module.scope.assert_not_called()
+    module._get_network_id.assert_not_called()

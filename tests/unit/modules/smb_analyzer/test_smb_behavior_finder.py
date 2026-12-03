@@ -2,9 +2,11 @@
 
 import pytest
 
-from modules.smb_analyzer.detector import Finding
-from modules.smb_analyzer.settings import RULES
+from modules.smb_analyzer.detection_settings_reader import (
+    DEFAULT_RULE_OPTIONS,
+)
 from modules.smb_analyzer.smb_analyzer import SMBAnalyzer
+from modules.smb_analyzer.smb_behavior_finder import SMBFinding
 from tests.module_factory import ModuleFactory
 
 FIRST_TIMESTAMP = 1700000000.0
@@ -59,9 +61,9 @@ def build_zeek_record(
 
 def analyze_records(
     analyzer: SMBAnalyzer, records: list[dict], network: str = "capture"
-) -> list[Finding]:
+) -> list[SMBFinding]:
     """
-    Gives the records to the detector one by one.
+    Gives the records to the behavior finder one by one.
 
     Parameters:
         analyzer: the SMB analyzer under test.
@@ -69,23 +71,23 @@ def analyze_records(
         network: the network the records were captured on.
 
     Returns:
-        everything the detector reported.
+        everything it found.
     """
     findings = []
     for record in records:
-        findings += analyzer.detector.process(record, scope=network)
+        findings += analyzer.behavior_finder.check_flow(record, network)
     return findings
 
 
-def get_rule_names(findings: list[Finding]) -> set[str]:
+def get_rule_names(findings: list[SMBFinding]) -> set[str]:
     """
     Parameters:
-        findings: what the detector reported.
+        findings: what was found.
 
     Returns:
         the names of the rules that matched.
     """
-    return {finding.kind for finding in findings}
+    return {finding.evidence_type_name for finding in findings}
 
 
 @pytest.mark.parametrize(
@@ -200,10 +202,10 @@ def test_long_scan_reports_growth_without_keeping_every_probe() -> None:
     scans = [
         finding
         for finding in analyze_records(analyzer, probes)
-        if finding.kind == "SMB_SCAN"
+        if finding.evidence_type_name == "SMB_SCAN"
     ]
     for scan in scans:
-        analyzer.emit(scan, 1)
+        analyzer.set_smb_evidence(scan, 1)
 
     evidence_confidences = [
         call.args[0].confidence
@@ -220,8 +222,8 @@ def test_long_scan_reports_growth_without_keeping_every_probe() -> None:
     ]
     assert all(len(scan.uids) <= 20 for scan in scans)
     # no probe is stored once the scan is confirmed, at 200 hosts
-    assert analyzer.detector.total_events == 0
-    assert len(analyzer.detector.seen) == 200
+    assert analyzer.behavior_finder.total_observation_count == 0
+    assert len(analyzer.behavior_finder.checked_record_ids) == 200
 
     upload = build_zeek_record(
         13000,
@@ -310,7 +312,7 @@ def test_broad_share_access_is_reported_without_keeping_every_share(
     sweeps = [
         finding
         for finding in analyze_records(analyzer, mappings)
-        if finding.kind == "SMB_SHARE_SWEEP"
+        if finding.evidence_type_name == "SMB_SHARE_SWEEP"
     ]
     assert [sweep.details["scan_confidence"] for sweep in sweeps] == [
         0.8,
@@ -319,7 +321,7 @@ def test_broad_share_access_is_reported_without_keeping_every_share(
         1,
     ]
     assert sweeps[-1].details["approximate"]
-    assert analyzer.detector.total_events == 0
+    assert analyzer.behavior_finder.total_observation_count == 0
 
 
 def test_wrong_share_path_on_many_servers_is_reported_as_propagation() -> None:
@@ -397,7 +399,7 @@ def test_share_ip_mismatch_evidence_blames_the_client() -> None:
     """The evidence goes to the client, as a low threat but a clear fact."""
     analyzer = ModuleFactory().create_smb_analyzer_obj()
     mapping = build_zeek_record(0, "smb_mapping", path=WRONG_SERVER_PATH)
-    analyzer.emit(analyze_records(analyzer, [mapping])[0], 1)
+    analyzer.set_smb_evidence(analyze_records(analyzer, [mapping])[0], 1)
 
     evidence = analyzer.db.set_evidence.call_args.args[0]
     assert evidence.profile.ip == "192.168.1.120"
@@ -419,11 +421,11 @@ def test_share_ip_mismatch_repeats_for_new_server_or_after_cooldown() -> None:
     reported_servers = [
         finding.flow["daddr"]
         for finding in findings
-        if finding.kind == "SMB_SHARE_IP_MISMATCH"
+        if finding.evidence_type_name == "SMB_SHARE_IP_MISMATCH"
     ]
     assert reported_servers == ["10.0.0.1", "10.0.0.2", "10.0.0.3"]
     # three different servers also match the repeated path rule, once
-    assert [finding.kind for finding in findings].count(
+    assert [finding.evidence_type_name for finding in findings].count(
         "SMB_SHARE_PATH_MISMATCH"
     ) == 1
 
@@ -516,11 +518,11 @@ def test_large_upload_after_scanning_is_suspicious(first_record: str) -> None:
     suspicious = next(
         finding
         for finding in findings
-        if finding.kind == "SMB_SUSPICIOUS_TRANSFER"
+        if finding.evidence_type_name == "SMB_SUSPICIOUS_TRANSFER"
     )
     assert suspicious.details["sent_bytes"] == 5410965
-    assert "5,410,965 client-to-server bytes" in suspicious.description
-    assert "recent SMB scanning" in suspicious.description
+    assert "the client sent 5,410,965 bytes" in suspicious.description
+    assert "recent SMB scan" in suspicious.description
 
 
 @pytest.mark.parametrize(
@@ -553,9 +555,11 @@ def test_large_copy_alone_is_only_informational(
     assert get_rule_names(findings) == expected_rules
 
     transfer = next(
-        finding for finding in findings if finding.kind == "SMB_LARGE_TRANSFER"
+        finding
+        for finding in findings
+        if finding.evidence_type_name == "SMB_LARGE_TRANSFER"
     )
-    analyzer.emit(transfer, 1)
+    analyzer.set_smb_evidence(transfer, 1)
     evidence = analyzer.db.set_evidence.call_args.args[0]
     assert evidence.threat_level.name == "INFO"
 
@@ -817,7 +821,7 @@ def test_memory_use_stays_within_configured_limits() -> None:
         max_sessions=16,
         max_cooldowns=8,
     )
-    detector = analyzer.detector
+    finder = analyzer.behavior_finder
     # first one busy client, then a few busy ones, then many clients
     client_numbers = (
         [1] * 100
@@ -832,17 +836,18 @@ def test_memory_use_stays_within_configured_limits() -> None:
             path=WRONG_SERVER_PATH,
         )
         analyze_records(analyzer, [mapping])
-        assert len(detector.sources) <= 4
-        assert detector.total_events <= 80
+        assert len(finder.history_per_client) <= 4
+        assert finder.total_observation_count <= 80
         assert all(
-            len(client.events) <= 40 for client in detector.sources.values()
+            len(client.observations) <= 40
+            for client in finder.history_per_client.values()
         )
 
-    assert len(detector.sessions) == 16
-    assert len(detector.seen) == 80
-    assert len(detector.cooldowns) == 8
+    assert len(finder.smb_connections) == 16
+    assert len(finder.checked_record_ids) == 80
+    assert len(finder.last_report_per_evidence) == 8
     # the module warns the user when old data had to be dropped
-    assert detector.evictions > 0
+    assert finder.dropped_context_count > 0
 
 
 @pytest.mark.parametrize(
@@ -882,12 +887,12 @@ def test_every_rule_can_be_turned_off_and_reconfigured() -> None:
                 "threat_level": "info",
                 "confidence": 0.3,
             }
-            for rule_name in RULES
+            for rule_name in DEFAULT_RULE_OPTIONS
         }
     )
     records = [build_zeek_record(number) for number in range(50)]
     assert not analyze_records(analyzer, records)
     assert all(
-        analyzer.settings.rule(rule_name) == (False, "info", 0.3)
-        for rule_name in RULES
+        analyzer.settings.get_rule_options(rule_name) == (False, "info", 0.3)
+        for rule_name in DEFAULT_RULE_OPTIONS
     )
