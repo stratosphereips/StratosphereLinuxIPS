@@ -212,7 +212,7 @@ Model: "sequential"
   - `split` is `train`, `validation` or `test`.
   - `label` is `benign` or `c2`. A flow is not C2 just because its old label says `Botnet` or `Malware`.
   - Give the same `group` to rows that come from the same capture, and keep each capture in one split.
-- More details are in [docs/beacon_detector.md](../../docs/beacon_detector.md#the-old-rnn-module).
+- More details are in [docs/detection_modules.md](../../docs/detection_modules.md#rnn-cc-detection-module).
 
 ```bash
 python -m modules.rnn_cc_detection.training_code.train_optimization_optuna \

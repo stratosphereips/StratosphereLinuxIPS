@@ -25,8 +25,14 @@ from slips_files.core.flows.zeek import (
     FTP,
     Login,
     PacketTiming,
+    SMBShareMapping,
+    SMBFileAction,
+    SMBCommand,
+    NTLM,
+    DCERPC,
 )
 
+from slips_files.core.supported_logfiles import SMB_LOG_TYPES
 from slips_files.core.input_profilers.zeek_to_slips_maps import (
     conn_fields_to_slips_fields_map,
     dns_fields_to_slips_fields_map,
@@ -44,10 +50,15 @@ from slips_files.core.input_profilers.zeek_to_slips_maps import (
     weird_fields_to_slips_fields_map,
     login_fields_to_slips_fields_map,
     packet_timing_fields_to_slips_fields_map,
+    smb_fields_to_slips_fields_map,
 )
 
 LOG_MAP = {
     "packet_timing.log": packet_timing_fields_to_slips_fields_map,
+    **{
+        f"{log_type}.log": smb_fields_to_slips_fields_map
+        for log_type in SMB_LOG_TYPES
+    },
     "conn.log": conn_fields_to_slips_fields_map,
     "dns.log": dns_fields_to_slips_fields_map,
     "http.log": http_fields_to_slips_fields_map,
@@ -68,6 +79,11 @@ LOG_MAP = {
 # define a mapping of log types to their corresponding classes
 LINE_TYPE_TO_SLIPS_CLASS = {
     "packet_timing.log": PacketTiming,
+    "smb_mapping.log": SMBShareMapping,
+    "smb_files.log": SMBFileAction,
+    "smb_cmd.log": SMBCommand,
+    "ntlm.log": NTLM,
+    "dce_rpc.log": DCERPC,
     "conn.log": Conn,
     "dns.log": DNS,
     "http.log": HTTP,

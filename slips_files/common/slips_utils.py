@@ -352,6 +352,25 @@ class Utils(object):
         return False
 
     @staticmethod
+    def normalize_module_name(module_name: str) -> str:
+        """
+        Lets users write a module name in slips.yaml in different ways, like
+        smb_analyzer, SMB Analyzer or smb-analyzer.
+
+        Parameters:
+            module_name: the module name as written.
+
+        Return:
+            the name in lowercase, without _, - and spaces.
+        """
+        return (
+            module_name.replace(" ", "")
+            .replace("_", "")
+            .replace("-", "")
+            .lower()
+        )
+
+    @staticmethod
     def sanitize(input_string):
         """
         Sanitize strings taken from the user

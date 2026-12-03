@@ -224,6 +224,23 @@ class FlowHandler:
         self.db.publish("new_login", to_send)
         self.db.add_altflow(self.flow, self.profileid, self.twid, "benign")
 
+    def handle_smb(self) -> None:
+        """
+        Saves a line of the SMB related zeek logs and sends it to the
+        modules. It is saved first so that evidence can point to it.
+        """
+        self.db.add_altflow(self.flow, self.profileid, self.twid, "benign")
+        self.db.publish(
+            "new_smb",
+            json.dumps(
+                {
+                    "profileid": self.profileid,
+                    "twid": self.twid,
+                    "flow": asdict(self.flow),
+                }
+            ),
+        )
+
     def handle_packet_timing(self) -> None:
         """
         Stores the packet timing line and tells the beaconing module about it.

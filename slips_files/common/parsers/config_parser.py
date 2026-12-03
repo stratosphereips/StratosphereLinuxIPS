@@ -661,6 +661,19 @@ class ConfigParser(object):
             permanent_dir = "permanent"
         return os.path.normpath(permanent_dir)
 
+    def is_smb_analyzer_enabled(self) -> bool:
+        """
+        Returns True if smb_analyzer.enabled is true or not set in
+        slips.yaml. Anything other than a real boolean true counts as
+        disabled.
+        """
+        return (
+            self.read_configuration(
+                Modules.SMB_ANALYZER.value, "enabled", True
+            )
+            is True
+        )
+
     def is_beacon_detector_enabled(self) -> bool:
         """
         Returns True if beacon_detector.enabled is set to true in slips.yaml.

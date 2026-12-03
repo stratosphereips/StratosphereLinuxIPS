@@ -29,6 +29,11 @@ from slips_files.core.flows.zeek import (
     Weird,
     Login,
     PacketTiming,
+    SMBShareMapping,
+    SMBFileAction,
+    SMBCommand,
+    NTLM,
+    DCERPC,
 )
 
 
@@ -43,6 +48,11 @@ class FlowClassifier:
     def __init__(self):
         self.flow_map: Dict[str, Type] = {
             "packet_timing": PacketTiming,
+            "smb_mapping": SMBShareMapping,
+            "smb_files": SMBFileAction,
+            "smb_cmd": SMBCommand,
+            "ntlm": NTLM,
+            "dce_rpc": DCERPC,
             "conn": Conn,
             "dns": DNS,
             "http": HTTP,

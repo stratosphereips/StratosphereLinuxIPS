@@ -58,22 +58,36 @@ class ModuleFactory:
 
         return ARPScanDetector(ARPScanSettings(**settings))
 
-    def create_module_process_obj(
-        self, module: type | str, *args: object, **kwargs: object
-    ) -> object:
-        """Create an unstarted module process for process-boundary tests.
+    def create_smb_analyzer_obj(self, **settings: object) -> object:
+        """
+        Creates an SMB analyzer with a mocked database. The detection code is
+        the real one.
 
         Parameters:
-            module: Module class or import path.
-            args: Module constructor arguments.
-            kwargs: Module constructor keyword arguments.
-
-        Returns:
-            Process that initializes the module in its child.
+            settings: smb_analyzer options to use instead of the defaults.
         """
-        from slips_files.core.module_process import ModuleProcess
+        from modules.smb_analyzer.smb_analyzer import SMBAnalyzer
 
-        return ModuleProcess(module, *args, **kwargs)
+        conf = Mock()
+        conf.read_configuration.side_effect = (
+            lambda section, key, default: settings.get(key, default)
+        )
+        db = Mock()
+        db.is_running_non_stop.return_value = False
+        with patch(MODULE_DB_MANAGER, return_value=db):
+            module = SMBAnalyzer(
+                logger=Mock(),
+                output_dir="output/unit_smb",
+                redis_port=6379,
+                termination_event=Mock(),
+                slips_args=SimpleNamespace(interface=[], growing=False),
+                conf=conf,
+                ppid=12345,
+                bloom_filters_manager=Mock(),
+            )
+            module._setup()
+        module.print = Mock()
+        return module
 
     def create_beacon_detector_obj(
         self,

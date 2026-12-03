@@ -912,6 +912,123 @@ network_discovery:
 
 #############################
 
+#############################
+smb_analyzer:
+  # Finds suspicious use of Windows file sharing (SMB). See docs/smb_detection.md.
+  enabled: true
+
+  # Extra details Zeek logs for this module, only in new Zeek runs:
+  #   - log_file_operations: file reads, writes and closes
+  #   - log_authentication_failures: failed SMB logins
+  log_file_operations: true
+  log_authentication_failures: true
+
+  # Server ports that are treated as SMB.
+  smb_server_ports: [139, 445]
+
+  ## Time settings, in seconds of capture time
+
+  # Hosts, shares, failed logins and changed files are counted over this long.
+  counting_window_seconds: 60
+  # How far apart two related actions can be, like a scan and a later upload,
+  # or writing a program and then starting it as a service.
+  max_seconds_between_related_actions: 900
+  # Flows that arrive later than this, compared to the newest one, are ignored.
+  max_flow_delay_seconds: 1800
+  # The same evidence is not repeated for the same client for this long, unless
+  # its confidence goes up or a confirmed scan grows a lot.
+  seconds_before_repeating_evidence: 300
+  # How often scans are checked while only connections arrive. They are also
+  # checked after every scan_min_servers connection attempts.
+  connection_check_interval_seconds: 1
+
+  ## Scans and shares
+
+  # A scan needs this many different servers...
+  scan_min_servers: 20
+  # ...and at least this share (0 to 1) of the connections must fail.
+  scan_min_failure_ratio: 0.8
+  # A share sweep needs this many servers, or this many different share names.
+  share_sweep_min_servers: 8
+  share_sweep_min_share_names: 10
+  # The same IP written in a share path must be sent to this many different
+  # servers. A single case is already reported as SMB_SHARE_IP_MISMATCH.
+  path_mismatch_min_servers: 3
+  # Spreading (propagation) is suspected when the mismatch above comes with
+  # this many scanned or opened servers.
+  propagation_min_servers: 20
+
+  ## Files and data
+
+  # An SMB connection that sends or receives this many bytes (4 MiB) is large.
+  large_connection_bytes: 4194304
+  # A file of this size or bigger (100 MiB) that is read, written or closed.
+  large_file_bytes: 104857600
+  # This many different files written, renamed or deleted.
+  rapid_changes_min_files: 30
+  # Possible ransomware needs BOTH this many renamed files and this many
+  # written or deleted files.
+  ransomware_min_renamed_files: 20
+  ransomware_min_written_or_deleted_files: 10
+
+  ## Failed logins
+
+  # This many connections with a failed login are reported as password guessing.
+  password_guessing_min_failed_logins: 10
+  # SMB reply statuses that count as a failed login.
+  authentication_failure_statuses: [LOGON_FAILURE, WRONG_PASSWORD, NO_SUCH_USER]
+  # It is reported as password spraying if the failures use this many accounts
+  # or hit this many servers.
+  password_spraying_min_accounts: 5
+  password_spraying_min_servers: 5
+
+  ## Remote execution
+
+  # Remote execution is: a file with one of these endings is written to an admin
+  # share, then one of these service actions is requested on the same server.
+  executable_extensions: [.exe, .dll, .scr, .ps1, .bat, .cmd, .vbs, .msi]
+  admin_shares: [admin$, c$]
+  remote_service_operations: [CreateServiceW, CreateServiceA, CreateServiceWOW64W, StartServiceW, StartServiceA]
+
+  # Public SMB servers you trust, for example [203.0.113.10/32]. Only silences
+  # SMB_EXTERNAL_CONNECTION. For other exceptions use config/whitelist.conf.
+  external_allowed_networks: []
+
+  ## Memory limits. When one is reached, the oldest information is forgotten
+  ## and Slips prints a warning.
+
+  # Clients tracked at the same time.
+  max_clients_kept_in_memory: 256
+  # Servers, files, logins, etc. remembered per client.
+  max_actions_kept_per_client: 2048
+  # The same, for all clients together. Also limits how many already checked
+  # flows are remembered.
+  max_actions_kept_for_all_clients: 32768
+  # SMB connections remembered.
+  max_smb_connections_kept_in_memory: 4096
+  # Recently sent evidence remembered, to avoid repeating it.
+  max_reported_evidence_kept_in_memory: 4096
+
+  # Change the threat level and confidence of each evidence. To turn an
+  # evidence off, add it to DisabledAlerts.disabled_detections.
+  # Confidence is how clearly the logs show the behavior, not how likely
+  # malware is. For SMB_SCAN and SMB_SHARE_SWEEP it is only the starting value.
+  threat_level_and_confidence_per_evidence:
+    SMB_SCAN: {threat_level: medium, confidence: 0.85}
+    SMB_SHARE_SWEEP: {threat_level: medium, confidence: 0.8}
+    SMB_SHARE_PATH_MISMATCH: {threat_level: medium, confidence: 0.75}
+    SMB_SHARE_IP_MISMATCH: {threat_level: low, confidence: 0.9}
+    SMB_SUSPECTED_PROPAGATION: {threat_level: high, confidence: 0.9}
+    SMB_EXTERNAL_CONNECTION: {threat_level: low, confidence: 0.8}
+    SMB_LARGE_CONNECTION: {threat_level: info, confidence: 0.95}
+    SMB_LARGE_FILE: {threat_level: info, confidence: 0.8}
+    SMB_SUSPICIOUS_UPLOAD: {threat_level: high, confidence: 0.85}
+    SMB_REMOTE_EXECUTION: {threat_level: high, confidence: 0.85}
+    SMB_PASSWORD_GUESSING: {threat_level: medium, confidence: 0.85}
+    SMB_PASSWORD_SPRAYING: {threat_level: high, confidence: 0.85}
+    SMB_RAPID_FILE_CHANGES: {threat_level: medium, confidence: 0.8}
+    SMB_RANSOMWARE_BEHAVIOR: {threat_level: high, confidence: 0.85}
+
 beacon_detector:
   # Finds connections that repeat on a regular schedule, like malware calling
   # its C2 server. Restart Slips after changing this.
@@ -1284,6 +1401,11 @@ DisabledAlerts:
   # DATA_UPLOAD, BAD_SMTP_LOGIN, SMTP_LOGIN_BRUTEFORCE, MALICIOUS_SSL_CERT,
   # ANOMALOUS_FLOW, MALICIOUS_FLOW, SUSPICIOUS_USER_AGENT, EMPTY_CONNECTIONS,
   # INCOMPATIBLE_USER_AGENT, EXECUTABLE_MIME_TYPE, MULTIPLE_USER_AGENT,
+  # SMB_SCAN, SMB_SHARE_SWEEP, SMB_SHARE_IP_MISMATCH, SMB_SHARE_PATH_MISMATCH,
+  # SMB_SUSPECTED_PROPAGATION,
+  # SMB_EXTERNAL_CONNECTION, SMB_LARGE_CONNECTION, SMB_LARGE_FILE, SMB_SUSPICIOUS_UPLOAD,
+  # SMB_REMOTE_EXECUTION, SMB_PASSWORD_GUESSING, SMB_PASSWORD_SPRAYING,
+  # SMB_RAPID_FILE_CHANGES, SMB_RANSOMWARE_BEHAVIOR,
   # HTTP_TRAFFIC, MALICIOUS_JARM, NETWORK_GPS_LOCATION_LEAKED,
   # ICMP_TIMESTAMP_SCAN, ICMP_ADDRESS_SCAN, ICMP_ADDRESS_MASK_SCAN,
   #  DHCP_SCAN, MALICIOUS_IP_FROM_P2P_NETWORK, P2P_REPORT,
