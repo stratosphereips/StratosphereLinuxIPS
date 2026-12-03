@@ -9,14 +9,14 @@ from .smb_history_keeper import (
     MISMATCHED_PATH,
     ClientHistory,
     FlowBeingChecked,
-    Observation,
+    ClientAction,
     SMBConnection,
     SMBHistoryKeeper,
 )
 from .smb_scan_checker import SMBScanChecker
 
 
-def split_share_path(path: str) -> tuple[str, str]:
+def split_into_server_and_share(path: str) -> tuple[str, str]:
     """
     Splits a path like \\\\server\\share without looking up the server.
 
@@ -27,10 +27,10 @@ def split_share_path(path: str) -> tuple[str, str]:
         (server, share) in lower case, or two empty strings if the path
         doesn't have both.
     """
-    parts = str(path or "").replace("/", "\\").lstrip("\\").split("\\")
-    if len(parts) < 2:
+    path_parts = str(path or "").replace("/", "\\").lstrip("\\").split("\\")
+    if len(path_parts) < 2:
         return "", ""
-    return parts[0].lower(), parts[1].lower()
+    return path_parts[0].lower(), path_parts[1].lower()
 
 
 class SMBSharePathChecker:
@@ -49,29 +49,29 @@ class SMBSharePathChecker:
         self,
         settings: SMBDetectionSettings,
         history_keeper: SMBHistoryKeeper,
-        reporter: SMBFindingReporter,
+        finding_reporter: SMBFindingReporter,
         scan_checker: SMBScanChecker,
     ) -> None:
         """
         Parameters:
             settings: the smb_analyzer options.
             history_keeper: what each client recently did.
-            reporter: collects the findings.
+            finding_reporter: collects the findings.
             scan_checker: counts the opened shares.
         """
         self.settings = settings
         self.history_keeper = history_keeper
-        self.reporter = reporter
+        self.finding_reporter = finding_reporter
         self.scan_checker = scan_checker
 
     @staticmethod
-    def _is_other_server_ip(
-        path_server: str,
+    def _is_ip_of_another_server(
+        server_in_share_path: str,
         server_ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
     ) -> bool:
         """
         Parameters:
-            path_server: the server written in the share path.
+            server_in_share_path: the server written in the share path.
             server_ip: the server the client is connected to.
 
         Return:
@@ -79,86 +79,101 @@ class SMBSharePathChecker:
             names are never compared.
         """
         try:
-            return ipaddress.ip_address(path_server) != server_ip
+            return ipaddress.ip_address(server_in_share_path) != server_ip
         except ValueError:
             return False
 
     def check_share_mapping(
-        self, checked: FlowBeingChecked, connection: SMBConnection
+        self, flow_being_checked: FlowBeingChecked, connection: SMBConnection
     ) -> list[SMBFinding]:
         """
         Checks a smb_mapping.log line, which means a share was opened.
 
         Parameters:
-            checked: the smb_mapping flow being checked.
+            flow_being_checked: the smb_mapping flow being checked.
             connection: what we know about this connection.
 
         Return:
             the findings of this line alone.
         """
-        flow = checked.flow
-        server = str(checked.server_ip)
-        path_server, share_name = split_share_path(flow.get("path", ""))
+        flow = flow_being_checked.flow
+        server = str(flow_being_checked.server_ip)
+        server_in_share_path, share_name = split_into_server_and_share(
+            flow.get("path", "")
+        )
         findings: list[SMBFinding] = []
         if share_name:
             findings.extend(
-                self.scan_checker.remember_opened_share(checked, share_name)
+                self.scan_checker.remember_opened_share(
+                    flow_being_checked, share_name
+                )
             )
         connection.has_share_mapping = True
-        connection.share_observations = [
-            Observation(checked.timestamp, server, share_name, checked.uid)
+        connection.opened_share_actions = [
+            ClientAction(
+                flow_being_checked.timestamp,
+                server,
+                share_name,
+                flow_being_checked.uid,
+            )
         ]
-        if not share_name or not self._is_other_server_ip(
-            path_server, checked.server_ip
+        if not share_name or not self._is_ip_of_another_server(
+            server_in_share_path, flow_being_checked.server_ip
         ):
             return findings
         connection.has_mismatched_path = True
-        connection.path_server_ip = path_server
-        self.reporter.add_finding(
+        connection.ip_in_share_path = server_in_share_path
+        self.finding_reporter.add_finding(
             findings,
-            checked.network_id,
+            flow_being_checked.network_id,
             "SMB_SHARE_IP_MISMATCH",
             flow,
             f"{flow['saddr']} connected to SMB server {server}:"
-            f"{checked.port} but asked for the share {flow['path']}, which "
-            f"has the IP {path_server}.",
+            f"{flow_being_checked.server_port} but asked for the share "
+            f"{flow['path']}, which "
+            f"has the IP {server_in_share_path}.",
             server_ip=server,
             actual_server=server,
-            claimed_server=path_server,
+            claimed_server=server_in_share_path,
             requested_path=flow["path"],
         )
-        self.history_keeper.store_observation(
-            checked.history,
+        self.history_keeper.store_client_action(
+            flow_being_checked.client_history,
             MISMATCHED_PATH,
-            f"{path_server}/{server}",
-            Observation(checked.timestamp, server, path_server, checked.uid),
+            f"{server_in_share_path}/{server}",
+            ClientAction(
+                flow_being_checked.timestamp,
+                server,
+                server_in_share_path,
+                flow_being_checked.uid,
+            ),
         )
         return findings
 
     def _get_most_repeated_mismatch(
-        self, history: ClientHistory, end_time: float
-    ) -> list[Observation]:
+        self, client_history: ClientHistory, end_time: float
+    ) -> list[ClientAction]:
         """
         Parameters:
-            history: the client's history.
+            client_history: the client's history.
             end_time: newest capture time to include.
 
         Return:
             the recent mismatches of the wrong path IP that was sent to the
             most servers.
         """
-        mismatches_per_path_ip: dict[str, list[Observation]] = {}
-        for mismatch in self.history_keeper.get_recent_observations(
-            history, MISMATCHED_PATH, end_time
+        mismatches_per_path_ip: dict[str, list[ClientAction]] = {}
+        for mismatch in self.history_keeper.get_recent_client_actions(
+            client_history, MISMATCHED_PATH, end_time
         ):
-            mismatches_per_path_ip.setdefault(mismatch.value, []).append(
-                mismatch
-            )
+            mismatches_per_path_ip.setdefault(
+                mismatch.action_detail, []
+            ).append(mismatch)
         return max(mismatches_per_path_ip.values(), key=len, default=[])
 
     def _is_spreading(
         self,
-        history: ClientHistory,
+        client_history: ClientHistory,
         timestamp: float,
         attempted_count: int,
         opened_count: int,
@@ -166,7 +181,7 @@ class SMBSharePathChecker:
     ) -> bool:
         """
         Parameters:
-            history: the client's history.
+            client_history: the client's history.
             timestamp: capture time of the flow being checked.
             attempted_count: servers it recently tried to connect to.
             opened_count: servers it recently opened shares on.
@@ -182,19 +197,19 @@ class SMBSharePathChecker:
         ):
             return True
         return (
-            "SMB_SCAN" in history.confirmed_scans
-            and timestamp - history.last_scan_time
+            "SMB_SCAN" in client_history.confirmed_scans
+            and timestamp - client_history.last_scan_time
             <= self.settings.max_seconds_between_related_actions
         )
 
     def check_mismatched_paths(
         self,
         findings: list[SMBFinding],
-        history: ClientHistory,
+        client_history: ClientHistory,
         network_id: str,
         flow: dict[str, Any],
-        attempts: list[Observation],
-        opened_shares: list[Observation],
+        connection_attempts: list[ClientAction],
+        opened_shares: list[ClientAction],
     ) -> None:
         """
         Looks for the same wrong path IP sent to several servers, and for
@@ -202,21 +217,23 @@ class SMBSharePathChecker:
 
         Parameters:
             findings: list to add to.
-            history: the client's history.
+            client_history: the client's history.
             network_id: the network the flow was seen on.
             flow: the flow being checked.
-            attempts: recent connection attempts.
+            connection_attempts: recent connection attempts.
             opened_shares: recently opened shares.
         """
         timestamp = float(flow["starttime"])
-        mismatches = self._get_most_repeated_mismatch(history, timestamp)
+        mismatches = self._get_most_repeated_mismatch(
+            client_history, timestamp
+        )
         if (
-            len({mismatch.target for mismatch in mismatches})
+            len({mismatch.server_ip_or_file for mismatch in mismatches})
             < self.settings.path_mismatch_min_servers
         ):
             return
-        path_ip = mismatches[0].value
-        self.reporter.add_finding(
+        path_ip = mismatches[0].action_detail
+        self.finding_reporter.add_finding(
             findings,
             network_id,
             "SMB_SHARE_PATH_MISMATCH",
@@ -227,12 +244,18 @@ class SMBSharePathChecker:
             claimed_server=path_ip,
             actual_hosts=len(mismatches),
         )
-        opened_count = len({share.target for share in opened_shares})
+        opened_count = len(
+            {share.server_ip_or_file for share in opened_shares}
+        )
         if not self._is_spreading(
-            history, timestamp, len(attempts), opened_count, len(mismatches)
+            client_history,
+            timestamp,
+            len(connection_attempts),
+            opened_count,
+            len(mismatches),
         ):
             return
-        self.reporter.add_finding(
+        self.finding_reporter.add_finding(
             findings,
             network_id,
             "SMB_SUSPECTED_PROPAGATION",
@@ -240,21 +263,21 @@ class SMBSharePathChecker:
             f"Suspected SMB propagation by {flow['saddr']}: it scanned or "
             "opened shares on many servers, and sent the same wrong share "
             f"path IP to {len(mismatches)} of them.",
-            mismatches + attempts[-8:],
+            mismatches + connection_attempts[-8:],
             mismatch_hosts=len(mismatches),
-            probed_hosts=len(attempts),
+            probed_hosts=len(connection_attempts),
             share_hosts=opened_count,
         )
 
     def has_recent_repeated_mismatch(
         self,
-        history: ClientHistory,
+        client_history: ClientHistory,
         connection: SMBConnection,
         end_time: float,
     ) -> bool:
         """
         Parameters:
-            history: the client's history.
+            client_history: the client's history.
             connection: the connection that sent a lot of data.
             end_time: newest capture time to include.
 
@@ -265,13 +288,13 @@ class SMBSharePathChecker:
         if not connection.has_mismatched_path:
             return False
         servers = {
-            mismatch.target
-            for mismatch in self.history_keeper.get_recent_observations(
-                history,
+            mismatch.server_ip_or_file
+            for mismatch in self.history_keeper.get_recent_client_actions(
+                client_history,
                 MISMATCHED_PATH,
                 end_time,
                 self.settings.max_seconds_between_related_actions,
             )
-            if mismatch.value == connection.path_server_ip
+            if mismatch.action_detail == connection.ip_in_share_path
         }
         return len(servers) >= self.settings.path_mismatch_min_servers

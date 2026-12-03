@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .detection_settings_reader import SMBDetectionSettings
-from .smb_history_keeper import Observation, delete_old_entries
+from .smb_history_keeper import ClientAction, delete_old_entries
 
 # supporting uids added to one evidence besides the triggering flow
 MAX_SUPPORTING_UIDS = 18
@@ -69,7 +69,7 @@ class SMBFindingReporter:
         evidence_type_name: str,
         flow: dict[str, Any],
         description: str,
-        observations: list[Observation] | None = None,
+        supporting_actions: list[ClientAction] | None = None,
         server_ip: str = "",
         **details: Any,
     ) -> bool:
@@ -83,7 +83,7 @@ class SMBFindingReporter:
             evidence_type_name: name of the SMB evidence.
             flow: the flow that triggered it.
             description: text of the evidence.
-            observations: what else supports this finding.
+            supporting_actions: what else supports this finding.
             server_ip: set it to repeat the evidence per server, not only
                 per client.
             details: counts and other facts stored with the evidence.
@@ -96,13 +96,14 @@ class SMBFindingReporter:
         )
         timestamp = float(flow["starttime"])
         report_key = (network_id, flow["saddr"], evidence_type_name, server_ip)
-        last_time, last_confidence = self.last_report_per_evidence.get(
+        last_report_time, last_confidence = self.last_report_per_evidence.get(
             report_key, (-math.inf, 0)
         )
         confidence = details.get("scan_confidence", default_confidence)
         if (
             timestamp
-            < last_time + self.settings.seconds_before_repeating_evidence
+            < last_report_time
+            + self.settings.seconds_before_repeating_evidence
             and confidence <= last_confidence
             and not details.get("continuation")
             and not details.get("confirmation")
@@ -114,7 +115,7 @@ class SMBFindingReporter:
                 evidence_type_name,
                 flow.copy(),
                 description,
-                self._collect_uids(flow, observations or []),
+                self._collect_evidence_uids(flow, supporting_actions or []),
                 {
                     "window_seconds": self.settings.counting_window_seconds,
                     "connection_uid": flow["uid"],
@@ -144,20 +145,20 @@ class SMBFindingReporter:
             self.last_report_per_evidence.popitem(last=False)
 
     @staticmethod
-    def _collect_uids(
-        flow: dict[str, Any], observations: list[Observation]
+    def _collect_evidence_uids(
+        flow: dict[str, Any], supporting_actions: list[ClientAction]
     ) -> list[str]:
         """
         Parameters:
             flow: the flow that triggered the finding.
-            observations: what else supports it.
+            supporting_actions: what else supports it.
 
         Return:
             the uids to attach to the evidence, without repeats.
         """
         uids = [str(flow.get("record_id") or flow["uid"]), str(flow["uid"])]
         uids.extend(
-            observation.uid
-            for observation in observations[-MAX_SUPPORTING_UIDS:]
+            client_action.uid
+            for client_action in supporting_actions[-MAX_SUPPORTING_UIDS:]
         )
         return list(dict.fromkeys(uids))

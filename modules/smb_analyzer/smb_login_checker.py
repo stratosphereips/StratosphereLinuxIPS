@@ -8,7 +8,7 @@ from .smb_history_keeper import (
     FAILED_LOGIN,
     ClientHistory,
     FlowBeingChecked,
-    Observation,
+    ClientAction,
     SMBHistoryKeeper,
 )
 
@@ -28,17 +28,17 @@ class SMBLoginChecker:
         self,
         settings: SMBDetectionSettings,
         history_keeper: SMBHistoryKeeper,
-        reporter: SMBFindingReporter,
+        finding_reporter: SMBFindingReporter,
     ) -> None:
         """
         Parameters:
             settings: the smb_analyzer options.
             history_keeper: what each client recently did.
-            reporter: collects the findings.
+            finding_reporter: collects the findings.
         """
         self.settings = settings
         self.history_keeper = history_keeper
-        self.reporter = reporter
+        self.finding_reporter = finding_reporter
 
     def _is_failed_login(self, flow: dict[str, Any]) -> bool:
         """
@@ -61,39 +61,43 @@ class SMBLoginChecker:
             and status in self.settings.authentication_failure_statuses
         )
 
-    def remember_failed_login(self, checked: FlowBeingChecked) -> None:
+    def remember_failed_login(
+        self, flow_being_checked: FlowBeingChecked
+    ) -> None:
         """
         Remembers a failed login. It is stored per connection, because
         ntlm.log and smb_cmd.log can both report the same one.
 
         Parameters:
-            checked: the ntlm or smb_cmd flow being checked.
+            flow_being_checked: the ntlm or smb_cmd flow being checked.
         """
-        flow = checked.flow
+        flow = flow_being_checked.flow
         if not self._is_failed_login(flow):
             return
         account = str(flow.get("username") or "").lower()
-        previous = checked.history.observations.get(
-            (FAILED_LOGIN, flow["uid"])
+        previous_failure = (
+            flow_being_checked.client_history.client_actions.get(
+                (FAILED_LOGIN, flow["uid"])
+            )
         )
-        if not account and previous:
-            account = previous.value
-        self.history_keeper.store_observation(
-            checked.history,
+        if not account and previous_failure:
+            account = previous_failure.action_detail
+        self.history_keeper.store_client_action(
+            flow_being_checked.client_history,
             FAILED_LOGIN,
             flow["uid"],
-            Observation(
-                checked.timestamp,
-                str(checked.server_ip),
+            ClientAction(
+                flow_being_checked.timestamp,
+                str(flow_being_checked.server_ip),
                 account,
-                checked.uid,
+                flow_being_checked.uid,
             ),
         )
 
     def check_failed_logins(
         self,
         findings: list[SMBFinding],
-        history: ClientHistory,
+        client_history: ClientHistory,
         network_id: str,
         flow: dict[str, Any],
     ) -> None:
@@ -102,48 +106,56 @@ class SMBLoginChecker:
 
         Parameters:
             findings: list to add to.
-            history: the client's history.
+            client_history: the client's history.
             network_id: the network the flow was seen on.
             flow: the flow being checked.
         """
-        failed_logins = self.history_keeper.get_recent_observations(
-            history, FAILED_LOGIN, float(flow["starttime"])
+        failed_logins = self.history_keeper.get_recent_client_actions(
+            client_history, FAILED_LOGIN, float(flow["starttime"])
         )
         if (
             len(failed_logins)
             < self.settings.password_guessing_min_failed_logins
         ):
             return
-        accounts = {login.value for login in failed_logins if login.value}
-        servers = {login.target for login in failed_logins}
-        self.reporter.add_finding(
+        account_names = {
+            failed_login.action_detail
+            for failed_login in failed_logins
+            if failed_login.action_detail
+        }
+        servers = {
+            failed_login.server_ip_or_file for failed_login in failed_logins
+        }
+        self.finding_reporter.add_finding(
             findings,
             network_id,
             "SMB_PASSWORD_GUESSING",
             flow,
             f"{flow['saddr']} had {len(failed_logins)} SMB connections with "
-            f"a failed login in {self.settings.counting_window_seconds:g}s, on "
-            f"{len(servers)} servers and with {len(accounts)} known accounts.",
+            f"a failed login in "
+            f"{self.settings.counting_window_seconds:g}s, on "
+            f"{len(servers)} servers and with {len(account_names)} known "
+            "accounts.",
             failed_logins,
             failures=len(failed_logins),
-            accounts=len(accounts),
+            accounts=len(account_names),
             hosts=len(servers),
         )
         if (
-            len(accounts) < self.settings.password_spraying_min_accounts
+            len(account_names) < self.settings.password_spraying_min_accounts
             and len(servers) < self.settings.password_spraying_min_servers
         ):
             return
-        self.reporter.add_finding(
+        self.finding_reporter.add_finding(
             findings,
             network_id,
             "SMB_PASSWORD_SPRAYING",
             flow,
             f"Possible SMB password spraying by {flow['saddr']}: "
-            f"{len(failed_logins)} failed logins with {len(accounts)} "
+            f"{len(failed_logins)} failed logins with {len(account_names)} "
             f"accounts on {len(servers)} servers.",
             failed_logins,
             failures=len(failed_logins),
-            accounts=len(accounts),
+            accounts=len(account_names),
             hosts=len(servers),
         )

@@ -59,11 +59,11 @@ class SMBAnalyzer(IModule):
         # True for an interface or a growing zeek dir, not for old files
         self.is_running_non_stop = self.db.is_running_non_stop()
         # {interface: (time when it expires, network state)}
-        self.cached_network_states: OrderedDict = OrderedDict()
-        self.next_warning_time = 0.0
-        self.reported_drop_count = 0
+        self.cached_network_state_per_interface: OrderedDict = OrderedDict()
+        self.next_allowed_warning_time = 0.0
+        self.warned_forgotten_entry_count = 0
         # {channel: (flow start time, msg)} read but not checked yet
-        self.waiting_msg_per_channel: dict[str, tuple[float, dict]] = {}
+        self.pending_flow_per_channel: dict[str, tuple[float, dict]] = {}
 
     def subscribe_to_channels(self) -> None:
         """Subscribes to connections and to SMB related flows."""
@@ -84,9 +84,9 @@ class SMBAnalyzer(IModule):
             the interface the flow was captured on, or "default".
         """
         interface = flow.get("interface") or "default"
-        interfaces = getattr(self.args, "interface", []) or []
-        if interface == "default" and len(interfaces) == 1:
-            return str(interfaces[0])
+        monitored_interfaces = getattr(self.args, "interface", []) or []
+        if interface == "default" and len(monitored_interfaces) == 1:
+            return str(monitored_interfaces[0])
         return str(interface)
 
     def _get_cached_network_state(self, interface: str) -> dict:
@@ -101,19 +101,22 @@ class SMBAnalyzer(IModule):
             the network state, or an empty dict if it isn't known.
         """
         now = time.monotonic()
-        cached = self.cached_network_states.get(interface)
-        if cached is not None and now <= cached[0]:
-            return cached[1]
+        cached_entry = self.cached_network_state_per_interface.get(interface)
+        if cached_entry is not None and now <= cached_entry[0]:
+            return cached_entry[1]
         network_state = self.db.get_network_state(interface)
         if not isinstance(network_state, dict):
             network_state = {}
-        self.cached_network_states[interface] = (
+        self.cached_network_state_per_interface[interface] = (
             now + NETWORK_STATE_CACHE_SECONDS,
             network_state,
         )
-        self.cached_network_states.move_to_end(interface)
-        while len(self.cached_network_states) > MAX_CACHED_INTERFACES:
-            self.cached_network_states.popitem(last=False)
+        self.cached_network_state_per_interface.move_to_end(interface)
+        while (
+            len(self.cached_network_state_per_interface)
+            > MAX_CACHED_INTERFACES
+        ):
+            self.cached_network_state_per_interface.popitem(last=False)
         return network_state
 
     @staticmethod
@@ -186,6 +189,22 @@ class SMBAnalyzer(IModule):
             or str(flow.get("proto", "")).lower() != "tcp"
         )
 
+    def _is_flow_to_ignore(self, flow: Any, profile_id: str | None) -> bool:
+        """
+        Parameters:
+            flow: the flow of a msg, a dict if the msg is valid.
+            profile_id: the profile the msg was sent for.
+
+        Return:
+            True if there is no flow, it was sent for another profile than
+            the client's, or it is a connection without SMB.
+        """
+        if not isinstance(flow, dict):
+            return True
+        if profile_id != f"profile_{flow.get('saddr')}":
+            return True
+        return self._is_connection_without_smb(flow)
+
     @staticmethod
     def _convert_to_unix_time(timestamp: Any) -> float:
         """
@@ -202,7 +221,7 @@ class SMBAnalyzer(IModule):
         except (ValueError, TypeError):
             return float(utils.convert_ts_format(timestamp, "unixtimestamp"))
 
-    def _print_warning(self, warning: str) -> bool:
+    def _print_rate_limited_warning(self, warning: str) -> bool:
         """
         Prints a warning at most once a minute, to not flood the terminal.
 
@@ -213,22 +232,22 @@ class SMBAnalyzer(IModule):
             True if it was printed.
         """
         now = time.monotonic()
-        if now < self.next_warning_time:
+        if now < self.next_allowed_warning_time:
             return False
         self.print(warning, 0, 1)
-        self.next_warning_time = now + WARNING_INTERVAL_SECONDS
+        self.next_allowed_warning_time = now + WARNING_INTERVAL_SECONDS
         return True
 
-    def _warn_about_dropped_history(self) -> None:
+    def _warn_about_forgotten_history(self) -> None:
         """Tells the user when a memory limit made us forget something."""
-        drop_count = self.behavior_finder.history_keeper.dropped_context_count
-        if drop_count <= self.reported_drop_count:
+        drop_count = self.behavior_finder.history_keeper.forgotten_entry_count
+        if drop_count <= self.warned_forgotten_entry_count:
             return
-        if self._print_warning(
+        if self._print_rate_limited_warning(
             "The SMB analyzer reached a memory limit and forgot older "
             "activity. Raise the max_* options of smb_analyzer if needed."
         ):
-            self.reported_drop_count = drop_count
+            self.warned_forgotten_entry_count = drop_count
 
     def set_smb_evidence(self, finding: SMBFinding, twid_number: int) -> None:
         """
@@ -279,11 +298,7 @@ class SMBAnalyzer(IModule):
                 and flow.
         """
         flow = flow_msg.get("flow")
-        if (
-            not isinstance(flow, dict)
-            or flow_msg.get("profileid") != f"profile_{flow.get('saddr')}"
-            or self._is_connection_without_smb(flow)
-        ):
+        if self._is_flow_to_ignore(flow, flow_msg.get("profileid")):
             return
         flow = flow.copy()
         flow["starttime"] = self._convert_to_unix_time(flow.get("starttime"))
@@ -293,9 +308,9 @@ class SMBAnalyzer(IModule):
         )
         for finding in findings:
             self.set_smb_evidence(finding, twid_number)
-        self._warn_about_dropped_history()
+        self._warn_about_forgotten_history()
 
-    def _read_next_msg_per_channel(self, empty_channels: set[str]) -> None:
+    def _read_pending_flow_per_channel(self, empty_channels: set[str]) -> None:
         """
         Makes sure one msg of each channel is waiting, if the channel has
         any.
@@ -306,33 +321,45 @@ class SMBAnalyzer(IModule):
         """
         for channel in SMB_CHANNELS:
             if (
-                channel in self.waiting_msg_per_channel
+                channel in self.pending_flow_per_channel
                 or channel in empty_channels
             ):
                 continue
-            message = self.get_msg(channel)
-            if not message:
+            redis_msg = self.get_msg(channel)
+            if not redis_msg:
                 empty_channels.add(channel)
                 continue
             try:
-                flow_msg = json.loads(message["data"])
-                start_time = float(flow_msg["flow"]["starttime"])
+                flow_msg = json.loads(redis_msg["data"])
+                flow_start_time = float(flow_msg["flow"]["starttime"])
             except (ValueError, TypeError, KeyError) as error:
-                self._print_warning(f"Invalid SMB flow skipped: {error}")
+                self._print_rate_limited_warning(
+                    f"Invalid SMB flow skipped: {error}"
+                )
                 continue
-            self.waiting_msg_per_channel[channel] = (start_time, flow_msg)
+            self.pending_flow_per_channel[channel] = (
+                flow_start_time,
+                flow_msg,
+            )
 
-    def _check_oldest_waiting_msg(self) -> None:
-        """Checks the waiting flow that happened first."""
-        channel = min(
-            self.waiting_msg_per_channel,
-            key=lambda name: self.waiting_msg_per_channel[name][0],
+    def _check_oldest_pending_flow(self) -> None:
+        """Checks the pending flow that happened first."""
+        # get the channel with the oldest flow
+        _, channel = min(
+            (flow_start_time, channel)
+            for channel, (flow_start_time, _) in (
+                self.pending_flow_per_channel.items()
+            )
         )
-        _, flow_msg = self.waiting_msg_per_channel.pop(channel)
+
+        # get the actual oldest flow
+        _, flow_msg = self.pending_flow_per_channel.pop(channel)
         try:
             self.check_smb_flow(flow_msg)
         except (ValueError, TypeError, KeyError) as error:
-            self._print_warning(f"Invalid SMB flow skipped: {error}")
+            self._print_rate_limited_warning(
+                f"Invalid SMB flow skipped: {error}"
+            )
 
     def main(self) -> None:
         """
@@ -341,18 +368,19 @@ class SMBAnalyzer(IModule):
         """
         empty_channels: set[str] = set()
         for _ in range(MAX_FLOWS_PER_LOOP):
-            self._read_next_msg_per_channel(empty_channels)
-            if not self.waiting_msg_per_channel:
+            self._read_pending_flow_per_channel(empty_channels)
+            if not self.pending_flow_per_channel:
                 break
-            self._check_oldest_waiting_msg()
+            self._check_oldest_pending_flow()
 
     def shutdown_gracefully(self) -> None:
         """Checks the flows that were read but are still waiting."""
         for _, flow_msg in sorted(
-            self.waiting_msg_per_channel.values(), key=lambda item: item[0]
+            self.pending_flow_per_channel.values(),
+            key=lambda pending_flow: pending_flow[0],
         ):
             try:
                 self.check_smb_flow(flow_msg)
             except (ValueError, TypeError, KeyError) as error:
                 self.print(f"Invalid SMB flow skipped: {error}", 0, 1)
-        self.waiting_msg_per_channel.clear()
+        self.pending_flow_per_channel.clear()

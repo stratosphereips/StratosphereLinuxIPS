@@ -46,27 +46,34 @@ class SMBBehaviorFinder:
         settings.validate()
         self.settings = settings
         self.history_keeper = SMBHistoryKeeper(settings)
-        self.reporter = SMBFindingReporter(settings)
-        helpers = (settings, self.history_keeper, self.reporter)
-        self.scan_checker = SMBScanChecker(*helpers)
-        self.share_path_checker = SMBSharePathChecker(
-            *helpers, self.scan_checker
+        self.finding_reporter = SMBFindingReporter(settings)
+        shared_checker_arguments = (
+            settings,
+            self.history_keeper,
+            self.finding_reporter,
         )
-        self.file_checker = SMBFileChecker(*helpers)
-        self.login_checker = SMBLoginChecker(*helpers)
+        self.scan_checker = SMBScanChecker(*shared_checker_arguments)
+        self.share_path_checker = SMBSharePathChecker(
+            *shared_checker_arguments, self.scan_checker
+        )
+        self.file_checker = SMBFileChecker(*shared_checker_arguments)
+        self.login_checker = SMBLoginChecker(*shared_checker_arguments)
         self.allowed_external_networks = [
             ipaddress.ip_network(network, strict=False)
             for network in settings.external_allowed_networks
         ]
 
     def _check_counted_behaviors(
-        self, history: ClientHistory, network_id: str, flow: dict[str, Any]
+        self,
+        client_history: ClientHistory,
+        network_id: str,
+        flow: dict[str, Any],
     ) -> list[SMBFinding]:
         """
         Runs all the checks that count what the client recently did.
 
         Parameters:
-            history: the client's history.
+            client_history: the client's history.
             network_id: the network the flow was seen on.
             flow: the flow being checked, with the client's latest time as
                 its starttime.
@@ -77,33 +84,38 @@ class SMBBehaviorFinder:
         findings: list[SMBFinding] = []
         timestamp = float(flow["starttime"])
         # read these before the checks, a confirmed scan deletes them
-        attempts = self.history_keeper.get_recent_observations(
-            history, CONNECTION_ATTEMPT, timestamp
+        connection_attempts = self.history_keeper.get_recent_client_actions(
+            client_history, CONNECTION_ATTEMPT, timestamp
         )
-        self.scan_checker.check_scan(
-            findings, history, network_id, flow, attempts
+        self.scan_checker.check_server_scan(
+            findings, client_history, network_id, flow, connection_attempts
         )
-        opened_shares = self.history_keeper.get_recent_observations(
-            history, OPENED_SHARE, timestamp
+        opened_shares = self.history_keeper.get_recent_client_actions(
+            client_history, OPENED_SHARE, timestamp
         )
         self.scan_checker.check_share_sweep(
-            findings, history, network_id, flow, opened_shares
+            findings, client_history, network_id, flow, opened_shares
         )
         self.share_path_checker.check_mismatched_paths(
-            findings, history, network_id, flow, attempts, opened_shares
+            findings,
+            client_history,
+            network_id,
+            flow,
+            connection_attempts,
+            opened_shares,
         )
         self.login_checker.check_failed_logins(
-            findings, history, network_id, flow
+            findings, client_history, network_id, flow
         )
-        self.file_checker.check_changed_files(
-            findings, history, network_id, flow
+        self.file_checker.check_rapid_file_changes(
+            findings, client_history, network_id, flow
         )
         return findings
 
     def _check_large_connection(
         self,
         network_id: str,
-        history: ClientHistory,
+        client_history: ClientHistory,
         connection: SMBConnection,
     ) -> list[SMBFinding]:
         """
@@ -111,7 +123,7 @@ class SMBBehaviorFinder:
 
         Parameters:
             network_id: the network the connection was seen on.
-            history: the client's history.
+            client_history: the client's history.
             connection: what we know about the connection.
 
         Return:
@@ -119,7 +131,7 @@ class SMBBehaviorFinder:
             also scanned or repeated a wrong share path.
         """
         findings: list[SMBFinding] = []
-        flow = connection.conn_flow
+        flow = connection.conn_log_flow
         if flow is None:
             return findings
         sent_bytes = float(flow.get("sbytes") or 0)
@@ -131,7 +143,7 @@ class SMBBehaviorFinder:
             < self.settings.large_connection_bytes
         ):
             return findings
-        self.reporter.add_finding(
+        self.finding_reporter.add_finding(
             findings,
             network_id,
             "SMB_LARGE_CONNECTION",
@@ -139,7 +151,7 @@ class SMBBehaviorFinder:
             f"SMB connection {flow['saddr']} → {flow['daddr']}: the client "
             f"sent {sent_bytes:,.0f} bytes and received "
             f"{received_bytes:,.0f} bytes.",
-            connection.share_observations,
+            connection.opened_share_actions,
             server_ip=flow["daddr"],
             sent_bytes=sent_bytes,
             received_bytes=received_bytes,
@@ -147,7 +159,7 @@ class SMBBehaviorFinder:
         )
         if sent_bytes >= self.settings.large_connection_bytes:
             self._check_suspicious_upload(
-                findings, network_id, history, connection
+                findings, network_id, client_history, connection
             )
         return findings
 
@@ -155,7 +167,7 @@ class SMBBehaviorFinder:
         self,
         findings: list[SMBFinding],
         network_id: str,
-        history: ClientHistory,
+        client_history: ClientHistory,
         connection: SMBConnection,
     ) -> None:
         """
@@ -165,19 +177,21 @@ class SMBBehaviorFinder:
         Parameters:
             findings: list to add to.
             network_id: the network the connection was seen on.
-            history: the client's history.
+            client_history: the client's history.
             connection: a connection that uploaded a lot of data.
         """
-        flow = connection.conn_flow
+        flow = connection.conn_log_flow
         started_at = float(flow["starttime"])
         sent_bytes = float(flow.get("sbytes") or 0)
         has_recent_scan = (
-            abs(history.last_scan_time - started_at)
+            abs(client_history.last_scan_time - started_at)
             <= self.settings.max_seconds_between_related_actions
         )
         has_repeated_mismatch = (
             self.share_path_checker.has_recent_repeated_mismatch(
-                history, connection, max(started_at, history.latest_flow_time)
+                client_history,
+                connection,
+                max(started_at, client_history.latest_flow_time),
             )
         )
         if not (has_recent_scan or has_repeated_mismatch):
@@ -186,7 +200,7 @@ class SMBBehaviorFinder:
             reason = "it also did a recent SMB scan"
         else:
             reason = "it sent the same wrong share path IP to several servers"
-        self.reporter.add_finding(
+        self.finding_reporter.add_finding(
             findings,
             network_id,
             "SMB_SUSPICIOUS_UPLOAD",
@@ -194,7 +208,7 @@ class SMBBehaviorFinder:
             f"Suspicious SMB upload from {flow['saddr']} to "
             f"{flow['daddr']}: the client sent {sent_bytes:,.0f} bytes, and "
             f"{reason}.",
-            connection.share_observations,
+            connection.opened_share_actions,
             server_ip=flow["daddr"],
             sent_bytes=sent_bytes,
             received_bytes=float(flow.get("dbytes") or 0),
@@ -204,56 +218,57 @@ class SMBBehaviorFinder:
             connection_end=started_at + float(flow.get("dur") or 0),
         )
 
-    def _handle_connection(
-        self, checked: FlowBeingChecked, connection: SMBConnection
+    def _remember_conn_log_flow(
+        self, flow_being_checked: FlowBeingChecked, connection: SMBConnection
     ) -> None:
         """
         Remembers a conn.log flow: the attempt to reach a server, and
         whether zeek saw SMB in it.
 
         Parameters:
-            checked: the conn flow being checked.
+            flow_being_checked: the conn flow being checked.
             connection: what we know about this connection.
         """
-        self.scan_checker.remember_connection_attempt(checked)
-        flow = checked.flow
-        connection.conn_flow = flow.copy()
+        self.scan_checker.remember_connection_attempt(flow_being_checked)
+        flow = flow_being_checked.flow
+        connection.conn_log_flow = flow.copy()
         services = str(flow.get("appproto", "")).lower().split(",")
         connection.is_smb_in_conn_log = (
             "smb" in services and float(flow.get("dbytes") or 0) > 0
         )
 
     def _check_external_server(
-        self, checked: FlowBeingChecked
+        self, flow_being_checked: FlowBeingChecked
     ) -> list[SMBFinding]:
         """
         Reports SMB used with a public server that the user didn't allow.
 
         Parameters:
-            checked: a flow that proves SMB was spoken.
+            flow_being_checked: a flow that proves SMB was spoken.
 
         Return:
             the finding, if the server is public and not allowed.
         """
         findings: list[SMBFinding] = []
-        server_ip = checked.server_ip
+        server_ip = flow_being_checked.server_ip
         if not server_ip.is_global or any(
             server_ip in network for network in self.allowed_external_networks
         ):
             return findings
-        self.reporter.add_finding(
+        self.finding_reporter.add_finding(
             findings,
-            checked.network_id,
+            flow_being_checked.network_id,
             "SMB_EXTERNAL_CONNECTION",
-            checked.flow,
-            f"{checked.flow['saddr']} used SMB with the public server "
-            f"{server_ip}:{checked.port}, which is not in the allowed "
+            flow_being_checked.flow,
+            f"{flow_being_checked.flow['saddr']} used SMB with the public "
+            f"server {server_ip}:{flow_being_checked.server_port}, which is "
+            "not in the allowed "
             "external SMB networks.",
             server_ip=str(server_ip),
         )
         return findings
 
-    def _parse_flow(
+    def _parse_time_ips_and_port(
         self, flow: dict[str, Any]
     ) -> tuple[float, Any, Any, int] | None:
         """
@@ -268,7 +283,7 @@ class SMBBehaviorFinder:
             timestamp = float(flow["starttime"])
             client_ip = ipaddress.ip_address(flow["saddr"])
             server_ip = ipaddress.ip_address(flow["daddr"])
-            port = int(flow.get("dport") or 0)
+            server_port = int(flow.get("dport") or 0)
         except (ValueError, TypeError, KeyError):
             return None
         flow_type = flow.get("type_")
@@ -286,7 +301,7 @@ class SMBBehaviorFinder:
         # service requests use other ports than SMB itself
         if (
             flow_type != "dce_rpc"
-            and port not in self.settings.smb_server_ports
+            and server_port not in self.settings.smb_server_ports
         ):
             return None
         # "^" means zeek guessed which side started the connection
@@ -295,100 +310,128 @@ class SMBBehaviorFinder:
             or "^" in str(flow.get("history", ""))
         ):
             return None
-        return timestamp, client_ip, server_ip, port
+        return timestamp, client_ip, server_ip, server_port
 
-    def _is_counting_due(self, checked: FlowBeingChecked) -> bool:
+    def _is_time_to_count_behaviors(
+        self, flow_being_checked: FlowBeingChecked
+    ) -> bool:
         """
         Counting on every connection is slow, so for connections it is done
-        every connection_check_interval_seconds or every scan_min_servers attempts.
+        every connection_check_interval_seconds or every scan_min_servers
+        attempts.
 
         Parameters:
-            checked: the flow being checked.
+            flow_being_checked: the flow being checked.
 
         Return:
             True if the counted behaviors should be checked now.
         """
-        history = checked.history
+        client_history = flow_being_checked.client_history
         return (
-            checked.flow.get("type_") != "conn"
-            or checked.timestamp
-            >= history.last_counted_at
+            flow_being_checked.flow.get("type_") != "conn"
+            or flow_being_checked.timestamp
+            >= client_history.last_behavior_count_time
             + self.settings.connection_check_interval_seconds
-            or history.connection_attempt_count
+            or client_history.connection_attempt_count
             % self.settings.scan_min_servers
             == 0
         )
 
-    def _handle_by_flow_type(
-        self, checked: FlowBeingChecked, connection: SMBConnection
+    def _check_flow_by_its_type(
+        self, flow_being_checked: FlowBeingChecked, connection: SMBConnection
     ) -> list[SMBFinding]:
         """
         Remembers what the flow shows, depending on which zeek log it is
         from.
 
         Parameters:
-            checked: the flow being checked.
+            flow_being_checked: the flow being checked.
             connection: what we know about its connection.
 
         Return:
             the findings of this flow alone.
         """
-        flow_type = checked.flow.get("type_")
+        flow_type = flow_being_checked.flow.get("type_")
         if flow_type == "conn":
-            self._handle_connection(checked, connection)
+            self._remember_conn_log_flow(flow_being_checked, connection)
         elif flow_type == "smb_mapping":
             return self.share_path_checker.check_share_mapping(
-                checked, connection
+                flow_being_checked, connection
             )
         elif flow_type == "smb_files":
-            return self.file_checker.check_file_action(checked)
+            return self.file_checker.check_file_action(flow_being_checked)
         elif flow_type in {"ntlm", "smb_cmd"}:
-            self.login_checker.remember_failed_login(checked)
+            self.login_checker.remember_failed_login(flow_being_checked)
         elif flow_type == "dce_rpc":
-            self.file_checker.remember_service_request(checked)
+            self.file_checker.remember_service_request(flow_being_checked)
         return []
 
-    def _check_behaviors(
-        self, checked: FlowBeingChecked, connection: SMBConnection
+    def _run_all_checks(
+        self, flow_being_checked: FlowBeingChecked, connection: SMBConnection
     ) -> list[SMBFinding]:
         """
         Remembers the flow and runs every check on it.
 
         Parameters:
-            checked: the flow being checked.
+            flow_being_checked: the flow being checked.
             connection: what we know about its connection.
 
         Return:
             the behaviors found.
         """
-        flow_type = checked.flow.get("type_")
-        history = checked.history
-        findings = self._handle_by_flow_type(checked, connection)
+        flow_type = flow_being_checked.flow.get("type_")
+        client_history = flow_being_checked.client_history
+        findings = self._check_flow_by_its_type(flow_being_checked, connection)
         if flow_type in {"dce_rpc", "smb_files"}:
-            findings.extend(self.file_checker.check_remote_execution(checked))
+            findings.extend(
+                self.file_checker.check_remote_execution(flow_being_checked)
+            )
         if flow_type == "smb_mapping" or (
             flow_type == "conn" and connection.is_smb_in_conn_log
         ):
-            findings.extend(self._check_external_server(checked))
-        if self._is_counting_due(checked):
-            latest_flow = {
-                **checked.flow,
-                "starttime": history.latest_flow_time,
+            findings.extend(self._check_external_server(flow_being_checked))
+        if self._is_time_to_count_behaviors(flow_being_checked):
+            flow_at_latest_time = {
+                **flow_being_checked.flow,
+                "starttime": client_history.latest_flow_time,
             }
             findings.extend(
                 self._check_counted_behaviors(
-                    history, checked.network_id, latest_flow
+                    client_history,
+                    flow_being_checked.network_id,
+                    flow_at_latest_time,
                 )
             )
-            history.last_counted_at = max(
-                history.last_counted_at, checked.timestamp
+            client_history.last_behavior_count_time = max(
+                client_history.last_behavior_count_time,
+                flow_being_checked.timestamp,
             )
         findings.extend(
             self._check_large_connection(
-                checked.network_id, history, connection
+                flow_being_checked.network_id, client_history, connection
             )
         )
         return findings
+
+    @staticmethod
+    def _is_failed_attempt_of_confirmed_scan(
+        flow: dict[str, Any], client_history: ClientHistory
+    ) -> bool:
+        """
+        Parameters:
+            flow: the flow being checked.
+            client_history: the client's history.
+
+        Return:
+            True if it is a failed connection of a client whose SMB scan is
+            already confirmed.
+        """
+        return (
+            flow.get("type_") == "conn"
+            and "SMB_SCAN" in client_history.confirmed_scans
+            and "S" in str(flow.get("history", ""))
+            and flow.get("state") in FAILED_TCP_STATES
+        )
 
     def check_flow(
         self, flow: dict[str, Any], network_id: str = "capture"
@@ -406,37 +449,34 @@ class SMBBehaviorFinder:
         """
         if not self.settings.enabled:
             return []
-        parsed_flow = self._parse_flow(flow)
+        parsed_flow = self._parse_time_ips_and_port(flow)
         if parsed_flow is None:
             return []
-        timestamp, client_ip, server_ip, port = parsed_flow
-        if self.history_keeper.is_too_late(timestamp):
+        timestamp, client_ip, server_ip, server_port = parsed_flow
+        if self.history_keeper.is_flow_too_late(timestamp):
             return []
-        history = self.history_keeper.get_client_history(
+        client_history = self.history_keeper.get_client_history(
             (network_id, str(client_ip)), timestamp
         )
-        self.scan_checker.forget_quiet_scans(history, timestamp)
+        self.scan_checker.forget_stopped_scans(client_history, timestamp)
         # failed attempts of a confirmed scan only need to be counted
-        if (
-            flow.get("type_") == "conn"
-            and "SMB_SCAN" in history.confirmed_scans
-            and "S" in str(flow.get("history", ""))
-            and flow.get("state") in FAILED_TCP_STATES
-        ):
-            return self.scan_checker.count_into_confirmed_scan(
-                history, network_id, "SMB_SCAN", flow, str(server_ip)
+        if self._is_failed_attempt_of_confirmed_scan(flow, client_history):
+            return self.scan_checker.add_target_to_confirmed_scan(
+                client_history, network_id, "SMB_SCAN", flow, str(server_ip)
             )
-        if self.history_keeper.is_already_checked(network_id, flow, timestamp):
+        if self.history_keeper.is_flow_already_checked(
+            network_id, flow, timestamp
+        ):
             return []
-        checked = FlowBeingChecked(
-            flow, network_id, history, timestamp, server_ip, port
+        flow_being_checked = FlowBeingChecked(
+            flow, network_id, client_history, timestamp, server_ip, server_port
         )
         connection = self.history_keeper.get_smb_connection(
             network_id, flow, timestamp
         )
-        findings = self._check_behaviors(checked, connection)
-        self.history_keeper.delete_expired_entries()
-        self.reporter.delete_expired_reports(
+        findings = self._run_all_checks(flow_being_checked, connection)
+        self.history_keeper.delete_expired_memory_entries()
+        self.finding_reporter.delete_expired_reports(
             self.history_keeper.get_oldest_useful_time()
         )
         return findings

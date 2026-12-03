@@ -222,7 +222,9 @@ def test_long_scan_reports_growth_without_keeping_every_probe() -> None:
     ]
     assert all(len(scan.uids) <= 20 for scan in scans)
     # no probe is stored once the scan is confirmed, at 200 hosts
-    assert analyzer.behavior_finder.history_keeper.total_observation_count == 0
+    assert (
+        analyzer.behavior_finder.history_keeper.total_stored_action_count == 0
+    )
     assert (
         len(analyzer.behavior_finder.history_keeper.checked_record_ids) == 200
     )
@@ -323,7 +325,9 @@ def test_broad_share_access_is_reported_without_keeping_every_share(
         1,
     ]
     assert sweeps[-1].details["approximate"]
-    assert analyzer.behavior_finder.history_keeper.total_observation_count == 0
+    assert (
+        analyzer.behavior_finder.history_keeper.total_stored_action_count == 0
+    )
 
 
 def test_wrong_share_path_on_many_servers_is_reported_as_propagation() -> None:
@@ -830,17 +834,17 @@ def test_memory_use_stays_within_configured_limits() -> None:
         )
         analyze_records(analyzer, [mapping])
         assert len(history_keeper.history_per_client) <= 4
-        assert history_keeper.total_observation_count <= 80
+        assert history_keeper.total_stored_action_count <= 80
         assert all(
-            len(client.observations) <= 40
+            len(client.client_actions) <= 40
             for client in history_keeper.history_per_client.values()
         )
 
-    assert len(history_keeper.smb_connections) == 16
+    assert len(history_keeper.connection_per_uid) == 16
     assert len(history_keeper.checked_record_ids) == 80
-    assert len(finder.reporter.last_report_per_evidence) == 8
+    assert len(finder.finding_reporter.last_report_per_evidence) == 8
     # the module warns the user when old data had to be dropped
-    assert history_keeper.dropped_context_count > 0
+    assert history_keeper.forgotten_entry_count > 0
 
 
 @pytest.mark.parametrize(
@@ -853,7 +857,11 @@ def test_memory_use_stays_within_configured_limits() -> None:
         {"scan_min_failure_ratio": 2},
         {"external_allowed_networks": ["bad"]},
         {"threat_level_and_confidence_per_evidence": {"BAD": {}}},
-        {"threat_level_and_confidence_per_evidence": {"SMB_SCAN": {"confidence": 2}}},
+        {
+            "threat_level_and_confidence_per_evidence": {
+                "SMB_SCAN": {"confidence": 2}
+            }
+        },
     ],
 )
 def test_invalid_configuration_is_rejected_at_startup(
@@ -883,6 +891,7 @@ def test_every_rule_threat_level_and_confidence_can_be_changed() -> None:
         }
     )
     assert all(
-        analyzer.settings.get_threat_level_and_confidence(rule_name) == ("info", 0.3)
+        analyzer.settings.get_threat_level_and_confidence(rule_name)
+        == ("info", 0.3)
         for rule_name in DEFAULT_THREAT_LEVELS_AND_CONFIDENCES
     )
