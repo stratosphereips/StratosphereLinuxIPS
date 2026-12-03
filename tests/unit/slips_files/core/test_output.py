@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
 import multiprocessing
+import subprocess
+import sys
 from unittest.mock import MagicMock, mock_open, patch, call as mockedcall
 import pytest
 from slips_files.core.output import Output
@@ -327,8 +329,7 @@ def _flip_shared_state_in_child(output):
 
 def test_shared_state_reaches_spawned_child():
     """
-    every name in _SHARED_STATE must be the parent's object in a spawned
-    child, otherwise the child silently works on its own copy
+    The spawned child uses the parent's startup queue and shared flags.
     """
     output = ModuleFactory().create_output_obj()
     output._startup_in_progress.value = False
@@ -348,6 +349,35 @@ def test_shared_state_reaches_spawned_child():
 
     output._startup_in_progress.value = False
     output._cli_has_dangling_line.value = False
+
+
+@pytest.mark.skipif(
+    "forkserver" not in multiprocessing.get_all_start_methods(),
+    reason="forkserver is unavailable",
+)
+def test_forkserver_logger_import_does_not_leak_semaphores() -> None:
+    """Unpickling a logger in a forkserver worker must allocate no new locks."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import multiprocessing
+multiprocessing.set_start_method("forkserver")
+from slips_files.core.output import Output
+output = Output(create_logfiles=False)
+worker = multiprocessing.Process(target=hasattr, args=(output, "cli_lock"))
+worker.start()
+worker.join()
+assert worker.exitcode == 0
+""",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    assert "leaked semaphore" not in result.stderr, result.stderr
 
 
 def test_msgs_that_wont_be_printed_are_not_queued_during_startup():
