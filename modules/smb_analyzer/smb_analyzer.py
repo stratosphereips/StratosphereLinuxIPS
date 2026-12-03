@@ -239,7 +239,7 @@ class SMBAnalyzer(IModule):
             twid_number: time window of the flow that triggered it.
         """
         flow = finding.flow
-        _, threat_level, confidence = self.settings.get_rule_options(
+        threat_level, confidence = self.settings.get_rule_options(
             finding.evidence_type_name
         )
         confidence = finding.details.get("scan_confidence", confidence)

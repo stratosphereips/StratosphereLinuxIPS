@@ -283,38 +283,33 @@ class SMBDetectionSettings:
 
     def _validate_rules(self) -> None:
         """Checks what the user changed in smb_analyzer.rules."""
-        allowed_keys = {"enabled", "threat_level", "confidence"}
+        allowed_keys = {"threat_level", "confidence"}
         for evidence_name, options in self.rules.items():
             if not isinstance(options, dict) or set(options) - allowed_keys:
                 raise ValueError(f"Invalid options for {evidence_name}")
-            is_enabled, threat_level, confidence = self.get_rule_options(
-                evidence_name
-            )
+            threat_level, confidence = self.get_rule_options(evidence_name)
             if (
-                type(is_enabled) is not bool
-                or threat_level not in THREAT_LEVELS
+                threat_level not in THREAT_LEVELS
                 or type(confidence) not in (float, int)
                 or not math.isfinite(confidence)
                 or not 0 <= confidence <= 1
             ):
                 raise ValueError(
-                    "Invalid enabled/threat_level/confidence for "
-                    f"{evidence_name}"
+                    f"Invalid threat_level/confidence for {evidence_name}"
                 )
 
-    def get_rule_options(self, evidence_name: str) -> tuple[bool, str, float]:
+    def get_rule_options(self, evidence_name: str) -> tuple[str, float]:
         """
         Parameters:
             evidence_name: name of the SMB evidence, e.g. "SMB_SCAN".
 
         Return:
-            (is enabled, threat level, confidence) of this evidence. for
+            (threat level, confidence) of this evidence. for
             scans the confidence is only the starting value.
         """
         configured_options = self.rules.get(evidence_name, {})
         threat_level, confidence = DEFAULT_RULE_OPTIONS[evidence_name]
         return (
-            configured_options.get("enabled", True),
             configured_options.get("threat_level", threat_level),
             configured_options.get("confidence", confidence),
         )

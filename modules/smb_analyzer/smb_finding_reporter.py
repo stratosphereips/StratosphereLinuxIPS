@@ -91,11 +91,9 @@ class SMBFindingReporter:
         Return:
             True if the finding was added.
         """
-        is_enabled, _, default_confidence = self.settings.get_rule_options(
+        _, default_confidence = self.settings.get_rule_options(
             evidence_type_name
         )
-        if not is_enabled:
-            return False
         timestamp = float(flow["starttime"])
         report_key = (network_id, flow["saddr"], evidence_type_name, server_ip)
         last_time, last_confidence = self.last_report_per_evidence.get(

@@ -49,8 +49,8 @@ The general port scan detector keeps working next to this module.
 
 | What you want | Where |
 | --- | --- |
-| Turn one evidence off, or change its threat level or confidence | `smb_analyzer.rules` in `config/slips.yaml` |
-| Turn evidence off for all of Slips | `DisabledAlerts.disabled_detections` in `config/slips.yaml` |
+| Change the threat level or confidence of one evidence | `smb_analyzer.rules` in `config/slips.yaml` |
+| Turn one evidence off | `DisabledAlerts.disabled_detections` in `config/slips.yaml`. This is the only place to turn a detection off. |
 | Ignore known, allowed activity | `config/whitelist.conf` |
 | Allow SMB to a known public server | `smb_analyzer.external_allowed_networks`. Only silences `SMB_EXTERNAL_CONNECTION`. |
 

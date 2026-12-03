@@ -1008,24 +1008,25 @@ smb_analyzer:
   # Recently sent evidence remembered, to avoid repeating it.
   max_cooldowns: 4096
 
-  # Turn each evidence on or off, or change its threat level and confidence.
+  # Change the threat level and confidence of each evidence. To turn an
+  # evidence off, add it to DisabledAlerts.disabled_detections.
   # Confidence is how clearly the logs show the behavior, not how likely
   # malware is. For SMB_SCAN and SMB_SHARE_SWEEP it is only the starting value.
   rules:
-    SMB_SCAN: {enabled: true, threat_level: medium, confidence: 0.85}
-    SMB_SHARE_SWEEP: {enabled: true, threat_level: medium, confidence: 0.8}
-    SMB_SHARE_PATH_MISMATCH: {enabled: true, threat_level: medium, confidence: 0.75}
-    SMB_SHARE_IP_MISMATCH: {enabled: true, threat_level: low, confidence: 0.9}
-    SMB_SUSPECTED_PROPAGATION: {enabled: true, threat_level: high, confidence: 0.9}
-    SMB_EXTERNAL_CONNECTION: {enabled: true, threat_level: low, confidence: 0.8}
-    SMB_LARGE_CONNECTION: {enabled: true, threat_level: info, confidence: 0.95}
-    SMB_LARGE_FILE: {enabled: true, threat_level: info, confidence: 0.8}
-    SMB_SUSPICIOUS_UPLOAD: {enabled: true, threat_level: high, confidence: 0.85}
-    SMB_REMOTE_EXECUTION: {enabled: true, threat_level: high, confidence: 0.85}
-    SMB_PASSWORD_GUESSING: {enabled: true, threat_level: medium, confidence: 0.85}
-    SMB_PASSWORD_SPRAYING: {enabled: true, threat_level: high, confidence: 0.85}
-    SMB_RAPID_FILE_CHANGES: {enabled: true, threat_level: medium, confidence: 0.8}
-    SMB_RANSOMWARE_BEHAVIOR: {enabled: true, threat_level: high, confidence: 0.85}
+    SMB_SCAN: {threat_level: medium, confidence: 0.85}
+    SMB_SHARE_SWEEP: {threat_level: medium, confidence: 0.8}
+    SMB_SHARE_PATH_MISMATCH: {threat_level: medium, confidence: 0.75}
+    SMB_SHARE_IP_MISMATCH: {threat_level: low, confidence: 0.9}
+    SMB_SUSPECTED_PROPAGATION: {threat_level: high, confidence: 0.9}
+    SMB_EXTERNAL_CONNECTION: {threat_level: low, confidence: 0.8}
+    SMB_LARGE_CONNECTION: {threat_level: info, confidence: 0.95}
+    SMB_LARGE_FILE: {threat_level: info, confidence: 0.8}
+    SMB_SUSPICIOUS_UPLOAD: {threat_level: high, confidence: 0.85}
+    SMB_REMOTE_EXECUTION: {threat_level: high, confidence: 0.85}
+    SMB_PASSWORD_GUESSING: {threat_level: medium, confidence: 0.85}
+    SMB_PASSWORD_SPRAYING: {threat_level: high, confidence: 0.85}
+    SMB_RAPID_FILE_CHANGES: {threat_level: medium, confidence: 0.8}
+    SMB_RANSOMWARE_BEHAVIOR: {threat_level: high, confidence: 0.85}
 
 beaconing:
   # Finds connections that repeat on a regular schedule, like malware calling

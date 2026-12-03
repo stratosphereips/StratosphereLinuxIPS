@@ -442,19 +442,6 @@ def test_share_ip_mismatch_repeats_for_new_server_or_after_cooldown() -> None:
     assert get_rule_names(findings) == {"SMB_SHARE_IP_MISMATCH"}
 
 
-def test_turning_off_share_ip_mismatch_keeps_repeated_path_rule() -> None:
-    """The single server rule and the many servers rule are separate."""
-    analyzer = ModuleFactory().create_smb_analyzer_obj(
-        rules={"SMB_SHARE_IP_MISMATCH": {"enabled": False}}
-    )
-    mappings = [
-        build_zeek_record(number, "smb_mapping", path=WRONG_SERVER_PATH)
-        for number in range(3)
-    ]
-    findings = analyze_records(analyzer, mappings)
-    assert get_rule_names(findings) == {"SMB_SHARE_PATH_MISMATCH"}
-
-
 @pytest.mark.parametrize(
     "allowed_networks, is_reported",
     [([], True), (["8.8.8.0/24"], False)],
@@ -884,21 +871,18 @@ def test_invalid_configuration_is_rejected_at_startup(
         factory.create_smb_analyzer_obj(**bad_settings)
 
 
-def test_every_rule_can_be_turned_off_and_reconfigured() -> None:
-    """Users choose which rules run, how serious they are and how sure."""
+def test_every_rule_threat_level_and_confidence_can_be_changed() -> None:
+    """Users choose how serious each rule is and how sure it is."""
     analyzer = ModuleFactory().create_smb_analyzer_obj(
         rules={
             rule_name: {
-                "enabled": False,
                 "threat_level": "info",
                 "confidence": 0.3,
             }
             for rule_name in DEFAULT_RULE_OPTIONS
         }
     )
-    records = [build_zeek_record(number) for number in range(50)]
-    assert not analyze_records(analyzer, records)
     assert all(
-        analyzer.settings.get_rule_options(rule_name) == (False, "info", 0.3)
+        analyzer.settings.get_rule_options(rule_name) == ("info", 0.3)
         for rule_name in DEFAULT_RULE_OPTIONS
     )

@@ -177,10 +177,6 @@ class SMBScanChecker:
             history.last_scan_time = max(history.last_scan_time, timestamp)
         if not scan.has_reached_next_milestone():
             return findings
-        is_enabled = self.settings.get_rule_options(evidence_type_name)[0]
-        if not is_enabled:
-            scan.raise_next_milestone()
-            return findings
         if self._add_growing_scan_finding(
             findings, network_id, evidence_type_name, flow, scan
         ):
@@ -282,7 +278,7 @@ class SMBScanChecker:
             attempt.value == FAILED_AFTER_SYN for attempt in attempts
         ) / len(attempts)
         confidence = get_scan_confidence(
-            self.settings.get_rule_options("SMB_SCAN")[2],
+            self.settings.get_rule_options("SMB_SCAN")[1],
             len(attempts),
             self.settings.scan_min_hosts,
             failed_after_syn_ratio,
@@ -336,8 +332,7 @@ class SMBScanChecker:
             scan_confidence=confidence,
             confirmation=is_confirmed,
         )
-        is_enabled = self.settings.get_rule_options("SMB_SCAN")[0]
-        if is_confirmed and (was_added or not is_enabled):
+        if is_confirmed and was_added:
             self._start_following_scan(
                 history,
                 "SMB_SCAN",
@@ -357,7 +352,7 @@ class SMBScanChecker:
         Return:
             confidence of the sweep, from whichever of the two is stronger.
         """
-        base_confidence = self.settings.get_rule_options("SMB_SHARE_SWEEP")[2]
+        base_confidence = self.settings.get_rule_options("SMB_SHARE_SWEEP")[1]
         return max(
             get_scan_confidence(
                 base_confidence, server_count, self.settings.share_min_hosts
@@ -447,8 +442,7 @@ class SMBScanChecker:
             ),
             confirmation=is_confirmed,
         )
-        is_enabled = self.settings.get_rule_options("SMB_SHARE_SWEEP")[0]
-        if is_confirmed and (was_added or not is_enabled):
+        if is_confirmed and was_added:
             self._start_following_share_sweep(
                 history,
                 opened_shares,
