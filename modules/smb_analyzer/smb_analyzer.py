@@ -25,7 +25,8 @@ from slips_files.core.structures.evidence import (
 )
 
 from .detection_settings_reader import SMBDetectionSettings
-from .smb_behavior_finder import SMBBehaviorFinder, SMBFinding
+from .smb_behavior_finder import SMBBehaviorFinder
+from .smb_finding_reporter import SMBFinding
 
 SMB_CHANNELS = ("new_smb", "new_flow")
 # how many flows one main() call handles at most
@@ -220,7 +221,7 @@ class SMBAnalyzer(IModule):
 
     def _warn_about_dropped_history(self) -> None:
         """Tells the user when a memory limit made us forget something."""
-        drop_count = self.behavior_finder.dropped_context_count
+        drop_count = self.behavior_finder.history_keeper.dropped_context_count
         if drop_count <= self.reported_drop_count:
             return
         if self._print_warning(

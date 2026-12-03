@@ -6,7 +6,7 @@ from modules.smb_analyzer.detection_settings_reader import (
     DEFAULT_RULE_OPTIONS,
 )
 from modules.smb_analyzer.smb_analyzer import SMBAnalyzer
-from modules.smb_analyzer.smb_behavior_finder import SMBFinding
+from modules.smb_analyzer.smb_finding_reporter import SMBFinding
 from tests.module_factory import ModuleFactory
 
 FIRST_TIMESTAMP = 1700000000.0
@@ -222,8 +222,10 @@ def test_long_scan_reports_growth_without_keeping_every_probe() -> None:
     ]
     assert all(len(scan.uids) <= 20 for scan in scans)
     # no probe is stored once the scan is confirmed, at 200 hosts
-    assert analyzer.behavior_finder.total_observation_count == 0
-    assert len(analyzer.behavior_finder.checked_record_ids) == 200
+    assert analyzer.behavior_finder.history_keeper.total_observation_count == 0
+    assert (
+        len(analyzer.behavior_finder.history_keeper.checked_record_ids) == 200
+    )
 
     upload = build_zeek_record(
         13000,
@@ -321,7 +323,7 @@ def test_broad_share_access_is_reported_without_keeping_every_share(
         1,
     ]
     assert sweeps[-1].details["approximate"]
-    assert analyzer.behavior_finder.total_observation_count == 0
+    assert analyzer.behavior_finder.history_keeper.total_observation_count == 0
 
 
 def test_wrong_share_path_on_many_servers_is_reported_as_propagation() -> None:
@@ -822,6 +824,7 @@ def test_memory_use_stays_within_configured_limits() -> None:
         max_cooldowns=8,
     )
     finder = analyzer.behavior_finder
+    history_keeper = finder.history_keeper
     # first one busy client, then a few busy ones, then many clients
     client_numbers = (
         [1] * 100
@@ -836,18 +839,18 @@ def test_memory_use_stays_within_configured_limits() -> None:
             path=WRONG_SERVER_PATH,
         )
         analyze_records(analyzer, [mapping])
-        assert len(finder.history_per_client) <= 4
-        assert finder.total_observation_count <= 80
+        assert len(history_keeper.history_per_client) <= 4
+        assert history_keeper.total_observation_count <= 80
         assert all(
             len(client.observations) <= 40
-            for client in finder.history_per_client.values()
+            for client in history_keeper.history_per_client.values()
         )
 
-    assert len(finder.smb_connections) == 16
-    assert len(finder.checked_record_ids) == 80
-    assert len(finder.last_report_per_evidence) == 8
+    assert len(history_keeper.smb_connections) == 16
+    assert len(history_keeper.checked_record_ids) == 80
+    assert len(finder.reporter.last_report_per_evidence) == 8
     # the module warns the user when old data had to be dropped
-    assert finder.dropped_context_count > 0
+    assert history_keeper.dropped_context_count > 0
 
 
 @pytest.mark.parametrize(
