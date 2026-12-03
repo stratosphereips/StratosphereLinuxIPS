@@ -68,3 +68,6 @@ This is the main guide to the documentation related to the changes done to Slips
   *Unified model (Summary + Cause + Risk):*
   - [Unified Training Procedure](https://stratospherelinuxips.readthedocs.io/en/develop/immune/finetuning_unified_procedure.html) - Single adapter for all three tasks: dataset merging, lora_r=128 + RSLoRA, version history
   - [Unified Fine-Tuned Model: Evaluation Results](https://stratospherelinuxips.readthedocs.io/en/develop/immune/finetuning_unified_results.html) - Benchmark results vs standalone models and quantization impact
+
+  *Small models (Qwen3-0.6B, Qwen3.5-0.8B):*
+  - [Small Models Training Procedure](https://stratospherelinuxips.readthedocs.io/en/develop/immune/finetuning_small_models_procedure.html) - Same recipe on 2–2.5× smaller models, dequantized QLoRA merge, GGUF export fixes
