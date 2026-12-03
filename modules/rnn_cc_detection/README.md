@@ -1,10 +1,7 @@
-> The default detector is now the numeric `beaconing` module. See
-> [its documentation](../../docs/beaconing.md) for configuration, measured results
-> and limitations. This legacy RNN is disabled in the default configuration.
-> Runtime preprocessing and state handling were repaired, but the historical
-> metrics below do not represent independent C2 validation. Retraining now requires
-> explicit C2 labels and disjoint capture groups; use the module command documented
-> in `docs/beaconing.md`, for the current training command.
+> - This old RNN module is disabled by default. The `beacon_detector` module replaces it. See [its documentation](../../docs/beacon_detector.md).
+> - Some bugs in how this module reads flows were fixed, but the model itself was not trained again.
+> - The results below are old. They were not measured on separate C2 captures, so don't rely on them.
+> - To train a new model, see [Training a new model](#training-a-new-model).
 
 # RNN Command and Control detection for Slips
 This is the code of the module plus training programs of the RNN neural network that detects command and control channels in Slips.
@@ -209,29 +206,30 @@ Model: "sequential"
 
 ---
 
-# Training replacement models
+# Training a new model
 
-Use the reviewed-data workflow in [docs/beaconing.md](../../docs/beaconing.md).
-The trainer requires TSV columns `group`, `split`, `label`, `state`; labels must
-be `benign` or `c2`. Keep independent captures in separate training, validation
-and test groups. Broad Botnet/Malware labels are not automatically C2 labels.
+- The input is a tab separated file with the columns `group`, `split`, `label` and `state`.
+  - `split` is `train`, `validation` or `test`.
+  - `label` is `benign` or `c2`. A flow is not C2 just because its old label says `Botnet` or `Malware`.
+  - Give the same `group` to rows that come from the same capture, and keep each capture in one split.
+- More details are in [docs/beacon_detector.md](../../docs/beacon_detector.md#the-old-rnn-module).
 
 ```bash
 python -m modules.rnn_cc_detection.training_code.train_optimization_optuna \
-  -D reviewed-labels.tsv -S output/beaconing/rnn_model.h5 --epochs 30 --trials 10
+  -D reviewed-labels.tsv -S output/beacon_detector/rnn_model.h5 --epochs 30 --trials 10
 ```
 
-The replacement reserves token zero for padding and writes matching encoding
-metadata beside the model. Deploy the `.h5` and `.h5.json` together after
-independent evaluation. The existing `.h5` remains on its legacy token map.
+- The new model uses the number zero only for padding. The letter numbers are saved in a `.h5.json` file next to the model.
+- Test the new model on other data first, then use the `.h5` and the `.h5.json` files together.
+- The `.h5` model that comes with Slips keeps its old letter numbers.
 
-# Archived dataset
+# Old dataset
 
-`datasets/all_datasets_raw.tsv` contains 7,631 historical labeled letter
-sequences. Its broad labels include non-C2 malware activity, and some encoded
-inputs are duplicated or have conflicting labels. It is not a reviewed C2
-training manifest and is rejected by the replacement trainer. Preserve it for
-research; curate explicit connection labels and capture groups before reuse.
+- `datasets/all_datasets_raw.tsv` has 7,631 old labeled letter sequences.
+- Its labels are wide. They also cover malware traffic that is not C2.
+- Some sequences are in it more than once, or with different labels.
+- The new trainer refuses this file.
+- Keep it for research. Before using it again, label each connection and set its capture group.
 
 # Stratosphere Letters
 Slips detects network behaviors. The behavior is represented by how a specific user interacts with a specific service, and is more than just connections or flows. The behavior is constructed by getting together all the flows that share 4 pieces of data: `source IP`, `destination IP`, `destination port`, and `protocol`. It ignores the source port. This aggregation is called an `4-tuple`.
@@ -259,5 +257,5 @@ This chain of states that we call the `behavioral model` highlight some of the c
 
 Looking at the letters it can be seen that this is a rather periodic connection, and effectively checking its flows we confirm that hypothesis. Using these type of models we are able to generate the behavioral characteristics of a large number of malicious actions.
 
-The legacy RNN classifies TCP only. The numeric `beaconing` module also reports
-UDP periodicity; its shipped C2 classifier is trained on TCP examples.
+- This module only checks TCP flows.
+- The `beacon_detector` module also reports UDP connections that repeat, but its C2 model was trained on TCP only.

@@ -678,16 +678,19 @@ class ConfigParser(object):
             is True
         )
 
-    def beaconing_enabled(self) -> bool:
-        """Check the numeric recurring connection detector feature flag.
-
-        Returns:
-            Whether the module is enabled in this configuration.
+    def is_beacon_detector_enabled(self) -> bool:
         """
-        return (
-            self.read_configuration(Modules.BEACONING.value, "enabled", True)
-            is True
+        Returns True if beacon_detector.enabled is set to true in slips.yaml.
+        Anything other than a real boolean true counts as disabled.
+        """
+        missing = object()
+        enabled = self.read_configuration(
+            Modules.BEACON_DETECTOR.value, "enabled", missing
         )
+        if enabled is missing:
+            # the old section name, from before the module was renamed
+            enabled = self.read_configuration("beaconing", "enabled", True)
+        return enabled is True
 
     def service_anomaly_enabled(self) -> bool:
         """Check the service anomaly feature flag.

@@ -10,13 +10,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from modules.arp.filter import ARPEvidenceFilter
-from modules.arp.scan_detector import (
-    ARPFinding,
-    ARPScanDetector,
-    get_unicast_mac,
-    is_valid_time,
-)
+from modules.arp.connection_learning_mixin import CONNECTION_FLOW_TYPES
+from modules.arp.scan_detector import ARPScanDetector
+from modules.arp.scan_helpers import get_unicast_mac, is_valid_time
 from modules.arp.scan_history import ARPHistoryStore
+from modules.arp.scan_records import ARPFinding
 from modules.arp.scan_settings import ARPScanSettings
 from modules.supported_module_names import Modules
 from slips_files.common.flow_classifier import FlowClassifier
@@ -55,6 +53,7 @@ def is_database_busy(error: sqlite3.OperationalError) -> bool:
     code = getattr(error, "sqlite_errorcode", None)
     if code is not None and code & 255 in SQLITE_BUSY_CODES:
         return True
+
     return str(error).lower() in SQLITE_BUSY_MESSAGES
 
 
@@ -100,7 +99,7 @@ class ARP(IModule):
             OrderedDict()
         )
         # tells networks apart when their gateway isn't known
-        self.scan_run_scope = f"run:{self.parent_output_dir}:{self.ppid}"
+        self.scan_run_network_id = f"run:{self.parent_output_dir}:{self.ppid}"
         self.next_scan_flush = 0.0
         self.next_contacts_save = 0.0
         self.next_scan_warning = 0.0
@@ -172,8 +171,9 @@ class ARP(IModule):
     @staticmethod
     def _get_network_state_at(state: dict, timestamp: float) -> dict:
         """
-        Returns the network the interface was on at the given time. A
-        packet from before the host moved to another network has to be
+        Returns the network the interface was on at the given time.
+
+        A packet from before the host moved to another network has to be
         checked against the old network, not the current one.
 
         Parameters:
@@ -182,19 +182,21 @@ class ARP(IModule):
         """
         if timestamp >= float(state.get("changed_at") or 0):
             return state
-        older_states = [
-            item
-            for item in state.get("history", [])
-            if isinstance(item, dict)
-            and float(item.get("changed_at") or 0) <= timestamp
-        ]
-        return max(
-            older_states,
-            key=lambda item: float(item.get("changed_at") or 0),
-            default={},
-        )
 
-    def _get_scan_context(
+        latest_state = {}
+        latest_time = None
+        for item in state.get("history", []):
+            if not isinstance(item, dict):
+                continue
+            changed_at = float(item.get("changed_at") or 0)
+            if changed_at > timestamp:
+                continue
+            if latest_time is None or changed_at > latest_time:
+                latest_state = item
+                latest_time = changed_at
+        return latest_state
+
+    def _get_network_info(
         self, interface: str, timestamp: float
     ) -> tuple[str, str, str]:
         """
@@ -206,7 +208,7 @@ class ARP(IModule):
             timestamp: the time of the packet.
 
         Returns:
-            (scope, subnet, gateway IP). the scope is a name for the
+            (network ID, subnet, gateway IP). the network ID is a name for the
             network, made of the gateway MAC and the subnet. when these
             aren't known, or slips is reading a finished capture, it's
             made of this run and the interface, and the other two are
@@ -214,19 +216,21 @@ class ARP(IModule):
         """
         if interface == "default" and len(self.scan_interfaces) == 1:
             interface = self.scan_interfaces[0]
-        fallback = f"{self.scan_run_scope}:{interface}"
+
+        fallback = f"{self.scan_run_network_id}:{interface}"
         if not self.live:
             return fallback, "", ""
+
         state = self._get_network_state(interface)
         state = self._get_network_state_at(state, timestamp)
         gateway_mac = get_unicast_mac(state.get("gateway_mac"))
         network = str(state.get("local_network") or "")
         gateway_ip = str(state.get("gateway_ip") or "")
         if gateway_mac and network:
-            scope = f"gateway:{gateway_mac}:{network}"
+            network_id = f"gateway:{gateway_mac}:{network}"
         else:
-            scope = f"{fallback}:epoch:{state.get('changed_at') or 0}"
-        return scope, network, gateway_ip
+            network_id = f"{fallback}:epoch:{state.get('changed_at') or 0}"
+        return network_id, network, gateway_ip
 
     def check_arp_scan(self, profileid: str, twid: str, flow: Any) -> bool:
         """
@@ -252,18 +256,21 @@ class ARP(IModule):
         self.last_arp_received = time.monotonic()
         if profileid.removeprefix("profile_") != flow.saddr:
             return False
-        scope, network, gateway = self._get_scan_context(
+
+        network_id, network, gateway = self._get_network_info(
             flow.interface, timestamp
         )
         if gateway and gateway == flow.saddr:
             return False
-        findings = self.scan_detector.process_request(
-            flow, scope, profileid, twid, network
+
+        evidence = self.scan_detector.process_request(
+            flow, network_id, profileid, twid, network
         )
         self.last_arp_received = time.monotonic()
-        for finding in findings:
+
+        for finding in evidence:
             self.set_evidence_arp_scan(finding)
-        return bool(findings)
+        return bool(evidence)
 
     def set_evidence_arp_scan(self, finding: ARPFinding) -> None:
         """
@@ -353,9 +360,11 @@ class ARP(IModule):
         except sqlite3.OperationalError as error:
             if not is_database_busy(error):
                 raise
+
             self._print_scan_warning(
                 now,
-                "The file of saved ARP contacts is busy, slips will retry saving it later.",
+                "The file of saved ARP contacts is busy, slips will retry"
+                " saving it later.",
             )
 
     def _run_scan_maintenance(self, force: bool = False) -> None:
@@ -373,7 +382,9 @@ class ARP(IModule):
         if self.scan_detector.evictions:
             self._print_scan_warning(
                 now,
-                "ARP scan detection reached its memory limits and forgot some older devices or contacts. If you start seeing more ARP scan alerts, raise the arp.scan_max_* limits.",
+                "ARP scan detection reached its memory limits and forgot"
+                " some older devices or contacts. If you start seeing more "
+                "ARP scan alerts, raise the arp.scan_max_* limits.",
             )
 
     def check_dstip_outside_localnet(self, twid, flow):
@@ -656,7 +667,9 @@ class ARP(IModule):
         if self.live:
             self.history_store.load(self.scan_detector, time.time())
         self.print(
-            f"ARP scan detection loaded {len(self.scan_detector.contacts)} saved contacts. ARP requests are grouped in windows of {self.scan_settings.scan_window_seconds:g} seconds.",
+            f"ARP scan detection loaded {len(self.scan_detector.contacts)} "
+            f"saved contacts. ARP requests are checked together in windows of"
+            f" {self.scan_settings.scan_window_seconds:g} seconds.",
             1,
             0,
         )
@@ -669,19 +682,31 @@ class ARP(IModule):
         Parameters:
             msg: a msg from the new_flow channel.
         """
-        payload = json.loads(msg["data"])
-        if not isinstance(payload, dict):
+        msg = json.loads(msg["data"])
+        if not isinstance(msg, dict):
             return
-        flow = payload.get("flow")
+
+        flow = msg.get("flow")
         if not isinstance(flow, dict):
             return
-        if payload.get("profileid") != f"profile_{flow.get('saddr')}":
+
+        if flow.get("type_") not in CONNECTION_FLOW_TYPES:
             return
-        scope, network, _ = self._get_scan_context(
-            str(flow.get("interface") or "default"),
-            float(flow["starttime"]),
+
+        if msg.get("profileid") != f"profile_{flow.get('saddr')}":
+            return
+
+        try:
+            flow = self.classifier.convert_to_flow_obj(flow)
+            timestamp = float(flow.starttime)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            # a flow with missing or broken fields
+            return
+
+        network_id, network, _ = self._get_network_info(
+            str(flow.interface or "default"), timestamp
         )
-        self.scan_detector.observe_connection(flow, scope, network)
+        self.scan_detector.observe_connection(flow, network_id, network)
 
     def _handle_new_arp(self, msg: dict) -> None:
         """
@@ -693,18 +718,25 @@ class ARP(IModule):
         payload = json.loads(msg["data"])
         if not isinstance(payload, dict):
             return
+
         if not isinstance(payload.get("flow"), dict):
             return
+
         flow = self.classifier.convert_to_flow_obj(payload["flow"])
+
         self.last_arp_received = time.monotonic()
+
         if "request" in flow.operation:
             self.check_arp_scan(payload["profileid"], payload["twid"], flow)
             self.check_dstip_outside_localnet(payload["twid"], flow)
+
         elif "reply" in flow.operation:
-            scope, _, _ = self._get_scan_context(
+            network_id, _, _ = self._get_network_info(
                 flow.interface, float(flow.starttime)
             )
-            self.scan_detector.process_reply(flow, scope)
+            self.scan_detector.note_that_a_requested_ip_was_answered(
+                flow, network_id
+            )
             if self.check_if_gratutitous_arp(flow):
                 self.detect_mitm_arp_attack(payload["twid"], flow)
             self.detect_unsolicited_arp(payload["twid"], flow)

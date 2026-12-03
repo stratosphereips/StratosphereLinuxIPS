@@ -16,7 +16,7 @@ LIVE_MODULES = {
     Modules.WEB_INTERFACE,
 }
 PCAP_MODULES = (LIVE_MODULES - {Modules.P2P_TRUST}) | {
-    Modules.BEACONING,
+    Modules.BEACON_DETECTOR,
     Modules.CONN_ANALYZER,
     Modules.HTTP_ANALYZER,
     Modules.LEAK_DETECTOR,
@@ -77,7 +77,12 @@ def apply_lite_profile(config: dict, live: bool) -> dict:
     )
 
     local_p2p = config.get("local_p2p") or {}
-    beaconing = config.get(Modules.BEACONING.value) or {}
+    beacon_detector = config.get(Modules.BEACON_DETECTOR.value) or {}
+    # the section name used before the module was renamed
+    old_beaconing = config.get("beaconing") or {}
+    packet_timing = beacon_detector.get(
+        "packet_timing", old_beaconing.get("packet_timing")
+    )
     overrides = {
         "modules": {"disable": sorted(disabled)},
         "parameters": {"analysis_direction": "out"},
@@ -96,10 +101,10 @@ def apply_lite_profile(config: dict, live: bool) -> dict:
                 "enabled": False,
             },
         },
-        Modules.BEACONING.value: {
+        Modules.BEACON_DETECTOR.value: {
             "model_file": "",
             "packet_timing": {
-                **(beaconing.get("packet_timing") or {}),
+                **(packet_timing or {}),
                 "enabled": False,
             },
         },

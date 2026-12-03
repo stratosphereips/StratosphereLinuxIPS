@@ -405,7 +405,7 @@ Details: [SMB thresholds, input fields and configuration](smb_detection.md).
 
 ## 10. Beaconing and packet timing
 
-- **New numeric beaconing module.** The `beaconing` module analyzes recurring timing, sizes and durations without requiring the legacy RNN at runtime. It can examine TCP and UDP connection sequences and identify regular callbacks or repeated bursts.
+- **New numeric beaconing module.** The `beacon_detector` module analyzes recurring timing, sizes and durations without requiring the legacy RNN at runtime. It can examine TCP and UDP connection sequences and identify regular callbacks or repeated bursts.
 
 - **Separate periodicity from suspected command and control.** `PERIODIC_CONNECTION` reports recurring behavior at informational threat. A small numeric classifier can separately produce a low-threat `SUSPECTED_C2_CHANNEL` when a TCP sequence resembles its training patterns.
 
@@ -427,11 +427,11 @@ Details: [SMB thresholds, input fields and configuration](smb_detection.md).
 
 - **Bound packet collection work.** The script uses fixed-size timing state and sends summaries rather than one Redis message per packet. Retransmissions are excluded from the relevant rhythms, and the feature does not store packet payloads.
 
-- **Enable bounded packet timing by default.** `beaconing.packet_timing.enabled` defaults to `true`; set it to `false` to disable the collector. Collection still requires a new capture or Zeek replay; reopening old output cannot recover packet-arrival details that were never logged.
+- **Enable bounded packet timing by default.** `beacon_detector.packet_timing.enabled` defaults to `true`; set it to `false` to disable the collector. Collection still requires a new capture or Zeek replay; reopening old output cannot recover packet-arrival details that were never logged.
 
 - **Repair the existing RNN pipeline.** Preprocessing and training address padding/token collisions and ambiguous labels, with grouped train/validation/test splits. Existing model weights are not silently reinterpreted; a replacement model needs compatible retraining.
 
-Details: [numeric beaconing and model tools](beaconing.md), [packet timing and settings](packet_timing.md), [C2 design rationale](cc_detection_strategy.md).
+Details: [numeric beaconing and model tools](beacon_detector.md), [packet timing and settings](packet_timing.md), [C2 design rationale](cc_detection_strategy.md).
 
 ## 11. New service anomaly module
 
