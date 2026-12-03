@@ -90,7 +90,7 @@ class SMBDetectionSettings:
     share_min_names: int = 10
     mismatch_min_hosts: int = 3
     propagation_min_hosts: int = 20
-    large_transfer_bytes: int = 4 * 1024 * 1024
+    large_connection_bytes: int = 4 * 1024 * 1024
     large_file_bytes: int = 100 * 1024 * 1024
     auth_min_failures: int = 10
     authentication_failure_statuses: list[str] = field(

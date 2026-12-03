@@ -128,7 +128,7 @@ class SMBBehaviorFinder:
         if (
             not is_smb
             or max(sent_bytes, received_bytes)
-            < self.settings.large_transfer_bytes
+            < self.settings.large_connection_bytes
         ):
             return findings
         self.reporter.add_finding(
@@ -145,7 +145,7 @@ class SMBBehaviorFinder:
             received_bytes=received_bytes,
             smb_mapping_seen=connection.has_share_mapping,
         )
-        if sent_bytes >= self.settings.large_transfer_bytes:
+        if sent_bytes >= self.settings.large_connection_bytes:
             self._check_suspicious_upload(
                 findings, network_id, history, connection
             )

@@ -960,8 +960,8 @@ smb_analyzer:
 
   ## Files and data
 
-  # An SMB connection that sends or receives this many bytes (4 MiB).
-  large_transfer_bytes: 4194304
+  # An SMB connection that sends or receives this many bytes (4 MiB) is large.
+  large_connection_bytes: 4194304
   # A file of this size or bigger (100 MiB) that is read, written or closed.
   large_file_bytes: 104857600
   # This many different files written, renamed or deleted.
