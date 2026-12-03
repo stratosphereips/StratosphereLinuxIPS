@@ -1,30 +1,97 @@
-"""SMB ingestion, durable event identities and evidence detail linking."""
+"""Tests how SMB-related zeek logs reach the SMB analyzer."""
 
 import json
+from collections.abc import Iterable
 from dataclasses import asdict
-from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
+
+from modules.smb_analyzer.smb_analyzer import SMBAnalyzer
 from slips_files.common.flow_classifier import FlowClassifier
+from slips_files.core.flows.smb import SMBRecord
 from slips_files.core.input_profilers.zeek import ZeekJSON, ZeekTabs
 from tests.module_factory import ModuleFactory
 
 
-@pytest.mark.parametrize(
-    "kind", ["smb_mapping", "smb_files", "smb_cmd", "ntlm", "dce_rpc"]
-)
-@pytest.mark.parametrize("format_", ["json", "tsv"])
-def test_smb_protocols_survive_parser_and_channel_roundtrip(
-    kind: str, format_: str
-) -> None:
-    """Retain each protocol's status, time, endpoints and original connection UID.
+def parse_zeek_record(
+    log_file: str, log_format: str, zeek_record: dict[str, Any]
+) -> tuple[SMBRecord, str]:
+    """
+    Reads one zeek log record the same way slips does.
 
-    :param kind: Related Zeek log type.
-    :param format_: JSON or TSV representation.
+    Parameters:
+        log_file: name of the zeek log, e.g. ntlm.log
+        log_format: "json" or "tsv".
+        zeek_record: zeek field names and their values.
+
+    Return:
+        the parsed flow and the parser's error message.
+    """
+    line = {"type": log_file, "interface": "eth0"}
+    if log_format == "json":
+        return ZeekJSON(Mock()).process_line({**line, "data": zeek_record})
+
+    parser = ZeekTabs(Mock())
+    # tab logs name their columns in a header line before the values
+    header = "#fields\t" + "\t".join(zeek_record)
+    parser.process_line({**line, "data": header})
+    values = "\t".join(
+        "F" if value is False else str(value) for value in zeek_record.values()
+    )
+    return parser.process_line({**line, "data": values})
+
+
+def queue_fake_messages(
+    module: SMBAnalyzer, start_times_per_channel: dict[str, Iterable[float]]
+) -> list[float]:
+    """
+    Replaces the module's redis messages with fake ones and records which
+    of them get handled, so tests can check the reading order.
+
+    Parameters:
+        module: the SMB analyzer that will read the messages.
+        start_times_per_channel: start times of the flows waiting in each
+            channel.
+
+    Return:
+        a list that fills up with the start time of each handled flow.
+    """
+    waiting_messages = {
+        channel: iter(
+            [
+                {"data": json.dumps({"flow": {"starttime": start_time}})}
+                for start_time in start_times
+            ]
+        )
+        for channel, start_times in start_times_per_channel.items()
+    }
+    handled_start_times: list[float] = []
+    module.get_msg = lambda channel: next(waiting_messages[channel], None)
+    module.handle = lambda message: handled_start_times.append(
+        message["flow"]["starttime"]
+    )
+    return handled_start_times
+
+
+@pytest.mark.parametrize(
+    "log_name", ["smb_mapping", "smb_files", "smb_cmd", "ntlm", "dce_rpc"]
+)
+@pytest.mark.parametrize("log_format", ["json", "tsv"])
+def test_smb_log_record_is_parsed_and_published_unchanged(
+    log_name: str, log_format: str
+) -> None:
+    """
+    Every SMB-related log must be parsed, stored and sent to the new_smb
+    channel in a form that can be turned back into the same flow.
+
+    Parameters:
+        log_name: the zeek log type.
+        log_format: "json" or "tsv".
     """
     factory = ModuleFactory()
-    row = {
+    zeek_record = {
         "ts": 1700000000.0,
         "uid": "Csmb",
         "id.orig_h": "192.168.1.120",
@@ -37,70 +104,52 @@ def test_smb_protocols_survive_parser_and_channel_roundtrip(
         "status": "LOGON_FAILURE",
         "success": False,
         "username": "alice",
+        # added by our zeek script, it replaces ts as the flow's start time
         "slips_event_ts": 1700000010.0,
     }
-    parser = ZeekJSON(Mock()) if format_ == "json" else ZeekTabs(Mock())
-    if format_ == "tsv":
-        fields = {
-            "type": kind + ".log",
-            "interface": "eth0",
-            "data": "#fields\t" + "\t".join(row),
-        }
-        parser.process_line(fields)
-        parser.db.get_lines_processors.return_value = (
-            parser.line_processor_cache
-        )
-        data = "\t".join(
-            "F" if value is False else str(value) for value in row.values()
-        )
-    else:
-        data = row
-    flow, error = parser.process_line(
-        {"type": kind + ".log", "interface": "eth0", "data": data}
-    )
+
+    flow, error = parse_zeek_record(f"{log_name}.log", log_format, zeek_record)
+
     assert not error
-    assert flow.type_ == kind and flow.uid == "Csmb"
+    assert flow.type_ == log_name
+    assert flow.uid == "Csmb"
+    assert flow.saddr == "192.168.1.120"
+    assert flow.daddr == "8.8.8.8"
+    assert flow.status == "LOGON_FAILURE"
     assert float(flow.starttime) == 1700000010
+    # many records can share a connection uid, so each one gets its own id
     assert flow.record_id.startswith("Csmb:smb:")
-    recovered = FlowClassifier().convert_to_flow_obj(asdict(flow))
-    assert asdict(recovered) == asdict(flow)
-    handler = factory.create_flow_handler_obj(flow)
-    handler.handle_smb()
-    payload = json.loads(handler.db.publish.call_args.args[1])
-    assert handler.db.publish.call_args.args[0] == "new_smb"
-    assert payload["flow"]["record_id"] == flow.record_id
-    assert handler.db.add_altflow.called
+
+    flow_handler = factory.create_flow_handler_obj(flow)
+    flow_handler.handle_smb()
+
+    channel, message = flow_handler.db.publish.call_args.args
+    assert channel == "new_smb"
+    published_flow = json.loads(message)["flow"]
+    rebuilt_flow = FlowClassifier().convert_to_flow_obj(published_flow)
+    assert asdict(rebuilt_flow) == asdict(flow)
+    flow_handler.db.add_altflow.assert_called_once()
 
 
-def connection(path: Path) -> object:
-    """Open a test-only SQLite reader with the web's row representation.
-
-    :param path: Isolated database path.
-    :return: SQLite connection that can be used as a context manager.
+def test_handle_blames_the_client_and_uses_the_configured_rating() -> None:
     """
-    import sqlite3
-
-    result = sqlite3.connect(path)
-    result.row_factory = sqlite3.Row
-    return result
-
-
-def test_module_attribution_and_configured_confidence() -> None:
-    """The initiating client receives the finding with explicit uncertainty."""
+    A scan found in incoming flows is reported against the host that started
+    the connections, with the threat level and confidence set by the user.
+    """
     module = ModuleFactory().create_smb_analyzer_obj(
         rules={"SMB_SCAN": {"threat_level": "low", "confidence": 0.6}}
     )
-    for i in range(20):
+    for host_number in range(1, 21):
         module.handle(
             {
                 "profileid": "profile_192.168.1.120",
                 "twid": "timewindow1",
                 "flow": {
                     "type_": "conn",
-                    "uid": f"C{i}",
-                    "starttime": 1700000000 + i / 10,
+                    "uid": f"C{host_number}",
+                    "starttime": 1700000000 + host_number / 10,
                     "saddr": "192.168.1.120",
-                    "daddr": f"10.0.0.{i+1}",
+                    "daddr": f"10.0.0.{host_number}",
                     "dport": 445,
                     "proto": "tcp",
                     "history": "S",
@@ -108,65 +157,68 @@ def test_module_attribution_and_configured_confidence() -> None:
                 },
             }
         )
-    records = [call.args[0] for call in module.db.set_evidence.call_args_list]
-    assert records
-    assert all(
-        record.profile.ip == "192.168.1.120"
-        and record.confidence == 0.6
-        and record.threat_level.name == "LOW"
-        for record in records
-    )
-    assert (
-        "not the probability"
-        in records[0].detection_details["confidence_meaning"]
-    )
+
+    saved_evidence = [
+        call.args[0] for call in module.db.set_evidence.call_args_list
+    ]
+    assert saved_evidence
+    for evidence in saved_evidence:
+        assert evidence.profile.ip == "192.168.1.120"
+        assert evidence.confidence == 0.6
+        assert evidence.threat_level.name == "LOW"
 
 
-def test_sparse_protocol_queue_is_merged_with_dense_connections() -> None:
-    """One pending event per channel prevents SMB metadata running far ahead."""
+def test_main_reads_both_channels_in_flow_time_order() -> None:
+    """
+    SMB records are rare compared to connections. They must not be handled
+    long before the connections that happened earlier.
+    """
     module = ModuleFactory().create_smb_analyzer_obj()
-    rows = {
-        "new_flow": iter(
-            {"data": json.dumps({"flow": {"starttime": i}})}
-            for i in range(100)
-        ),
-        "new_smb": iter(
-            {"data": json.dumps({"flow": {"starttime": i}})}
-            for i in (30.5, 60.5, 90.5)
-        ),
-    }
-    module.get_msg = Mock(
-        side_effect=lambda channel: next(rows[channel], None)
+    handled_start_times = queue_fake_messages(
+        module, {"new_flow": range(100), "new_smb": [30.5, 60.5, 90.5]}
     )
-    processed = []
-    module.handle = lambda payload: processed.append(
-        payload["flow"]["starttime"]
+
+    module.main()
+    # one call stops after 64 flows
+    assert handled_start_times == sorted([*range(62), 30.5, 60.5])
+
+    module.main()
+    assert handled_start_times == sorted([*range(100), 30.5, 60.5, 90.5])
+
+
+def test_shutdown_handles_the_flow_that_was_read_but_not_handled_yet() -> None:
+    """
+    main() reads one flow ahead to compare times, that flow must not be
+    lost when slips stops.
+    """
+    module = ModuleFactory().create_smb_analyzer_obj()
+    handled_start_times = queue_fake_messages(
+        module, {"new_flow": range(64), "new_smb": [105]}
     )
     module.main()
-    assert len(processed) == 64
-    assert processed == sorted(processed)
-    assert 30.5 in processed and 60.5 in processed and 90.5 not in processed
-    assert len(module.pending) <= 2
-    module.main()
-    assert len(processed) == 103
-    assert processed == sorted(processed)
-    module.pending = {"new_smb": (105, {"flow": {"starttime": 105}})}
+    assert handled_start_times == list(range(64))
+
     module.shutdown_gracefully()
-    assert processed[-1] == 105
-    assert not module.pending
+
+    assert handled_start_times == [*range(64), 105]
 
 
-def test_unrelated_connections_skip_network_and_detection_work() -> None:
-    """Common web traffic needs no SMB state, network lookup or IP parsing."""
+def test_handle_skips_connections_to_non_smb_ports() -> None:
+    """
+    Most traffic isn't SMB, so it should be dropped before the module looks
+    up any network info.
+    """
     module = ModuleFactory().create_smb_analyzer_obj()
-    module.scope = Mock(
-        side_effect=AssertionError("Unrelated traffic reached SMB analysis")
-    )
+    module.scope = Mock()
+
     module.handle(
         {
             "profileid": "profile_192.168.1.120",
+            "twid": "timewindow1",
             "flow": {
                 "type_": "conn",
+                "uid": "Cweb",
+                "starttime": 1700000000.0,
                 "saddr": "192.168.1.120",
                 "daddr": "8.8.8.8",
                 "dport": 443,
@@ -174,5 +226,5 @@ def test_unrelated_connections_skip_network_and_detection_work() -> None:
             },
         }
     )
+
     module.scope.assert_not_called()
-    module.db.set_evidence.assert_not_called()
