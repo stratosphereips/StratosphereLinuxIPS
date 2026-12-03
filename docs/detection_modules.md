@@ -75,12 +75,12 @@ tr:nth-child(even) {
   </tr>
   <tr>
     <td>HTTPS Anomaly Detection</td>
-    <td>Learns hourly TLS behavior and per-server flow deviations.</td>
+    <td>Learns each host's usual HTTPS traffic and reports unusual changes.</td>
     <td>✅</td>
   </tr>
   <tr>
     <td>Service Anomaly Detection</td>
-    <td>Reports newly answering local ports after host training, and learns which computers normally connect to a service, at what hours, and for how long.</td>
+    <td>Reports new services on local computers, unknown clients, and connections at unusual hours or of unusual length.</td>
     <td>✅</td>
   </tr>
   <tr>
@@ -258,11 +258,16 @@ For the full state machine, formulas, DB schema, and configuration, see
 
 ## Service anomaly detection
 
-This optional module learns which computers normally connect to each service,
-when they connect, and how long completed TCP connections last. It then reports
-unusual connections, including attempts by unfamiliar clients. See
-[Service anomaly detection](service_anomaly_detection.md) for configuration,
-training, short tests, examples, and explanations of every setting.
+This module learns how services are normally used. It is enabled by default
+and reports:
+
+- new services on local computers,
+- unknown clients, even when their attempt fails,
+- connections at unusual hours,
+- unusually short or long TCP connections.
+
+See [Service anomaly detection](service_anomaly_detection.md) for settings and
+tests.
 
 ## HTTPS Anomaly Detection Module
 

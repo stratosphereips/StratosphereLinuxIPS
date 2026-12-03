@@ -52,11 +52,12 @@ Each host has independent models.
 
 ### Training phase (`training_hours > 0`)
 
-For the configured number of observed hours, the module learns from traffic
-assumed to be normal. It learns separately for each host. An hour counts when
-Slips closes a clock-hour group containing HTTPS activity, usually when a later
-hour's record arrives. Empty hours between records do not count. Use whole
-numbers for `training_hours`; this setting does not support a one-minute wait.
+The module learns each host separately for `training_hours` hours, and assumes
+that this traffic is normal.
+
+- Only clock hours with HTTPS traffic count. An hour is counted when it closes,
+  usually when a record from another hour arrives.
+- Use whole numbers. Fractions are cut off, so `0.5` becomes `0`.
 
 During training:
 
@@ -73,9 +74,9 @@ When `training_fit_method = ewma`, `training_alpha` controls strength:
 - higher `training_alpha` = faster adaptation,
 - lower `training_alpha` = slower adaptation.
 
-`training_alpha` is ignored with `welford`. With `ewma`, a value of `1` uses
-the newest value for the learned average; it does not give all examples equal
-weight or switch to Welford training.
+`training_alpha` is ignored with `welford`. With `ewma`, a value of `1` makes the
+learned average equal to the newest value. It does not give all values equal
+weight.
 
 ### No explicit training (`training_hours = 0`)
 
@@ -84,12 +85,12 @@ Detection starts immediately using online adaptation.
 Special fallback only for `ja3_changes`:
 
 - if hourly `ja3_changes < ja3_min_variants_per_server`, that hourly count is
-  not checked. The count combines newly observed client TLS fingerprints
-  across the host's servers, despite the setting's `per_server` name.
+  not checked. Despite its name, this limit applies to the total of new client
+  TLS fingerprints across all of the host's servers.
 
-Skipping the training wait does not remove `min_baseline_points`: numerical
-checks still need previous measurements. Direct warnings about a new server
-or a new server TLS fingerprint do not need that measurement count.
+Skipping training does not skip `min_baseline_points`: number checks still need
+earlier measurements. A new server or new server TLS fingerprint is reported
+without waiting for them.
 
 ## Scoring
 
@@ -116,7 +117,7 @@ Thresholds:
 
 Calibration rule:
 
-- per measurement type, collect difference scores from traffic assumed normal during training,
+- per measurement type, collect difference scores from the training traffic,
 - set threshold to high benign quantile (`empirical_threshold_quantile`, default 0.995),
 - fallback to defaults if training data is insufficient.
 
@@ -160,7 +161,7 @@ If `use_adwin_drift=true` and `river` is installed, ADWIN is the only drift trig
 - **Flow path**: ADWIN receives each raw per-flow signal stream.
 - ADWIN drift detected -> classify as `drift_update` or `suspicious_update` using existing thresholds.
 - No ADWIN drift -> use `baseline_update` (`baseline_alpha`), even if anomalies exist.
-- During training, ADWIN also receives the raw measurements so it has previous examples when training ends.
+- During training, ADWIN also receives the raw values, so it has examples when training ends.
 
 Why raw signals:
 
@@ -207,112 +208,87 @@ Threat level used in evidence:
 
 ## Evidence format
 
-The module emits a short headline followed by the observations that triggered
-the finding. For example:
+Each description starts with a short sentence, followed by what was observed.
+For example:
 
 > Unusual hourly HTTPS activity from 192.168.1.26. 734 encrypted connections
 > (usual: 4.9); 67 different servers (usual: 3.2); 1 previously unseen server
 > (usual: <1); 390 new client encryption patterns across servers (usual: 3.8).
 
-"Usual" is the host's learned reference level, shown in the original count or
-byte units and rounded for readability. A fractional count below one is shown
-as `<1`, rather than zero. The reference is an adaptive model level, not a
-guarantee of what the host should do next. Numerical deviations can be increases
-or decreases, so descriptions do not label every deviation as an increase.
-
-Client encryption patterns refer to TLS client fingerprints (JA3). The hourly
-count increments when a fingerprint is first seen for a particular server;
-the same fingerprint first seen at two servers counts twice. It is not a count
-of applications. New server encryption handshake patterns refer to server TLS
-fingerprints (JA3S). Neither statement implies a certificate change.
-
-Flow descriptions identify the destination when available. Data-volume
-observations include both sent and received bytes and use B, KiB or MiB units.
-
-Exact feature values, reference levels, z-scores, thresholds and confidence
-factors remain in `detection_details.https_anomaly` in the evidence JSON.
-Hourly records also include the window start and end. Detection decisions,
-threat levels and confidence values are unchanged. Existing historical
-descriptions are preserved; the new wording applies to newly emitted findings
-after restarting Slips. The web shows the first sentence as a short heading
-and the remaining observations as normal text.
-
-The web also renders the older single-reason `New Server` flow format in plain
-language. For example, a retained finding for `files.pythonhosted.org` reads:
-
-> Unusual HTTPS connection from 192.168.1.26 to files.pythonhosted.org.
-> Server files.pythonhosted.org was not previously seen for this host.
-
-Confidence remains in its usual badge. This display conversion preserves the
-original description in JSON, exports and saved history. Formats with additional
-or unrecognized reasons remain unchanged so their details are not discarded.
+- "usual" is the learned average for the host, or for that server when one
+  connection's bytes are checked. Counts below one show as `<1`.
+- A value can be unusual because it went up or down.
+- "Client encryption patterns" are TLS client fingerprints (JA3). Each one counts
+  once per server, so the same fingerprint at two servers counts twice. It is not
+  the number of applications.
+- "Server encryption handshake pattern" is a server TLS fingerprint (JA3S).
+  Neither pattern means that a certificate changed.
+- Evidence about one connection names the destination, when known.
+- Data amounts include sent and received bytes, in units such as B, KiB or MiB.
+- The exact values, usual values, difference scores (z-scores), limits and
+  confidence details are in `detection_details.https_anomaly` in the evidence
+  JSON. Hourly evidence also has the start and end of the hour.
+- Evidence saved earlier keeps its old wording.
 
 ## Configuration keys
 
-Use section `anomaly_detection_https` in the configuration passed with `-c`.
-The main configuration, `config/slips.yaml`, explains every setting beside its
-value. This module learns HTTPS behavior; the separate
-[service detector](service_anomaly_detection.md) learns answering ports,
-clients, usual hours and connection lengths.
+Set these under `anomaly_detection_https` in `config/slips.yaml`, or in the file
+passed with `-c`, and restart Slips. The
+[service anomaly detector](service_anomaly_detection.md) has its own section.
 
-Here, **learning** means remembering normal measurements to compare with later
-traffic. A **difference score** measures how far a measurement is from what
-was learned, relative to the usual variation. It is not bytes, seconds or the
-probability of an attack. **ADWIN** compares older and newer measurements to
-decide whether behavior has changed over time. A **TLS fingerprint** describes
-how software sets up an encrypted connection; JA3 describes the client and
-JA3S the server.
+| Word | Meaning |
+| --- | --- |
+| Learning | Remembering normal measurements to compare with later traffic. |
+| Difference score | How far a measurement is from usual, compared with how much it normally varies. It is not bytes, seconds or the chance of an attack. |
+| ADWIN | A method that compares older and newer measurements to find a lasting change. |
+| TLS fingerprint | A summary of how software sets up an encrypted connection. JA3 is for the client, JA3S for the server. |
 
-The values below are those shipped in `config/slips.yaml`. If a custom file
-omits `training_hours`, the parser uses `24`, rather than the shipped `2`;
-if it omits `baseline_alpha`, the parser uses `0.1`, rather than `0.5`.
-Other listed values match the parser's defaults. Restart Slips to apply changed
-values.
+The values below are the ones in `config/slips.yaml`. They are also the defaults
+for missing keys, except `training_hours` (default `24`) and `baseline_alpha`
+(default `0.1`).
 
-### Initial learning and warnings
+### Training and warning limits
 
-| Setting | Shipped value | What it does and why |
+| Setting | Value | What it does |
 | --- | --- | --- |
-| `training_hours` | `2` | Number of clock-hour groups with HTTPS activity to learn for each host before producing warnings. Empty hours do not count. More observed hours provide more examples of normal behavior. Use whole numbers; `0` skips this wait but not the measurement count below. |
-| `training_fit_method` | `welford` | How averages and variation are learned during training. `welford` gives every example equal weight. `ewma` favors newer examples, which is useful when recent behavior should matter more. |
-| `training_alpha` | `1` | Weight given to new measurements during `ewma` training, from `0.001` to `1`. Higher values change learned averages faster; lower values remember older examples longer. Ignored with `welford`. `1` uses the newest value for the average. |
-| `hourly_zscore_threshold` | `3.0` | Difference score required to warn about an unusual hourly HTTPS count or byte volume when no limit was learned from training. Raising it produces fewer warnings. A learned limit takes precedence. |
-| `flow_zscore_threshold` | `3.5` | Difference score required to warn about one connection's byte count to a known server when no limit was learned for that server. Raising it produces fewer byte-count warnings. Direct new-server warnings are separate. |
-| `min_baseline_points` | `6` | Previous measurements needed before checking numerical differences: hourly values for hourly checks, or connections to a particular server for its byte-count check. More examples reduce early false alarms. This does not delay direct new-server or new-server-fingerprint warnings after training. |
-| `empirical_threshold_quantile` | `0.995` | Where to put warning limits among the difference scores seen during training: `0.995` means the 99.5th percentile. Higher values generally produce fewer warnings. A check with fewer than ten training examples uses its fixed threshold instead. This does not guarantee a particular false-alarm rate. |
-| `ja3_min_variants_per_server` | `3` | Used only when `training_hours: 0`. Minimum hourly total of newly observed client TLS fingerprints before checking that count for anomalies. Each new client fingerprint for a particular server contributes to the host's total. Despite the name, this is a host-wide total across servers. Higher values avoid checking very small counts; this does not suppress direct server-fingerprint warnings. |
+| `training_hours` | `2` | Hours with HTTPS traffic to learn for each host before creating evidence. Whole numbers only. `0` skips training. |
+| `training_fit_method` | `welford` | How training learns averages and variation. `welford` weighs all values equally, `ewma` favors recent ones. |
+| `training_alpha` | `1` | Weight of each new value with `ewma`, from `0.001` to `1`. Higher follows changes faster. Ignored with `welford`. |
+| `hourly_zscore_threshold` | `3.0` | Difference score needed to report an hourly count or byte amount, when training gave no limit. Higher reports less. |
+| `flow_zscore_threshold` | `3.5` | Difference score needed to report the bytes of one connection to a known server, when training gave no limit. Higher reports less. |
+| `min_baseline_points` | `6` | Earlier measurements needed before checking numbers: hours for hourly checks, connections to that server for byte checks. |
+| `empirical_threshold_quantile` | `0.995` | Sets limits from the difference scores seen in training. `0.995` is the 99.5th percentile. Higher usually reports less. With fewer than 10 training values, the fixed limits above are used. |
+| `ja3_min_variants_per_server` | `3` | Only with `training_hours: 0`. New client fingerprints a host needs in an hour, across all servers, before that count is checked. |
 
-### How learning follows changes after training
+### How learning follows changes
 
-These settings choose how fast learned averages and variation change. Higher
-weights give newer measurements more influence. They do not change whether an
-unusual connection produces evidence. With ADWIN enabled, `drift_alpha` and
-`suspicious_alpha` are considered only after ADWIN reports a lasting change;
-otherwise Slips uses `baseline_alpha`, even if a measurement was unusual.
+A weight sets how much a new measurement changes what was learned. Higher means
+faster. Weights do not decide whether evidence is created.
 
-| Setting | Shipped value | What it does and why |
+| Setting | Value | What it does |
 | --- | --- | --- |
-| `adaptation_score_threshold` | `2.0` | Largest combined difference score treated as a small change when choosing an update weight. Raising it allows larger changes to use `drift_alpha` rather than `suspicious_alpha`. The anomaly-count limit below must also pass. With ADWIN disabled, the individual-connection path chooses its weight from the number of unusual reasons alone. |
-| `baseline_alpha` | `0.5` | Weight of new measurements in routine average/variation updates, from `0.001` to `1`. Higher values follow recent behavior faster. With ADWIN, used when it reports no lasting change. Without ADWIN, used for connections with no unusual reasons; hourly updates use the small/suspicious-change choices below. |
-| `drift_alpha` | `0.05` | Weight of new measurements when a change is classified as small, from `0.001` to `1`. A lower value follows changed habits more slowly. |
-| `suspicious_alpha` | `0.005` | Weight of new measurements when a change is classified as suspicious, from `0` to `1`. A small value slows changes to learned averages; `0` skips those updates. This reduces how quickly suspicious traffic changes the comparison, rather than discarding the original traffic or its evidence. |
-| `max_small_flow_anomalies` | `1` | Maximum unusual connections in an hour allowed for a small-change update. For an individual connection, the same limit applies to its number of unusual reasons. Raising it allows more anomalies before choosing `suspicious_alpha`. |
+| `adaptation_score_threshold` | `2.0` | Highest total difference score that still counts as a small change. `max_small_flow_anomalies` must also be met. Without ADWIN, single connections only use that count. |
+| `baseline_alpha` | `0.5` | Normal weight after training, from `0.001` to `1`. With ADWIN, used while it finds no lasting change, even for unusual values. Without ADWIN, used for connections with nothing unusual. |
+| `drift_alpha` | `0.05` | Weight for a small change, from `0.001` to `1`. |
+| `suspicious_alpha` | `0.005` | Weight for a suspicious change, from `0` to `1`. Keep it small so suspicious traffic is learned slowly. `0` does not learn it. |
+| `max_small_flow_anomalies` | `1` | Most unusual connections in an hour for a small change. For a single connection, the most unusual reasons. |
 
-### Recognizing a lasting change and controlling log volume
+With ADWIN enabled, `drift_alpha` and `suspicious_alpha` are only used after it
+finds a lasting change.
 
-ADWIN works on separate streams of measurements. An hourly stream gets one
-measurement when an observed hour closes; a connection stream gets one per
-applicable connection. The next three count settings refer to these
-measurements, rather than seconds or the total number of network packets.
+### ADWIN and logging
 
-| Setting | Shipped value | What it does and why |
+ADWIN counts measurements, not seconds or packets: one per closed hour for hourly
+values, and one per connection for connection values.
+
+| Setting | Value | What it does |
 | --- | --- | --- |
-| `use_adwin_drift` | `true` | Use ADWIN to decide when behavior has changed enough to consider the small/suspicious update weights. `false`, or an unavailable `river` package, chooses updates directly from anomaly scores and counts. Anomaly checks still run either way. |
-| `adwin_delta` | `0.01` | How readily ADWIN accepts a difference between older and newer measurements as a change. Higher values report changes more readily; lower values require stronger support. This adjusts change recognition, rather than the warning thresholds above. |
-| `adwin_clock` | `1` | Check for a lasting change every this many measurements. `1` checks each measurement. Higher values reduce checking work but can delay recognizing a change. |
-| `adwin_grace_period` | `5` | Minimum measurements collected before ADWIN checks for changes. Higher values wait for more examples, reducing decisions based on very little data. This is separate from the initial `training_hours` wait. |
-| `adwin_min_window_length` | `5` | Minimum measurements in each older/newer group ADWIN compares. Larger groups need more support for a change; smaller groups react sooner but can mistake random variation for a change. |
-| `log_verbosity` | `3` | Amount written to the module log: `0` none; `1` warnings, learning changes and start/stop; `2` also hourly summaries; `3` also every connection and learning update. Lower values reduce log volume and disk writes without disabling detection. |
+| `use_adwin_drift` | `true` | Uses ADWIN to find lasting changes. If `false`, or the `river` package is missing, weights are chosen from the scores and counts. Checks run either way. |
+| `adwin_delta` | `0.01` | How easily ADWIN accepts a change. Higher reports changes sooner. |
+| `adwin_clock` | `1` | Looks for a change every this many measurements. Higher costs less work but notices changes later. |
+| `adwin_grace_period` | `5` | Measurements needed before ADWIN looks for changes. |
+| `adwin_min_window_length` | `5` | Measurements needed in both the older and the newer group. Higher is less fooled by noise but reacts later. |
+| `log_verbosity` | `3` | Module log detail: `0` none; `1` detections, learning changes, start and stop; `2` also hourly summaries; `3` also every connection and learning update. It does not affect detection. |
 
 Reference:
 
@@ -322,14 +298,19 @@ Reference:
 
 ## Operational logs
 
-The operational log uses the shared `detection_history` rotation policy:
-`log_max_size_mb` limits each active segment (64 MiB by default),
-`log_backup_count` limits retained segments (30), and
-`archive_retention_days` expires old segments (30 days). Quiet rotated segments
-also expire during live history maintenance. Changing `log_verbosity` to `1`
-reduces per-connection logging without changing detection. Rotation starts on
-the next logged event, including when an older active file already exceeds
-the limit. Restart the module through Slips to load this behavior.
+The module log is rotated using these `detection_history` settings:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `log_max_size_mb` | `64` | Size in MB at which the log is rotated. |
+| `log_backup_count` | `30` | Number of rotated files kept. |
+| `archive_retention_days` | `30` | Days a rotated file is kept. |
+
+- A log that is already too big is rotated at the next write.
+- On network interfaces, old rotated files are also deleted while nothing is
+  being logged.
+- `detection_history.enabled: false` turns rotation off.
+- To log less, lower `log_verbosity`, for example to `1`.
 
 The module logs key events such as:
 

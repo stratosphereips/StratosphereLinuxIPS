@@ -14,10 +14,9 @@ The implementation lives in:
 
 - `modules/anomaly_detection_https/anomaly_detection_https.py`
 
-Quantiles and median/MAD statistics are implemented in
-`modules/anomaly_detection_services/utils.py` and shared with the service anomaly
-detector. The HTTPS training state, drift detection and feature models remain
-specific to this module.
+- `modules/anomaly_detection_services/utils.py`: quantile and median calculations,
+  shared with the service anomaly detector. Learning, change detection and
+  features stay in this module.
 
 
 ## Why this design
@@ -368,14 +367,11 @@ Empirical threshold calibration (when `training_hours > 0`):
 
 ## Configuration reference
 
-The [configuration guide](../../docs/https_anomaly_detection.md#configuration-keys)
-explains every parameter, its units, when it applies, and why you would change
-it. The main configuration and your custom configuration contain comments next
-to their values.
-
-This example uses the parser's defaults for omitted keys. The shipped
-`config/slips.yaml` explicitly sets `training_hours: 2` and `baseline_alpha: 0.5`
-instead of the `24` and `0.1` below.
+- The [configuration guide](../../docs/https_anomaly_detection.md#configuration-keys)
+  explains every setting. `config/slips.yaml` also has a comment for each one.
+- The example shows the defaults used for missing keys.
+- `config/slips.yaml` sets `training_hours: 2` and `baseline_alpha: 0.5` instead
+  of `24` and `0.1`.
 
 ```yaml
 anomaly_detection_https:

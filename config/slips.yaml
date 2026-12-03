@@ -1148,89 +1148,61 @@ anomaly_detection_services:
 
 #############################
 anomaly_detection_https:
-  # Hours of observed HTTPS activity per host used to learn normal behavior before warning.
-  # Counts closed clock-hour groups with traffic, not empty hours or real time spent running.
-  # Use whole numbers. 0 skips this training wait; numerical checks still need min_baseline_points.
+  # Hours with HTTPS traffic to learn per computer before reporting. Whole numbers only, 0 = no training.
   training_hours: 2
-  # How to learn normal averages and variation during training:
-  # welford gives every training example equal weight; ewma favors recent examples.
-  # Choose ewma if normal behavior changes during training and recent examples should matter more.
+  # - welford: all training values weigh the same.
+  # - ewma: recent training values weigh more.
   training_fit_method: welford
-  # Weight of new measurements when training_fit_method is ewma (0.001-1).
-  # Higher values change learned averages faster; lower values remember older examples longer.
-  # Ignored with welford. 1 uses the newest value for the average; it does not select welford.
+  # Weight of each new value with ewma (0.001-1). Higher follows changes faster. Ignored with welford.
   training_alpha: 1
 
-  # How different an hourly HTTPS count or data volume must be from learned behavior to warn.
-  # Higher values give fewer warnings; this measures difference relative to usual variation.
-  # Used when training has not supplied a learned limit; see empirical_threshold_quantile.
+  # How far from usual an hourly count or byte amount must be to be reported. Higher reports less.
+  # Used when training gave no limit.
   hourly_zscore_threshold: 3.0
-  # How different one connection's byte count to a known server must be to warn.
-  # Higher values give fewer byte-count warnings; new-server warnings are separate.
-  # Used when no limit was learned for that server; it is not seconds or bytes.
+  # Same, for the bytes of one connection to a known server.
   flow_zscore_threshold: 3.5
 
-  # Largest combined anomaly score treated as a small change when choosing how fast to learn.
-  # Higher values allow larger changes to use drift_alpha rather than suspicious_alpha.
-  # max_small_flow_anomalies must also pass; this does not decide whether to produce evidence.
-  # With ADWIN off, individual-connection updates use the anomaly count alone.
+  # Highest total difference from usual that still counts as a small change.
   adaptation_score_threshold: 2.0
 
-  # Weight of new measurements in routine average/variation updates after training (0.001-1).
-  # Higher values follow changes faster. With ADWIN enabled, used whenever it finds no lasting change,
-  # even if an individual measurement was unusual; without ADWIN, used for normal connections.
+  # The next 3 weights set how fast Slips learns after training. Higher is faster.
+  # Normal weight (0.001-1). With ADWIN, used until it finds a lasting change.
   baseline_alpha: 0.5
-  # Weight for average/variation updates when a change is classified as small (0.001-1).
-  # Lower values accept new habits more slowly; used only after ADWIN reports a change when enabled.
+  # Weight for a small change (0.001-1).
   drift_alpha: 0.05
-  # Weight for average/variation updates when a change is classified as suspicious (0-1).
-  # Keep small to slow acceptance of suspicious behavior. 0 skips these updates.
-  # With ADWIN enabled, used only after it reports a lasting change.
+  # Weight for a suspicious change (0-1). Keep it small. 0 = don't learn it.
   suspicious_alpha: 0.005
 
-  # Previous measurements needed before checking numerical differences: hours for hourly checks,
-  # connections to that server for byte-count checks. More examples reduce early false alarms.
-  # This does not delay direct warnings about a new server or a new server TLS fingerprint.
+  # Earlier hours (hourly checks) or connections to a server (byte checks) needed before checking numbers.
   min_baseline_points: 6
 
-  # Maximum unusual connections in an hour allowed when treating a change as small.
-  # For individual connections, also limits the number of unusual reasons treated as small.
-  # Higher values allow more anomalies before choosing the slower suspicious_alpha updates.
+  # Most unusual connections in an hour, or reasons in one connection, for a small change.
   max_small_flow_anomalies: 1
 
-  # Use ADWIN, which compares older and newer measurements to find a lasting behavior change.
-  # true: choose drift_alpha/suspicious_alpha only after that signal; otherwise use baseline_alpha.
-  # false, or missing river package: choose updates directly from anomaly scores/counts.
-  # This changes how Slips learns after training, not whether anomaly checks run.
+  # Use ADWIN, which compares older and newer values to find a lasting change in behavior.
+  # If false, or the river package is missing, the weights are chosen from the scores and counts.
   use_adwin_drift: true
-  # How easily ADWIN accepts a difference between older and newer measurements as a change (0.000001-1).
-  # Higher values report changes more readily; lower values require stronger evidence of change.
+  # How easily ADWIN accepts a change (0.000001-1). Higher reports changes sooner.
   adwin_delta: 0.01
-  # Check for a lasting change every this many measurements; 1 checks each measurement.
-  # Higher values reduce checking work but can delay recognizing changed habits.
-  # A measurement is one hourly value or one connection value, depending on the check.
+  # Look for a change every this many measurements.
   adwin_clock: 1
-  # Minimum measurements ADWIN must collect before checking for a lasting change.
-  # Higher values wait for more examples and reduce decisions from very little data.
-  # This counts measurements, not seconds, and is separate from training_hours.
+  # Measurements needed before ADWIN looks for changes.
   adwin_grace_period: 5
-  # Minimum measurements in each older/newer group that ADWIN compares.
-  # Higher values need more support for a change; lower values react sooner but can mistake noise for change.
+  # Measurements needed in both the older and the newer group ADWIN compares.
   adwin_min_window_length: 5
-  # Where to place learned warning limits among differences seen during training.
-  # 0.995 uses the 99.5th percentile. Higher values generally give fewer warnings.
-  # With fewer than 10 training examples for a check, its fixed zscore threshold is used instead.
+  # Sets limits from the differences seen in training. 0.995 = 99.5th percentile. Higher reports less.
+  # With fewer than 10 training values, the zscore thresholds above are used.
   empirical_threshold_quantile: 0.995
 
-  # Used only with training_hours: 0. JA3 is a fingerprint of how client software starts TLS.
-  # Minimum hourly total of new client fingerprints across a host's server connections before
-  # checking that total for anomalies. Higher values avoid warnings from just a few changes.
-  # Despite this key's name, the limit is on the host's hourly total, not each server separately.
+  # Only with training_hours: 0. New client TLS fingerprints (JA3) a computer needs in an hour,
+  # across all servers, before this count is checked.
   ja3_min_variants_per_server: 3
 
-  # Detail in this module's log: 0 none; 1 warnings, learning changes and start/stop;
-  # 2 also hourly summaries; 3 also every connection and learning update.
-  # Lower values reduce log volume and disk writes without disabling detection.
+  # Module log detail:
+  # - 0: none
+  # - 1: detections, learning changes, start and stop
+  # - 2: also hourly summaries
+  # - 3: also every connection and learning update
   log_verbosity: 3
 
 #############################
