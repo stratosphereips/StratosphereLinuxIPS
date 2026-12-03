@@ -110,7 +110,7 @@ from slips_files.common.p2p_reports import (
     get_first_evidence_in_peer_report,
     extract_all_evidence_from_peer_report,
 )
-from slips_files.core.database.sqlite_db.packet_flows import find_packet_flow
+from slips_files.core.database.sqlite_db.database import SQLiteDB
 from slips_files.common.web_auth import (
     SESSION_TTL_SECONDS,
     is_locked_out,
@@ -200,8 +200,8 @@ EVIDENCE_MODULE = {
     "ICMP_ADDRESS_MASK_SCAN": Modules.NETWORK_DISCOVERY,
     "DHCP_SCAN": Modules.NETWORK_DISCOVERY,
     "COMMAND_AND_CONTROL_CHANNEL": Modules.RNN_CC_DETECTION,
-    "PERIODIC_CONNECTION": Modules.BEACONING,
-    "SUSPECTED_C2_CHANNEL": Modules.BEACONING,
+    "PERIODIC_CONNECTION": Modules.BEACON_DETECTOR,
+    "SUSPECTED_C2_CHANNEL": Modules.BEACON_DETECTOR,
     "MALICIOUS_IP_FROM_P2P_NETWORK": Modules.P2P_TRUST,
     "P2P_REPORT": Modules.P2P_TRUST,
 }  # pragma: allowlist secret
@@ -6343,7 +6343,9 @@ class RunDataReader:
                         packet = evidence.get("detection_details", {}).get(
                             "packet", {}
                         )
-                        matched = find_packet_flow(connection, packet)
+                        matched = SQLiteDB.find_flow_containing_packet(
+                            connection, packet
+                        )
                         if matched:
                             uids = [matched["uid"]]
         if not total_uids:

@@ -233,35 +233,38 @@ class Detector:
         """
         progress = context.growth[kind]
         ts = float(flow["starttime"])
-        if ts < progress.started:
+        if ts < progress.first_flow_time:
             return []
-        progress.observe(
+        progress.add_target(
             identity, str(flow.get("record_id") or flow["uid"]), ts
         )
         if kind == "SMB_SCAN":
             context.scan_seen = max(context.scan_seen, ts)
         output: list[Finding] = []
         if not self.settings.rule(kind)[0]:
-            if progress.is_due():
-                progress.mark_reported()
+            if progress.has_reached_next_milestone():
+                progress.raise_next_milestone()
             return output
-        if progress.is_due():
-            count = progress.counter.estimate()
+        if progress.has_reached_next_milestone():
+            count = progress.distinct_targets.estimate()
             self._emit(
                 output,
                 scope,
                 kind,
                 flow,
-                f"Continuing previously confirmed {'SMB scan' if kind == 'SMB_SCAN' else 'SMB share sweep'} by {flow['saddr']}: approximately {count} distinct {progress.unit} over {ts-progress.started:g}s.",
-                [(ts, "", "", uid) for uid in progress.samples.values()],
+                f"Continuing previously confirmed {'SMB scan' if kind == 'SMB_SCAN' else 'SMB share sweep'} by {flow['saddr']}: approximately {count} distinct {progress.counted_item_name} over {ts-progress.first_flow_time:g}s.",
+                [
+                    (ts, "", "", uid)
+                    for uid in progress.uid_per_recent_target.values()
+                ],
                 scan_confidence=1.0,
                 continuation=True,
                 approximate=True,
                 distinct_count=count,
-                count_unit=progress.unit,
+                count_unit=progress.counted_item_name,
             )
             if output:
-                progress.mark_reported()
+                progress.raise_next_milestone()
         return output
 
     def _analyze(
@@ -314,7 +317,7 @@ class Detector:
                 len(output) > previous_count
                 or not self.settings.rule("SMB_SCAN")[0]
             ):
-                context.growth["SMB_SCAN"] = ConfirmedScan.seed(
+                context.growth["SMB_SCAN"] = ConfirmedScan.start_from_targets(
                     ((v[1], v[3]) for v in probes),
                     min(v[0] for v in probes),
                     ts,
@@ -362,11 +365,13 @@ class Detector:
                 len(output) > previous_count
                 or not self.settings.rule("SMB_SHARE_SWEEP")[0]
             ):
-                context.growth["SMB_SHARE_SWEEP"] = ConfirmedScan.seed(
-                    ((v[1] if full_hosts else v[2], v[3]) for v in shares),
-                    min(v[0] for v in shares),
-                    ts,
-                    "SMB hosts" if full_hosts else "SMB share names",
+                context.growth["SMB_SHARE_SWEEP"] = (
+                    ConfirmedScan.start_from_targets(
+                        ((v[1] if full_hosts else v[2], v[3]) for v in shares),
+                        min(v[0] for v in shares),
+                        ts,
+                        "SMB hosts" if full_hosts else "SMB share names",
+                    )
                 )
                 self._purge_scan_records(context, "share")
         mismatches = self._recent(context, "mismatch", ts)
@@ -603,7 +608,7 @@ class Detector:
             self.total_events -= len(dropped.events)
             self.evictions += 1
         for rule, progress in tuple(context.growth.items()):
-            if ts - progress.last >= self.settings.cooldown_seconds:
+            if ts - progress.last_flow_time >= self.settings.cooldown_seconds:
                 del context.growth[rule]
         if kind == "conn" and "SMB_SCAN" in context.growth:
             if "S" in str(flow.get("history", "")) and flow.get("state") in {
@@ -675,7 +680,7 @@ class Detector:
                             flow,
                             (
                                 str(dst)
-                                if progress.unit == "SMB hosts"
+                                if progress.counted_item_name == "SMB hosts"
                                 else share
                             ),
                         )

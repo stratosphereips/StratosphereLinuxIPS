@@ -30,7 +30,10 @@ from slips_files.core.structures.evidence import (
 BACKGROUND = "Background"
 BENIGN = "Benign"
 MALICIOUS = "Malicious"
-INFERENCE_BATCH_SIZE = 32
+# in test mode, at most this many waiting flows are given to the model
+# in one call. predicting many flows at once is much faster than one by
+# one, and the limit keeps one round of main() short.
+MAX_FLOWS_PER_PREDICTION = 32
 
 TRAINED_MODELS_DIRNAME = "models"
 MODEL_FILENAME = "model.bin"
@@ -723,68 +726,103 @@ class MLBaseDetection(IModule, ABC):
             predicted_label,
         )
 
-    def _test_flow_batch(
-        self, records: list[tuple[dict[str, Any], str, str]]
+    def _test_flows_together(
+        self, flows_to_test: list[tuple[dict[str, Any], str, str]]
     ) -> None:
-        """Predict queued flows together without changing per-flow attribution.
+        """
+        Asks the model about all the given flows in one call, then for
+        each flow stores the result and sets an evidence if the model
+        says it is malicious.
 
         Parameters:
-            records: Raw flow, time-window and profile tuples in delivery order.
+            flows_to_test: (flow, twid, profileid) tuples in the order
+                they were received.
         """
-        if not records:
+        if not flows_to_test:
             return
-        processed = self.process_features(
-            pd.DataFrame([row[0] for row in records])
+        flows_features = self.process_features(
+            pd.DataFrame([flow for flow, _twid, _profileid in flows_to_test])
         )
-        if processed.empty:
+        if flows_features.empty:
             return
-        predictions = self.detect(self.drop_labels(processed))
-        if predictions is None or len(predictions) != len(processed):
+        model_predictions = self.detect(self.drop_labels(flows_features))
+        if model_predictions is None or len(model_predictions) != len(
+            flows_features
+        ):
             return
-        for index, prediction in zip(processed.index, predictions):
-            self.flow, self.twid, self.profileid = records[int(index)]
-            original = self._normalize_binary_label(
-                processed.loc[index].get(
+        # process_features() drops the flows it does not support, so the
+        # index of each row is used to find the flow it came from
+        for flow_index, model_prediction in zip(
+            flows_features.index, model_predictions
+        ):
+            self.flow, self.twid, self.profileid = flows_to_test[
+                int(flow_index)
+            ]
+            original_label = self._normalize_binary_label(
+                flows_features.loc[flow_index].get(
                     "ground_truth_label", self.ground_truth_config_label
                 )
             )
-            predicted = self._normalize_binary_label(prediction)
-            if predicted == MALICIOUS:
+            predicted_label = self._normalize_binary_label(model_prediction)
+            if predicted_label == MALICIOUS:
                 self.set_evidence_malicious_flow(self.flow, self.twid)
-            self.store_testing_results(original, predicted)
+            self.store_testing_results(original_label, predicted_label)
 
-    def _test_queued_flows(self) -> None:
-        """Drain only ready test messages, bounding work without delaying sparse traffic."""
-        records = []
-        for _ in range(INFERENCE_BATCH_SIZE):
+    def _read_flow_to_test(
+        self, msg: dict
+    ) -> tuple[dict[str, Any], str, str] | None:
+        """
+        Reads one msg of the new_flow channel and prepares its flow for
+        the model.
+
+        Parameters:
+            msg: a msg received from the new_flow channel.
+
+        Returns:
+            (flow, twid, profileid), or None when the flow should not be
+            tested: it is traffic of the slips p2p network itself, or it
+            is labeled as background.
+        """
+        new_flow_msg = json.loads(msg["data"])
+        flow = new_flow_msg["flow"]
+        if self.db.is_p2p_related_flow(
+            flow.get("saddr"),
+            flow.get("sport"),
+            flow.get("daddr"),
+            flow.get("dport"),
+            flow.get("proto"),
+        ):
+            return None
+        flow.update(
+            {
+                "state": new_flow_msg["interpreted_state"],
+                "label": new_flow_msg["label"],
+                "module_labels": new_flow_msg["module_labels"],
+            }
+        )
+        flow["ground_truth_label"] = self._normalize_binary_label(
+            flow.get("ground_truth_label") or self.ground_truth_config_label
+        )
+        if flow["ground_truth_label"] == BACKGROUND:
+            return None
+        return flow, new_flow_msg["twid"], new_flow_msg["profileid"]
+
+    def _test_waiting_flows(self) -> None:
+        """
+        Reads the flows that are already waiting in the new_flow channel,
+        up to MAX_FLOWS_PER_PREDICTION, and tests them together. It does
+        not wait for more flows to arrive, so when traffic is slow a
+        single flow is still tested right away.
+        """
+        flows_to_test = []
+        for _ in range(MAX_FLOWS_PER_PREDICTION):
             msg = self.get_msg("new_flow")
             if not msg:
                 break
-            message = json.loads(msg["data"])
-            flow = message["flow"]
-            if self.db.is_p2p_related_flow(
-                flow.get("saddr"),
-                flow.get("sport"),
-                flow.get("daddr"),
-                flow.get("dport"),
-                flow.get("proto"),
-            ):
-                continue
-            flow.update(
-                {
-                    "state": message["interpreted_state"],
-                    "label": message["label"],
-                    "module_labels": message["module_labels"],
-                }
-            )
-            flow["ground_truth_label"] = self._normalize_binary_label(
-                flow.get("ground_truth_label")
-                or self.ground_truth_config_label
-            )
-            if flow["ground_truth_label"] == BACKGROUND:
-                continue
-            records.append((flow, message["twid"], message["profileid"]))
-        self._test_flow_batch(records)
+            flow_to_test = self._read_flow_to_test(msg)
+            if flow_to_test:
+                flows_to_test.append(flow_to_test)
+        self._test_flows_together(flows_to_test)
 
     def process_training_flows(self):
         """Build and preprocess one training batch from buffered labeled flows."""
@@ -1063,7 +1101,7 @@ class MLBaseDetection(IModule, ABC):
     def main(self):
         """Consume incoming flows, route to train/test path, and maintain buffers."""
         if self.mode == "test":
-            self._test_queued_flows()
+            self._test_waiting_flows()
             return
         if msg := self.get_msg("new_flow"):
             msg = json.loads(msg["data"])

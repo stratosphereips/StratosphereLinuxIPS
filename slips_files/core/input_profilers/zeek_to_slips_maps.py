@@ -245,6 +245,24 @@ login_fields_to_slips_fields_map = {
     "password": "password",  #  pragma: allowlist secret
 }
 
+packet_timing_fields_to_slips_fields_map = {
+    "ts": "starttime",
+    "uid": "uid",
+    "id.orig_h": "saddr",
+    "id.resp_h": "daddr",
+    "id.orig_p": "sport",
+    "id.resp_p": "dport",
+    "is_orig": "is_orig",
+    "kind": "kind",
+    "history": "history",
+    "service": "service",
+    "times": "times",
+    "lengths": "lengths",
+    "event_count": "event_count",
+    "orig_bytes": "orig_bytes",
+    "resp_bytes": "resp_bytes",
+}
+
 
 smb_fields_to_slips_fields_map = {
     "ts": "starttime",

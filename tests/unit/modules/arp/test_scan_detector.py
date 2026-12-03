@@ -1,16 +1,22 @@
 """Tests for what the ARP scan detector reports for each kind of traffic."""
 
+from dataclasses import asdict
 from types import SimpleNamespace
 import random
 
 import pytest
 
-from modules.arp.scan_detector import get_unicast_ip, get_unicast_mac
+from modules.arp.scan_helpers import get_unicast_ip, get_unicast_mac
+from slips_files.common.flow_classifier import FlowClassifier
+from slips_files.core.flows.argus import ArgusConn
+from slips_files.core.flows.nfdump import NfdumpConn
+from slips_files.core.flows.suricata import SuricataFlow
+from slips_files.core.flows.zeek import Conn
 from tests.module_factory import ModuleFactory
 
 SOURCE = "192.168.1.100"
 MAC = "02:00:00:00:00:64"
-SCOPE = "gateway:02:00:00:00:00:01:192.168.1.0/24"
+NETWORK_ID = "gateway:02:00:00:00:00:01:192.168.1.0/24"
 SUBNET = "192.168.1.0/24"
 PROFILE = f"profile_{SOURCE}"
 
@@ -58,7 +64,7 @@ def reply(target: int, timestamp: float) -> SimpleNamespace:
     )
 
 
-def connection(target: int, timestamp: float, **changes: object) -> dict:
+def connection(target: int, timestamp: float, **changes: object) -> Conn:
     """
     Builds a finished TCP connection from SOURCE to 192.168.1.<target>
     with data sent in both directions.
@@ -69,10 +75,12 @@ def connection(target: int, timestamp: float, **changes: object) -> dict:
         changes: flow fields to override.
     """
     fields = dict(
-        type_="conn",
         proto="tcp",
+        appproto="",
         saddr=SOURCE,
         daddr=f"192.168.1.{target}",
+        sport="50000",
+        dport="443",
         smac=MAC,
         dmac=f"02:00:00:00:01:{target:02x}",
         starttime=timestamp,
@@ -81,12 +89,14 @@ def connection(target: int, timestamp: float, **changes: object) -> dict:
         dpkts=10,
         sbytes=500,
         dbytes=1000,
+        state="SF",
+        history="ShADadFf",
         uid=f"conn-{target}-{timestamp}",
     )
-    return {**fields, **changes}
+    return Conn(**{**fields, **changes})
 
 
-def train(detector: object, targets: list[int], scope: str = SCOPE) -> None:
+def train(detector: object, targets: list[int], network_id: str = NETWORK_ID) -> None:
     """
     Makes the given targets familiar to SOURCE: two connections to each
     of them, far enough apart.
@@ -94,12 +104,12 @@ def train(detector: object, targets: list[int], scope: str = SCOPE) -> None:
     Parameters:
         detector: the detector to teach.
         targets: last octets of the IPs that SOURCE talks to.
-        scope: the network these connections happen in.
+        network_id: the network these connections happen in.
     """
     for target in targets:
         for timestamp in (100.0, 500.0):
             detector.observe_connection(
-                connection(target, timestamp), scope, SUBNET
+                connection(target, timestamp), network_id, SUBNET
             )
 
 
@@ -107,7 +117,7 @@ def burst(
     detector: object,
     targets: list[int],
     start: float = 1000,
-    scope: str = SCOPE,
+    network_id: str = NETWORK_ID,
     **changes: object,
 ) -> list:
     """
@@ -118,7 +128,7 @@ def burst(
         detector: the detector to send the requests to.
         targets: last octets of the requested IPs, in order.
         start: time of the first request.
-        scope: the network the requests are sent in.
+        network_id: the network the requests are sent in.
         changes: flow fields to override in every request.
 
     Returns:
@@ -129,7 +139,7 @@ def burst(
     for offset, target in enumerate(targets):
         flow = request(target, start + offset * 0.01, **changes)
         findings.extend(
-            detector.process_request(flow, scope, profileid, "timewindow1")
+            detector.process_request(flow, network_id, profileid, "timewindow1")
         )
     return findings + detector.flush(start + 4)
 
@@ -205,18 +215,18 @@ def test_scans_of_new_ips(shuffled: bool, count: int, expected: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    "scope,source_mac,expected",
+    "network_id,source_mac,expected",
     [
         # same device, same network: the neighbours are familiar
-        (SCOPE, MAC, False),
+        (NETWORK_ID, MAC, False),
         # same device in another network
         ("other-network", MAC, True),
         # another device in the same network
-        (SCOPE, "02:00:00:00:02:01", True),
+        (NETWORK_ID, "02:00:00:00:02:01", True),
     ],
 )
 def test_familiar_neighbours_are_per_device_and_network(
-    scope: str, source_mac: str, expected: bool
+    network_id: str, source_mac: str, expected: bool
 ) -> None:
     """What one device knows doesn't count for other devices or networks."""
     detector = ModuleFactory().create_arp_scan_detector()
@@ -225,13 +235,13 @@ def test_familiar_neighbours_are_per_device_and_network(
         # the other device talked to someone before, but not to these IPs
         for timestamp in (100, 500):
             detector.observe_connection(
-                connection(90, timestamp, smac=source_mac), SCOPE, SUBNET
+                connection(90, timestamp, smac=source_mac), NETWORK_ID, SUBNET
             )
 
     findings = burst(
         detector,
         list(range(1, 16)),
-        scope=scope,
+        network_id=network_id,
         src_hw=source_mac,
         smac=source_mac,
     )
@@ -249,7 +259,9 @@ def test_asking_for_ips_seen_on_the_network_is_not_a_scan(count: int) -> None:
     detector = ModuleFactory().create_arp_scan_detector()
     targets = get_neighbours(count)
     for target in targets:
-        detector.process_reply(reply(target, 100), SCOPE)
+        detector.note_that_a_requested_ip_was_answered(
+            reply(target, 100), NETWORK_ID
+        )
 
     findings = burst(detector, targets)
 
@@ -274,11 +286,11 @@ def test_only_requests_within_the_window_are_counted(
     for index in range(12):
         flow = request(index + 1, 1000 + index * spacing)
         findings += detector.process_request(
-            flow, SCOPE, PROFILE, "timewindow1"
+            flow, NETWORK_ID, PROFILE, "timewindow1"
         )
     end = 1000 + 12 * spacing
     findings += detector.process_request(
-        request(1, end), SCOPE, PROFILE, "timewindow2"
+        request(1, end), NETWORK_ID, PROFILE, "timewindow2"
     )
     findings += detector.flush(end + 4)
 
@@ -297,7 +309,7 @@ def test_retries_and_late_packets_are_not_counted() -> None:
         late_request = request(target, 900)
         assert (
             detector.process_request(
-                late_request, SCOPE, PROFILE, "timewindow1"
+                late_request, NETWORK_ID, PROFILE, "timewindow1"
             )
             == []
         )
@@ -350,9 +362,73 @@ def test_failed_or_empty_connections_are_not_learned(changes: dict) -> None:
     detector = ModuleFactory().create_arp_scan_detector()
     for timestamp in (100, 500):
         detector.observe_connection(
-            connection(1, timestamp, **changes), SCOPE, SUBNET
+            connection(1, timestamp, **changes), NETWORK_ID, SUBNET
         )
     assert not detector.contacts
+
+
+def build_connection_without_macs(
+    flow_class: type, target: int, timestamp: float
+) -> object:
+    """
+    Builds a connection from SOURCE to 192.168.1.<target> the way argus,
+    nfdump or suricata would report it, so without MAC addresses.
+
+    Parameters:
+        flow_class: ArgusConn, NfdumpConn or SuricataFlow.
+        target: last octet of the destination IP.
+        timestamp: start time of the connection.
+    """
+    fields = dict(
+        starttime=timestamp,
+        endtime=str(timestamp + 1),
+        proto="tcp",
+        saddr=SOURCE,
+        sport="50000",
+        daddr=f"192.168.1.{target}",
+        dport="443",
+        state="CON",
+        spkts=10,
+        dpkts=10,
+        sbytes=500,
+        dbytes=1000,
+        uid=f"{flow_class.__name__}-{target}-{timestamp}",
+    )
+    if flow_class is SuricataFlow:
+        fields.update(appproto=False)
+    else:
+        fields.update(dur="1", dir_="->")
+    if flow_class is ArgusConn:
+        fields.update(appproto="", pkts=20, bytes=1500)
+    return flow_class(**fields)
+
+
+@pytest.mark.parametrize("flow_class", [ArgusConn, NfdumpConn, SuricataFlow])
+def test_connections_of_other_input_types_are_learned(
+    flow_class: type,
+) -> None:
+    """
+    Argus, nfdump and suricata connections make neighbours familiar too.
+    They have no MACs, so the MACs seen in ARP are used. The flows go
+    through the same dict conversion they get in the new_flow channel.
+    """
+    detector = ModuleFactory().create_arp_scan_detector()
+    targets = list(range(1, 16))
+    for target in targets:
+        detector.process_request(request(target, 50), NETWORK_ID, PROFILE, "tw")
+        detector.note_that_a_requested_ip_was_answered(
+            reply(target, 51), NETWORK_ID
+        )
+    detector.flush(2000)
+
+    for target in targets:
+        for timestamp in (2100.0, 2500.0):
+            flow = build_connection_without_macs(flow_class, target, timestamp)
+            flow = FlowClassifier().convert_to_flow_obj(asdict(flow))
+            detector.observe_connection(flow, NETWORK_ID, SUBNET)
+
+    assert len(detector.contacts) == 2 * len(targets)
+    assert burst(detector, targets, start=3000) == []
 
 
 def test_same_connection_seen_twice_counts_once() -> None:
@@ -364,7 +440,7 @@ def test_same_connection_seen_twice_counts_once() -> None:
     for target in range(1, 16):
         for timestamp in (100, 500):
             flow = connection(target, timestamp, uid=f"same-flow-{target}")
-            detector.observe_connection(flow, SCOPE, SUBNET)
+            detector.observe_connection(flow, NETWORK_ID, SUBNET)
     # the device really talks to someone else, so it has a history
     train(detector, [90])
 
@@ -379,10 +455,12 @@ def test_requests_cant_make_their_own_targets_familiar() -> None:
     detector = ModuleFactory().create_arp_scan_detector()
     for target in range(1, 16):
         detector.process_request(
-            request(target, 1000), SCOPE, PROFILE, "timewindow1"
+            request(target, 1000), NETWORK_ID, PROFILE, "timewindow1"
         )
-        detector.process_reply(reply(target, 1001), SCOPE)
-        detector.observe_connection(connection(target, 1001), SCOPE, SUBNET)
+        detector.note_that_a_requested_ip_was_answered(
+            reply(target, 1001), NETWORK_ID
+        )
+        detector.observe_connection(connection(target, 1001), NETWORK_ID, SUBNET)
 
     findings = detector.flush(1004)
 
@@ -403,7 +481,7 @@ def test_neighbour_that_changed_its_mac_is_not_familiar_anymore() -> None:
     train(detector, list(range(1, 16)))
     for target in range(1, 16):
         new_mac = f"02:00:00:00:02:{target:02x}"
-        detector.process_reply(
+        detector.note_that_a_requested_ip_was_answered(
             request(
                 100,
                 900,
@@ -411,7 +489,7 @@ def test_neighbour_that_changed_its_mac_is_not_familiar_anymore() -> None:
                 operation="reply",
                 src_hw=new_mac,
             ),
-            SCOPE,
+            NETWORK_ID,
         )
     # the device still talks to someone else, so it has a history
     train(detector, [90])
@@ -458,9 +536,12 @@ def test_memory_limits_are_respected() -> None:
             src_hw=f"02:00:00:00:00:{source:02x}",
         )
 
-    assert len(detector.groups) <= 2
+    assert len(detector.recent_requests_by_sender) <= 2
     assert len(detector.pending) <= 2
-    assert all(len(group.targets) <= 32 for group in detector.groups.values())
+    assert all(
+        len(recent_requests.targets) <= 32
+        for recent_requests in detector.recent_requests_by_sender.values()
+    )
     for cache in (
         detector.contacts,
         detector.nodes,
@@ -476,7 +557,7 @@ def test_quiet_devices_are_forgotten() -> None:
     detector = ModuleFactory().create_arp_scan_detector()
     burst(detector, list(range(1, 16)))
     detector.flush(2000)
-    assert not detector.groups and not detector.pending
+    assert not detector.recent_requests_by_sender and not detector.pending
 
 
 def test_restored_contacts_keep_neighbours_familiar() -> None:
@@ -542,7 +623,7 @@ def test_neighbours_learned_during_requests_become_familiar_later() -> None:
     for timestamp in (1100, 1500):
         for target in targets:
             detector.observe_connection(
-                connection(target, timestamp), SCOPE, SUBNET
+                connection(target, timestamp), NETWORK_ID, SUBNET
             )
     for timestamp in range(1020, 2020, 20):
         burst(detector, targets, start=timestamp)
@@ -560,9 +641,11 @@ def test_old_replies_are_not_counted_in_later_evidence() -> None:
     )
     for target in range(1, 41):
         detector.process_request(
-            request(target, 1000), SCOPE, PROFILE, "timewindow1"
+            request(target, 1000), NETWORK_ID, PROFILE, "timewindow1"
         )
-        detector.process_reply(reply(target, 1001), SCOPE)
+        detector.note_that_a_requested_ip_was_answered(
+            reply(target, 1001), NETWORK_ID
+        )
     first = detector.flush(1004)
     assert first[0].facts["replied_targets"] == 40
 
@@ -605,6 +688,6 @@ def test_long_scan_is_reported_again_each_time_it_grows_10_times() -> None:
         assert finding.scan
         assert finding.confidence == 1
         assert len(finding.uids) <= 20
-    group = next(iter(detector.groups.values()))
-    assert not group.targets
+    recent_requests = next(iter(detector.recent_requests_by_sender.values()))
+    assert not recent_requests.targets
     assert detector.evictions == 0
