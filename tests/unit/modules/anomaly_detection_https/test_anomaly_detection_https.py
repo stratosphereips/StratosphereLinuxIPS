@@ -297,7 +297,7 @@ def test_https_description_handles_odd_numbers(
     """
     _factory = ModuleFactory()
     module, _db = _create_https_anomaly_module(tmp_path)
-    description = module.anomaly_description(
+    description = module.build_anomaly_description(
         "192.168.1.26", "hourly", [reason]
     )
     assert description == (

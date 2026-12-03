@@ -114,19 +114,21 @@ class EWMAStats:
 
     @staticmethod
     def _quantile(values: List[float], q: float) -> float:
-        """Calculate an interpolated quantile using shared statistics.
-
+        """
         Parameters:
-            values: Empirical sample.
-            q: Percentile fraction.
+            values: the numbers to look at.
+            q: a fraction between 0 and 1.
 
         Returns:
-            Interpolated sample quantile.
+            the value below which that fraction of the numbers fall.
         """
         return get_quantile(values, q)
 
     def update_min_std_floor(self) -> None:
-        """Update the bounded, smoothed scale floor from recent residuals."""
+        """
+        Updates the smallest spread assumed for this measurement, using how
+        much it recently differed from its average.
+        """
         if len(self.residuals) < 5:
             return
         q10 = self._quantile(self.residuals, 0.10)
@@ -148,13 +150,14 @@ class EWMAStats:
             self.value_window.pop(0)
 
     def robust_zscore(self, value: float) -> float:
-        """Score a value against recent robust statistics or early moments.
-
+        """
         Parameters:
-            value: Transformed feature value.
+            value: a new measurement.
 
         Returns:
-            Absolute deviation in estimated standard deviations.
+            how far it is from the typical value, measured in how much the
+            values usually vary. uses the average while there are fewer
+            than 7 recent values.
         """
         values = self.value_window
         if len(values) < 7:
@@ -165,11 +168,13 @@ class EWMAStats:
     def calibrate_empirical_threshold(
         self, default_threshold: float, quantile: float = 0.995
     ) -> None:
-        """Calibrate a bounded threshold from benign training deviations.
+        """
+        Learns the warning limit of this measurement from how much it varied
+        during training.
 
         Parameters:
-            default_threshold: Fallback when training support is insufficient.
-            quantile: Training-score percentile used for calibration.
+            default_threshold: used when training saw fewer than 10 values.
+            quantile: the share of training values that stay under the limit.
         """
         if len(self.training_values) < 10:
             self.empirical_threshold = float(default_threshold)
@@ -681,18 +686,20 @@ class AnomalyDetectionHTTPS(IModule):
         return None
 
     @staticmethod
-    def _display_measurement(
-        value: object, *, byte_count: bool = False, baseline: bool = False
+    def _format_amount(
+        value: object,
+        is_byte_count: bool = False,
+        is_usual_value: bool = False,
     ) -> str:
-        """Format an observation without statistical notation or false precision.
-
+        """
         Parameters:
-            value: Observed quantity or learned reference level.
-            byte_count: Render data volume using binary byte units.
-            baseline: Preserve rare count baselines as less than one.
+            value: a measured or usual amount.
+            is_byte_count: show it as B, KiB, MiB and so on.
+            is_usual_value: show a usual count below one as "<1" instead of
+                a fraction.
 
         Returns:
-            Readable quantity, or an unavailable marker for invalid values.
+            the amount as short text, or "unavailable" if it isn't a number.
         """
         try:
             number = float(value)
@@ -700,37 +707,71 @@ class AnomalyDetectionHTTPS(IModule):
             return "unavailable"
         if not math.isfinite(number):
             return "unavailable"
-        if byte_count:
-            for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-                if abs(number) < 1024 or unit == "TiB":
-                    amount = f"{number:,.1f}".rstrip("0").rstrip(".")
-                    return f"{amount} {unit}"
-                number /= 1024
-        if baseline and 0 < number < 1:
+        if is_byte_count:
+            return AnomalyDetectionHTTPS._format_byte_count(number)
+        if is_usual_value and 0 < number < 1:
             return "<1"
         return f"{number:,.1f}".rstrip("0").rstrip(".")
 
-    def _describe_anomaly_reason(self, reason: dict) -> str:
-        """Explain one observed HTTPS change using everyday terms and units.
-
+    @staticmethod
+    def _format_byte_count(number: float) -> str:
+        """
         Parameters:
-            reason: Feature, observed value and optional learned reference.
+            number: a number of bytes.
 
         Returns:
-            Short factual explanation without z-scores or confidence metadata.
+            it in the biggest unit that keeps it at least 1, like "1.5 MiB".
         """
-        feature = str(reason.get("feature", "HTTPS activity"))
+        unit = "B"
+        for bigger_unit in ("KiB", "MiB", "GiB", "TiB"):
+            if abs(number) < 1024:
+                break
+            number /= 1024
+            unit = bigger_unit
+        amount = f"{number:,.1f}".rstrip("0").rstrip(".")
+        return f"{amount} {unit}"
+
+    def _describe_anomaly_reason(self, reason: dict) -> str:
+        """
+        Parameters:
+            reason: the measurement name, its value and, if known, the
+                usual value.
+
+        Returns:
+            one change in everyday words.
+        """
+        measurement = str(reason.get("feature", "HTTPS activity"))
         value = reason.get("value")
-        if feature == "new_server":
+        if measurement == "new_server":
             return f"Server {value} was not previously seen for this host"
-        if feature == "new_ja3s":
-            return "The server used a previously unseen encryption handshake pattern"
-        byte_count = feature in {
+        if measurement == "new_ja3s":
+            return (
+                "The server used a previously unseen encryption handshake "
+                "pattern"
+            )
+        is_byte_count = measurement in {
             "bytes_to_known_server",
             "known_server_avg_bytes",
         }
-        observed = self._display_measurement(value, byte_count=byte_count)
-        counts = {
+        text = self._describe_measured_value(measurement, value, is_byte_count)
+        return text + self._describe_usual_value(
+            reason.get("mean"), is_byte_count
+        )
+
+    def _describe_measured_value(
+        self, measurement: str, value: object, is_byte_count: bool
+    ) -> str:
+        """
+        Parameters:
+            measurement: what was measured.
+            value: how much was seen.
+            is_byte_count: whether it is an amount of data.
+
+        Returns:
+            what was seen, with its unit.
+        """
+        amount = self._format_amount(value, is_byte_count)
+        names_of_counts = {
             "ssl_flows": ("encrypted connection", "encrypted connections"),
             "unique_servers": ("different server", "different servers"),
             "new_servers": (
@@ -742,39 +783,45 @@ class AnomalyDetectionHTTPS(IModule):
                 "new client encryption patterns across servers",
             ),
         }
-        if feature in counts:
-            singular, plural = counts[feature]
-            text = f"{observed} {singular if value == 1 else plural}"
-        elif feature == "bytes_to_known_server":
-            text = f"{observed} transferred, counting sent and received data"
-        elif feature == "known_server_avg_bytes":
-            text = (
-                f"Average data per connection to familiar servers: {observed}"
-            )
-        else:
-            text = f"{feature.replace('_', ' ')}: {observed}"
-        mean = reason.get("mean")
-        if mean is not None:
-            usual = self._display_measurement(
-                mean, byte_count=byte_count, baseline=True
-            )
-            if usual != "unavailable":
-                text += f" (usual: {usual})"
-        return text
+        if measurement in names_of_counts:
+            singular, plural = names_of_counts[measurement]
+            return f"{amount} {singular if value == 1 else plural}"
+        if measurement == "bytes_to_known_server":
+            return f"{amount} transferred, counting sent and received data"
+        if measurement == "known_server_avg_bytes":
+            return f"Average data per connection to familiar servers: {amount}"
+        return f"{measurement.replace('_', ' ')}: {amount}"
 
-    def anomaly_description(
-        self, srcip: str, kind: str, reasons: List[dict], server: str = ""
+    def _describe_usual_value(
+        self, usual_value: object, is_byte_count: bool
     ) -> str:
-        """Separate a short HTTPS anomaly headline from its observed changes.
-
+        """
         Parameters:
-            srcip: Host whose activity was evaluated.
-            kind: Hourly aggregate or individual flow.
-            reasons: Measurements or novelty checks triggering the detection.
-            server: Destination identity for a flow, when known.
+            usual_value: the learned usual amount, or None.
+            is_byte_count: whether it is an amount of data.
 
         Returns:
-            Plain-language evidence text shared by logs, peers and the web.
+            " (usual: ...)", or an empty string if there is nothing to show.
+        """
+        if usual_value is None:
+            return ""
+        usual = self._format_amount(
+            usual_value, is_byte_count, is_usual_value=True
+        )
+        return "" if usual == "unavailable" else f" (usual: {usual})"
+
+    def build_anomaly_description(
+        self, srcip: str, kind: str, reasons: List[dict], server: str = ""
+    ) -> str:
+        """
+        Parameters:
+            srcip: the host that behaved differently.
+            kind: "hourly" for a whole hour, otherwise one connection.
+            reasons: what changed.
+            server: the server of the connection, if known.
+
+        Returns:
+            the evidence description: a short headline, then the changes.
         """
         if kind == "hourly":
             headline = f"Unusual hourly HTTPS activity from {srcip}."
@@ -785,10 +832,36 @@ class AnomalyDetectionHTTPS(IModule):
                 else ""
             )
             headline = f"Unusual HTTPS connection from {srcip}{destination}."
-        observations = "; ".join(
+        changes = "; ".join(
             self._describe_anomaly_reason(reason) for reason in reasons
         )
-        return f"{headline} {observations}." if observations else headline
+        return f"{headline} {changes}." if changes else headline
+
+    @staticmethod
+    def _build_detection_details(
+        kind: str, reasons: List[dict], confidence: dict, hour_start: float
+    ) -> dict:
+        """
+        Parameters:
+            kind: "hourly" or one connection.
+            reasons: what changed, with the exact numbers.
+            confidence: the confidence and what it was based on.
+            hour_start: start of the hour, only used for hourly evidence.
+
+        Returns:
+            the exact numbers to keep in the evidence, which the
+            description leaves out.
+        """
+        details = {
+            "version": 1,
+            "kind": kind,
+            "reasons": [dict(reason) for reason in reasons],
+            "confidence": dict(confidence),
+        }
+        if kind == "hourly":
+            details["window_start"] = hour_start
+            details["window_end"] = hour_start + 3600
+        return {"https_anomaly": details}
 
     def emit_anomaly_evidence(
         self,
@@ -820,18 +893,12 @@ class AnomalyDetectionHTTPS(IModule):
         threat_level = self.threat_level_from_confidence_level(
             str(confidence.get("level", "low"))
         )
-        description = self.anomaly_description(
+        description = self.build_anomaly_description(
             srcip, kind, reasons, sni or server or daddr
         )
-        details = {
-            "version": 1,
-            "kind": kind,
-            "reasons": [dict(reason) for reason in reasons],
-            "confidence": dict(confidence),
-        }
-        if kind == "hourly":
-            details["window_start"] = traffic_ts
-            details["window_end"] = traffic_ts + 3600
+        detection_details = self._build_detection_details(
+            kind, reasons, confidence, traffic_ts
+        )
 
         uid_list = [uid] if uid else []
         if kind == "hourly" and extra and "uids" in extra:
@@ -870,7 +937,7 @@ class AnomalyDetectionHTTPS(IModule):
             src_port=src_port,
             method=Method.STATISTICAL,
             confidence=confidence_score,
-            detection_details={"https_anomaly": details},
+            detection_details=detection_details,
         )
         self.db.set_evidence(evidence)
         self.log_event(
