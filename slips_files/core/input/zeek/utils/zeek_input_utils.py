@@ -579,16 +579,27 @@ class ZeekInputUtils:
 
         cmd = builder.build(pcap_or_interface, tcpdump_filter=tcpdump_filter)
         cmd.extend(self._get_packet_timing_zeek_args())
-        smb_enabled = self.input.conf.read_configuration(
+        cmd.extend(self._get_smb_logging_zeek_args())
+        return cmd
+
+    def _get_smb_logging_zeek_args(self) -> List[str]:
+        """
+        Returns the extra zeek arguments that turn off the extra SMB logging
+        the user doesn't want. Returns an empty list when all of it is on,
+        which is how zeek-scripts/smb-logging.zeek starts.
+        """
+        conf = self.input.conf
+        is_smb_analyzer_on = conf.read_configuration(
             Modules.SMB_ANALYZER.value, "enabled", True
         )
+        zeek_args = []
         for option in ("log_file_operations", "log_authentication_failures"):
-            enabled = self.input.conf.read_configuration(
+            is_option_on = conf.read_configuration(
                 Modules.SMB_ANALYZER.value, option, True
             )
-            if smb_enabled is False or enabled is False:
-                cmd.extend(["-e", f"redef SMB::slips_{option}=F;"])
-        return cmd
+            if is_smb_analyzer_on is False or is_option_on is False:
+                zeek_args.extend(["-e", f"redef SMB::slips_{option}=F;"])
+        return zeek_args
 
     def _is_beaconing_module_going_to_run(self) -> bool:
         """

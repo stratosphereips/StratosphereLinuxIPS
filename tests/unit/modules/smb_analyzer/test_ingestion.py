@@ -10,14 +10,14 @@ import pytest
 
 from modules.smb_analyzer.smb_analyzer import SMBAnalyzer
 from slips_files.common.flow_classifier import FlowClassifier
-from slips_files.core.flows.smb import SMBRecord
+from slips_files.core.flows.zeek import BaseSMBFlow
 from slips_files.core.input_profilers.zeek import ZeekJSON, ZeekTabs
 from tests.module_factory import ModuleFactory
 
 
 def parse_zeek_record(
     log_file: str, log_format: str, zeek_record: dict[str, Any]
-) -> tuple[SMBRecord, str]:
+) -> tuple[BaseSMBFlow, str]:
     """
     Reads one zeek log record the same way slips does.
 
