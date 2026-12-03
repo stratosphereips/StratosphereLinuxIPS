@@ -40,10 +40,6 @@ The general port scan detector keeps working next to this module.
     service, is high.
 - **Confidence** says how clearly the logs show the behavior. It is not the
   chance that the client is infected, or that an attack worked.
-- Things that can look like an attack but may be normal:
-  - Backups and admin work also change many files.
-  - NAT, or a server with several IPs, can cause one share IP mismatch.
-- Opening `IPC$` once is normal Windows behavior and raises nothing.
 
 ## Change or silence a detection
 
@@ -105,7 +101,7 @@ A client connects to `192.168.1.135` but asks for the share
   anything other than `true` (leaving the whole option out counts as `true`),
   or `smb_analyzer` is listed in `modules.disable`.
 
-## What it can't see
+## What Slips and Zeek can't see
 
 - SMB encryption, unsupported commands, lost packets and changes made directly
   on the server.
