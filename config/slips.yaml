@@ -914,131 +914,120 @@ network_discovery:
 
 #############################
 smb_analyzer:
-  # Start the SMB behavior detector. It reads Zeek records, not packet bodies.
+  # Finds suspicious use of Windows file sharing (SMB). See docs/smb_detection.md.
   enabled: true
-  # Record the first read/write per file handle and file closes in new Zeek runs.
-  # Needed for executable writes, reported file sizes and rapid file changes.
+
+  # Extra details Zeek logs for this module, only in new Zeek runs:
+  #   - log_file_operations: file reads, writes and closes
+  #   - log_authentication_failures: failed SMB logins
   log_file_operations: true
-  # Keep failed SMB session-setup replies, without logging every SMB command.
-  # Needed when NTLM records do not contain a definite authentication result.
   log_authentication_failures: true
-  # Treat these TCP destination ports as SMB candidates. Other ports need RPC context.
-  ports: [139, 445]
-  # Count distinct scanned hosts, shares, failed logins and changed files over this
-  # many capture seconds. Shorter periods require more concentrated activity.
-  window_seconds: 60
-  # Connect scanning with later transfers, and executable writes with later service
-  # requests, for this many capture seconds. This is not a training period.
-  correlation_seconds: 900
-  # Accept records arriving this far behind the newest capture timestamp. Allows
-  # parallel parsing and long connections without mixing unrelated days of activity.
-  max_lateness_seconds: 1800
-  # Require this many distinct SMB targets before calling the behavior a scan.
-  scan_min_hosts: 20
-  # Scan confidence is based on distinct hosts: 95% requires twice this count
-  # (minimum 20) with at least 90% explicit failed SYNs; 100% requires ten times
-  # (minimum 100) and 95%. Then release probe records, retain a fixed 1 KiB
-  # distinct-host counter and 20 sample IDs, and report near 1000, 10000, etc.
-  # Missing SYN history cannot acquire full confidence from volume alone.
-  # At least this fraction of those targets must have failed to establish TCP.
-  # A successful connection to a busy file server does not count as a failed probe.
+
+  # Server ports that are treated as SMB.
+  smb_server_ports: [139, 445]
+
+  ## Time settings, in seconds of capture time
+
+  # Hosts, shares, failed logins and changed files are counted over this long.
+  counting_window_seconds: 60
+  # How far apart two related actions can be, like a scan and a later upload,
+  # or writing a program and then starting it as a service.
+  max_seconds_between_related_actions: 900
+  # Flows that arrive later than this, compared to the newest one, are ignored.
+  max_flow_delay_seconds: 1800
+  # The same evidence is not repeated for the same client for this long, unless
+  # its confidence goes up or a confirmed scan grows a lot.
+  seconds_before_repeating_evidence: 300
+  # How often scans are checked while only connections arrive. They are also
+  # checked after every scan_min_servers connection attempts.
+  connection_check_interval_seconds: 1
+
+  ## Scans and shares
+
+  # A scan needs this many different servers...
+  scan_min_servers: 20
+  # ...and at least this share (0 to 1) of the connections must fail.
   scan_min_failure_ratio: 0.8
-  # Broad share access: trigger at this many servers OR this many share names.
-  # One ordinary IPC$ or C$ access is insufficient.
-  share_min_hosts: 8
-  share_min_names: 10
-  # Require the same literal IP inside a share path to disagree with this many
-  # actual destination IPs before the medium-threat repeated-mismatch finding.
-  # Each individual mismatch is reported separately as SMB_SHARE_IP_MISMATCH.
-  mismatch_min_hosts: 3
-  # Raise suspected propagation only when repeated path mismatches also accompany
-  # probing or share access involving this many hosts. No fixed malware IP/domain.
-  propagation_min_hosts: 20
-  # Report an established SMB session sending OR receiving at least this many
-  # bytes. Default is 4 MiB. Ordinary volume is informational; sending this much
-  # with recent scanning or repeated mismatched share paths produces the stronger finding.
-  large_transfer_bytes: 4194304
-  # Report an accessed file whose recorded size reaches this many bytes (100 MiB).
-  # Reported file size does not prove the whole file was uploaded or downloaded.
+  # A share sweep needs this many servers, or this many different share names.
+  share_sweep_min_servers: 8
+  share_sweep_min_share_names: 10
+  # The same IP written in a share path must be sent to this many different
+  # servers. A single case is already reported as SMB_SHARE_IP_MISMATCH.
+  path_mismatch_min_servers: 3
+  # Spreading (propagation) is suspected when the mismatch above comes with
+  # this many scanned or opened servers.
+  propagation_min_servers: 20
+
+  ## Files and data
+
+  # An SMB connection that sends or receives this many bytes (4 MiB) is large.
+  large_connection_bytes: 4194304
+  # A file of this size or bigger (100 MiB) that is read, written or closed.
   large_file_bytes: 104857600
-  # Require this many distinct connections with explicit authentication failures.
-  # Duplicate NTLM/SMB reports for one connection count once. Unknown results,
-  # unfinished negotiations and TCP failures are not failed password attempts.
-  auth_min_failures: 10
-  # Count these SMB session-setup results as rejected credentials. Generic access
-  # denial, password expiry and unfinished negotiation are excluded by default.
+  # This many different files written, renamed or deleted.
+  rapid_changes_min_files: 30
+  # Possible ransomware needs BOTH this many renamed files and this many
+  # written or deleted files.
+  ransomware_min_renamed_files: 20
+  ransomware_min_written_or_deleted_files: 10
+
+  ## Failed logins
+
+  # This many connections with a failed login are reported as password guessing.
+  password_guessing_min_failed_logins: 10
+  # SMB reply statuses that count as a failed login.
   authentication_failure_statuses: [LOGON_FAILURE, WRONG_PASSWORD, NO_SUCH_USER]
-  # After enough failures, flag possible spraying across this many known accounts
-  # OR servers. Password values are unavailable; reuse of one password is unproven.
-  spray_min_accounts: 5
-  spray_min_hosts: 5
-  # Flag a burst affecting this many distinct files. Repeated chunks of one file
-  # cannot meet this threshold. Backups and bulk administration can also do this.
-  file_change_min_files: 30
-  # The stronger possible-ransomware finding requires BOTH this many distinct
-  # renamed files and this many files written/deleted during window_seconds.
-  # These records cannot establish encryption or see changes made only locally.
-  ransomware_min_renames: 20
-  ransomware_min_other_changes: 10
-  # Recognize these filename suffixes when correlating an executable write with
-  # a later remote service request. A filename alone does not prove execution.
+  # It is reported as password spraying if the failures use this many accounts
+  # or hit this many servers.
+  password_spraying_min_accounts: 5
+  password_spraying_min_servers: 5
+
+  ## Remote execution
+
+  # Remote execution is: a file with one of these endings is written to an admin
+  # share, then one of these service actions is requested on the same server.
   executable_extensions: [.exe, .dll, .scr, .ps1, .bat, .cmd, .vbs, .msi]
-  # Approved external SMB servers/subnets, e.g. [203.0.113.10/32]. Suppresses only
-  # external-connection findings. Other behaviors still run; use whitelist.conf
-  # for evidence-specific exceptions to known authorized activity.
-  external_allowed_networks: []
-  # Shares used to correlate executable writes with remote service requests.
   admin_shares: [admin$, c$]
-  # RPC operations considered service creation/start after an executable write.
-  # A request does not prove that Windows successfully executed the service.
   remote_service_operations: [CreateServiceW, CreateServiceA, CreateServiceWOW64W, StartServiceW, StartServiceA]
-  # Wait this many capture seconds before repeating the same rule for one source
-  # (or source/server for transfer/external/service findings). Limits alert floods.
-  # Stronger confidence for SMB_SCAN / SMB_SHARE_SWEEP bypasses this cooldown.
-  # Confirmed scans/share sweeps report powers-of-ten growth and reset after
-  # this many seconds without their qualifying probes/mappings. Share sweeps
-  # compact the confirmed dimension (distinct hosts or distinct share names).
-  # Other SMB correlations keep their own bounded records and unchanged rules.
-  cooldown_seconds: 300
-  # Recalculate scan counters after this many capture seconds or another
-  # scan_min_hosts probes (so a fast burst is detected immediately). SMB
-  # share, authentication and file events are evaluated immediately.
-  evaluation_interval_seconds: 1
-  # Resource ceilings. Evict older context when a ceiling is reached and report
-  # that loss of detection context. Raw events already saved on disk remain saved.
-  # Most initiating clients tracked at once; older client context is discarded.
-  max_sources: 256
-  # Most distinct targets, file actions, login results and correlations per client.
-  max_events_per_source: 2048
-  # Combined observation ceiling across all clients, to bound total memory use.
-  max_total_events: 32768
-  # Most connection summaries kept while joining SMB operations to their sessions.
-  max_sessions: 4096
-  # Most source/rule/server repeat timers retained to limit repeated findings.
-  max_cooldowns: 4096
-  # Each rule can be disabled or assigned a different threat/confidence below.
-  # Threat describes the seriousness of the behavior. Confidence describes how
-  # strongly the available records establish that behavior, NOT malware probability.
-  # Volume alone is info; combined propagation/execution-like behavior is high.
-  # For SMB_SCAN / SMB_SHARE_SWEEP, confidence is the starting value and grows
-  # with verified distinct hosts/shares; for other rules it stays fixed.
-  rules:
-    SMB_SCAN: {enabled: true, threat_level: medium, confidence: 0.85}
-    SMB_SHARE_SWEEP: {enabled: true, threat_level: medium, confidence: 0.8}
-    SMB_SHARE_PATH_MISMATCH: {enabled: true, threat_level: medium, confidence: 0.75}
-    # A literal IP in the requested share differs from the connected server IP.
-    # Report the first occurrence; cooldown_seconds limits repeats per source/server.
-    SMB_SHARE_IP_MISMATCH: {enabled: true, threat_level: low, confidence: 0.9}
-    SMB_SUSPECTED_PROPAGATION: {enabled: true, threat_level: high, confidence: 0.9}
-    SMB_EXTERNAL_CONNECTION: {enabled: true, threat_level: low, confidence: 0.8}
-    SMB_LARGE_TRANSFER: {enabled: true, threat_level: info, confidence: 0.95}
-    SMB_LARGE_FILE: {enabled: true, threat_level: info, confidence: 0.8}
-    SMB_SUSPICIOUS_TRANSFER: {enabled: true, threat_level: high, confidence: 0.85}
-    SMB_REMOTE_EXECUTION: {enabled: true, threat_level: high, confidence: 0.85}
-    SMB_PASSWORD_GUESSING: {enabled: true, threat_level: medium, confidence: 0.85}
-    SMB_PASSWORD_SPRAYING: {enabled: true, threat_level: high, confidence: 0.85}
-    SMB_RAPID_FILE_CHANGES: {enabled: true, threat_level: medium, confidence: 0.8}
-    SMB_RANSOMWARE_BEHAVIOR: {enabled: true, threat_level: high, confidence: 0.85}
+
+  # Public SMB servers you trust, for example [203.0.113.10/32]. Only silences
+  # SMB_EXTERNAL_CONNECTION. For other exceptions use config/whitelist.conf.
+  external_allowed_networks: []
+
+  ## Memory limits. When one is reached, the oldest information is forgotten
+  ## and Slips prints a warning.
+
+  # Clients tracked at the same time.
+  max_clients_kept_in_memory: 256
+  # Servers, files, logins, etc. remembered per client.
+  max_actions_kept_per_client: 2048
+  # The same, for all clients together. Also limits how many already checked
+  # flows are remembered.
+  max_actions_kept_for_all_clients: 32768
+  # SMB connections remembered.
+  max_smb_connections_kept_in_memory: 4096
+  # Recently sent evidence remembered, to avoid repeating it.
+  max_reported_evidence_kept_in_memory: 4096
+
+  # Change the threat level and confidence of each evidence. To turn an
+  # evidence off, add it to DisabledAlerts.disabled_detections.
+  # Confidence is how clearly the logs show the behavior, not how likely
+  # malware is. For SMB_SCAN and SMB_SHARE_SWEEP it is only the starting value.
+  threat_level_and_confidence_per_evidence:
+    SMB_SCAN: {threat_level: medium, confidence: 0.85}
+    SMB_SHARE_SWEEP: {threat_level: medium, confidence: 0.8}
+    SMB_SHARE_PATH_MISMATCH: {threat_level: medium, confidence: 0.75}
+    SMB_SHARE_IP_MISMATCH: {threat_level: low, confidence: 0.9}
+    SMB_SUSPECTED_PROPAGATION: {threat_level: high, confidence: 0.9}
+    SMB_EXTERNAL_CONNECTION: {threat_level: low, confidence: 0.8}
+    SMB_LARGE_CONNECTION: {threat_level: info, confidence: 0.95}
+    SMB_LARGE_FILE: {threat_level: info, confidence: 0.8}
+    SMB_SUSPICIOUS_UPLOAD: {threat_level: high, confidence: 0.85}
+    SMB_REMOTE_EXECUTION: {threat_level: high, confidence: 0.85}
+    SMB_PASSWORD_GUESSING: {threat_level: medium, confidence: 0.85}
+    SMB_PASSWORD_SPRAYING: {threat_level: high, confidence: 0.85}
+    SMB_RAPID_FILE_CHANGES: {threat_level: medium, confidence: 0.8}
+    SMB_RANSOMWARE_BEHAVIOR: {threat_level: high, confidence: 0.85}
 
 beacon_detector:
   # Finds connections that repeat on a regular schedule, like malware calling
@@ -1546,7 +1535,7 @@ DisabledAlerts:
   # INCOMPATIBLE_USER_AGENT, EXECUTABLE_MIME_TYPE, MULTIPLE_USER_AGENT,
   # SMB_SCAN, SMB_SHARE_SWEEP, SMB_SHARE_IP_MISMATCH, SMB_SHARE_PATH_MISMATCH,
   # SMB_SUSPECTED_PROPAGATION,
-  # SMB_EXTERNAL_CONNECTION, SMB_LARGE_TRANSFER, SMB_LARGE_FILE, SMB_SUSPICIOUS_TRANSFER,
+  # SMB_EXTERNAL_CONNECTION, SMB_LARGE_CONNECTION, SMB_LARGE_FILE, SMB_SUSPICIOUS_UPLOAD,
   # SMB_REMOTE_EXECUTION, SMB_PASSWORD_GUESSING, SMB_PASSWORD_SPRAYING,
   # SMB_RAPID_FILE_CHANGES, SMB_RANSOMWARE_BEHAVIOR,
   # HTTP_TRAFFIC, MALICIOUS_JARM, NETWORK_GPS_LOCATION_LEAKED,

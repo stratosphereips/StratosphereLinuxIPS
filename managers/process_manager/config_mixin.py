@@ -10,6 +10,7 @@ import yaml
 
 from modules.supported_module_names import Modules
 from slips_files.common.input_type import InputType
+from slips_files.common.slips_utils import utils
 
 ModuleDependencyMap = Dict[Modules, Tuple[Modules, ...]]
 
@@ -23,7 +24,7 @@ class ConfigMixin:
         (Modules.REGEX_GENERATOR, "regex_generator_enabled"),
         (Modules.ANOMALY_DETECTION_SERVICES, "service_anomaly_enabled"),
         (Modules.BEACON_DETECTOR, "is_beacon_detector_enabled"),
-        (Modules.SMB_ANALYZER, "smb_analyzer_enabled"),
+        (Modules.SMB_ANALYZER, "is_smb_analyzer_enabled"),
         (Modules.WEB_INTERFACE, "web_interface_enabled"),
     )
 
@@ -112,13 +113,7 @@ class ConfigMixin:
             return ""
         if isinstance(module_name, Enum):
             module_name = module_name.value
-        return (
-            str(module_name)
-            .replace(" ", "")
-            .replace("_", "")
-            .replace("-", "")
-            .lower()
-        )
+        return utils.normalize_module_name(str(module_name))
 
     def _convert_to_modules_enum_member(
         self, module_name: str

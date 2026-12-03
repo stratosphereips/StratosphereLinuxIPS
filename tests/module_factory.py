@@ -62,20 +62,33 @@ class ModuleFactory:
         return ARPScanDetector(ARPScanSettings(**settings))
 
     def create_smb_analyzer_obj(self, **settings: object) -> object:
-        """Create SMB analysis with real bounded state and mocked external services.
+        """
+        Creates an SMB analyzer with a mocked database. The detection code is
+        the real one.
 
-        :param settings: SMB configuration overrides.
-        :return: Module that does not connect to Redis or create workers.
+        Parameters:
+            settings: smb_analyzer options to use instead of the defaults.
         """
         from modules.smb_analyzer.smb_analyzer import SMBAnalyzer
+
         conf = Mock()
-        conf.read_configuration.side_effect = lambda section, key, default: settings.get(key, default)
+        conf.read_configuration.side_effect = (
+            lambda section, key, default: settings.get(key, default)
+        )
         db = Mock()
-        db.get_input_type.return_value = InputType.PCAP
+        db.is_running_non_stop.return_value = False
         with patch(MODULE_DB_MANAGER, return_value=db):
-            module = SMBAnalyzer(logger=Mock(), output_dir="output/unit_smb", redis_port=6379,
-                termination_event=Mock(), slips_args=SimpleNamespace(interface=[], growing=False),
-                conf=conf, ppid=12345, bloom_filters_manager=Mock())
+            module = SMBAnalyzer(
+                logger=Mock(),
+                output_dir="output/unit_smb",
+                redis_port=6379,
+                termination_event=Mock(),
+                slips_args=SimpleNamespace(interface=[], growing=False),
+                conf=conf,
+                ppid=12345,
+                bloom_filters_manager=Mock(),
+            )
+            module._setup()
         module.print = Mock()
         return module
 
