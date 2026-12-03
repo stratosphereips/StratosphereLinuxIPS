@@ -1,4 +1,4 @@
-> - This old RNN module is disabled by default. The `beaconing` module replaces it. See [its documentation](../../docs/beaconing.md).
+> - This old RNN module is disabled by default. The `beacon_detector` module replaces it. See [its documentation](../../docs/beacon_detector.md).
 > - Some bugs in how this module reads flows were fixed, but the model itself was not trained again.
 > - The results below are old. They were not measured on separate C2 captures, so don't rely on them.
 > - To train a new model, see [Training a new model](#training-a-new-model).
@@ -212,11 +212,11 @@ Model: "sequential"
   - `split` is `train`, `validation` or `test`.
   - `label` is `benign` or `c2`. A flow is not C2 just because its old label says `Botnet` or `Malware`.
   - Give the same `group` to rows that come from the same capture, and keep each capture in one split.
-- More details are in [docs/beaconing.md](../../docs/beaconing.md#the-old-rnn-module).
+- More details are in [docs/beacon_detector.md](../../docs/beacon_detector.md#the-old-rnn-module).
 
 ```bash
 python -m modules.rnn_cc_detection.training_code.train_optimization_optuna \
-  -D reviewed-labels.tsv -S output/beaconing/rnn_model.h5 --epochs 30 --trials 10
+  -D reviewed-labels.tsv -S output/beacon_detector/rnn_model.h5 --epochs 30 --trials 10
 ```
 
 - The new model uses the number zero only for padding. The letter numbers are saved in a `.h5.json` file next to the model.
@@ -258,4 +258,4 @@ This chain of states that we call the `behavioral model` highlight some of the c
 Looking at the letters it can be seen that this is a rather periodic connection, and effectively checking its flows we confirm that hypothesis. Using these type of models we are able to generate the behavioral characteristics of a large number of malicious actions.
 
 - This module only checks TCP flows.
-- The `beaconing` module also reports UDP connections that repeat, but its C2 model was trained on TCP only.
+- The `beacon_detector` module also reports UDP connections that repeat, but its C2 model was trained on TCP only.
