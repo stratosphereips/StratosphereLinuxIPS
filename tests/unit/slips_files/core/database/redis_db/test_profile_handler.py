@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
-from dataclasses import asdict
+from dataclasses import asdict, make_dataclass
 from unittest.mock import patch, MagicMock, call, Mock
 import json
 from tests.module_factory import ModuleFactory
@@ -1661,3 +1661,32 @@ def test_get_first_flow_time(hget_return_value, expected_first_flow_time):
     first_flow_time = handler.get_first_flow_time()
     handler.r.hget.assert_called_once_with("analysis", "file_start")
     assert first_flow_time == expected_first_flow_time
+
+
+@pytest.mark.parametrize(
+    "number_of_symbols,is_published", [(2, False), (3, True), (1500, True)]
+)
+def test_publish_new_letter_sends_only_the_last_500_symbols(
+    number_of_symbols: int, is_published: bool
+) -> None:
+    """
+    The rnn module only needs the newest symbols, so a long-lived connection
+    must not make the published msg grow forever.
+    """
+    handler = ModuleFactory().create_profile_handler_obj()
+    flow = make_dataclass("PredictionFlow", [("uid", str)])("test-uid")
+    handler.publish = MagicMock()
+
+    handler.publish_new_letter(
+        "a" * number_of_symbols,
+        "profile_192.168.1.2",
+        "timewindow1",
+        "8.8.8.8-443-tcp",
+        flow,
+    )
+
+    assert handler.publish.called == is_published
+    if is_published:
+        published_msg = json.loads(handler.publish.call_args.args[1])
+        assert len(published_msg["new_symbol"]) <= 500
+        assert published_msg["sequence_length"] == number_of_symbols

@@ -24,6 +24,7 @@ from slips_files.core.flows.zeek import (
     Software,
     FTP,
     Login,
+    PacketTiming,
 )
 
 from slips_files.core.input_profilers.zeek_to_slips_maps import (
@@ -42,9 +43,11 @@ from slips_files.core.input_profilers.zeek_to_slips_maps import (
     software_fields_to_slips_fields_map,
     weird_fields_to_slips_fields_map,
     login_fields_to_slips_fields_map,
+    packet_timing_fields_to_slips_fields_map,
 )
 
 LOG_MAP = {
+    "packet_timing.log": packet_timing_fields_to_slips_fields_map,
     "conn.log": conn_fields_to_slips_fields_map,
     "dns.log": dns_fields_to_slips_fields_map,
     "http.log": http_fields_to_slips_fields_map,
@@ -64,6 +67,7 @@ LOG_MAP = {
 
 # define a mapping of log types to their corresponding classes
 LINE_TYPE_TO_SLIPS_CLASS = {
+    "packet_timing.log": PacketTiming,
     "conn.log": Conn,
     "dns.log": DNS,
     "http.log": HTTP,

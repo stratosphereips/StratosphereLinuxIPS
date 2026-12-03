@@ -24,9 +24,6 @@ from slips_files.common.mac import classify_mac
 from slips_files.core.structures.flow_attributes import Role
 
 
-from slips_files.common.ips import IPV4_ANY
-
-
 class ProfileHandler:
     """
     Helper class for the Redis class in database.py
@@ -1215,7 +1212,11 @@ class ProfileHandler:
             return
 
         to_send = {
-            "new_symbol": new_symbol,
+            # the rnn model only reads the last 500 letters, so the older
+            # ones are not sent to keep this msg small. the full length is
+            # sent so the module knows how many letters are new.
+            "new_symbol": new_symbol[-500:],
+            "sequence_length": len(new_symbol),
             "profileid": profileid,
             "twid": twid,
             "tupleid": str(tupleid),

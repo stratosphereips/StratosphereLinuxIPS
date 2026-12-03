@@ -34,6 +34,11 @@ tr:nth-child(even) {
     <th>Status</th>
   </tr>
   <tr>
+    <td>Beacon Detector</td>
+    <td>Finds connections that repeat on a regular schedule, and the ones that look like malware C2. Replaces the RNN C&C Detection module, which is now disabled by default. See <a href="beaconing.html">the beaconing docs</a>.</td>
+    <td>✅</td>
+  </tr>
+  <tr>
     <td>ARP</td>
     <td>Finds ARP scans and MITM with ARP in the local networrk.</td>
     <td>✅</td>
@@ -279,6 +284,10 @@ The hash should be your 64 character API Key.
 The path of the file can be modified by changing the ```RiskIQ_credentials_path``` parameter in ```config/slips.yaml```
 
 ## RNN C&C Detection Module
+
+- This old module is disabled by default. The [beaconing module](beacon_detector.md) replaces it.
+- It is still there, so that the two can be compared. The text below describes it.
+- The [original review](cc_detection_strategy.md) explains what was wrong with it.
 
 This module is used to detect command and control channels in a network by analyzing the features of the network flows and representing them as Stratosphere Behavioral Letters(Stratoletters). This is achieved through the use of a recurrent neural network, which is trained on these letters to identify and classify potential C&C traffic.
 

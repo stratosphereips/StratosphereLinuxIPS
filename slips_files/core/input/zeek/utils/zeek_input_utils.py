@@ -13,6 +13,7 @@ from pathlib import Path
 from re import split
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from modules.supported_module_names import Modules
 from slips_files.common.parsers.analysis_config import (
     is_isolated_run,
 )
@@ -577,7 +578,50 @@ class ZeekInputUtils:
         )
 
         cmd = builder.build(pcap_or_interface, tcpdump_filter=tcpdump_filter)
+        cmd.extend(self._get_packet_timing_zeek_args())
         return cmd
+
+    def _is_beacon_detector_going_to_run(self) -> bool:
+        """
+        Returns True if beacon_detector.enabled is true in slips.yaml and the
+        module is not listed in modules.disable.
+        """
+        conf = self.input.conf
+        disabled_modules = conf.read_configuration("modules", "disable", [])
+        return (
+            conf.is_beacon_detector_enabled()
+            and Modules.BEACON_DETECTOR.value not in disabled_modules
+        )
+
+    def _get_packet_timing_zeek_args(self) -> List[str]:
+        """
+        Returns the extra zeek arguments that make zeek write
+        packet_timing.log for the beaconing module. Returns an empty list
+        when packet timing is disabled, so zeek doesn't do work nobody
+        reads.
+        """
+        if not self._is_beacon_detector_going_to_run():
+            return []
+        # imported here because importing the beaconing module at the top
+        # of this file would load it even when it's disabled
+        from modules.beacon_detector.detection_settings_reader import (
+            RepeatingPacketSettings,
+        )
+
+        # read the settings the same way the beaconing module does, so a
+        # config file without a packet_timing section gets the same default
+        # here and there. otherwise the module waits for a log that zeek
+        # never writes.
+        packet_timing_settings = RepeatingPacketSettings.from_config(
+            self.input.conf
+        )
+        if not packet_timing_settings.enabled:
+            return []
+        return [
+            os.path.join(os.getcwd(), "zeek-scripts", "packet-timing.zeek"),
+            "-e",
+            packet_timing_settings.get_zeek_overrides(),
+        ]
 
     def run_zeek(
         self,

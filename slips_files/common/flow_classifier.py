@@ -28,6 +28,7 @@ from slips_files.core.flows.zeek import (
     Software,
     Weird,
     Login,
+    PacketTiming,
 )
 
 
@@ -41,6 +42,7 @@ class FlowClassifier:
 
     def __init__(self):
         self.flow_map: Dict[str, Type] = {
+            "packet_timing": PacketTiming,
             "conn": Conn,
             "dns": DNS,
             "http": HTTP,

@@ -297,6 +297,8 @@ modules:
   # ml_linear_model, ml_online_model
   disable:
     - template
+    # The beacon_detector module replaces this old module. Remove this line to run both.
+    - rnn_cc_detection
 
   # For each line in timeline file there is a timestamp.
   # By default the timestamp is seconds in unix time. However
@@ -909,6 +911,64 @@ network_discovery:
   dhcp_min_addresses: 4
 
 #############################
+
+beacon_detector:
+  # Finds connections that repeat on a regular schedule, like malware calling
+  # its C2 server. Restart Slips after changing this.
+  enabled: true
+
+  packet_timing:
+    # Also look for small messages that repeat inside one long TCP connection.
+    # Uses some extra CPU per packet.
+    enabled: true
+    # Also look at pure ACKs and TCP keepalives. They can only set info
+    # evidence. Leave off for less noise.
+    include_acks: false
+    # Ports where TLS is expected. Regular small messages with no known
+    # protocol on these ports set a stronger evidence. Empty list turns it off.
+    expected_tls_ports: [443]
+    # Threat level of that stronger evidence: info, low, medium, high or
+    # critical. Lower it so it adds less to the score of the host.
+    suspicious_threat_level: medium
+
+  # How many connections are needed before Slips checks for a schedule.
+  # Higher gives fewer false matches, but slow beacons take longer to find.
+  # Range: 6-512.
+  min_connections: 12
+  # Seconds the connections must cover. This stops a short burst from looking
+  # like a beacon. Lower it for short tests. Range: 0-31536000.
+  min_span_seconds: 30.0
+  # Shortest repeat interval to look for, in seconds. Lower also matches fast
+  # loops of normal programs. Range: 0.001-86400.
+  min_period_seconds: 0.1
+  # Longest repeat interval to look for, in seconds. For beacons that are
+  # days apart, raise retention_hours too. Range: 0.001-604800.
+  max_period_seconds: 86400.0
+  # How far a connection can be from its schedule. 0.25 allows 25% earlier or
+  # later. Higher finds less regular beacons, and more normal traffic.
+  # Range: 0.01-0.45.
+  jitter_tolerance: 0.25
+  # Part of the connections that must follow the schedule. 0.8 means 80%.
+  # Lower allows more interruptions, and gives more false matches.
+  # Range: 0.6-1.
+  min_support: 0.8
+  # Hours that connections are remembered, also after a restart with the same
+  # output directory. Can't be shorter than max_period_seconds. 12 connections
+  # that are one day apart need at least 264. Range: 1-8760.
+  retention_hours: 72.0
+  # Seconds before a beacon that stopped and came back is reported again.
+  # A beacon that keeps going, or changes its schedule, is reported sooner.
+  # Range: 1-2592000.
+  alert_cooldown_seconds: 3600.0
+  # Model used to check if a beacon looks like known malware C2.
+  # Set to '' to only report the beacons, without this check.
+  model_file: modules/beacon_detector/c2_pattern_model.json
+  # Lowest score needed to report a beacon as suspected C2. The score is not
+  # the chance of an infection. Higher gives fewer evidence and misses more
+  # C2. Range: 0.5-1.
+  c2_score_threshold: 0.5
+
+#############################
 anomaly_detection_https:
   # Number of initial hours used to train the baseline model assuming benign traffic.
   # If set to 0, detection starts immediately and baseline is learned online.
@@ -1252,6 +1312,10 @@ EvidenceSignals:
   # they are emitted by anomaly-detection modules. You can also override
   # additional evidence types here.
   overrides:
+    PERIODIC_CONNECTION: DAMP
+    SUSPECTED_C2_CHANNEL: DAMP
+    PERIODIC_PACKETS: DAMP
+    SUSPICIOUS_PACKET_HEARTBEAT: DAMP
     ANOMALOUS_FLOW: DAMP
     MALICIOUS_FLOW: DAMP
     UNSOLICITED_ARP: DAMP

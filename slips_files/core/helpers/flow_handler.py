@@ -223,3 +223,19 @@ class FlowHandler:
         to_send = json.dumps(to_send)
         self.db.publish("new_login", to_send)
         self.db.add_altflow(self.flow, self.profileid, self.twid, "benign")
+
+    def handle_packet_timing(self) -> None:
+        """
+        Stores the packet timing line and tells the beaconing module about it.
+        """
+        self.db.add_altflow(self.flow, self.profileid, self.twid, "benign")
+        self.db.publish(
+            "new_packet_timing",
+            json.dumps(
+                {
+                    "profileid": self.profileid,
+                    "twid": self.twid,
+                    "flow": asdict(self.flow),
+                }
+            ),
+        )
