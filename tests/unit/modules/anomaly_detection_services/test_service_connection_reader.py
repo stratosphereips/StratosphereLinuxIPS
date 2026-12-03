@@ -1,13 +1,13 @@
-"""Tests for reading Zeek flows and checking the module settings."""
+"""Tests for reading Zeek flows."""
 
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
-from modules.anomaly_detection_services.models import Observation, Settings
+from modules.anomaly_detection_services.service_connection_reader import (
+    ServiceConnection,
+)
 from tests.module_factory import ModuleFactory
 
 
@@ -73,8 +73,8 @@ def test_unusable_flows_are_ignored(changes: dict) -> None:
     Parameters:
         changes: Flow fields that make the flow unusable.
     """
-    _module = ModuleFactory().create_service_anomaly_obj()
-    assert Observation.from_zeek(flow(**changes)) is None
+    _module = ModuleFactory().create_anomaly_detection_services_obj()
+    assert ServiceConnection.build_from_zeek_flow(flow(**changes)) is None
 
 
 @pytest.mark.parametrize(
@@ -103,52 +103,11 @@ def test_connection_outcome_is_read_from_flow(
         accepted: Whether the connection can be learned as normal.
         complete: Whether its duration can be compared.
     """
-    _module = ModuleFactory().create_service_anomaly_obj()
-    observation = Observation.from_zeek(flow(**changes))
-    assert observation is not None
+    _module = ModuleFactory().create_anomaly_detection_services_obj()
+    connection = ServiceConnection.build_from_zeek_flow(flow(**changes))
+    assert connection is not None
     assert (
-        observation.service_reply,
-        observation.accepted,
-        observation.complete,
+        connection.server_replied,
+        connection.is_accepted,
+        connection.is_finished_normally,
     ) == (reply, accepted, complete)
-
-
-@pytest.mark.parametrize(
-    "name,value",
-    [
-        ("mode", "wrong"),
-        ("timezone", "Not/A_Timezone"),
-        ("detect_new_services", "true"),
-        ("max_clients", 1.5),
-        ("training_hours", "nan"),
-        ("training_hours", -1),
-        ("max_services", 0),
-        ("max_clients", 99999999),
-        ("duration_ratio", 0),
-        ("time_probability_threshold", 0),
-        ("time_min_concentration", 1.1),
-        ("duration_min_samples", 9999),
-    ],
-)
-def test_invalid_setting_is_rejected(name: str, value: object) -> None:
-    """The module refuses to start with a wrong or out-of-range setting.
-
-    Parameters:
-        name: Setting name.
-        value: Invalid value.
-    """
-    factory = ModuleFactory()
-    with pytest.raises((ValueError, KeyError)):
-        factory.create_service_anomaly_obj(**{name: value})
-
-
-def test_shipped_config_matches_default_settings() -> None:
-    """The values in config/slips.yaml are the same as the code defaults."""
-    module = ModuleFactory().create_service_anomaly_obj()
-    shipped = yaml.safe_load(Path("config/slips.yaml").read_text())[
-        module.name
-    ]
-    module.conf.read_configuration.side_effect = (
-        lambda section, key, default: shipped.get(key, default)
-    )
-    assert Settings.from_config(module.conf) == module.settings

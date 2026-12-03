@@ -688,11 +688,11 @@ class ConfigParser(object):
             enabled = self.read_configuration("beaconing", "enabled", True)
         return enabled is True
 
-    def service_anomaly_enabled(self) -> bool:
-        """Check the service anomaly feature flag.
-
-        Returns:
-            Whether the module is enabled unless explicitly disabled.
+    def is_anomaly_detection_services_enabled(self) -> bool:
+        """
+        Returns True if anomaly_detection_services.enabled is true or not
+        set in slips.yaml. Anything other than a real boolean true counts
+        as disabled.
         """
         return (
             self.read_configuration(

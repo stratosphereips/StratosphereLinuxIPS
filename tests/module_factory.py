@@ -157,42 +157,54 @@ class ModuleFactory:
         module.print = Mock()
         return module
 
-    def create_service_anomaly_obj(
-        self, output_dir: str = "output/unit_service_anomaly", **settings: object
+    def create_anomaly_detection_services_obj(
+        self,
+        output_dir: str = "output/unit_anomaly_detection_services",
+        is_live_capture: bool = True,
+        **settings: object,
     ) -> "AnomalyDetectionServices":
-        """Create the service detector without opening Redis or model files.
+        """
+        Creates the service anomaly module with a mocked database. The
+        checking code is the real one.
 
         Parameters:
-            output_dir: Isolated test output directory.
-            settings: Overrides for the module's detector settings.
-
-        Returns:
-            Module with mocked external services and real detector objects.
+            output_dir: where this test may write.
+            is_live_capture: False to act as if slips reads an old file.
+            settings: module options to use instead of the defaults.
         """
         from modules.anomaly_detection_services.anomaly_detection_services import (
             AnomalyDetectionServices,
         )
 
         conf = Mock()
-        conf.read_configuration.side_effect = lambda section, key, default: settings.get(key, default)
+        conf.read_configuration.side_effect = (
+            lambda section, key, default: settings.get(key, default)
+        )
         conf.permanent_dir.return_value = os.path.join(output_dir, "permanent")
         db = Mock()
-        db.get_input_type.return_value = InputType.INTERFACE
+        db.get_input_type.return_value = (
+            InputType.INTERFACE if is_live_capture else InputType.PCAP
+        )
         db.get_network_state.return_value = {
-            "gateway_mac": "aa:bb:cc:dd:ee:ff", "local_network": "192.0.2.0/24",
+            "gateway_mac": "aa:bb:cc:dd:ee:ff",
+            "local_network": "192.0.2.0/24",
             "changed_at": 0,
         }
         db.get_mac_addr_from_profile.return_value = None
         with patch(MODULE_DB_MANAGER, return_value=db):
             module = AnomalyDetectionServices(
-                logger=Mock(), output_dir=output_dir, redis_port=6379,
+                logger=Mock(),
+                output_dir=output_dir,
+                redis_port=6379,
                 termination_event=Mock(),
                 slips_args=SimpleNamespace(interface=["eth0"], growing=False),
-                conf=conf, ppid=12345, bloom_filters_manager=Mock(),
+                conf=conf,
+                ppid=12345,
+                bloom_filters_manager=Mock(),
             )
             module._setup()
         module.print = Mock()
-        module._capture_started = 0.0
+        module.capture_start_time = 0.0
         return module
 
     def __init__(self):

@@ -1,521 +1,514 @@
-"""Detect newly active services, unexpected clients, hours and flow lengths."""
+"""Reads Zeek connections and sets an evidence for a new local service, a
+new client of a service, an unusual hour or an unusual connection length."""
 
-import ipaddress
 import json
 import sqlite3
 import time
-from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import replace
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from modules.supported_module_names import Modules
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.input_type import InputType
-from slips_files.common.mac import classify_mac, normalize_mac
 from slips_files.common.slips_utils import utils
-from slips_files.core.structures.evidence import (
-    Attacker,
-    Direction,
-    Evidence,
-    EvidenceType,
-    IoCType,
-    Method,
-    ProfileID,
-    Proto,
-    ThreatLevel,
-    TimeWindow,
-    Victim,
-)
 
-from .baseline import ServiceDetector
-from .models import Observation, Settings
-from .store import BaselineStore
-from .hosts import HostInventory
+from .detection_settings_reader import ServiceAnomalySettings
+from .device_identifier import DeviceIdentifier
+from .learned_habits_saver import LearnedHabitsSaver
+from .new_service_finder import NewServiceFinder
+from .service_connection_reader import ServiceConnection
+from .service_evidence_reporter import ServiceEvidenceReporter
+from .service_habit_checker import ServiceHabitChecker
+
+# how many flows one main() call handles at most
+MAX_FLOWS_PER_LOOP = 32
+CAPTURE_HOST_CHECK_SECONDS = 5
+WARNING_INTERVAL_SECONDS = 60
+# sqlite's "database is busy" error code
+SQLITE_BUSY = 5
+# flows with these labels are checked but never learned
+ATTACK_LABELS = {"malicious", "malware", "attack"}
+DATABASE_FILE_NAME = "baseline.sqlite"
 
 
 class AnomalyDetectionServices(IModule):
-    """Learn independent service relationships from arriving connection logs."""
+    """
+    Learns how the local services are normally used and reports changes.
+
+    Usage:
+    - Started by slips. It reads new_flow and sets Anomalous Flow
+      evidence.
+
+    Why it is needed:
+    - A new open port, an unknown client or a connection at a strange hour
+      can't be seen by looking at one flow without knowing what is normal.
+    """
 
     name = Modules.ANOMALY_DETECTION_SERVICES.value
-    description = "Finds new local services and learns clients, hours and connection lengths"
+    description = (
+        "Finds new local services and unusual clients, hours and "
+        "connection lengths"
+    )
     authors = ["Sebastian Garcia"]
 
     def init(self) -> None:
-        """Initialize bounded caches without opening a baseline database."""
-        self.settings = Settings.from_config(self.conf)
-        self.detector = ServiceDetector(self.settings)
-        self.host_inventory = HostInventory(self.settings)
-        self.store: BaselineStore | None = None
-        self.live = self.db.get_input_type() == InputType.INTERFACE or bool(
-            getattr(self.args, "growing", False)
+        """Reads the settings and starts with nothing learned."""
+        self.settings = ServiceAnomalySettings.read_from_config(self.conf)
+        self.habit_checker = ServiceHabitChecker(self.settings)
+        self.new_service_finder = NewServiceFinder(self.settings)
+        # opened in pre_main
+        self.saver: LearnedHabitsSaver | None = None
+        # True for an interface or a growing zeek dir, not for old files
+        self.is_live_capture = (
+            self.db.get_input_type() == InputType.INTERFACE
+            or bool(getattr(self.args, "growing", False))
         )
         self.interfaces = getattr(self.args, "interface", []) or []
         if isinstance(self.interfaces, str):
             self.interfaces = [self.interfaces]
-        self.run_scope = f"run:{self.parent_output_dir}:{self.ppid}"
-        self._networks: OrderedDict[str, tuple[float, dict]] = OrderedDict()
-        self._identities: OrderedDict[tuple, tuple[float, str]] = OrderedDict()
-        self._next_flush = 0.0
-        self._next_warning = 0.0
-        self._next_host_refresh = 0.0
-        self._capture_started = time.time()
+        self.this_run_network_id = f"run:{self.parent_output_dir}:{self.ppid}"
+        self.device_identifier = DeviceIdentifier(
+            self.db,
+            self.is_live_capture,
+            self.interfaces,
+            self.this_run_network_id,
+        )
+        self.evidence_reporter = ServiceEvidenceReporter(self.db)
+        self.next_save_time = 0.0
+        self.next_allowed_warning_time = 0.0
+        self.next_capture_host_check_time = 0.0
+        self.capture_start_time = time.time()
 
     def subscribe_to_channels(self) -> None:
-        """Consume connection records through the existing flow channel."""
+        """Subscribes to connections."""
         self.channels = {"new_flow": self.db.subscribe("new_flow")}
 
     def pre_main(self) -> None:
-        """Open live persistent state or an isolated offline-run checkpoint."""
+        """Gives up root, then loads what was learned before."""
         utils.drop_root_privs_permanently()
+        self.saver = LearnedHabitsSaver(
+            self._get_database_path(), self.settings
+        )
+        self.habit_checker.restore_saved_services(self.saver.load_services())
+        self.new_service_finder.restore_saved_hosts(self.saver.load_hosts())
+        self._record_capture_host_activity()
+        self._print_startup_summary()
+
+    def _get_database_path(self) -> Path:
+        """
+        Returns where to save. Live captures keep learning between runs,
+        old files keep it in their own output dir.
+        """
         root = (
             Path(self.conf.permanent_dir())
-            if self.live
+            if self.is_live_capture
             else Path(self.parent_output_dir)
         )
-        self.store = BaselineStore(
-            root / self.name / "baseline.sqlite", self.settings
-        )
-        self.detector.restore(self.store.load())
-        self.host_inventory.restore(self.store.load_hosts())
-        self._refresh_local_hosts()
+        return root / self.name / DATABASE_FILE_NAME
+
+    def _print_startup_summary(self) -> None:
+        """Prints the main settings and how much was loaded."""
         self.print(
             f"Service anomaly mode={self.settings.mode}; "
-            f"restored {len(self.detector.services)} services and "
-            f"{self.detector.client_count} clients; timezone={self.settings.timezone}; "
+            f"restored {len(self.habit_checker.services)} services and "
+            f"{self.habit_checker.total_client_count} clients; "
+            f"timezone={self.settings.timezone}; "
             f"new services={self.settings.detect_new_services}; "
             f"host training={self.settings.training_hours:g} hours; "
-            f"restored {len(self.host_inventory.hosts)} local hosts",
+            f"restored {len(self.new_service_finder.hosts)} local hosts",
             1,
             0,
         )
 
-    def _network(self, observation: Observation) -> tuple[str, dict, bool]:
-        """Resolve packet-time network context using a bounded live cache.
-
-        Parameters:
-            observation: Flow whose interface and timestamp identify context.
-
-        Returns:
-            Network scope, recorded state, and whether current MAC lookup is safe.
+    def _record_capture_host_activity(self) -> None:
         """
-        return self._network_at(observation.interface, observation.timestamp)
-
-    def _network_at(
-        self, interface: str, timestamp: float
-    ) -> tuple[str, dict, bool]:
-        """Resolve cached network state for a flow or a quiet capture interface.
-
-        Parameters:
-            interface: Monitored interface.
-            timestamp: Flow time or current capture time.
-
-        Returns:
-            Network scope, matching state and whether it is current.
+        Starts learning the computer slips runs on, even if nobody connects
+        to it. Only for live captures.
         """
-        if not self.live:
-            return self.run_scope, {}, False
-        if interface == "default" and len(self.interfaces) == 1:
-            interface = self.interfaces[0]
-        now = time.monotonic()
-        cached = self._networks.get(interface)
-        if cached is None or cached[0] <= now:
-            state = self.db.get_network_state(interface) or {}
-            if not isinstance(state, dict):
-                state = {}
-            self._networks[interface] = now + 5, state
-            if len(self._networks) > 16:
-                self._networks.popitem(last=False)
-        else:
-            state = cached[1]
-        current = timestamp >= float(state.get("changed_at") or 0)
-        if not current:
-            candidates = [
-                item
-                for item in state.get("history", [])
-                if isinstance(item, dict)
-                and float(item.get("changed_at") or 0) <= timestamp
-            ]
-            state = max(
-                candidates,
-                key=lambda item: float(item.get("changed_at") or 0),
-                default={},
-            )
-        gateway = normalize_mac(state.get("gateway_mac"))
-        scope = (
-            f"gateway:{gateway}:{state.get('local_network', '')}"
-            if gateway
-            else self.run_scope
-        )
-        return scope, state, current
-
-    def _refresh_local_hosts(self) -> None:
-        """Start the capture computer's clock even without inbound traffic."""
-        if not self.live or not self.settings.detect_new_services:
+        if not self.is_live_capture or not self.settings.detect_new_services:
             return
         now = time.monotonic()
-        if now < self._next_host_refresh:
+        if now < self.next_capture_host_check_time:
             return
-        self._next_host_refresh = now + 5
+        self.next_capture_host_check_time = now + CAPTURE_HOST_CHECK_SECONDS
         timestamp = time.time()
         for interface in self.interfaces:
-            scope, state, current = self._network_at(interface, timestamp)
-            addresses = [state.get("host_ip", "")] + [
-                item.get("ip", "")
-                for item in state.get("addresses", [])
-                if isinstance(item, dict)
-            ]
-            for ip in dict.fromkeys(addresses):
-                if not ip or not self._is_local_host(ip, state):
-                    continue
-                identity = self._endpoint_identity(
-                    ip, state.get("mac", ""), scope, state, current
-                )
-                host = self.host_inventory.observe_host(
-                    scope,
-                    identity,
-                    ip,
-                    max(
-                        self._capture_started,
-                        float(state.get("changed_at") or 0),
-                    ),
-                )
-                if host is not None:
-                    saved = self.host_inventory.hosts[host]
-                    saved.last_seen = max(saved.last_seen, timestamp)
+            self._record_interface_host_activity(interface, timestamp)
 
-    def _is_local_host(self, ip: str, state: dict) -> bool:
-        """Limit newly active service findings to locally monitored computers.
-
+    def _record_interface_host_activity(
+        self, interface: str, timestamp: float
+    ) -> None:
+        """
         Parameters:
-            ip: Endpoint address.
-            state: Interface addressing at capture time.
+            interface: a monitored interface.
+            timestamp: the current time.
+        """
+        network_id, state, is_current = (
+            self.device_identifier.get_network_context(interface, timestamp)
+        )
+        started_at = max(
+            self.capture_start_time, float(state.get("changed_at") or 0)
+        )
+        for ip in self._get_interface_ips(state):
+            if not ip or not self.device_identifier.is_local_host(ip, state):
+                continue
+            device_id = self.device_identifier.get_device_id(
+                ip, state.get("mac", ""), network_id, state, is_current
+            )
+            host_key = self.new_service_finder.record_host_activity(
+                network_id, device_id, ip, started_at
+            )
+            if host_key is not None:
+                self.new_service_finder.update_host_last_seen(
+                    host_key, timestamp
+                )
+
+    @staticmethod
+    def _get_interface_ips(state: dict) -> Iterable[str]:
+        """
+        Parameters:
+            state: network details of an interface.
 
         Returns:
-            True for a monitored subnet or a private host in recorded input.
+            the IPs of this computer on it, without repeats.
         """
-        address = ipaddress.ip_address(ip)
-        if (
-            address.is_multicast
-            or address.is_unspecified
-            or address.is_loopback
-        ):
-            return False
-        if not self.live:
-            return address.is_private and not address.is_reserved
-        networks = [state.get("local_network", "")] + [
-            item.get("network", "")
+        ips = [state.get("host_ip", "")] + [
+            item.get("ip", "")
             for item in state.get("addresses", [])
             if isinstance(item, dict)
         ]
-        for cidr in networks:
-            try:
-                network = ipaddress.ip_network(cidr, strict=False)
-            except ValueError:
-                continue
-            if address in network:
-                return not (
-                    network.version == 4
-                    and network.prefixlen < 31
-                    and address
-                    in {
-                        network.network_address,
-                        network.broadcast_address,
-                    }
-                )
-        return False
-
-    def _endpoint_identity(
-        self, ip: str, mac: str, scope: str, state: dict, current: bool
-    ) -> str:
-        """Use a MAC only for a confirmed local endpoint, excluding next hops.
-
-        Parameters:
-            ip: Endpoint address.
-            mac: Captured endpoint hardware address, if present.
-            scope: Verified network or isolated run identity.
-            state: Network settings at flow time.
-            current: Whether consulting current profile metadata is safe.
-
-        Returns:
-            MAC-based local identity or a network-scoped address fallback.
-        """
-        address = ipaddress.ip_address(ip)
-        try:
-            network = ipaddress.ip_network(
-                state.get("local_network", ""), strict=False
-            )
-            local = address in network or address.is_link_local
-        except ValueError:
-            local = False
-        if self.live:
-            local = local or self._is_local_host(ip, state)
-        fallback = f"ip:{ip}"
-        if not local:
-            return fallback
-        mac = normalize_mac(mac)
-        cache_key = scope, ip, mac, current
-        now = time.monotonic()
-        cached = self._identities.get(cache_key)
-        if cached and cached[0] > now:
-            return cached[1]
-        if not mac and current:
-            mac = normalize_mac(
-                self.db.get_mac_addr_from_profile(f"profile_{ip}")
-            )
-        identity = fallback
-        if classify_mac(mac) in {
-            "locally_administered",
-            "universally_administered",
-        } and mac != normalize_mac(state.get("gateway_mac")):
-            identity = f"mac:{mac}"
-        self._identities[cache_key] = (
-            now + (60 if identity != fallback else 5),
-            identity,
-        )
-        self._identities.move_to_end(cache_key)
-        if len(self._identities) > 4096:
-            self._identities.popitem(last=False)
-        return identity
+        return dict.fromkeys(ips)
 
     def handle_flow(self, payload: dict[str, Any]) -> None:
-        """Adapt a flow, resolve identities and emit at most one evidence.
+        """
+        Checks one connection and sets at most one evidence for it.
 
         Parameters:
-            payload: Decoded new_flow message.
+            payload: a new_flow message.
         """
         flow = payload.get("flow")
         if not isinstance(flow, dict):
             return
+        timewindow_number = self._read_timewindow_number(payload)
+        connection = self._read_connection(flow)
+        if timewindow_number is None or connection is None:
+            return
+        network_id, state, is_current = (
+            self.device_identifier.get_network_context(
+                connection.interface, connection.start_time
+            )
+        )
+        if self.device_identifier.is_broadcast_on_local_network(
+            (connection.client_ip, connection.server_ip), state
+        ):
+            return
+        server_id = self.device_identifier.get_device_id(
+            connection.server_ip,
+            flow.get("dmac", ""),
+            network_id,
+            state,
+            is_current,
+        )
+        client_id = self.device_identifier.get_device_id(
+            connection.client_ip,
+            flow.get("smac", ""),
+            network_id,
+            state,
+            is_current,
+        )
+        reasons = self._find_reasons(
+            connection,
+            (network_id, state),
+            (client_id, server_id),
+            not self._is_labeled_as_attack(payload, flow),
+        )
+        if reasons:
+            self.evidence_reporter.set_service_anomaly_evidence(
+                connection, timewindow_number, reasons
+            )
+
+    @staticmethod
+    def _read_timewindow_number(payload: dict[str, Any]) -> int | None:
+        """
+        Parameters:
+            payload: a new_flow message.
+
+        Returns:
+            the number from "timewindowN", or None if it is missing.
+        """
         try:
-            window = int(str(payload["twid"]).replace("timewindow", ""))
+            return int(str(payload["twid"]).replace("timewindow", ""))
         except (ValueError, TypeError, KeyError):
-            return
-        observation = Observation.from_zeek(flow)
-        if observation is None:
-            return
+            return None
+
+    def _read_connection(
+        self, flow: dict[str, Any]
+    ) -> ServiceConnection | None:
+        """
+        Parameters:
+            flow: the flow fields.
+
+        Returns:
+            the connection, with the real interface name when slips listens
+            on only one. None if the flow can't be used.
+        """
+        connection = ServiceConnection.build_from_zeek_flow(flow)
         if (
-            self.live
-            and observation.interface == "default"
+            connection is not None
+            and self.is_live_capture
+            and connection.interface == "default"
             and len(self.interfaces) == 1
         ):
-            observation = replace(observation, interface=self.interfaces[0])
-        scope, state, current = self._network(observation)
-        try:
-            network = ipaddress.ip_network(
-                state.get("local_network", ""), strict=False
-            )
-        except ValueError:
-            network = None
-        if network and network.version == 4 and network.prefixlen < 31:
-            if any(
-                ipaddress.ip_address(ip)
-                in {network.broadcast_address, network.network_address}
-                for ip in (observation.client_ip, observation.server_ip)
-            ):
-                return
-        server = self._endpoint_identity(
-            observation.server_ip, flow.get("dmac", ""), scope, state, current
-        )
-        client = self._endpoint_identity(
-            observation.client_ip, flow.get("smac", ""), scope, state, current
-        )
-        key = json.dumps(
-            [scope, server, observation.proto, observation.server_port],
-            separators=(",", ":"),
-        )
+            return replace(connection, interface=self.interfaces[0])
+        return connection
+
+    @staticmethod
+    def _is_labeled_as_attack(
+        payload: dict[str, Any], flow: dict[str, Any]
+    ) -> bool:
+        """
+        Parameters:
+            payload: a new_flow message.
+            flow: its flow fields.
+
+        Returns:
+            True if the flow is labeled as an attack.
+        """
         labels = {
             str(payload.get("label") or "").casefold(),
             str(flow.get("ground_truth_label") or "").casefold(),
         }
-        previous = self.detector.services.get(key)
-        previously_known = (
-            previous is not None
-            and previous.summary.count > 0
-            and previous.last_seen
-            >= observation.timestamp - self.settings.retention_days * 86400
-        )
-        duplicate = observation.uid in self.detector.seen
-        allow_learning = not bool(labels & {"malicious", "malware", "attack"})
-        reasons = []
-        unexpected_service = False
-        if self.settings.detect_new_services and not duplicate:
-            for ip, identity in (
-                (observation.client_ip, client),
-                (observation.server_ip, server),
-            ):
-                if not self._is_local_host(ip, state):
-                    continue
-                if (
-                    ip == observation.server_ip
-                    and not observation.service_reply
-                ):
-                    continue
-                host = self.host_inventory.observe_host(
-                    scope,
-                    identity,
-                    ip,
-                    (
-                        max(observation.timestamp, self._capture_started)
-                        if self.live
-                        else observation.timestamp
-                    ),
-                )
-                if host is None or ip != observation.server_ip:
-                    continue
-                reason = self.host_inventory.check_service(
-                    host,
-                    observation.proto,
-                    observation.server_port,
-                    observation.timestamp,
-                    allow_learning=allow_learning,
-                    previously_known=previously_known,
-                )
-                if reason:
-                    reasons.append(reason)
-                port = self.host_inventory.hosts[host].ports.get(
-                    f"{observation.proto}:{observation.server_port}"
-                )
-                unexpected_service = port is not None and not port["normal"]
-        reasons.extend(
-            self.detector.process(
-                observation,
-                key,
-                client,
-                allow_learning=allow_learning and not unexpected_service,
-            )
-        )
-        if reasons:
-            self._emit(observation, window, reasons)
+        return bool(labels & ATTACK_LABELS)
 
-    def _emit(
-        self, observation: Observation, twid: Any, reasons: list[dict]
-    ) -> None:
-        """Submit explained statistical evidence through the normal pipeline.
-
-        Parameters:
-            observation: Anomalous connection.
-            twid: Original flow time window.
-            reasons: Client, timing and/or duration explanations.
+    def _find_reasons(
+        self,
+        connection: ServiceConnection,
+        network_context: tuple[str, dict],
+        device_ids: tuple[str, str],
+        allow_learning: bool,
+    ) -> list[dict]:
         """
-        window = int(str(twid).replace("timewindow", ""))
-        confidence = min(
-            0.65, 0.25 + 0.1 * len(reasons) + 0.1 * observation.accepted
-        )
-        details = []
-        for reason in reasons:
-            if reason["kind"] == "new_service":
-                details.append(
-                    f"newly active service: this port was not seen answering during "
-                    f"the host's {reason['training_hours']:g}-hour training window "
-                    f"({reason['known_services']} known services)"
-                )
-            elif reason["kind"] == "new_client":
-                details.append(
-                    f"client absent from retained baseline of {reason['known_clients']} clients"
-                )
-            elif reason["kind"] == "unusual_time":
-                details.append(
-                    f"unusual start time {reason['local_time']} "
-                    f"for {reason['baseline']} schedule learned over {reason['observed_days']} matching days"
-                )
-            else:
-                details.append(
-                    f"unusually {reason['direction']} completed flow: {reason['seconds']:.3f}s; "
-                    f"learned range {reason['usual_low_seconds']:.3f}–{reason['usual_high_seconds']:.3f}s "
-                    f"from {reason['samples']} {reason['baseline']} samples"
-                )
-        outcome = (
-            "answered connection"
-            if observation.accepted
-            else "connection attempt"
-        )
-        self.db.set_evidence(
-            Evidence(
-                evidence_type=EvidenceType.ANOMALOUS_FLOW,
-                description=f"Service anomaly: {observation.client_ip} → "
-                f"{observation.server_ip}:{observation.server_port}/{observation.proto}; "
-                f"{outcome}; " + "; ".join(details),
-                attacker=Attacker(
-                    Direction.SRC, IoCType.IP, observation.client_ip
-                ),
-                victim=Victim(
-                    Direction.DST, IoCType.IP, observation.server_ip
-                ),
-                threat_level=ThreatLevel.LOW,
-                profile=ProfileID(observation.client_ip),
-                timewindow=TimeWindow(window),
-                uid=[observation.uid],
-                timestamp=datetime.fromtimestamp(
-                    observation.timestamp, timezone.utc
-                ).strftime(utils.alerts_format),
-                proto=Proto(observation.proto),
-                src_port=observation.client_port,
-                dst_port=observation.server_port,
-                interface=observation.interface,
-                method=Method.STATISTICAL,
-                confidence=confidence,
-            )
-        )
-
-    def _checkpoint(self, force: bool = False) -> None:
-        """Flush bounded dirty state periodically and retry busy writers later.
+        Runs the new service check, then the checks of the service's
+        clients, hours and lengths.
 
         Parameters:
-            force: Flush immediately when the module releases its resources.
+            connection: the connection.
+            network_context: (network id, network details).
+            device_ids: (client id, server id).
+            allow_learning: False for flows that must not be learned.
+
+        Returns:
+            why the connection is unusual, or an empty list.
+        """
+        network_id, _ = network_context
+        client_id, server_id = device_ids
+        service_key = json.dumps(
+            [network_id, server_id, connection.proto, connection.server_port],
+            separators=(",", ":"),
+        )
+        new_service_reason, is_port_new = self._check_new_service(
+            connection,
+            network_context,
+            device_ids,
+            service_key,
+            allow_learning,
+        )
+        habit_reasons = self.habit_checker.check_connection(
+            connection,
+            service_key,
+            client_id,
+            allow_learning=allow_learning and not is_port_new,
+        )
+        if new_service_reason:
+            return [new_service_reason, *habit_reasons]
+        return habit_reasons
+
+    def _check_new_service(
+        self,
+        connection: ServiceConnection,
+        network_context: tuple[str, dict],
+        device_ids: tuple[str, str],
+        service_key: str,
+        allow_learning: bool,
+    ) -> tuple[dict | None, bool]:
+        """
+        Records that both computers were seen, then checks the port the
+        server answered on.
+
+        Parameters:
+            connection: the connection.
+            network_context: (network id, network details).
+            device_ids: (client id, server id).
+            service_key: the service of the connection.
+            allow_learning: False for flows that must not be learned.
+
+        Returns:
+            (new service reason or None, whether this port is still not
+            accepted as normal).
+        """
+        if (
+            not self.settings.detect_new_services
+            or self.habit_checker.is_already_checked(connection.uid)
+        ):
+            return None, False
+        network_id, state = network_context
+        client_id, server_id = device_ids
+        self._record_local_host(
+            connection.client_ip,
+            client_id,
+            network_id,
+            state,
+            connection.start_time,
+        )
+        if not connection.server_replied:
+            return None, False
+        host_key = self._record_local_host(
+            connection.server_ip,
+            server_id,
+            network_id,
+            state,
+            connection.start_time,
+        )
+        if host_key is None:
+            return None, False
+        reason = self.new_service_finder.check_answering_port(
+            host_key,
+            connection.proto,
+            connection.server_port,
+            connection.start_time,
+            allow_learning=allow_learning,
+            previously_known=self.habit_checker.was_service_learned(
+                service_key, connection.start_time
+            ),
+        )
+        return reason, self.new_service_finder.is_port_reported_as_new(
+            host_key, connection.proto, connection.server_port
+        )
+
+    def _record_local_host(
+        self,
+        ip: str,
+        device_id: str,
+        network_id: str,
+        state: dict,
+        start_time: float,
+    ) -> str | None:
+        """
+        Parameters:
+            ip: one side of a connection.
+            device_id: its id.
+            network_id: which network it is on.
+            state: network details.
+            start_time: when the connection started.
+
+        Returns:
+            the host key, or None if the computer isn't local or can't be
+            remembered.
+        """
+        if not self.device_identifier.is_local_host(ip, state):
+            return None
+        if self.is_live_capture:
+            start_time = max(start_time, self.capture_start_time)
+        return self.new_service_finder.record_host_activity(
+            network_id, device_id, ip, start_time
+        )
+
+    def _save_learned_habits(self, force: bool = False) -> None:
+        """
+        Saves from time to time what changed.
+
+        Parameters:
+            force: save now, used on shutdown.
         """
         now = time.monotonic()
-        if self.store is None or (not force and now < self._next_flush):
+        if self.saver is None or (not force and now < self.next_save_time):
             return
-        self._next_flush = now + self.settings.flush_interval_seconds
-        try:
-            self.store.save(self.detector, self.host_inventory)
-        except sqlite3.OperationalError as error:
-            code = getattr(error, "sqlite_errorcode", None)
-            busy = code is not None and code & 255 == 5
-            if not busy and not (
-                code is None
-                and str(error).lower()
-                in {"database is locked", "database is busy"}
-            ):
-                raise
-            if now >= self._next_warning:
-                self.print(
-                    "Service baseline checkpoint busy; will retry.", 0, 1
-                )
-                self._next_warning = now + 60
+        self.next_save_time = now + self.settings.seconds_between_saves
+        self._try_saving(now)
         if (
-            self.detector.capacity_skips or self.host_inventory.capacity_skips
-        ) and now >= self._next_warning:
-            self.print(
-                "Service baseline capacity reached; incomplete client or port lists "
-                "do not produce new-client or new-service findings. Review configured limits.",
-                0,
-                1,
+            self.habit_checker.skipped_because_full_count
+            or self.new_service_finder.skipped_because_full_count
+        ):
+            self._print_warning_once_a_minute(
+                now,
+                "Service anomaly memory limit reached. New client or new "
+                "service evidence is not set where the list is incomplete. "
+                "Check the max_* options in slips.yaml.",
             )
-            self._next_warning = now + 60
+
+    def _try_saving(self, now: float) -> None:
+        """
+        A busy database is only a warning, the next save tries again.
+
+        Parameters:
+            now: the current monotonic time.
+        """
+        try:
+            self.saver.save(self.habit_checker, self.new_service_finder)
+        except sqlite3.OperationalError as error:
+            if not self._is_database_busy(error):
+                raise
+            self._print_warning_once_a_minute(
+                now, "Service anomaly database is busy, will save later."
+            )
+
+    @staticmethod
+    def _is_database_busy(error: sqlite3.OperationalError) -> bool:
+        """
+        Parameters:
+            error: what sqlite raised.
+
+        Returns:
+            True if someone else is using the database.
+        """
+        code = getattr(error, "sqlite_errorcode", None)
+        if code is not None:
+            # the low byte holds the main error code
+            return code & 255 == SQLITE_BUSY
+        # older python versions give only the text
+        return str(error).lower() in {
+            "database is locked",
+            "database is busy",
+        }
+
+    def _print_warning_once_a_minute(self, now: float, text: str) -> None:
+        """
+        Parameters:
+            now: the current monotonic time.
+            text: the warning.
+        """
+        if now < self.next_allowed_warning_time:
+            return
+        self.print(text, 0, 1)
+        self.next_allowed_warning_time = now + WARNING_INTERVAL_SECONDS
 
     def main(self) -> None:
-        """Drain a bounded message batch and checkpoint outside profiling."""
-        self._refresh_local_hosts()
-        for _ in range(32):
-            msg = self.get_msg("new_flow")
-            if not msg:
-                break
+        """Handles waiting flows and saves when it is time."""
+        self._record_capture_host_activity()
+        self._handle_waiting_flows()
+        self._save_learned_habits()
+
+    def _handle_waiting_flows(self) -> None:
+        """Handles a limited number of waiting new_flow messages."""
+        for _ in range(MAX_FLOWS_PER_LOOP):
+            message = self.get_msg("new_flow")
+            if not message:
+                return
             try:
-                payload = json.loads(msg["data"])
+                payload = json.loads(message["data"])
             except (ValueError, TypeError):
                 continue
             if isinstance(payload, dict):
                 self.handle_flow(payload)
-        self._checkpoint()
 
     def shutdown_gracefully(self) -> None:
-        """Checkpoint learned state and release this module's private writer."""
-        if self.store is not None:
-            try:
-                self._checkpoint(force=True)
-            finally:
-                self.store.close()
-                self.store = None
+        """Saves what was learned and closes the file."""
+        if self.saver is None:
+            return
+        try:
+            self._save_learned_habits(force=True)
+        finally:
+            self.saver.close()
+            self.saver = None

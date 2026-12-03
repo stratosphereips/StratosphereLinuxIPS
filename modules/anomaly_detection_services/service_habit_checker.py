@@ -1,0 +1,430 @@
+"""Learns who connects to each service, when and for how long, and finds
+connections that don't match."""
+
+from collections import OrderedDict
+
+from .client_habits import ClientHabits, ServiceHabits
+from .detection_settings_reader import ServiceAnomalySettings
+from .service_connection_reader import ServiceConnection
+from .unusual_duration_checker import find_unusual_duration
+from .unusual_hour_checker import find_unusual_hour
+
+# how many connection ids are remembered to ignore repeated flows
+MAX_CHECKED_UIDS = 8192
+FORGET_INTERVAL_SECONDS = 3600
+
+
+class ServiceHabitChecker:
+    """
+    Checks each connection against what was learned about its service,
+    then learns from it. Memory is capped by the settings.
+    """
+
+    def __init__(self, settings: ServiceAnomalySettings) -> None:
+        """
+        Parameters:
+            settings: the module options.
+        """
+        self.settings = settings
+        # {service key: habits}
+        self.services: dict[str, ServiceHabits] = {}
+        self.total_client_count = 0
+        self.checked_uids: OrderedDict[str, None] = OrderedDict()
+        # services that changed or were forgotten since the last save
+        self.unsaved_keys: set[str] = set()
+        self.forgotten_keys: set[str] = set()
+        # newest connection time seen, old habits are measured against it
+        self.latest_timestamp = 0.0
+        self.next_forget_time = 0.0
+        # how many times something wasn't learned because memory was full
+        self.skipped_because_full_count = 0
+
+    def restore_saved_services(
+        self, saved_services: dict[str, ServiceHabits]
+    ) -> None:
+        """
+        Adds services loaded from disk, without going over the client limit.
+
+        Parameters:
+            saved_services: {service key: habits}.
+        """
+        for service_key, service in saved_services.items():
+            room = max(
+                0,
+                self.settings.max_clients_kept_in_memory
+                - self.total_client_count,
+            )
+            if len(service.clients) > room:
+                service.clients = dict(list(service.clients.items())[:room])
+                service.is_client_list_complete = False
+            self.services[service_key] = service
+            self.total_client_count += len(service.clients)
+            self.latest_timestamp = max(
+                self.latest_timestamp, service.last_seen
+            )
+            self.unsaved_keys.add(service_key)
+
+    def is_already_checked(self, uid: str) -> bool:
+        """
+        Parameters:
+            uid: connection id.
+
+        Returns:
+            True if this connection was checked before.
+        """
+        return uid in self.checked_uids
+
+    def was_service_learned(self, service_key: str, timestamp: float) -> bool:
+        """
+        Parameters:
+            service_key: the service.
+            timestamp: current connection time.
+
+        Returns:
+            True if connections to this service were learned recently
+            enough to still be remembered.
+        """
+        service = self.services.get(service_key)
+        if service is None or service.all_clients_habits.connection_count <= 0:
+            return False
+        return service.last_seen >= self._get_oldest_kept_time(timestamp)
+
+    def _get_oldest_kept_time(self, timestamp: float) -> float:
+        """
+        Parameters:
+            timestamp: the current connection time.
+
+        Returns:
+            anything not seen since this time is forgotten.
+        """
+        kept_seconds = self.settings.days_before_forgetting_inactive * 86400
+        return timestamp - kept_seconds
+
+    def check_connection(
+        self,
+        connection: ServiceConnection,
+        service_key: str,
+        client_id: str,
+        allow_learning: bool = True,
+    ) -> list[dict]:
+        """
+        Checks a connection first and learns from it after, so an unusual or
+        new client can't teach the module that it is normal.
+
+        Parameters:
+            connection: the connection.
+            service_key: network, server, protocol and port.
+            client_id: the client's MAC address, or its IP.
+            allow_learning: False for connections that must not be learned.
+
+        Returns:
+            the reasons to set an evidence, or an empty list.
+        """
+        if self.is_already_checked(connection.uid):
+            return []
+        self._remember_checked_uid(connection.uid)
+        self.forget_inactive_services(connection.start_time)
+        service = self._get_or_add_service(connection, service_key)
+        if service is None:
+            return []
+        is_training = (
+            self.settings.mode == "train"
+            or not service.has_learned_enough(
+                connection.start_time, self.settings
+            )
+        )
+        client = service.clients.get(client_id)
+        reasons = (
+            []
+            if is_training
+            else self._find_evidence_reasons(connection, service, client_id)
+        )
+        self._update_last_seen(connection, service_key, client)
+        if allow_learning and self._should_learn(
+            connection, client, is_training, reasons
+        ):
+            self._learn_connection(connection, service_key, client_id)
+        if reasons and service.count_evidence_if_allowed(
+            client_id, connection.start_time, reasons, self.settings
+        ):
+            self.unsaved_keys.add(service_key)
+            return reasons
+        return []
+
+    def _remember_checked_uid(self, uid: str) -> None:
+        """
+        Parameters:
+            uid: connection id.
+        """
+        self.checked_uids[uid] = None
+        if len(self.checked_uids) > MAX_CHECKED_UIDS:
+            self.checked_uids.popitem(last=False)
+
+    def _get_or_add_service(
+        self, connection: ServiceConnection, service_key: str
+    ) -> ServiceHabits | None:
+        """
+        Parameters:
+            connection: the connection.
+            service_key: the service it goes to.
+
+        Returns:
+            the service habits. None if the service is unknown and can't be
+            added: no reply, detect mode, or memory is full.
+        """
+        service = self.services.get(service_key)
+        if service is not None:
+            return service
+        if not connection.server_replied or self.settings.mode == "detect":
+            return None
+        if len(self.services) >= self.settings.max_services_kept_in_memory:
+            self.skipped_because_full_count += 1
+            return None
+        service = ServiceHabits(
+            connection.start_time,
+            connection.start_time,
+            self.settings.timezone,
+        )
+        self.services[service_key] = service
+        self.unsaved_keys.add(service_key)
+        self.forgotten_keys.discard(service_key)
+        return service
+
+    def _find_evidence_reasons(
+        self,
+        connection: ServiceConnection,
+        service: ServiceHabits,
+        client_id: str,
+    ) -> list[dict]:
+        """
+        Parameters:
+            connection: the connection.
+            service: what is known about the service.
+            client_id: the client.
+
+        Returns:
+            new client, unusual hour and unusual length reasons.
+        """
+        client = service.clients.get(client_id)
+        reasons = []
+        if (
+            client is None
+            and service.is_client_list_complete
+            and not self._is_maybe_known_by_another_id(
+                service, client_id, connection.client_ip
+            )
+        ):
+            reasons.append(
+                {
+                    "kind": "new_client",
+                    "accepted": connection.is_accepted,
+                    "known_clients": len(service.clients),
+                }
+            )
+        return reasons + self._find_hour_and_duration_reasons(
+            connection, service, client
+        )
+
+    @staticmethod
+    def _is_maybe_known_by_another_id(
+        service: ServiceHabits, client_id: str, client_ip: str
+    ) -> bool:
+        """
+        A client can be known by its IP in one flow and by its MAC in
+        another. It must not look new because of that.
+
+        Parameters:
+            service: what is known about the service.
+            client_id: "mac:..." or "ip:..." id of an unknown client.
+            client_ip: its IP.
+
+        Returns:
+            True if a known client may be this same device.
+        """
+        if client_id.startswith("mac:"):
+            return f"ip:{client_ip}" in service.clients
+        if client_id.startswith("ip:"):
+            return any(
+                known_id.startswith("mac:") and client_ip in known.recent_ips
+                for known_id, known in service.clients.items()
+            )
+        return False
+
+    def _find_hour_and_duration_reasons(
+        self,
+        connection: ServiceConnection,
+        service: ServiceHabits,
+        client: ClientHabits | None,
+    ) -> list[dict]:
+        """
+        Compares with the client's own habits, or with the whole service's
+        habits for a client that isn't known.
+
+        Parameters:
+            connection: the connection.
+            service: what is known about the service.
+            client: what is known about this client, if anything.
+
+        Returns:
+            unusual hour and unusual length reasons.
+        """
+        habits = client or service.all_clients_habits
+        hour_reason = find_unusual_hour(
+            habits, connection.start_time, self.settings
+        )
+        duration_reason = None
+        if connection.is_finished_normally:
+            duration_reason = find_unusual_duration(
+                habits.log_durations, connection.duration, self.settings
+            )
+        compared_with = "client" if client else "service"
+        return [
+            {**reason, "compared_with": compared_with}
+            for reason in (hour_reason, duration_reason)
+            if reason
+        ]
+
+    def _update_last_seen(
+        self,
+        connection: ServiceConnection,
+        service_key: str,
+        client: ClientHabits | None,
+    ) -> None:
+        """
+        Keeps services and clients that are still in use from being
+        forgotten.
+
+        Parameters:
+            connection: the connection.
+            service_key: the service it goes to.
+            client: what is known about this client, if anything.
+        """
+        if connection.server_replied:
+            service = self.services[service_key]
+            service.last_seen = max(service.last_seen, connection.start_time)
+            self.unsaved_keys.add(service_key)
+        if client is not None and connection.is_accepted:
+            client.last_seen = max(client.last_seen, connection.start_time)
+
+    def _should_learn(
+        self,
+        connection: ServiceConnection,
+        client: ClientHabits | None,
+        is_training: bool,
+        reasons: list[dict],
+    ) -> bool:
+        """
+        Parameters:
+            connection: the connection.
+            client: what is known about this client, if anything.
+            is_training: whether the service is still being learned.
+            reasons: what was found unusual.
+
+        Returns:
+            True for accepted connections seen during training, and for
+            normal ones of known clients after it.
+        """
+        if self.settings.mode == "detect" or not connection.is_accepted:
+            return False
+        if is_training:
+            return True
+        return (
+            client is not None
+            and not reasons
+            and self.settings.keep_learning_from_known_clients
+        )
+
+    def _learn_connection(
+        self,
+        connection: ServiceConnection,
+        service_key: str,
+        client_id: str,
+    ) -> None:
+        """
+        Parameters:
+            connection: the connection to learn from.
+            service_key: the service it goes to.
+            client_id: the client.
+        """
+        service = self.services[service_key]
+        client = service.clients.get(client_id) or self._add_client(
+            service, client_id
+        )
+        service.record_service_connection(connection, self.settings)
+        if client:
+            client.learn_connection(connection, self.settings)
+        self.unsaved_keys.add(service_key)
+
+    def _add_client(
+        self, service: ServiceHabits, client_id: str
+    ) -> ClientHabits | None:
+        """
+        Parameters:
+            service: the service the client connects to.
+            client_id: the new client.
+
+        Returns:
+            empty habits for the client, or None if memory is full. The
+            service's client list is then marked as incomplete.
+        """
+        if (
+            len(service.clients) >= self.settings.max_clients_kept_per_service
+            or self.total_client_count
+            >= self.settings.max_clients_kept_in_memory
+        ):
+            service.is_client_list_complete = False
+            self.skipped_because_full_count += 1
+            return None
+        client = ClientHabits()
+        service.clients[client_id] = client
+        self.total_client_count += 1
+        return client
+
+    def forget_inactive_services(self, timestamp: float) -> None:
+        """
+        Drops services and clients not seen for too long. Runs at most once
+        per hour of connection time.
+
+        Parameters:
+            timestamp: the current connection time.
+        """
+        self.latest_timestamp = max(self.latest_timestamp, timestamp)
+        if self.latest_timestamp < self.next_forget_time:
+            return
+        self.next_forget_time = self.latest_timestamp + FORGET_INTERVAL_SECONDS
+        oldest_kept = self._get_oldest_kept_time(self.latest_timestamp)
+        for service_key, service in list(self.services.items()):
+            if service.last_seen < oldest_kept:
+                self._forget_service(service_key)
+            else:
+                self._forget_inactive_clients(service_key, oldest_kept)
+
+    def _forget_service(self, service_key: str) -> None:
+        """
+        Parameters:
+            service_key: the service to drop.
+        """
+        self.total_client_count -= len(self.services[service_key].clients)
+        del self.services[service_key]
+        self.unsaved_keys.discard(service_key)
+        self.forgotten_keys.add(service_key)
+
+    def _forget_inactive_clients(
+        self, service_key: str, oldest_kept: float
+    ) -> None:
+        """
+        Parameters:
+            service_key: the service.
+            oldest_kept: clients not seen since this time are dropped.
+        """
+        clients = self.services[service_key].clients
+        inactive_ids = [
+            client_id
+            for client_id, client in clients.items()
+            if client.last_seen < oldest_kept
+        ]
+        for client_id in inactive_ids:
+            del clients[client_id]
+            self.total_client_count -= 1
+        if inactive_ids:
+            self.unsaved_keys.add(service_key)

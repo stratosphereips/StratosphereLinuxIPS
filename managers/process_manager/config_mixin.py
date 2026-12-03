@@ -22,7 +22,10 @@ class ConfigMixin:
         (Modules.LLM_PROXY, "llm_enabled"),
         (Modules.ALERT_SUMMARY, "alert_summary_enabled"),
         (Modules.REGEX_GENERATOR, "regex_generator_enabled"),
-        (Modules.ANOMALY_DETECTION_SERVICES, "service_anomaly_enabled"),
+        (
+            Modules.ANOMALY_DETECTION_SERVICES,
+            "is_anomaly_detection_services_enabled",
+        ),
         (Modules.BEACON_DETECTOR, "is_beacon_detector_enabled"),
         (Modules.SMB_ANALYZER, "is_smb_analyzer_enabled"),
         (Modules.WEB_INTERFACE, "web_interface_enabled"),

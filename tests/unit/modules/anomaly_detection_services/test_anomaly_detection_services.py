@@ -5,14 +5,18 @@ from unittest.mock import patch
 
 import pytest
 
-from modules.anomaly_detection_services.models import Observation
+from modules.anomaly_detection_services.service_connection_reader import (
+    ServiceConnection,
+)
 from slips_files.core.structures.evidence import (
     EvidenceType,
     Method,
     ThreatLevel,
 )
 from tests.module_factory import ModuleFactory
-from tests.unit.modules.anomaly_detection_services.test_models import flow
+from tests.unit.modules.anomaly_detection_services.test_service_connection_reader import (
+    flow,
+)
 
 
 def fit(module: object, **changes: object) -> None:
@@ -39,7 +43,9 @@ def test_new_client_sets_evidence(accepted: bool) -> None:
     Parameters:
         accepted: Whether the new client's connection was answered.
     """
-    module = ModuleFactory().create_service_anomaly_obj(training_hours=24)
+    module = ModuleFactory().create_anomaly_detection_services_obj(
+        training_hours=24
+    )
     fit(module)
     module.handle_flow(
         {
@@ -66,7 +72,7 @@ def test_new_client_sets_evidence(accepted: bool) -> None:
     assert evidence.interface == "eth0"
     assert evidence.timewindow.number == 7
     assert evidence.uid == ["new-b"]
-    assert "retained baseline" in evidence.description
+    assert "learned for this service" in evidence.description
     assert (
         "answered connection" if accepted else "connection attempt"
     ) in evidence.description
@@ -74,7 +80,9 @@ def test_new_client_sets_evidence(accepted: bool) -> None:
 
 def test_devices_are_told_apart_by_mac_address() -> None:
     """A new IP with the same MAC is the same server, a new MAC is not."""
-    module = ModuleFactory().create_service_anomaly_obj(training_hours=24)
+    module = ModuleFactory().create_anomaly_detection_services_obj(
+        training_hours=24
+    )
     fit(module, smac="02:00:00:00:00:10", dmac="02:00:00:00:00:20")
     module.handle_flow(
         {
@@ -89,7 +97,7 @@ def test_devices_are_told_apart_by_mac_address() -> None:
             ),
         }
     )
-    assert len(module.detector.services) == 1
+    assert len(module.habit_checker.services) == 1
     module.db.set_evidence.assert_not_called()
     module.handle_flow(
         {
@@ -102,33 +110,35 @@ def test_devices_are_told_apart_by_mac_address() -> None:
             ),
         }
     )
-    assert len(module.detector.services) == 2
+    assert len(module.habit_checker.services) == 2
     module.db.set_evidence.assert_not_called()
 
 
-def test_new_router_gets_its_own_baseline() -> None:
+def test_each_network_is_learned_separately() -> None:
     """Two networks that use the same local addresses are not mixed."""
-    module = ModuleFactory().create_service_anomaly_obj(training_hours=24)
+    module = ModuleFactory().create_anomaly_detection_services_obj(
+        training_hours=24
+    )
     fit(module)
     module.db.get_network_state.return_value = {
         "gateway_mac": "02:00:00:00:00:99",
         "local_network": "192.0.2.0/24",
         "changed_at": 0,
     }
-    module._networks.clear()
+    module.device_identifier.cached_network_states.clear()
     module.handle_flow(
         {
             "twid": "timewindow1",
             "flow": flow(4, uid="other-network", saddr="192.0.2.11"),
         }
     )
-    assert len(module.detector.services) == 2
+    assert len(module.habit_checker.services) == 2
     module.db.set_evidence.assert_not_called()
 
 
 def test_late_flow_belongs_to_the_network_it_happened_on() -> None:
     """A flow that arrives after a network change stays on the old network."""
-    module = ModuleFactory().create_service_anomaly_obj()
+    module = ModuleFactory().create_anomaly_detection_services_obj()
     module.db.get_network_state.return_value = {
         "gateway_mac": "02:00:00:00:00:02",
         "local_network": "192.0.2.0/24",
@@ -142,7 +152,7 @@ def test_late_flow_belongs_to_the_network_it_happened_on() -> None:
         ],
     }
     module.handle_flow({"twid": "timewindow1", "flow": flow()})
-    assert "02:00:00:00:00:01" in next(iter(module.detector.services))
+    assert "02:00:00:00:00:01" in next(iter(module.habit_checker.services))
     module.db.get_mac_addr_from_profile.assert_not_called()
 
 
@@ -159,7 +169,7 @@ def test_router_mac_does_not_merge_servers(
         first_server: Outside or local server IP.
         second_server: Another server IP of the same kind.
     """
-    module = ModuleFactory().create_service_anomaly_obj()
+    module = ModuleFactory().create_anomaly_detection_services_obj()
     router_mac = module.db.get_network_state.return_value["gateway_mac"]
     for server in (first_server, second_server):
         module.handle_flow(
@@ -168,7 +178,7 @@ def test_router_mac_does_not_merge_servers(
                 "flow": flow(uid=server, daddr=server, dmac=router_mac),
             }
         )
-    assert len(module.detector.services) == 2
+    assert len(module.habit_checker.services) == 2
 
 
 @pytest.mark.parametrize(
@@ -180,14 +190,14 @@ def test_subnet_broadcast_flows_are_ignored(changes: dict) -> None:
     Parameters:
         changes: Source or destination address override.
     """
-    module = ModuleFactory().create_service_anomaly_obj()
+    module = ModuleFactory().create_anomaly_detection_services_obj()
     module.handle_flow({"twid": "timewindow1", "flow": flow(**changes)})
-    assert not module.detector.services
+    assert not module.habit_checker.services
 
 
 def test_main_skips_broken_messages() -> None:
     """Bad messages do not stop the good ones from being read."""
-    module = ModuleFactory().create_service_anomaly_obj()
+    module = ModuleFactory().create_anomaly_detection_services_obj()
     messages = [
         {"data": "{"},
         {"data": json.dumps([])},
@@ -197,7 +207,7 @@ def test_main_skips_broken_messages() -> None:
     ]
     with patch.object(module, "get_msg", side_effect=messages):
         module.main()
-    assert len(module.detector.services) == 1
+    assert len(module.habit_checker.services) == 1
     module.db.set_evidence.assert_not_called()
 
 
@@ -208,7 +218,9 @@ def test_flows_labeled_malicious_are_not_learned(field: str) -> None:
     Parameters:
         field: Where the label is, in the message or in the flow.
     """
-    module = ModuleFactory().create_service_anomaly_obj(training_hours=24)
+    module = ModuleFactory().create_anomaly_detection_services_obj(
+        training_hours=24
+    )
     bad_flow = flow(uid="bad-training")
     payload = {"twid": "timewindow1", "flow": bad_flow}
     if field == "label":
@@ -216,30 +228,35 @@ def test_flows_labeled_malicious_are_not_learned(field: str) -> None:
     else:
         bad_flow[field] = "Malware"
     module.handle_flow(payload)
-    assert next(iter(module.detector.services.values())).summary.count == 0
+    assert (
+        next(
+            iter(module.habit_checker.services.values())
+        ).all_clients_habits.connection_count
+        == 0
+    )
     fit(module)
     bad_flow.update(flow(4, uid="bad-client", saddr="192.0.2.11"))
     module.handle_flow(payload)
     module.db.set_evidence.assert_called_once()
-    assert module.detector.client_count == 1
+    assert module.habit_checker.total_client_count == 1
 
 
 def test_time_and_duration_reasons_make_one_evidence() -> None:
     """Two odd things about one flow set one evidence that mentions both."""
-    module = ModuleFactory().create_service_anomaly_obj()
-    module._emit(
-        Observation.from_zeek(flow()),
-        "timewindow1",
+    module = ModuleFactory().create_anomaly_detection_services_obj()
+    module.evidence_reporter.set_service_anomaly_evidence(
+        ServiceConnection.build_from_zeek_flow(flow()),
+        1,
         [
             {
                 "kind": "unusual_time",
-                "baseline": "client",
+                "compared_with": "client",
                 "local_time": "2026-01-05T03:00:00+00:00",
                 "observed_days": 20,
             },
             {
                 "kind": "unusual_duration",
-                "baseline": "client",
+                "compared_with": "client",
                 "direction": "long",
                 "seconds": 3600,
                 "usual_low_seconds": 90,
