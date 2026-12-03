@@ -9,7 +9,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .scan_detector import ARPScanDetector, SECONDS_PER_DAY
+from .scan_detector import ARPScanDetector
+from .scan_helpers import SECONDS_PER_DAY
 
 SUPPORTED_VERSIONS = (0, 1)
 
@@ -40,32 +41,28 @@ class ARPHistoryStore:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.connection = sqlite3.connect(path, timeout=0)
             path.chmod(0o600)
-            self._check_version()
-            self._create_tables()
+
+            self._prepare_file()
         except BaseException:
             self.close()
             raise
 
-    def _check_version(self) -> None:
+    def _prepare_file(self) -> None:
         """
-        Refuses a contacts file in a format this slips doesn't know, e.g.
-        one written by a newer slips.
+        Refuses a file in a format this slips doesn't know (e.g. from a
+        newer slips), creates the table if it's missing, and sets sqlite
+        up so its temp files stay small.
         """
         version = self.connection.execute("PRAGMA user_version").fetchone()[0]
         if version not in SUPPORTED_VERSIONS:
             raise ValueError("Unsupported ARP contact history version")
-
-    def _create_tables(self) -> None:
-        """
-        Creates the contacts table if it's missing, and sets sqlite up so
-        that its temp files stay small.
-        """
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.execute("PRAGMA synchronous=NORMAL")
         self.connection.execute("PRAGMA wal_autocheckpoint=256")
         self.connection.execute("PRAGMA journal_size_limit=2097152")
         self.connection.execute(
-            "CREATE TABLE IF NOT EXISTS contacts (id INTEGER PRIMARY KEY, updated REAL NOT NULL, data TEXT NOT NULL)"
+            "CREATE TABLE IF NOT EXISTS contacts (id INTEGER PRIMARY KEY, "
+            "updated REAL NOT NULL, data TEXT NOT NULL)"
         )
         self.connection.execute(
             "CREATE INDEX IF NOT EXISTS contact_age ON contacts(updated)"
@@ -93,7 +90,8 @@ class ARPHistoryStore:
             timestamp - settings.scan_familiar_retention_days * SECONDS_PER_DAY
         )
         rows = self.connection.execute(
-            "SELECT data FROM contacts WHERE updated >= ? AND updated <= ? ORDER BY updated DESC LIMIT ?",
+            "SELECT data FROM contacts WHERE updated >= ? AND updated "
+            "<= ? ORDER BY updated DESC LIMIT ?",
             (oldest_allowed, timestamp, settings.scan_max_relationships),
         )
         contacts = []

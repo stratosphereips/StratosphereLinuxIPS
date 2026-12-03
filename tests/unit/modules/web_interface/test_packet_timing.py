@@ -7,7 +7,9 @@ from urllib.parse import urlparse
 import pytest
 
 from tests.module_factory import ModuleFactory
-from tests.unit.modules.beaconing.test_packet_timing import summary
+from tests.unit.modules.beacon_detector.test_repeating_packet_finder import (
+    summary,
+)
 
 
 @pytest.mark.parametrize("theme,width", [("light", 360), ("dark", 360), ("light", 800), ("dark", 800)])
@@ -22,17 +24,17 @@ def test_packet_gaps_and_saved_decision_render_in_real_investigation(
     """
     factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
-    module = factory.create_beaconing_obj(packet_timing={"enabled": True})
+    module = factory.create_beacon_detector_obj(packet_timing={"enabled": True})
     base = 1_794_160_000
     flow = summary(
         starttime=base + 304, times=[base + i * 30 for i in range(11)] + [base + 304],
         lengths=[124] + [28] * 10 + [52], is_orig=False, service=["ssl"],
     )
-    finding = module.packet_detector.process(flow, "network")
+    finding = module.packet_finder.check_packet_timing(flow, "network")
     assert finding is not None
     record = {
         "id": "packet-gap-test", "evidence_type": finding["evidence_type"],
-        "module": "beaconing", "profile_ip": finding["source"],
+        "module": "beacon_detector", "profile_ip": finding["source"],
         "description": finding["description"], "timestamp": finding["timestamp"],
         "threat_level": finding["threat"], "confidence": finding["confidence"],
         "detection_details": {"packet_timing": finding["details"]},

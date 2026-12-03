@@ -639,7 +639,7 @@ def test_smb_scan_compacts_and_keeps_logarithmic_growth() -> None:
     assert module.detector.total_events == 0
     assert len(module.detector.seen) == 200
     assert module.detector.evictions == 0
-    assert len(context.growth["SMB_SCAN"].counter.registers) == 1024
+    assert len(context.growth["SMB_SCAN"].distinct_targets.highest_rank_per_slot) == 1024
     for finding in scans:
         module.emit(finding, 1)
     assert module.db.set_evidence.call_args.args[0].confidence == 1
@@ -666,7 +666,7 @@ def test_share_sweeps_compact_the_confirmed_distinct_axis(axis: str) -> None:
     assert sweeps[-1].details["approximate"]
     context = next(iter(module.detector.sources.values()))
     assert not any(k[0] == "share" for k in context.events)
-    assert len(context.growth["SMB_SHARE_SWEEP"].counter.registers) == 1024
+    assert len(context.growth["SMB_SHARE_SWEEP"].distinct_targets.highest_rank_per_slot) == 1024
 
 
 def test_smb_missing_history_cannot_promote_confidence_and_quiet_resets() -> None:
