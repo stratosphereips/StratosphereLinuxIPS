@@ -1,6 +1,6 @@
 """
 Trains the C2 model of the beaconing module from a report written by
-modules/beaconing/tools/evaluate.py, and saves it as a json file.
+modules/beacon_detector/tools/capture_replay_evaluator.py, and saves it as a json file.
 """
 
 import argparse
@@ -14,12 +14,12 @@ from typing import Any
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier
 
-from modules.beaconing.model import (
+from modules.beacon_detector.c2_pattern_scorer import (
     FEATURE_NAMES,
-    PatternModel,
+    C2PatternScorer,
     build_feature_vector,
 )
-from modules.beaconing.tools import MIN_ANSWERED_FRACTION
+from modules.beacon_detector.tools import MIN_ANSWERED_FRACTION
 
 # a window with its label (1 for c2, 0 for benign) and the name of the
 # capture it came from
@@ -56,9 +56,9 @@ def select_labeled_windows(
     """
     labeled_windows = []
     for window in capture["windows"]:
-        # the channel is a json list that ends with daddr, dport, proto
-        channel = json.loads(window["channel"])
-        endpoint = f"{channel[2]}:{channel[3]}/{channel[4]}"
+        # the history is a json list that ends with daddr, dport, proto
+        history = json.loads(window["history"])
+        endpoint = f"{history[2]}:{history[3]}/{history[4]}"
         if capture["label"] == "benign":
             labeled_windows.append((window, 0))
         elif endpoint in capture.get("c2_endpoints", []):
@@ -124,18 +124,18 @@ def get_training_weights(
     Returns how much each training window counts when fitting the model.
 
     A connection that lasted long gives many windows, so each window
-    counts less the more windows its channel has. This way one long
+    counts less the more windows its history has. This way one long
     connection does not matter more than many short ones. Then the
     weights are scaled so that benign and C2 windows matter the same in
     total, even when there are far more benign ones.
     """
-    windows_per_channel = Counter(
-        (capture_name, window["channel"])
+    windows_per_history = Counter(
+        (capture_name, window["history"])
         for window, _, capture_name in training_windows
     )
     weights = np.asarray(
         [
-            1 / windows_per_channel[capture_name, window["channel"]]
+            1 / windows_per_history[capture_name, window["history"]]
             for window, _, capture_name in training_windows
         ]
     )
@@ -216,7 +216,7 @@ def describe_model(
         # the model is only used for the protocols it saw C2 on
         "protocols": sorted(
             {
-                json.loads(window["channel"])[4]
+                json.loads(window["history"])[4]
                 for window, label, _ in training_windows
                 if label == 1
             }
@@ -239,25 +239,27 @@ def describe_model(
 
 def load_as_slips_would(
     model_description: dict[str, Any], output_dir: Path
-) -> PatternModel:
+) -> C2PatternScorer:
     """
     Writes the model to a temporary file and loads it with the same code
     slips uses, so the scores we check are the scores slips will give.
     """
     with TemporaryDirectory(dir=output_dir, prefix=".beaconing-") as temp_dir:
-        temp_model_path = Path(temp_dir) / "model.json"
+        temp_model_path = Path(temp_dir) / "c2_pattern_model.json"
         temp_model_path.write_text(
             json.dumps(model_description, allow_nan=False)
         )
-        return PatternModel(str(temp_model_path))
+        return C2PatternScorer(str(temp_model_path))
 
 
 def get_validation_scores(
-    model: PatternModel, validation_windows: list[LabeledWindow], label: int
+    c2_scorer: C2PatternScorer,
+    validation_windows: list[LabeledWindow],
+    label: int,
 ) -> list[float]:
     """Returns the model score of each validation window with this label."""
     return [
-        model.score(window["features"])
+        c2_scorer.score(window["features"])
         for window, window_label, _ in validation_windows
         if window_label == label
         and window["features"]["answered"] >= MIN_ANSWERED_FRACTION
@@ -272,7 +274,7 @@ def write_model_file(model_description: dict[str, Any], output: Path) -> None:
     with TemporaryDirectory(
         dir=output.parent, prefix=".beaconing-"
     ) as temp_dir:
-        temp_model_path = Path(temp_dir) / "model.json"
+        temp_model_path = Path(temp_dir) / "c2_pattern_model.json"
         temp_model_path.write_text(
             json.dumps(model_description, indent=2, allow_nan=False) + "\n"
         )
@@ -318,8 +320,8 @@ def train_and_save_model(
         report, training_windows, convert_forest_to_lists(classifier)
     )
     output.parent.mkdir(parents=True, exist_ok=True)
-    model = load_as_slips_would(model_description, output.parent)
-    benign_scores = get_validation_scores(model, validation_windows, 0)
+    c2_scorer = load_as_slips_would(model_description, output.parent)
+    benign_scores = get_validation_scores(c2_scorer, validation_windows, 0)
     threshold = max(
         LOWEST_ALLOWED_THRESHOLD,
         max(benign_scores, default=0) + THRESHOLD_MARGIN,
@@ -329,7 +331,7 @@ def train_and_save_model(
             "No usable conservative threshold; more labeled data is required"
         )
     model_description["minimum_threshold"] = threshold
-    c2_scores = get_validation_scores(model, validation_windows, 1)
+    c2_scores = get_validation_scores(c2_scorer, validation_windows, 1)
     model_description["validation"] = {
         "benign_windows": len(benign_scores),
         "c2_windows": len(c2_scores),

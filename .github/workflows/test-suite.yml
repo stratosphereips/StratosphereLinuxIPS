@@ -192,6 +192,8 @@ jobs:
     steps:
       - name: Install git-lfs
         run: |
+          # zeek is preinstalled, and the image's copy of its repo key expired
+          grep -rl "security:/zeek" /etc/apt/sources.list.d/ | xargs -r rm -f
           apt-get update
           apt-get install -y --no-install-recommends git-lfs
           git lfs install

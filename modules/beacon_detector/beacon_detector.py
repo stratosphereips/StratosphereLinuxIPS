@@ -14,8 +14,10 @@ from typing import Any
 
 from modules.supported_module_names import Modules
 from slips_files.common.abstracts.imodule import IModule
-from slips_files.common.input_type import InputType
 from slips_files.common.mac import normalize_mac
+from slips_files.common.output_paths import (
+    get_this_filepath_inside_permanent_dir,
+)
 from slips_files.common.slips_utils import utils
 from slips_files.core.structures.evidence import (
     Attacker,
@@ -30,11 +32,18 @@ from slips_files.core.structures.evidence import (
     TimeWindow,
     Victim,
 )
-from .detector import BeaconingDetector, ConnectionSummary
-from .model import PatternModel
-from .settings import BeaconingSettings, PacketTimingSettings
-from .packet_timing import PacketTimingDetector
-from .store import ChannelStore
+
+from .c2_pattern_scorer import C2PatternScorer
+from .connection_history_saver import ConnectionHistorySaver
+from .detection_settings_reader import (
+    RepeatingConnectionSettings,
+    RepeatingPacketSettings,
+)
+from .repeating_connection_finder import (
+    ConnectionMeasurements,
+    RepeatingConnectionFinder,
+)
+from .repeating_packet_finder import RepeatingPacketFinder
 
 # how many msgs of each channel are read in one main() loop, so that one
 # busy channel can not keep the module from saving and shutting down
@@ -57,36 +66,44 @@ CONNECTIONS_FOR_FULL_CONFIDENCE = 30
 MAX_UIDS_IN_EVIDENCE = 32
 
 
-class Beaconing(IModule):
+class BeaconDetector(IModule):
     """
-    Detects beaconing in two ways:
+    The slips module that detects beaconing in two ways:
     - connections to the same destination that repeat on a schedule
       (new_flow channel).
     - packets that repeat on a schedule inside one long TCP connection
       (new_packet_timing channel, only when packet_timing is enabled).
+
+    Usage:
+    - Started by slips like any other module. It reads the flows, passes
+      them to RepeatingConnectionFinder and RepeatingPacketFinder, asks
+      C2PatternScorer about what they find, and sets the evidence.
+    - ConnectionHistorySaver keeps what was learned on disk.
+
+    Why it is needed:
+    - Malware often calls its C2 server on a timer. This is visible only
+      when many connections or packets are compared with each other.
     """
 
-    name = Modules.BEACONING.value
-    description = "Detects recurring connections and suspected C2 patterns"
+    name = Modules.BEACON_DETECTOR.value
+    description = "Detects repeating connections and suspected C2 servers"
     authors = ["Sebastian Garcia"]
 
     def init(self) -> None:
-        self.settings = BeaconingSettings.from_config(self.conf)
-        self.detector = BeaconingDetector(self.settings)
-        self.packet_timing_settings = PacketTimingSettings.from_config(
+        self.settings = RepeatingConnectionSettings.from_config(self.conf)
+        self.connection_finder = RepeatingConnectionFinder(self.settings)
+        self.packet_timing_settings = RepeatingPacketSettings.from_config(
             self.conf
         )
-        self.packet_timing_detector = PacketTimingDetector(
+        self.packet_finder = RepeatingPacketFinder(
             self.packet_timing_settings, self.settings
         )
         # both are set in pre_main()
-        self.model: PatternModel | None = None
-        self.store: ChannelStore | None = None
+        self.c2_scorer: C2PatternScorer | None = None
+        self.history_saver: ConnectionHistorySaver | None = None
         # True when the traffic is happening now (an interface, or zeek
         # logs that are still growing) and not read from an old file
-        self.is_live = self.db.get_input_type() == InputType.INTERFACE or bool(
-            self.args.growing
-        )
+        self.is_running_non_stop = self.db.is_running_non_stop()
         self.interfaces = list(self.args.interface or [])
         # used as the network id when we do not know which network we are
         # in. it is different for every run of slips.
@@ -98,36 +115,69 @@ class Beaconing(IModule):
         self.next_save_time = 0.0
         self.next_warning_time = 0.0
         self.next_capacity_warning_time = 0.0
-        # how many dropped channels we already warned the user about
-        self.reported_evictions = 0
-        self.reported_candidate_evictions = 0
+        # how many dropped histories we already warned the user about
+        self.warned_dropped_checked_histories = 0
+        self.warned_dropped_short_histories = 0
 
     def subscribe_to_channels(self) -> None:
-        self.channels = {"new_flow": self.db.subscribe("new_flow")}
+        self.checked_histories = {"new_flow": self.db.subscribe("new_flow")}
         if self.packet_timing_settings.enabled:
-            self.channels["new_packet_timing"] = self.db.subscribe(
+            self.checked_histories["new_packet_timing"] = self.db.subscribe(
                 "new_packet_timing"
             )
 
+    def _open_history_saver(self) -> None:
+        """
+        Opens the file the connection histories are saved in.
+        A live run keeps it in the permanent dir, so the histories survive
+        restarts. A file or PCAP analysis keeps it in its own output dir,
+        so what it learns doesn't leak into the live data. A live run also
+        uses its output dir when another running slips already has the
+        permanent file.
+        """
+        output_dir_file = (
+            Path(self.parent_output_dir) / self.name / "channels.sqlite"
+        )
+        # histories saved from a PCAP or old logs are never loaded, their
+        # timestamps have nothing to do with the new input
+        if not self.is_running_non_stop:
+            self.history_saver = ConnectionHistorySaver(output_dir_file)
+            return
+
+        permanent_file = Path(
+            get_this_filepath_inside_permanent_dir(
+                str(Path(self.name) / "channels.sqlite")
+            )
+        )
+        try:
+            self.history_saver = ConnectionHistorySaver(permanent_file)
+        except BlockingIOError:
+            self.print(
+                f"Warning: another running Slips is using {permanent_file}. "
+                f"This run starts with no saved connection histories and "
+                f"saves them in {output_dir_file} instead.",
+                1,
+                0,
+            )
+            self.history_saver = ConnectionHistorySaver(output_dir_file)
+            return
+        self.history_saver.load(self.connection_finder, time.time())
+
     def pre_main(self) -> None:
         """
-        Opens the file where the channels are saved, loads the channels
+        Opens the file where the connection histories are saved, loads the ones
         saved by an earlier run, and loads the C2 model.
         """
         utils.drop_root_privs_permanently()
-        # the file is inside the output dir, so every run of slips has
-        # its own unless the user reuses the output dir
-        self.store = ChannelStore(
-            Path(self.parent_output_dir) / self.name / "channels.sqlite"
-        )
-        # channels saved from a PCAP or old logs are not loaded, their
-        # timestamps have nothing to do with the new input
-        if self.is_live:
-            self.store.load(self.detector, time.time())
+        self._open_history_saver()
         if self.settings.model_file:
-            self.model = PatternModel(self.settings.model_file)
+            self.c2_scorer = C2PatternScorer(self.settings.model_file)
         self.print(
-            f"Numeric beaconing: {len(self.detector.channels)} restored channels; minimum {self.settings.min_connections} connections; C2 model {self.model.version if self.model else 'disabled'}",
+            f"Numeric beaconing: "
+            f"{len(self.connection_finder.checked_histories)} restored "
+            f"connection histories; minimum {self.settings.min_connections} "
+            f"connections; "
+            f"C2 model {self.c2_scorer.version if self.c2_scorer else 'disabled'}",
             1,
             0,
         )
@@ -178,7 +228,7 @@ class Beaconing(IModule):
 
     @staticmethod
     def _is_subnet_broadcast(
-        network_state: dict, connection: ConnectionSummary
+        network_state: dict, connection: ConnectionMeasurements
     ) -> bool:
         """
         Returns True if the source or destination of the connection is
@@ -205,14 +255,14 @@ class Beaconing(IModule):
             return False
 
     def _get_network_id(
-        self, connection: ConnectionSummary, flow: dict[str, Any]
+        self, connection: ConnectionMeasurements, flow: dict[str, Any]
     ) -> str | None:
         """
         Returns a string that tells in which network, and from which
         device, this connection was seen.
         It is needed because private IPs are reused: 192.168.1.5 at home
         and 192.168.1.5 at the office are different devices, and their
-        connections must not end up in the same channel. The network is
+        connections must not end up in the same history. The network is
         recognized by the MAC of its gateway, and the device by its MAC.
 
         Parameters:
@@ -225,7 +275,7 @@ class Beaconing(IModule):
             local network, which should be ignored.
         """
         # IPs are not reused inside one PCAP or one zeek dir
-        if not self.is_live:
+        if not self.is_running_non_stop:
             return self.run_id
         interface = connection.interface
         if interface == "default" and len(self.interfaces) == 1:
@@ -243,7 +293,7 @@ class Beaconing(IModule):
             )
         else:
             # we do not know the network. use this run of slips, so that
-            # the saved channels are never matched with another network.
+            # the saved histories are never matched with another network.
             network = self.run_id
         source_mac = normalize_mac(flow.get("smac"))
         return json.dumps(
@@ -267,13 +317,13 @@ class Beaconing(IModule):
             suspected C2 evidence). (0.0, False) when there is no model
             or the model was not trained on this protocol.
         """
-        if not self.model or proto not in self.model.protocols:
+        if not self.c2_scorer or proto not in self.c2_scorer.protocols:
             return 0.0, False
-        score = self.model.score(stats)
+        score = self.c2_scorer.score(stats)
         # users can raise the threshold above the one the model was
         # trained with, but not lower it
         threshold = max(
-            self.settings.c2_score_threshold, self.model.minimum_threshold
+            self.settings.c2_score_threshold, self.c2_scorer.minimum_threshold
         )
         is_suspected_c2 = bool(
             score >= threshold
@@ -283,7 +333,7 @@ class Beaconing(IModule):
 
     def check_conn_flow(self, flow_msg: dict[str, Any]) -> None:
         """
-        Adds a new conn flow to the detector, and sets an evidence if its
+        Adds a new conn flow to the connection finder, and sets an evidence if its
         source keeps connecting to the same destination on a schedule.
 
         Parameters:
@@ -300,38 +350,42 @@ class Beaconing(IModule):
             timewindow_number = self._parse_timewindow_number(flow_msg["twid"])
         except (ValueError, TypeError, KeyError):
             return
-        connection = ConnectionSummary.from_flow(flow)
+
+        connection = ConnectionMeasurements.from_flow(flow)
         if connection is None:
             return
+
         connection = replace(connection, timewindow=timewindow_number)
         network_id = self._get_network_id(connection, flow)
         if network_id is None:
             return
         # when reading a file, time passes as fast as the flows are read,
         # so use the time of the flow as the clock
-        if self.is_live:
+        if self.is_running_non_stop:
             now = time.monotonic()
         else:
             now = connection.timestamp
-        beaconing_channel = self.detector.add_connection(
+        beaconing_history = self.connection_finder.add_connection(
             connection, network_id, now
         )
-        if beaconing_channel is None:
+        if beaconing_history is None:
             return
-        channel_key, stats = beaconing_channel
+        history_key, stats = beaconing_history
         score, is_suspected_c2 = self._get_c2_score(connection.proto, stats)
         evidence_kind = "c2" if is_suspected_c2 else "periodic"
-        latest_connection = self.detector.channels[channel_key].connections[-1]
-        if self.detector.should_alert(
-            channel_key, evidence_kind, latest_connection.timestamp, stats
+        latest_connection = self.connection_finder.checked_histories[
+            history_key
+        ].connections[-1]
+        if self.connection_finder.should_alert(
+            history_key, evidence_kind, latest_connection.timestamp, stats
         ):
             self._set_beaconing_evidence(
-                latest_connection, channel_key, stats, score, is_suspected_c2
+                latest_connection, history_key, stats, score, is_suspected_c2
             )
 
     def _describe_beaconing(
         self,
-        connection: ConnectionSummary,
+        connection: ConnectionMeasurements,
         report: dict[str, Any],
         stats: dict[str, Any],
         score: float,
@@ -341,9 +395,9 @@ class Beaconing(IModule):
         Returns the description of the evidence.
 
         Parameters:
-            connection: the newest connection of the channel.
+            connection: the newest connection of the history.
             report: what should_alert() saved about this report.
-            stats: the dict of extract_timing_features() for the channel.
+            stats: the dict of extract_timing_features() for the history.
             score: the C2 score given by the model.
             is_suspected_c2: True for the suspected C2 evidence, False
                 for the periodic connections one.
@@ -371,13 +425,13 @@ class Beaconing(IModule):
             f"duration {stats['duration']:.3f}s; {stats['answered']:.0%} answered."
         )
         if is_suspected_c2:
-            description += f" Resembles labeled C2 examples: pattern score {score:.4f}, model {self.model.version}."
+            description += f" Resembles labeled C2 examples: pattern score {score:.4f}, model {self.c2_scorer.version}."
         return description
 
     def _set_beaconing_evidence(
         self,
-        connection: ConnectionSummary,
-        channel_key: str,
+        connection: ConnectionMeasurements,
+        history_key: str,
         stats: dict[str, Any],
         score: float,
         is_suspected_c2: bool,
@@ -389,15 +443,16 @@ class Beaconing(IModule):
         periodic too.
 
         Parameters:
-            connection: the newest connection of the channel.
-            channel_key: key of the channel in self.detector.channels.
-            stats: the dict of extract_timing_features() for the channel.
+            connection: the newest connection of the history.
+            history_key: key of the history in
+                self.connection_finder.checked_histories.
+            stats: the dict of extract_timing_features() for the history.
             score: the C2 score given by the model.
             is_suspected_c2: which of the two evidence to set.
         """
-        channel = self.detector.channels[channel_key]
+        history = self.connection_finder.checked_histories[history_key]
         evidence_kind = "c2" if is_suspected_c2 else "periodic"
-        report = channel.reports[evidence_kind]
+        report = history.reports[evidence_kind]
         if is_suspected_c2:
             evidence_type = EvidenceType.SUSPECTED_C2_CHANNEL
             threat_level = ThreatLevel.LOW
@@ -406,6 +461,7 @@ class Beaconing(IModule):
             evidence_type = EvidenceType.PERIODIC_CONNECTION
             threat_level = ThreatLevel.INFO
             max_confidence = MAX_PERIODIC_CONFIDENCE
+
         # more regular and more connections give more confidence
         confidence = min(
             max_confidence,
@@ -426,7 +482,7 @@ class Beaconing(IModule):
                 timewindow=TimeWindow(connection.timewindow),
                 uid=[
                     c.uid
-                    for c in list(channel.connections)[-MAX_UIDS_IN_EVIDENCE:]
+                    for c in list(history.connections)[-MAX_UIDS_IN_EVIDENCE:]
                 ],
                 timestamp=datetime.fromtimestamp(
                     connection.timestamp, timezone.utc
@@ -466,76 +522,87 @@ class Beaconing(IModule):
             "database is busy",
         }
 
-    def _save_channels(self, force: bool = False) -> None:
+    def _save_histories(self, force: bool = False) -> None:
         """
-        Saves the channels that changed to disk every
-        flush_interval_seconds, and warns the user if channels had to be
+        Saves the histories that changed to disk every
+        flush_interval_seconds, and warns the user if histories had to be
         dropped for lack of space.
 
         Parameters:
             force: save now even if it is not time yet. used on shutdown.
         """
         now = time.monotonic()
-        if self.store is None or (not force and now < self.next_save_time):
+        if self.history_saver is None or (
+            not force and now < self.next_save_time
+        ):
             return
         self.next_save_time = now + self.settings.flush_interval_seconds
         try:
-            self.store.save(self.detector)
+            self.history_saver.save(self.connection_finder)
         except sqlite3.OperationalError as error:
             if not self._is_sqlite_busy_error(error):
                 raise
             # nothing is lost, the next save writes what this one could not
             if now >= self.next_warning_time:
                 self.print(
-                    "Beaconing checkpoint busy; retaining changed windows for retry.",
+                    "Could not save beaconing progress to disk because the "
+                    "database is busy. No data was lost, Slips will try "
+                    "again at the next save.",
                     0,
                     1,
                 )
                 self.next_warning_time = now + SECONDS_BETWEEN_WARNINGS
-        self._warn_about_dropped_channels(now)
+        self._warn_about_dropped_histories(now)
 
-    def _warn_about_dropped_channels(self, now: float) -> None:
+    def _warn_about_dropped_histories(self, now: float) -> None:
         """
-        Tells the user how many channels were dropped because the
-        detector was full since the last time we said it.
-        Dropped channels with enough connections are a real loss, so it
-        is printed for everyone. Dropped candidates are normal on busy
+        Tells the user how many histories were dropped because the
+        finder was full since the last time we said it.
+        Dropped histories with enough connections are a real loss, so it
+        is printed for everyone. Dropped short histories are normal on busy
         networks, so that one is only printed in verbose mode.
 
         Parameters:
             now: the current time.monotonic().
         """
-        new_evictions = self.detector.evictions - self.reported_evictions
-        new_candidate_evictions = (
-            self.detector.candidate_evictions
-            - self.reported_candidate_evictions
+        new_dropped_checked_histories = (
+            self.connection_finder.dropped_checked_histories
+            - self.warned_dropped_checked_histories
         )
-        if not (new_evictions or new_candidate_evictions):
+        new_dropped_short_histories = (
+            self.connection_finder.dropped_short_histories
+            - self.warned_dropped_short_histories
+        )
+        if not (new_dropped_checked_histories or new_dropped_short_histories):
             return
         if now < self.next_capacity_warning_time:
             return
-        if new_evictions:
+        if new_dropped_checked_histories:
             self.print(
-                f"Beaconing channel capacity: {new_evictions} mature windows discarded since the last notice ({self.detector.evictions} total); max_channels={self.settings.max_channels}.",
+                f"Beaconing history capacity: {new_dropped_checked_histories} checked histories dropped since the last notice ({self.connection_finder.dropped_checked_histories} total); max_checked_histories={self.settings.max_checked_histories}.",
                 0,
                 1,
             )
         else:
             self.print(
-                f"Beaconing candidate capacity: {new_candidate_evictions} short sequences discarded since the last notice; max_candidates={self.settings.max_candidates}.",
+                f"Beaconing short history capacity: {new_dropped_short_histories} short histories dropped since the last notice; max_short_histories={self.settings.max_short_histories}.",
                 2,
                 0,
             )
-        self.reported_evictions = self.detector.evictions
-        self.reported_candidate_evictions = self.detector.candidate_evictions
+        self.warned_dropped_checked_histories = (
+            self.connection_finder.dropped_checked_histories
+        )
+        self.warned_dropped_short_histories = (
+            self.connection_finder.dropped_short_histories
+        )
         self.next_capacity_warning_time = now + SECONDS_BETWEEN_WARNINGS
 
     @staticmethod
     def _build_connection_from_packet_timing(
         flow: dict[str, Any], timewindow_number: int
-    ) -> ConnectionSummary:
+    ) -> ConnectionMeasurements:
         """
-        Returns a ConnectionSummary of the TCP connection that a
+        Returns a ConnectionMeasurements of the TCP connection that a
         packet_timing flow is about. Only its IPs, interface and start
         time are filled, which is what _get_network_id() needs.
         Raises KeyError, ValueError or TypeError if the flow is broken.
@@ -545,7 +612,7 @@ class Beaconing(IModule):
             start_time = start_time.timestamp()
         else:
             start_time = float(start_time)
-        return ConnectionSummary(
+        return ConnectionMeasurements(
             uid=str(flow["uid"]),
             timestamp=start_time,
             duration=0,
@@ -587,9 +654,7 @@ class Beaconing(IModule):
         network_id = self._get_network_id(connection, flow)
         if network_id is None:
             return
-        finding = self.packet_timing_detector.check_packet_timing(
-            flow, network_id
-        )
+        finding = self.packet_finder.check_packet_timing(flow, network_id)
         if finding is None:
             return
         self.db.set_evidence(
@@ -664,12 +729,12 @@ class Beaconing(IModule):
                 self.check_packet_timing_flow,
                 "Invalid packet timing summary",
             )
-        self._save_channels()
+        self._save_histories()
 
     def shutdown_gracefully(self) -> None:
-        """Saves the channels one last time and closes the sqlite file."""
+        """Saves the histories one last time and closes the sqlite file."""
         try:
-            self._save_channels(force=True)
+            self._save_histories(force=True)
         finally:
-            if self.store is not None:
-                self.store.close()
+            if self.history_saver is not None:
+                self.history_saver.close()

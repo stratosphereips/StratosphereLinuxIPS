@@ -590,16 +590,16 @@ class ZeekInputUtils:
                 cmd.extend(["-e", f"redef SMB::slips_{option}=F;"])
         return cmd
 
-    def _is_beaconing_module_going_to_run(self) -> bool:
+    def _is_beacon_detector_going_to_run(self) -> bool:
         """
-        Returns True if beaconing.enabled is true in slips.yaml and the
+        Returns True if beacon_detector.enabled is true in slips.yaml and the
         module is not listed in modules.disable.
         """
         conf = self.input.conf
         disabled_modules = conf.read_configuration("modules", "disable", [])
         return (
-            conf.is_beaconing_enabled()
-            and Modules.BEACONING.value not in disabled_modules
+            conf.is_beacon_detector_enabled()
+            and Modules.BEACON_DETECTOR.value not in disabled_modules
         )
 
     def _get_packet_timing_zeek_args(self) -> List[str]:
@@ -609,17 +609,19 @@ class ZeekInputUtils:
         when packet timing is disabled, so zeek doesn't do work nobody
         reads.
         """
-        if not self._is_beaconing_module_going_to_run():
+        if not self._is_beacon_detector_going_to_run():
             return []
         # imported here because importing the beaconing module at the top
         # of this file would load it even when it's disabled
-        from modules.beaconing.settings import PacketTimingSettings
+        from modules.beacon_detector.detection_settings_reader import (
+            RepeatingPacketSettings,
+        )
 
         # read the settings the same way the beaconing module does, so a
         # config file without a packet_timing section gets the same default
         # here and there. otherwise the module waits for a log that zeek
         # never writes.
-        packet_timing_settings = PacketTimingSettings.from_config(
+        packet_timing_settings = RepeatingPacketSettings.from_config(
             self.input.conf
         )
         if not packet_timing_settings.enabled:

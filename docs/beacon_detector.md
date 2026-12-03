@@ -2,7 +2,7 @@
 
 - A beacon is a connection that repeats on a regular schedule, like a program that calls its server every few minutes.
 - Malware often does this to reach its command and control (C2) server. Many normal programs do it too, for example update checks.
-- The `beaconing` module finds these repeating connections by looking at their timing, bytes, packets and duration.
+- The `beacon_detector` module finds these repeating connections by looking at their timing, bytes, packets and duration.
 - It can also say when a repeating connection looks like the malware C2 examples it was trained on.
 
 ## What is reported
@@ -17,7 +17,7 @@
 - Both evidence types are marked as DAMP in the default configuration.
 - They go through the usual evidence, whitelist and alert steps of Slips.
 - The module never blocks anything itself. Slips can still block a host when enough evidence adds up, if blocking is enabled.
-- The web interface shows each evidence under its source host, with `beaconing` as the module.
+- The web interface shows each evidence under its source host, with `beacon_detector` as the module.
 
 Each evidence describes:
 
@@ -35,9 +35,9 @@ For repeating packets inside one long connection, see [packet timing](packet_tim
 In `config/slips.yaml`:
 
 ```yaml
-beaconing:
+beacon_detector:
   enabled: true
-  model_file: modules/beaconing/model.json
+  model_file: modules/beacon_detector/c2_pattern_model.json
   c2_score_threshold: 0.5
 
 modules:
@@ -53,27 +53,28 @@ modules:
 
 If you use your own configuration file, for example `-c permanent/pcap-analysis/slips.yaml`:
 
-- Add the `beaconing` section to it. Files copied before this module existed don't get it automatically.
+- Add the `beacon_detector` section to it. Files copied before this module existed don't get it automatically.
+- A `beaconing:` section from an older config file is still read when the same option is not in `beacon_detector:`. Rename it when you can.
 - Without the section, the module still runs with its built-in defaults.
 - The Configuration tab of the web interface only shows what is in the file. A missing section there doesn't mean the module is off.
 
 How long until the first evidence:
 
 - There is no training period, and no traffic is assumed to be clean.
-- With the defaults, a channel needs 12 connections that cover at least 30 seconds before it is checked.
+- With the defaults, a connection history needs 12 connections that cover at least 30 seconds before it is checked.
 - Slow beacons take longer. A one minute test can't show a connection that happens once per hour.
 
 ## What is measured
 
-A channel is one source IP, destination IP, destination port and protocol.
+A connection history is all the connections with the same source IP, destination IP, destination port and protocol.
 
 - The source port is ignored, because clients change it on every connection.
 - Only TCP and UDP connections to a single host are used.
 - ICMP, multicast, broadcast (when the subnet is known) and broken records are skipped.
 - Each flow is counted once, from the side of the source host.
-- Different destination IPs are different channels. The module doesn't assume that two IPs of the same CDN are the same service.
+- Different destination IPs are different connection histories. The module doesn't assume that two IPs of the same CDN are the same service.
 
-For the latest connections of a channel, Slips tries three ways of finding a schedule:
+For the latest connections in a history, Slips tries three ways of finding a schedule:
 
 1. The time from the start of one connection to the start of the next.
 2. The time from the end of one connection to the start of the next. This fits programs that sleep for a fixed time after they get an answer.
@@ -103,40 +104,41 @@ How a schedule is accepted, with the default settings:
 - Slips works on finished Zeek flows, so a connection is only seen after Zeek writes it.
 - One long connection is one flow. Messages that repeat inside it can't be seen here. The optional [packet timing collector](packet_timing.md) looks at those.
 - C2 with fully random timing can be missed.
-- A weak schedule mixed with other traffic to the same destination can be missed. Slips looks for the main interval of a channel, not for every hidden frequency.
+- A weak schedule mixed with other traffic to the same destination can be missed. Slips looks for the main interval of a connection history, not for every hidden frequency.
 - A slow beacon needs `retention_hours` to cover enough connections. See the [settings](#settings).
 
 ## How it keeps memory and CPU low
 
-The limits below are fixed in `modules/beaconing/settings.py`. They are not options of `config/slips.yaml`.
+The limits below are fixed in `modules/beacon_detector/detection_settings_reader.py`. They are not options of `config/slips.yaml`.
 
 | Limit | Value | Meaning |
 |---|---|---|
-| `max_candidates` | 4096 | Channels that have fewer than `min_connections` connections so far. |
-| `max_channels` | 2048 | Channels that reached `min_connections` and are checked for a schedule. |
-| `window_connections` | 128 | The latest connections kept for each checked channel. |
+| `max_short_histories` | 4096 | Connection histories that have fewer than `min_connections` connections so far. |
+| `max_checked_histories` | 2048 | Connection histories that reached `min_connections` and are checked for a schedule. |
+| `window_connections` | 128 | The latest connections kept for each checked connection history. |
 
-- New channels and checked channels have separate limits, so one-time connections and scans can't push out the channels that matter.
-- When a limit is reached, the channel that was quiet the longest is dropped. If it comes back it has to collect connections again.
+- Short histories and checked histories have separate limits, so one-time connections and scans can't push out the connection histories that matter.
+- When a limit is reached, the connection history that was quiet the longest is dropped. If it comes back it has to collect connections again.
 - The same flow UID is not counted twice.
 - Flows that arrive out of order are put in the right place by their start time.
 
 Messages about the limits:
 
-- `Beaconing candidate capacity: ...` is information only. New, short channels were dropped.
-- `Beaconing channel capacity: ...` is a warning. Checked channels were dropped, so some beacons may be missed.
-- Each message shows how many channels were dropped since the previous message. It is only printed when there are new drops.
+- `Beaconing short history capacity: ...` is information only. New, short connection histories were dropped.
+- `Beaconing history capacity: ...` is a warning. Checked connection histories were dropped, so some beacons may be missed.
+- Each message shows how many connection histories were dropped since the previous message. It is only printed when there are new drops.
 - An older Slips version printed `Beaconing channel capacity reached: 410 older windows evicted`. That number was the total since the module started, and the message was repeated even when nothing new was dropped.
 
 ### Saved state
 
-- The module saves its channels in `<output>/beaconing/channels.sqlite`.
-- Only channels that changed are saved, every 30 seconds, and not once per flow.
+- On an interface, or with a growing Zeek directory, the module saves its connection histories in `<permanent_dir>/beacon_detector/channels.sqlite` (`permanent_dir` is set in `slips.yaml`, default `permanent`). When reading a file or PCAP, it saves them in `<output>/beacon_detector/channels.sqlite` instead.
+- Only one Slips run can use the file in the permanent directory at a time. A second live run prints a warning, starts empty and saves its histories in its own `<output>/beacon_detector/channels.sqlite`.
+- Only connection histories that changed are saved, every 30 seconds, and not once per flow.
 - If the database is busy, the changes are kept and saved on a later try.
-- Old records are removed after `retention_hours`, and the number of saved channels is limited.
+- Old records are removed after `retention_hours`, and the number of saved connection histories is limited.
 - No new Redis keys are used and old flows are never read again from the database.
 - When reading a file, the module starts empty.
-- On an interface, or with a growing Zeek directory, the module loads the recent state of that output directory. It also remembers what it already reported.
+- On an interface, or with a growing Zeek directory, the module loads the recent state saved in the permanent directory. It also remembers what it already reported.
 - Files saved by an older version of the module can still be loaded.
 
 ### How often evidence is repeated
@@ -146,16 +148,16 @@ Messages about the limits:
   - The number of connections can be a bit higher, because Slips waits for the next successful check.
   - This replaces one evidence per hour for a schedule that didn't change.
 - Each evidence has the total number of connections and the total time so far. The timing and size numbers are from the latest connections only.
-- `PERIODIC_CONNECTION` and `SUSPECTED_C2_CHANNEL` are counted separately. A channel that starts to look like C2 is reported right away.
+- `PERIODIC_CONNECTION` and `SUSPECTED_C2_CHANNEL` are counted separately. A connection history that starts to look like C2 is reported right away.
 - A new evidence can also be set right away when:
   - the interval becomes at least two times longer or shorter.
   - the way the schedule was found changes, between the three ways listed above.
 - When a schedule is lost and then found again, the same schedule is reported again only after `alert_cooldown_seconds`.
-- When a channel is quiet for longer than both `alert_cooldown_seconds` and four intervals, its old connections are dropped and it starts again.
+- When a connection history is quiet for longer than both `alert_cooldown_seconds` and four intervals, its old connections are dropped and it starts again.
 
-How often a channel is checked:
+How often a connection history is checked:
 
-- A channel with no schedule yet is checked after every 4 new connections, and at most once every 5 seconds.
+- A connection history with no schedule yet is checked after every 4 new connections, and at most once every 5 seconds.
 - Once a schedule is found, it is checked after every 32 new connections, and at most once every 60 seconds.
 - When a check fails, the faster checking comes back.
 - The C2 check only runs after a successful schedule check.
@@ -169,10 +171,10 @@ How often a channel is checked:
 
 ### The same private IP in different networks
 
-- On an interface, a channel also includes the interface, the gateway MAC, the subnet and the MAC of the client when it is known.
+- On an interface, a connection history also includes the interface, the gateway MAC, the subnet and the MAC of the client when it is known.
 - So `192.168.1.5` on a phone hotspot and `192.168.1.5` on a Wi-Fi network are different computers for the module.
 - Flows that arrive late use the network that was active at the time of the flow.
-- When the gateway is not known, the channels are only valid for the current run. They are not joined with the ones from before a restart.
+- When the gateway is not known, the connection histories are only valid for the current run. They are not joined with the ones from before a restart.
 
 ## Settings
 
@@ -181,18 +183,18 @@ Every option is also explained next to it in `config/slips.yaml`.
 | Option | Default | Range | What it does |
 |---|---|---|---|
 | `enabled` | `true` | `true`, `false` | Turns the module on or off. Restart Slips to apply. |
-| `min_connections` | `12` | 6-512 | Connections needed before a channel is checked. More means fewer chance matches, but slow beacons take longer to find. |
+| `min_connections` | `12` | 6-512 | Connections needed before a connection history is checked. More means fewer chance matches, but slow beacons take longer to find. |
 | `min_span_seconds` | `30` | 0-31536000 | Seconds the connections must cover. This stops a short burst from looking like a beacon. Lower it for short tests. |
 | `min_period_seconds` | `0.1` | 0.001-86400 | Shortest repeat interval to look for. A smaller value also matches fast loops of normal programs. |
 | `max_period_seconds` | `86400` | 0.001-604800 | Longest repeat interval to look for. `retention_hours` must be long enough to collect the connections. |
 | `jitter_tolerance` | `0.25` | 0.01-0.45 | How far a gap can be from the interval. `0.25` allows 25% earlier or later. A higher value finds less regular beacons and more normal traffic. |
 | `min_support` | `0.8` | 0.6-1 | Part of the gaps that must follow the schedule. `0.8` means 80%. A lower value allows more interruptions and more chance matches. |
-| `retention_hours` | `72` | 1-8760 | Hours that connections and quiet channels are kept. It can't be shorter than `max_period_seconds`. 12 connections that are one day apart need at least 264 hours. |
+| `retention_hours` | `72` | 1-8760 | Hours that connections and quiet connection histories are kept. It can't be shorter than `max_period_seconds`. 12 connections that are one day apart need at least 264 hours. |
 | `alert_cooldown_seconds` | `3600` | 1-2592000 | Seconds before a schedule that was lost and found again is reported again. See [how often evidence is repeated](#how-often-evidence-is-repeated). |
-| `model_file` | `modules/beaconing/model.json` | a path, or `''` | The model used for the C2 check. Empty turns the C2 check off and keeps `PERIODIC_CONNECTION`. |
+| `model_file` | `modules/beacon_detector/c2_pattern_model.json` | a path, or `''` | The model used for the C2 check. Empty turns the C2 check off and keeps `PERIODIC_CONNECTION`. |
 | `c2_score_threshold` | `0.5` | 0.5-1 | Lowest score for `SUSPECTED_C2_CHANNEL`. A higher value gives fewer evidence and misses more C2. The model also has its own lowest score, and the higher of the two is used. |
 
-The options under `beaconing.packet_timing` are explained in [packet timing](packet_timing.md#parameters).
+The options under `beacon_detector.packet_timing` are explained in [packet timing](packet_timing.md#parameters).
 
 ## Test results, 25 October 2026
 
@@ -206,7 +208,7 @@ How the model was trained:
 - Only the flows to the known C2 servers were labeled as C2. Other flows of the malware captures were left without a label.
 - A few tree depths were compared on the validation captures, and the simplest model was the best.
 
-| Capture | Flows | Repeating channels | Suspected C2 channels | Used for, and result |
+| Capture | Flows | Repeating histories | Suspected C2 histories | Used for, and result |
 |---|---:|---:|---:|---|
 | Hancitor 2020-01-21 | 60 | 2 | 2 | Training |
 | Hancitor 2021-02-09 | 711 | 2 | 2 | Training |
@@ -225,7 +227,7 @@ What these results mean:
 
 - ❌ The model is mostly tuned to these Hancitor and Cobalt Strike examples. It was not tested on many malware families.
 - ❌ The C2 server of the test capture (Qakbot 2021-05-18) was missed.
-- ❌ One HTTP channel in normal live traffic was reported as suspected C2, because its numbers look like the training examples.
+- ❌ One HTTP connection history in normal live traffic was reported as suspected C2, because its numbers look like the training examples.
 - These misses and the false evidence are kept here on purpose. The model was not changed to hide them.
 - The two simulations are not real malware.
 - This is why `SUSPECTED_C2_CHANNEL` has a low threat level. More labeled examples, including normal programs that poll over TCP, are needed before raising it.
@@ -237,7 +239,7 @@ CPU and memory:
 |---|---|
 | Reading and checking the 114,520 flows of CTU-Normal-39 | About 7.5 CPU seconds in total |
 | Reading and checking the 235,931 saved live flows | About 17.6 CPU seconds in total, including reading JSON and SQLite, without the C2 check |
-| Memory with 2,048 channels of 128 connections each | About 84 MiB, 86 MiB at the highest, on top of Python itself |
+| Memory with 2,048 connection histories of 128 connections each | About 84 MiB, 86 MiB at the highest, on top of Python itself |
 | Saving that full state | 0.44 CPU seconds, 0.53 seconds in total, 12.2 MiB file |
 
 - These are totals for a whole capture, not a CPU percentage.
@@ -250,7 +252,7 @@ Where the captures come from:
 - [Qakbot 2021-02-12](https://www.malware-traffic-analysis.net/2021/02/12/index.html)
 - [SystemBC 2021-02-01](https://www.malware-traffic-analysis.net/2021/02/01/index.html)
 - [Qakbot 2021-05-18](https://www.malware-traffic-analysis.net/2021/05/18/index.html)
-- The captures are not in the repository. `modules/beaconing/model.json` lists the hashes of the training files, the C2 servers used and the validation numbers.
+- The captures are not in the repository. `modules/beacon_detector/c2_pattern_model.json` lists the hashes of the training files, the C2 servers used and the validation numbers.
 
 ## Train or test your own model
 
@@ -259,9 +261,9 @@ Run the commands from the root of the repository.
 1. Turn each PCAP into Zeek logs, each in its own directory:
 
    ```bash
-   mkdir -p output/beaconing/sample
+   mkdir -p output/beacon_detector/sample
    nice -n 15 zeek -C -r path/to/sample.pcap LogAscii::use_json=T \
-     'Log::default_logdir=output/beaconing/sample'
+     'Log::default_logdir=output/beacon_detector/sample'
    ```
 
 2. Write a JSON file that lists the captures:
@@ -287,10 +289,10 @@ Run the commands from the root of the repository.
 3. Extract the numbers, train, then test:
 
    ```bash
-   python -m modules.beaconing.tools.evaluate manifest.json --output output/beaconing/features.json
-   python -m modules.beaconing.tools.train output/beaconing/features.json --output output/beaconing/candidate.json
-   python -m modules.beaconing.tools.evaluate test-manifest.json --model output/beaconing/candidate.json \
-     --output output/beaconing/test-results.json
+   python -m modules.beacon_detector.tools.capture_replay_evaluator manifest.json --output output/beacon_detector/features.json
+   python -m modules.beacon_detector.tools.c2_model_trainer output/beacon_detector/features.json --output output/beacon_detector/candidate.json
+   python -m modules.beacon_detector.tools.capture_replay_evaluator test-manifest.json --model output/beacon_detector/candidate.json \
+     --output output/beacon_detector/test-results.json
    ```
 
 4. Check the false evidence, the missed C2 servers and the CPU and memory use. Only then set `model_file` to the new model.
@@ -298,7 +300,7 @@ Run the commands from the root of the repository.
 Good to know:
 
 - The trainer stops if the same capture, or the same `group`, is in more than one split.
-- Each channel gets a weight, so one very long capture doesn't decide the whole model.
+- Each connection history gets a weight, so one very long capture doesn't decide the whole model.
 - Training needs scikit-learn and NumPy. Running Slips doesn't.
 
 ## The old RNN module
@@ -329,7 +331,7 @@ Training a new RNN model:
 
 ```bash
 python -m modules.rnn_cc_detection.training_code.train_optimization_optuna \
-  -D reviewed-labels.tsv -S output/beaconing/rnn_model.h5 --epochs 30 --trials 10
+  -D reviewed-labels.tsv -S output/beacon_detector/rnn_model.h5 --epochs 30 --trials 10
 ```
 
 - Test the new model on other data first, then use the `.h5` and its `.h5.json` file together.
