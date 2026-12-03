@@ -89,23 +89,6 @@ class ModuleFactory:
         module.print = Mock()
         return module
 
-    def create_module_process_obj(
-        self, module: type | str, *args: object, **kwargs: object
-    ) -> object:
-        """Create an unstarted module process for process-boundary tests.
-
-        Parameters:
-            module: Module class or import path.
-            args: Module constructor arguments.
-            kwargs: Module constructor keyword arguments.
-
-        Returns:
-            Process that initializes the module in its child.
-        """
-        from slips_files.core.module_process import ModuleProcess
-
-        return ModuleProcess(module, *args, **kwargs)
-
     def create_beacon_detector_obj(
         self,
         output_dir: str = "output/unit_beacon_detector",
