@@ -10,15 +10,16 @@ from tests.module_factory import ModuleFactory
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_service_anomaly_feature_flag_controls_module_start(enabled: bool) -> None:
-    """Do not start the optional service detector when its flag is disabled.
+def test_service_anomaly_module_can_be_turned_off(enabled: bool) -> None:
+    """The module is disabled only when slips.yaml turns it off.
 
     Parameters:
-        enabled: Configured module flag.
+        enabled: Value of the setting in slips.yaml.
     """
     manager = ModuleFactory().create_process_manager_obj()
     manager.main.conf.service_anomaly_enabled.return_value = enabled
-    assert (Modules.ANOMALY_DETECTION_SERVICES in manager._get_feature_toggled_disabled_modules()) is (not enabled)
+    disabled = manager._get_feature_toggled_disabled_modules()
+    assert (Modules.ANOMALY_DETECTION_SERVICES in disabled) is not enabled
 
 
 @pytest.mark.parametrize(

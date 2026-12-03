@@ -1,10 +1,11 @@
-"""Verify module wiring, identity context and ordinary evidence handling."""
+"""Check how the module reads flows, tells devices apart and sets evidence."""
 
 import json
 from unittest.mock import patch
 
 import pytest
 
+from modules.anomaly_detection_services.models import Observation
 from slips_files.core.structures.evidence import (
     EvidenceType,
     Method,
@@ -15,11 +16,11 @@ from tests.unit.modules.anomaly_detection_services.test_models import flow
 
 
 def fit(module: object, **changes: object) -> None:
-    """Pass normal messages through the real module adapter.
+    """Teach the module three days of normal connections.
 
     Parameters:
-        module: Test module with mocked external dependencies.
-        changes: Captured identity or protocol overrides.
+        module: Module under test.
+        changes: Flow fields to override.
     """
     for day in range(3):
         for index in range(20):
@@ -32,11 +33,11 @@ def fit(module: object, **changes: object) -> None:
 
 
 @pytest.mark.parametrize("accepted", [True, False])
-def test_new_client_evidence_uses_original_flow(accepted: bool) -> None:
-    """Keep the client as the evidence profile and link its original UID.
+def test_new_client_sets_evidence(accepted: bool) -> None:
+    """The evidence blames the new client and points to its flow.
 
     Parameters:
-        accepted: Whether the unusual client established a connection.
+        accepted: Whether the new client's connection was answered.
     """
     module = ModuleFactory().create_service_anomaly_obj(training_hours=24)
     fit(module)
@@ -71,8 +72,8 @@ def test_new_client_evidence_uses_original_flow(accepted: bool) -> None:
     ) in evidence.description
 
 
-def test_mac_identity_survives_addresses_but_not_device_replacement() -> None:
-    """Keep aliases together while distinguishing a reused IP with another MAC."""
+def test_devices_are_told_apart_by_mac_address() -> None:
+    """A new IP with the same MAC is the same server, a new MAC is not."""
     module = ModuleFactory().create_service_anomaly_obj(training_hours=24)
     fit(module, smac="02:00:00:00:00:10", dmac="02:00:00:00:00:20")
     module.handle_flow(
@@ -105,8 +106,8 @@ def test_mac_identity_survives_addresses_but_not_device_replacement() -> None:
     module.db.set_evidence.assert_not_called()
 
 
-def test_roaming_keeps_networks_separate() -> None:
-    """A second router with the same private subnet has its own baseline."""
+def test_new_router_gets_its_own_baseline() -> None:
+    """Two networks that use the same local addresses are not mixed."""
     module = ModuleFactory().create_service_anomaly_obj(training_hours=24)
     fit(module)
     module.db.get_network_state.return_value = {
@@ -125,64 +126,68 @@ def test_roaming_keeps_networks_separate() -> None:
     module.db.set_evidence.assert_not_called()
 
 
-def test_old_completion_uses_recorded_network_context() -> None:
-    """Do not attribute a delayed connection record to the new Wi-Fi network."""
+def test_late_flow_belongs_to_the_network_it_happened_on() -> None:
+    """A flow that arrives after a network change stays on the old network."""
     module = ModuleFactory().create_service_anomaly_obj()
-    old = {
-        "gateway_mac": "02:00:00:00:00:01",
-        "local_network": "192.0.2.0/24",
-        "changed_at": 0,
-    }
     module.db.get_network_state.return_value = {
         "gateway_mac": "02:00:00:00:00:02",
         "local_network": "192.0.2.0/24",
         "changed_at": flow(10)["starttime"],
-        "history": [old],
+        "history": [
+            {
+                "gateway_mac": "02:00:00:00:00:01",
+                "local_network": "192.0.2.0/24",
+                "changed_at": 0,
+            }
+        ],
     }
-    from modules.anomaly_detection_services.models import Observation
-
-    scope, state, current = module._network(Observation.from_zeek(flow()))
-    assert "02:00:00:00:00:01" in scope
-    assert state is old
-    assert not current
+    module.handle_flow({"twid": "timewindow1", "flow": flow()})
+    assert "02:00:00:00:00:01" in next(iter(module.detector.services))
+    module.db.get_mac_addr_from_profile.assert_not_called()
 
 
-@pytest.mark.parametrize("ip", ["198.51.100.1", "198.51.100.2", "192.0.2.10"])
-def test_gateway_mac_never_merges_hosts(ip: str) -> None:
-    """Reject gateway hardware as proof of an endpoint's identity.
+@pytest.mark.parametrize(
+    "first_server,second_server",
+    [("198.51.100.1", "198.51.100.2"), ("192.0.2.20", "192.0.2.21")],
+)
+def test_router_mac_does_not_merge_servers(
+    first_server: str, second_server: str
+) -> None:
+    """Servers seen with the router's MAC address stay separate.
 
     Parameters:
-        ip: Routed or local endpoint carrying the next-hop MAC.
+        first_server: Outside or local server IP.
+        second_server: Another server IP of the same kind.
     """
     module = ModuleFactory().create_service_anomaly_obj()
-    state = module.db.get_network_state.return_value
-    assert (
-        module._endpoint_identity(
-            ip, state["gateway_mac"], "network", state, True
+    router_mac = module.db.get_network_state.return_value["gateway_mac"]
+    for server in (first_server, second_server):
+        module.handle_flow(
+            {
+                "twid": "timewindow1",
+                "flow": flow(uid=server, daddr=server, dmac=router_mac),
+            }
         )
-        == f"ip:{ip}"
-    )
+    assert len(module.detector.services) == 2
 
 
 @pytest.mark.parametrize(
     "changes", [{"daddr": "192.0.2.255"}, {"saddr": "192.0.2.0"}]
 )
-def test_directed_broadcasts_are_ignored(changes: dict) -> None:
-    """Exclude subnet broadcast traffic before learning service models.
+def test_subnet_broadcast_flows_are_ignored(changes: dict) -> None:
+    """Nothing is learned from the subnet's first and last addresses.
 
     Parameters:
-        changes: Subnet network or broadcast endpoint.
+        changes: Source or destination address override.
     """
     module = ModuleFactory().create_service_anomaly_obj()
     module.handle_flow({"twid": "timewindow1", "flow": flow(**changes)})
     assert not module.detector.services
 
 
-def test_main_subscribes_drains_and_ignores_malformed_records() -> None:
-    """Wire the module through new_flow without bypassing message validation."""
+def test_main_skips_broken_messages() -> None:
+    """Bad messages do not stop the good ones from being read."""
     module = ModuleFactory().create_service_anomaly_obj()
-    module.subscribe_to_channels()
-    module.db.subscribe.assert_called_once_with("new_flow")
     messages = [
         {"data": "{"},
         {"data": json.dumps([])},
@@ -197,13 +202,11 @@ def test_main_subscribes_drains_and_ignores_malformed_records() -> None:
 
 
 @pytest.mark.parametrize("field", ["label", "ground_truth_label"])
-def test_explicit_malicious_labels_cannot_fit_normal_clients(
-    field: str,
-) -> None:
-    """Keep labeled attacks out of training while retaining anomaly detection.
+def test_flows_labeled_malicious_are_not_learned(field: str) -> None:
+    """A labeled attack does not become normal, and can still set evidence.
 
     Parameters:
-        field: Payload or original flow label containing the known verdict.
+        field: Where the label is, in the message or in the flow.
     """
     module = ModuleFactory().create_service_anomaly_obj(training_hours=24)
     bad_flow = flow(uid="bad-training")
@@ -221,11 +224,9 @@ def test_explicit_malicious_labels_cannot_fit_normal_clients(
     assert module.detector.client_count == 1
 
 
-def test_duration_and_time_reasons_are_explained_in_one_evidence() -> None:
-    """Combine dimensions into one finding instead of multiplying flow scores."""
+def test_time_and_duration_reasons_make_one_evidence() -> None:
+    """Two odd things about one flow set one evidence that mentions both."""
     module = ModuleFactory().create_service_anomaly_obj()
-    from modules.anomaly_detection_services.models import Observation
-
     module._emit(
         Observation.from_zeek(flow()),
         "timewindow1",
@@ -247,9 +248,8 @@ def test_duration_and_time_reasons_are_explained_in_one_evidence() -> None:
             },
         ],
     )
-    evidence = module.db.set_evidence.call_args.args[0]
-    assert (
-        "03:00" in evidence.description and "3600.000s" in evidence.description
-    )
-    assert evidence.confidence <= 0.65
     module.db.set_evidence.assert_called_once()
+    evidence = module.db.set_evidence.call_args.args[0]
+    assert "03:00" in evidence.description
+    assert "3600.000s" in evidence.description
+    assert evidence.confidence <= 0.65

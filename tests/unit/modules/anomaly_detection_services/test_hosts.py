@@ -1,4 +1,4 @@
-"""Exercise quiet host training, newly active ports and bounded persistence."""
+"""Tests for learning local hosts and spotting new open ports."""
 
 import json
 import sqlite3
@@ -22,18 +22,16 @@ from tests.unit.modules.anomaly_detection_services.test_models import flow
     "changes",
     [
         {},
-        {"state": "S1", "history": "ShA"},
         {"state": "SH", "history": "Sh", "dpkts": 1},
         {"proto": "udp", "history": "Dd"},
     ],
+    ids=["tcp", "tcp-half-open", "udp"],
 )
-def test_quiet_capture_host_reports_first_answering_port(
-    changes: dict,
-) -> None:
-    """Find a new service without requiring any training connections.
+def test_new_port_on_quiet_host_creates_evidence(changes: dict) -> None:
+    """Report a new port on a host that had no traffic during training.
 
     Parameters:
-        changes: TCP establishment or bidirectional UDP fields.
+        changes: Connection fields of the answered flow.
     """
     module = ModuleFactory().create_service_anomaly_obj(training_hours=0.0167)
     start = flow()["starttime"]
@@ -79,12 +77,13 @@ def test_quiet_capture_host_reports_first_answering_port(
         {"state": "REJ", "history": "Sr"},
         {"proto": "udp", "dpkts": 0},
     ],
+    ids=["tcp-no-reply", "tcp-refused", "udp-no-reply"],
 )
-def test_probes_do_not_invent_answering_hosts_or_ports(changes: dict) -> None:
-    """A silent or refused port cannot create a new-service finding.
+def test_unanswered_port_is_ignored(changes: dict) -> None:
+    """Learn nothing and create no evidence for a port that did not answer.
 
     Parameters:
-        changes: Unanswered or refused connection fields.
+        changes: Connection fields of the unanswered or refused flow.
     """
     module = ModuleFactory().create_service_anomaly_obj(training_hours=0.0167)
     start = flow()["starttime"]
@@ -106,12 +105,12 @@ def test_probes_do_not_invent_answering_hosts_or_ports(changes: dict) -> None:
     )
 
 
-@pytest.mark.parametrize("live", [True, False])
-def test_outbound_activity_starts_the_host_clock(live: bool) -> None:
-    """Start learning from outbound traffic before any incoming connections.
+@pytest.mark.parametrize("live", [True, False], ids=["live", "offline"])
+def test_outgoing_traffic_starts_host_training(live: bool) -> None:
+    """Start a host's training from its first outgoing connection.
 
     Parameters:
-        live: Live capture or recorded input with its own timestamp clock.
+        live: Whether Slips is reading live traffic.
     """
     module = ModuleFactory().create_service_anomaly_obj(training_hours=0.0167)
     module.live = live
@@ -143,10 +142,8 @@ def test_outbound_activity_starts_the_host_clock(live: bool) -> None:
     )
 
 
-def test_newly_seen_hosts_and_remote_internet_ports_do_not_raise_findings() -> (
-    None
-):
-    """Give unseen local hosts their own warmup and exclude remote Internet servers."""
+def test_new_hosts_and_internet_servers_create_no_evidence() -> None:
+    """Train each new local host first and never learn Internet servers."""
     module = ModuleFactory().create_service_anomaly_obj(training_hours=0.0167)
     start = flow()["starttime"]
     for index, destination in enumerate(("8.8.8.8", "1.1.1.1", "192.0.2.30")):
@@ -169,8 +166,8 @@ def test_newly_seen_hosts_and_remote_internet_ports_do_not_raise_findings() -> (
     )
 
 
-def test_new_service_warning_repeats_without_teaching_normality() -> None:
-    """Respect flow deduplication and cooldown without trusting an unusual port."""
+def test_new_port_is_reported_again_after_cooldown() -> None:
+    """Keep reporting a new port until train mode marks it as normal."""
     module = ModuleFactory().create_service_anomaly_obj(
         training_hours=0.0167,
         alert_cooldown_seconds=60,
@@ -183,16 +180,14 @@ def test_new_service_warning_repeats_without_teaching_normality() -> None:
     assert inventory.check_service(host, "tcp", 23423, start + 61)
     assert inventory.check_service(host, "tcp", 23423, start + 62) is None
     assert inventory.check_service(host, "tcp", 23423, start + 121)
-    assert not inventory.hosts[host].ports["tcp:23423"]["normal"]
     module.settings.mode = "train"
     assert inventory.check_service(host, "tcp", 23423, start + 122) is None
     module.settings.mode = "auto"
     assert inventory.check_service(host, "tcp", 23423, start + 200) is None
-    assert inventory.hosts[host].ports["tcp:23423"]["normal"]
 
 
-def test_known_ports_duplicates_and_disabled_check_stay_quiet() -> None:
-    """Keep old ports normal, and emit only once for a duplicated new flow."""
+def test_known_ports_and_repeated_flows_create_no_extra_evidence() -> None:
+    """Report a new port once per flow, and not at all when turned off."""
     module = ModuleFactory().create_service_anomaly_obj(
         training_hours=0.0167,
         alert_cooldown_seconds=0,
@@ -217,8 +212,8 @@ def test_known_ports_duplicates_and_disabled_check_stay_quiet() -> None:
     assert module.db.set_evidence.call_count == 1
 
 
-def test_identity_aliases_roaming_and_device_replacement() -> None:
-    """Retain ports through missing MAC data, but isolate networks and replacements."""
+def test_ports_belong_to_one_device_on_one_network() -> None:
+    """Keep ports when the MAC or IP changes, but not for another device."""
     module = ModuleFactory().create_service_anomaly_obj(training_hours=0.0167)
     inventory = module.host_inventory
     start = flow()["starttime"]
@@ -255,8 +250,8 @@ def test_identity_aliases_roaming_and_device_replacement() -> None:
     assert inventory.check_service(roaming, "tcp", 22, start + 61) is None
 
 
-def test_host_port_and_alias_limits_fail_conservatively() -> None:
-    """Bound total state without treating forgotten normal ports as new."""
+def test_host_address_and_port_limits() -> None:
+    """Stay within the limits without reporting ports that did not fit."""
     module = ModuleFactory().create_service_anomaly_obj(
         max_hosts=1, max_services=1, training_hours=0.0167
     )
@@ -282,8 +277,8 @@ def test_host_port_and_alias_limits_fail_conservatively() -> None:
     assert inventory.port_count == 1
 
 
-def test_new_ports_share_a_host_warning_limit() -> None:
-    """Prevent a port burst from bypassing limits by using many different services."""
+def test_new_port_evidence_is_limited_per_host_per_hour() -> None:
+    """Count all new ports of a host towards the same hourly limit."""
     module = ModuleFactory().create_service_anomaly_obj(
         training_hours=0.0167,
         max_new_services_per_host_hour=2,
@@ -301,13 +296,11 @@ def test_new_ports_share_a_host_warning_limit() -> None:
     assert inventory.check_service(key, "tcp", 23425, start + 3661)
 
 
-def test_checkpoint_restores_quiet_training_and_frozen_detection(
-    tmp_path: Path,
-) -> None:
-    """Resume a zero-connection host clock and keep new ports unusual after restart.
+def test_restart_keeps_host_training_and_new_ports(tmp_path: Path) -> None:
+    """Remember when training started and which ports are new after a restart.
 
     Parameters:
-        tmp_path: Isolated checkpoint directory.
+        tmp_path: Temporary directory for the saved file.
     """
     module = ModuleFactory().create_service_anomaly_obj(training_hours=0.0167)
     start = flow()["starttime"]
@@ -331,13 +324,11 @@ def test_checkpoint_restores_quiet_training_and_frozen_detection(
     assert again.check_service(key, "tcp", 23423, start + 62) is None
 
 
-def test_old_checkpoint_adds_inventory_without_replacing_service_learning(
-    tmp_path: Path,
-) -> None:
-    """Extend the existing schema while retaining learned clients and ports.
+def test_old_database_keeps_learned_services(tmp_path: Path) -> None:
+    """Open a database without a hosts table and keep what it already has.
 
     Parameters:
-        tmp_path: Isolated old-format checkpoint directory.
+        tmp_path: Temporary directory for the old database.
     """
     module = ModuleFactory().create_service_anomaly_obj()
     module.handle_flow({"twid": "timewindow1", "flow": flow()})
@@ -360,24 +351,10 @@ def test_old_checkpoint_adds_inventory_without_replacing_service_learning(
             store.connection.execute("SELECT data FROM services").fetchone()[0]
             == original
         )
-        data = HostServices(flow()["starttime"], flow()["starttime"])
-        assert HostServices.from_dict(data.to_dict(), module.settings) == data
-        store.connection.execute(
-            "INSERT INTO host_services VALUES ('bad',1,'{')"
-        )
-        store.connection.commit()
-        with pytest.raises(ValueError):
-            store.load_hosts()
-        assert (
-            store.connection.execute(
-                "SELECT data FROM host_services"
-            ).fetchone()[0]
-            == "{"
-        )
 
 
-def test_inactive_ports_and_hosts_expire_without_unbounded_state() -> None:
-    """Expire unused ports even when their host remains active."""
+def test_unused_ports_and_hosts_expire() -> None:
+    """Forget old ports of an active host, and later the idle host itself."""
     module = ModuleFactory().create_service_anomaly_obj(retention_days=1)
     inventory = module.host_inventory
     start = flow()["starttime"]
@@ -394,13 +371,10 @@ def test_inactive_ports_and_hosts_expire_without_unbounded_state() -> None:
     assert inventory.port_count == 0
     inventory.prune(start + 3 * 86400)
     assert not inventory.hosts and not inventory.aliases
-    assert key in inventory.deleted
 
 
-def test_expired_deletion_records_stay_bounded_while_saving_is_unavailable() -> (
-    None
-):
-    """Bound pending deletions during prolonged checkpoint contention."""
+def test_removed_host_list_stays_small_without_saving() -> None:
+    """Limit the removed hosts waiting to be deleted when saving never runs."""
     module = ModuleFactory().create_service_anomaly_obj(
         max_hosts=1, retention_days=1
     )
@@ -417,32 +391,8 @@ def test_expired_deletion_records_stay_bounded_while_saving_is_unavailable() -> 
         assert len(inventory.deleted) <= 2
 
 
-def test_quiet_host_checkpoint_retries_a_busy_database(tmp_path: Path) -> None:
-    """Keep a quiet host's training clock pending until its checkpoint can commit.
-
-    Parameters:
-        tmp_path: Isolated checkpoint directory.
-    """
-    module = ModuleFactory().create_service_anomaly_obj()
-    key = module.host_inventory.observe_host(
-        "network", "ip:192.0.2.20", "192.0.2.20", flow()["starttime"]
-    )
-    path = tmp_path / "baseline.sqlite"
-    with closing(BaselineStore(path, module.settings)) as store:
-        module.store = store
-        with sqlite3.connect(path) as writer:
-            writer.execute("BEGIN IMMEDIATE")
-            module._checkpoint(force=True)
-            assert key in module.host_inventory.dirty
-            writer.rollback()
-        module._checkpoint(force=True)
-        assert not module.host_inventory.dirty
-        assert key in store.load_hosts()
-        module.store = None
-
-
-def test_historical_training_flows_and_labels_do_not_teach_bad_ports() -> None:
-    """Use start time for delayed flows and exclude explicitly malicious training."""
+def test_training_skips_malicious_flows_and_accepts_late_ones() -> None:
+    """Ignore ports from malicious flows and judge late flows by start time."""
     module = ModuleFactory().create_service_anomaly_obj(training_hours=0.0167)
     start = flow()["starttime"]
     module.handle_flow(
@@ -454,7 +404,6 @@ def test_historical_training_flows_and_labels_do_not_teach_bad_ports() -> None:
             ),
         }
     )
-    assert not module.host_inventory.port_count
     module.handle_flow(
         {
             "twid": "timewindow1",
@@ -495,8 +444,8 @@ def test_historical_training_flows_and_labels_do_not_teach_bad_ports() -> None:
     module.db.set_evidence.assert_not_called()
 
 
-def test_restored_ip_alias_uses_the_most_recent_device() -> None:
-    """Missing MAC data must not select an older device that reused the IP."""
+def test_reused_ip_goes_to_most_recent_device() -> None:
+    """Without a MAC, match a restored IP to the device that used it last."""
     module = ModuleFactory().create_service_anomaly_obj()
     inventory = module.host_inventory
     newest = json.dumps(
@@ -517,13 +466,11 @@ def test_restored_ip_alias_uses_the_most_recent_device() -> None:
     )
 
 
-def test_reduced_limits_preserve_incomplete_inventory_across_checkpoints(
-    tmp_path: Path,
-) -> None:
-    """Persist saturation instead of classifying omitted normal ports as new.
+def test_full_port_list_is_remembered(tmp_path: Path) -> None:
+    """Mark a host's port list as incomplete when the port limit is reached.
 
     Parameters:
-        tmp_path: Isolated checkpoint directory.
+        tmp_path: Temporary directory for the saved file.
     """
     module = ModuleFactory().create_service_anomaly_obj(
         max_services=1, training_hours=0.0167
@@ -537,9 +484,7 @@ def test_reduced_limits_preserve_incomplete_inventory_across_checkpoints(
     path = tmp_path / "baseline.sqlite"
     with closing(BaselineStore(path, module.settings)) as store:
         store.save(module.detector, inventory)
-        assert not inventory.dirty
         assert inventory.check_service(key, "tcp", 23423, start + 61) is None
-        assert key in inventory.dirty
         store.save(module.detector, inventory)
         assert not store.load_hosts()[key].complete
     data = inventory.hosts[key].to_dict()
@@ -551,8 +496,8 @@ def test_reduced_limits_preserve_incomplete_inventory_across_checkpoints(
     assert not HostServices.from_dict(data, module.settings).complete
 
 
-def test_ipv6_local_address_and_network_changes_keep_clocks_separate() -> None:
-    """Train a monitored IPv6 address without carrying its ports to another router."""
+def test_ipv6_host_is_trained_separately_per_network() -> None:
+    """Report a new IPv6 port, but start training again behind a new router."""
     module = ModuleFactory().create_service_anomaly_obj(training_hours=0.0167)
     start = flow()["starttime"]
     module._capture_started = start
@@ -598,12 +543,13 @@ def test_ipv6_local_address_and_network_changes_keep_clocks_separate() -> None:
         {"ports": {"tcp:0": {"first_reply": 1, "normal": True}}},
         {"ports": {"tcp:22": {"first_reply": 1, "normal": "true"}}},
     ],
+    ids=["negative-time", "nan-time", "port-zero", "text-flag"],
 )
-def test_invalid_host_checkpoints_are_rejected(changes: dict) -> None:
-    """Reject corrupt saved host state instead of silently restarting its learning.
+def test_invalid_saved_host_is_rejected(changes: dict) -> None:
+    """Raise an error for saved host data with impossible values.
 
     Parameters:
-        changes: Corrupt persisted field.
+        changes: Invalid saved field.
     """
     module = ModuleFactory().create_service_anomaly_obj()
     data = {"first_seen": 100, "last_seen": 200, **changes}

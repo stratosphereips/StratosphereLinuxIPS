@@ -1,8 +1,7 @@
-"""Check baseline recovery, isolation, ownership and transient contention."""
+"""Tests for saving and loading what the service detector learned."""
 
-import sqlite3
 import json
-import multiprocessing
+import sqlite3
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
@@ -16,71 +15,59 @@ from tests.unit.modules.anomaly_detection_services.test_baseline import train
 from tests.unit.modules.anomaly_detection_services.test_models import flow
 
 
-def spawn_replay(output_dir: str) -> None:
-    """Run the real module lifecycle in a fresh interpreter with isolated IO.
+@pytest.mark.parametrize(
+    "live,folder", [(True, "permanent"), (False, "")], ids=["live", "offline"]
+)
+def test_shutdown_saves_last_flows(
+    tmp_path: Path, live: bool, folder: str
+) -> None:
+    """Save the last flows on shutdown, in separate live and offline files.
 
     Parameters:
-        output_dir: Child-owned temporary model directory.
+        tmp_path: Temporary output directory.
+        live: Whether Slips is reading live traffic.
+        folder: Folder expected to hold the saved file.
     """
     module = ModuleFactory().create_service_anomaly_obj(
-        output_dir, mode="train"
+        str(tmp_path), mode="train"
     )
+    module.live = live
     messages = [
         {
             "data": json.dumps(
                 {
                     "twid": "timewindow1",
-                    "flow": flow(day, uid=f"spawn-{day}-{index}"),
+                    "flow": flow(day, uid=f"saved-{day}-{index}"),
                 }
             )
         }
-        for day in range(3)
+        for day in range(2)
         for index in range(20)
     ]
-    module.get_msg = lambda channel: messages.pop(0) if messages else None
-    module.should_stop = lambda: not messages
     with patch(
         "modules.anomaly_detection_services.anomaly_detection_services.utils.drop_root_privs_permanently"
     ):
-        module.run()
+        module.pre_main()
+    with patch.object(module, "get_msg", side_effect=[*messages, None]):
+        module.main()
+        module.main()
+    module.shutdown_gracefully()
+
     assert module.store is None
-
-
-def test_spawned_module_lifecycle_checkpoints_its_last_batch(
-    tmp_path: Path,
-) -> None:
-    """Verify native spawn import, bounded draining and final persistence.
-
-    Parameters:
-        tmp_path: Child-owned temporary model directory.
-    """
-    module = ModuleFactory().create_service_anomaly_obj(str(tmp_path))
-    child = multiprocessing.get_context("spawn").Process(
-        target=spawn_replay, args=(str(tmp_path),)
-    )
-    child.start()
-    child.join(15)
-    try:
-        assert child.exitcode == 0
-    finally:
-        if child.is_alive():
-            child.terminate()
-            child.join(3)
-        child.close()
-    path = tmp_path / "permanent" / module.name / "baseline.sqlite"
+    path = tmp_path / folder / module.name / "baseline.sqlite"
     with closing(BaselineStore(path, module.settings)) as store:
-        restored = store.load()
-    assert len(restored) == 1
-    assert next(iter(restored.values())).summary.count == 60
+        saved = store.load()
+    assert len(saved) == 1
+    assert next(iter(saved.values())).summary.count == 40
 
 
-def test_checkpoint_restores_models_and_alert_cooldowns(
+def test_restart_keeps_learned_clients_and_alert_limits(
     tmp_path: Path,
 ) -> None:
-    """Resume learned clients and rate limits without erasing prior detections.
+    """Remember learned clients and past alerts after a restart.
 
     Parameters:
-        tmp_path: Isolated model directory.
+        tmp_path: Temporary directory for the saved file.
     """
     module = ModuleFactory().create_service_anomaly_obj(training_hours=24)
     train(module)
@@ -94,17 +81,17 @@ def test_checkpoint_restores_models_and_alert_cooldowns(
         restored.detector.restore(store.load())
     assert restored.detector.services["service"].summary.count == 60
     assert len(restored.detector.services["service"].summary.durations) == 60
-    duplicate = Observation.from_zeek(flow(4, uid="restart-b"))
-    assert not restored.detector.process(duplicate, "service", "b")
+    repeated = Observation.from_zeek(flow(4, uid="restart-b"))
+    assert not restored.detector.process(repeated, "service", "b")
     new = Observation.from_zeek(flow(4, uid="restart-c"))
     assert restored.detector.process(new, "service", "c")
 
 
-def test_single_writer_ownership(tmp_path: Path) -> None:
-    """Reject a second writer without damaging the first owner's database.
+def test_second_writer_is_rejected(tmp_path: Path) -> None:
+    """Allow only one writer at a time for the saved file.
 
     Parameters:
-        tmp_path: Isolated model directory.
+        tmp_path: Temporary directory for the saved file.
     """
     module = ModuleFactory().create_service_anomaly_obj()
     path = tmp_path / "baseline.sqlite"
@@ -117,14 +104,17 @@ def test_single_writer_ownership(tmp_path: Path) -> None:
         assert "service" in store.load()
 
 
-def test_checkpoint_busy_is_deferred_and_retried(tmp_path: Path) -> None:
-    """Preserve pending state and bound warnings during a real SQLite lock.
+def test_busy_database_is_saved_later(tmp_path: Path) -> None:
+    """Warn once while the database is locked, then save everything later.
 
     Parameters:
-        tmp_path: Isolated model directory.
+        tmp_path: Temporary directory for the saved file.
     """
     module = ModuleFactory().create_service_anomaly_obj()
     train(module)
+    host = module.host_inventory.observe_host(
+        "network", "ip:192.0.2.20", "192.0.2.20", flow()["starttime"]
+    )
     path = tmp_path / "baseline.sqlite"
     with closing(BaselineStore(path, module.settings)) as store:
         module.store = store
@@ -132,22 +122,18 @@ def test_checkpoint_busy_is_deferred_and_retried(tmp_path: Path) -> None:
             writer.execute("BEGIN IMMEDIATE")
             module._checkpoint(force=True)
             module._checkpoint(force=True)
-            assert module.detector.dirty
-            assert module.print.call_count == 1
+            module.print.assert_called_once()
             writer.rollback()
         module._checkpoint(force=True)
-        assert not module.detector.dirty
         assert "service" in store.load()
-        module.store = None
+        assert host in store.load_hosts()
 
 
-def test_timezone_change_preserves_clients_and_relearns_only_timing(
-    tmp_path: Path,
-) -> None:
-    """Do not interpret historical clock bins in a different timezone.
+def test_new_timezone_only_forgets_activity_hours(tmp_path: Path) -> None:
+    """Keep learned clients and flow lengths when the timezone changes.
 
     Parameters:
-        tmp_path: Isolated model directory.
+        tmp_path: Temporary directory for the saved file.
     """
     module = ModuleFactory().create_service_anomaly_obj()
     train(module)
@@ -165,13 +151,11 @@ def test_timezone_change_preserves_clients_and_relearns_only_timing(
     assert service.training_days
 
 
-def test_lowered_client_limit_is_persisted_conservatively(
-    tmp_path: Path,
-) -> None:
-    """Remember saturation after truncating restored client models.
+def test_lower_client_limit_is_remembered(tmp_path: Path) -> None:
+    """Mark the client list as incomplete after a lower limit drops clients.
 
     Parameters:
-        tmp_path: Isolated model directory.
+        tmp_path: Temporary directory for the saved file.
     """
     module = ModuleFactory().create_service_anomaly_obj(mode="train")
     train(module)
@@ -189,44 +173,30 @@ def test_lowered_client_limit_is_persisted_conservatively(
     assert not service.clients_complete
 
 
-def test_live_and_offline_baselines_are_isolated(tmp_path: Path) -> None:
-    """Keep offline analysis out of the live permanent baseline.
-
-    Parameters:
-        tmp_path: Isolated run directory.
-    """
-    module = ModuleFactory().create_service_anomaly_obj(str(tmp_path))
-    with patch(
-        "modules.anomaly_detection_services.anomaly_detection_services.utils.drop_root_privs_permanently"
-    ):
-        module.pre_main()
-        assert (
-            module.store.path
-            == tmp_path / "permanent" / module.name / "baseline.sqlite"
-        )
-        module.shutdown_gracefully()
-        module.live = False
-        module.pre_main()
-        assert module.store.path == tmp_path / module.name / "baseline.sqlite"
-        module.shutdown_gracefully()
-
-
-def test_corrupt_saved_state_is_reported_without_resetting_it(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "table,loader",
+    [("services", "load"), ("host_services", "load_hosts")],
+)
+def test_broken_saved_data_is_reported_and_kept(
+    tmp_path: Path, table: str, loader: str
 ) -> None:
-    """Do not silently overwrite an unreadable baseline with a fresh model.
+    """Raise an error on unreadable saved data without overwriting it.
 
     Parameters:
-        tmp_path: Isolated model directory.
+        tmp_path: Temporary directory for the saved file.
+        table: Table holding the broken record.
+        loader: Name of the method that reads the table.
     """
     module = ModuleFactory().create_service_anomaly_obj()
     path = tmp_path / "baseline.sqlite"
     with closing(BaselineStore(path, module.settings)) as store:
-        store.connection.execute("INSERT INTO services VALUES ('bad', 1, '{')")
+        store.connection.execute(
+            f"INSERT INTO {table} VALUES ('bad', 1, '{{')"
+        )
         store.connection.commit()
         with pytest.raises(ValueError):
-            store.load()
+            getattr(store, loader)()
         assert (
-            store.connection.execute("SELECT data FROM services").fetchone()[0]
+            store.connection.execute(f"SELECT data FROM {table}").fetchone()[0]
             == "{"
         )

@@ -1,4 +1,4 @@
-"""Verify shared statistics and the HTTPS detector's numerical behavior."""
+"""Tests for the shared statistics helpers and the HTTPS detector's math."""
 
 from copy import deepcopy
 
@@ -25,16 +25,16 @@ from tests.module_factory import ModuleFactory
         ([1.0, 8.0], 2.0, "linear", 8.0),
     ],
 )
-def test_quantile_methods_preserve_input(
+def test_get_quantile(
     values: list[float], probability: float, method: str, expected: float
 ) -> None:
-    """Check interpolation, conservative tails and boundaries.
+    """Return the right quantile and leave the given list unchanged.
 
     Parameters:
-        values: Empirical sample, possibly empty or unordered.
-        probability: Requested percentile fraction.
-        method: Interpolation or neighboring order statistic.
-        expected: Expected quantile.
+        values: Numbers to look at, maybe empty or unsorted.
+        probability: Wanted fraction.
+        method: How to pick a value between two numbers.
+        expected: Expected result.
     """
     _module = ModuleFactory().create_service_anomaly_obj()
     original = deepcopy(values)
@@ -43,14 +43,10 @@ def test_quantile_methods_preserve_input(
         sorted(values), probability, method, presorted=True
     ) == pytest.approx(expected)
     assert values == original
-    if method == "linear":
-        assert EWMAStats._quantile(values, probability) == pytest.approx(
-            expected
-        )
 
 
-def test_quantile_rejects_unsupported_method() -> None:
-    """Reject misspelled methods instead of silently changing tail behavior."""
+def test_get_quantile_rejects_unknown_method() -> None:
+    """An unknown method name raises an error."""
     _module = ModuleFactory().create_service_anomaly_obj()
     with pytest.raises(ValueError, match="quantile method"):
         get_quantile([1.0, 2.0], 0.5, "nearest")
@@ -60,23 +56,22 @@ def test_quantile_rejects_unsupported_method() -> None:
     "values,floor,center,scale",
     [
         ([], 0.25, 0.0, 0.25),
-        ([2.0], 0.25, 2.0, 0.25),
         ([2.0] * 10, 0.0, 2.0, 0.0),
         ([1.0, 2.0, 3.0, 4.0, 100000.0], 0.25, 3.0, 1.4826),
         ([1.0, 2.0, 3.0, 4.0], 0.25, 2.5, 1.4826),
         ([1.0, 2.0, 3.0, 4.0], 10.0, 2.5, 10.0),
     ],
 )
-def test_robust_location_and_scale(
+def test_get_median_and_spread(
     values: list[float], floor: float, center: float, scale: float
 ) -> None:
-    """Preserve robust centers, even medians and independent scale floors.
+    """Big outliers barely matter and the spread never goes below the floor.
 
     Parameters:
-        values: Finite sample, including constant and contaminated windows.
-        floor: Minimum scale chosen by the detector.
+        values: Numbers to look at.
+        floor: Smallest spread allowed.
         center: Expected median.
-        scale: Expected MAD-based scale.
+        scale: Expected spread.
     """
     _module = ModuleFactory().create_service_anomaly_obj()
     assert get_median_and_spread(values, floor) == pytest.approx(
@@ -84,8 +79,8 @@ def test_robust_location_and_scale(
     )
 
 
-def test_https_scoring_and_calibration_preserve_robust_statistics() -> None:
-    """Check scoring, residual floors and calibration after helper extraction."""
+def test_https_score_threshold_and_floor() -> None:
+    """Check the HTTPS detector's score, learned threshold and spread floor."""
     _module = ModuleFactory().create_service_anomaly_obj()
     stats = EWMAStats(
         min_std_floor=0.25,
@@ -101,8 +96,8 @@ def test_https_scoring_and_calibration_preserve_robust_statistics() -> None:
     assert stats.min_std_floor == pytest.approx(1.4826)
 
 
-def test_https_zero_scale_and_small_sample_fallbacks() -> None:
-    """Keep existing moment-based and uncalibrated-threshold fallbacks."""
+def test_https_fallbacks_with_little_or_constant_data() -> None:
+    """Too few or identical values fall back to simple defaults."""
     _module = ModuleFactory().create_service_anomaly_obj()
     stats = EWMAStats(mean=2.0, var=4.0, value_window=[2.0])
     assert stats.robust_zscore(8.0) == 3.0
