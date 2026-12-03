@@ -526,9 +526,9 @@ def test_full_port_list_is_remembered(tmp_path: Path) -> None:
         assert not saver.load_hosts()[key].is_port_list_complete
     data = finder.hosts[key].convert_to_dict()
     data["ports"]["udp:53"] = {
-        "first_reply_time": start,
+        "first_reply": start,
         "last_seen": start,
-        "is_normal": True,
+        "normal": True,
     }
     assert not HostPorts.build_from_dict(
         data, module.settings
@@ -581,8 +581,8 @@ def test_ipv6_host_is_trained_separately_per_network() -> None:
     [
         {"first_seen": -1},
         {"last_seen": float("nan")},
-        {"ports": {"tcp:0": {"first_reply_time": 1, "is_normal": True}}},
-        {"ports": {"tcp:22": {"first_reply_time": 1, "is_normal": "true"}}},
+        {"ports": {"tcp:0": {"first_reply": 1, "normal": True}}},
+        {"ports": {"tcp:22": {"first_reply": 1, "normal": "true"}}},
     ],
     ids=["negative-time", "nan-time", "port-zero", "text-flag"],
 )

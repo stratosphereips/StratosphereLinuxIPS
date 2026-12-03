@@ -128,14 +128,17 @@ class ClientHabits:
         self.learned_duration_count += 1
 
     def convert_to_dict(self) -> dict:
-        """Returns what should be saved to disk."""
+        """
+        Returns what should be saved to disk. The saved key names must not
+        change, or learning saved by older runs can't be loaded.
+        """
         return {
-            "connection_count": self.connection_count,
+            "count": self.connection_count,
             "last_seen": self.last_seen,
-            "active_half_hours_per_day": self.active_half_hours_per_day,
-            "log_durations": self.log_durations,
-            "learned_duration_count": self.learned_duration_count,
-            "recent_ips": self.recent_ips,
+            "activity": self.active_half_hours_per_day,
+            "durations": self.log_durations,
+            "duration_count": self.learned_duration_count,
+            "addresses": self.recent_ips,
         }
 
     @classmethod
@@ -154,12 +157,12 @@ class ClientHabits:
         """
         log_durations = cls._read_saved_log_durations(saved, settings)
         return cls(
-            int(saved.get("connection_count", 0)),
+            int(saved.get("count", 0)),
             float(saved.get("last_seen", 0)),
             cls._read_saved_active_half_hours(saved, settings),
             log_durations,
-            int(saved.get("learned_duration_count", len(log_durations))),
-            list(saved.get("recent_ips", []))[-MAX_REMEMBERED_IPS:],
+            int(saved.get("duration_count", len(log_durations))),
+            list(saved.get("addresses", []))[-MAX_REMEMBERED_IPS:],
         )
 
     @staticmethod
@@ -177,7 +180,7 @@ class ClientHabits:
         all_half_hours = (1 << HALF_HOURS_PER_DAY) - 1
         saved_days = {
             int(day): int(bits) & all_half_hours
-            for day, bits in saved.get("active_half_hours_per_day", {}).items()
+            for day, bits in saved.get("activity", {}).items()
         }
         oldest_kept_day = (
             max(saved_days, default=0)
@@ -203,7 +206,7 @@ class ClientHabits:
             the saved connection lengths. raises ValueError if one is
             negative or not a number.
         """
-        kept = saved.get("log_durations", [])[
+        kept = saved.get("durations", [])[
             -settings.max_durations_kept_per_client :
         ]
         log_durations = [float(value) for value in kept]
@@ -329,21 +332,24 @@ class ServiceHabits:
             self.recent_evidence_times.pop(oldest)
 
     def convert_to_dict(self) -> dict:
-        """Returns what should be saved to disk."""
+        """
+        Returns what should be saved to disk. The saved key names must not
+        change, or learning saved by older runs can't be loaded.
+        """
         return {
             "first_seen": self.first_seen,
             "last_seen": self.last_seen,
             "timezone": self.timezone,
-            "all_clients_habits": self.all_clients_habits.convert_to_dict(),
+            "summary": self.all_clients_habits.convert_to_dict(),
             "clients": {
                 client_id: client.convert_to_dict()
                 for client_id, client in self.clients.items()
             },
-            "days_with_connections": sorted(self.days_with_connections),
-            "is_client_list_complete": self.is_client_list_complete,
-            "evidence_hour": self.evidence_hour,
-            "evidence_count_this_hour": self.evidence_count_this_hour,
-            "recent_evidence_times": self.recent_evidence_times,
+            "training_days": sorted(self.days_with_connections),
+            "clients_complete": self.is_client_list_complete,
+            "alert_hour": self.evidence_hour,
+            "alert_count": self.evidence_count_this_hour,
+            "recent_alerts": self.recent_evidence_times,
         }
 
     @classmethod
@@ -367,7 +373,7 @@ class ServiceHabits:
             settings.timezone,
         )
         service.all_clients_habits = ClientHabits.build_from_dict(
-            saved["all_clients_habits"], settings
+            saved["summary"], settings
         )
         service._load_saved_clients(saved, settings)
         service._load_saved_counters(saved, settings)
@@ -400,7 +406,7 @@ class ServiceHabits:
             ]
         }
         self.is_client_list_complete = bool(
-            saved.get("is_client_list_complete", True)
+            saved.get("clients_complete", True)
         ) and len(self.clients) == len(saved_clients)
 
     def _load_saved_counters(
@@ -413,18 +419,14 @@ class ServiceHabits:
             saved: the saved service.
             settings: how many days to keep.
         """
-        saved_days = sorted(
-            int(day) for day in saved.get("days_with_connections", [])
-        )
+        saved_days = sorted(int(day) for day in saved.get("training_days", []))
         self.days_with_connections = set(
             saved_days[-settings.days_of_connection_hours_kept :]
         )
-        self.evidence_hour = int(saved.get("evidence_hour", -1))
-        self.evidence_count_this_hour = int(
-            saved.get("evidence_count_this_hour", 0)
-        )
+        self.evidence_hour = int(saved.get("alert_hour", -1))
+        self.evidence_count_this_hour = int(saved.get("alert_count", 0))
         oldest_first = sorted(
-            saved.get("recent_evidence_times", {}).items(),
+            saved.get("recent_alerts", {}).items(),
             key=lambda item: item[1],
         )
         self.recent_evidence_times = dict(

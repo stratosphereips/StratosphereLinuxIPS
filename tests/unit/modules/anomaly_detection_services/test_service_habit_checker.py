@@ -214,12 +214,9 @@ def test_unusual_duration_is_reported_and_not_learned(
     assert len(reasons) == 1
     assert reasons[0]["kind"] == "unusual_duration"
     assert reasons[0]["direction"] == direction
-    assert client.connection_count == previous["connection_count"]
-    assert client.log_durations == previous["log_durations"]
-    assert (
-        client.active_half_hours_per_day
-        == previous["active_half_hours_per_day"]
-    )
+    assert client.connection_count == previous["count"]
+    assert client.log_durations == previous["durations"]
+    assert client.active_half_hours_per_day == previous["activity"]
 
 
 @pytest.mark.parametrize(

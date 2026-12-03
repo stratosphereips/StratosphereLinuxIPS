@@ -67,15 +67,21 @@ class HostPorts:
         return True
 
     def convert_to_dict(self) -> dict:
-        """Returns what should be saved to disk."""
+        """
+        Returns what should be saved to disk. The saved key names must not
+        change, or learning saved by older runs can't be loaded.
+        """
         return {
             "first_seen": self.first_seen,
             "last_seen": self.last_seen,
-            "recent_ips": self.recent_ips,
-            "ports": self.ports,
-            "is_port_list_complete": self.is_port_list_complete,
-            "evidence_hour": self.evidence_hour,
-            "evidence_count_this_hour": self.evidence_count_this_hour,
+            "addresses": self.recent_ips,
+            "ports": {
+                port_key: _convert_port_to_saved(port_record)
+                for port_key, port_record in self.ports.items()
+            },
+            "complete": self.is_port_list_complete,
+            "alert_hour": self.evidence_hour,
+            "alert_count": self.evidence_count_this_hour,
         }
 
     @classmethod
@@ -106,15 +112,15 @@ class HostPorts:
                 : settings.max_services_kept_in_memory
             ]
         }
-        is_complete = bool(saved.get("is_port_list_complete", True))
+        is_complete = bool(saved.get("complete", True))
         return cls(
             first_seen,
             last_seen,
-            list(saved.get("recent_ips", []))[-MAX_IPS_PER_HOST:],
+            list(saved.get("addresses", []))[-MAX_IPS_PER_HOST:],
             ports,
             is_complete and len(ports) == len(saved_ports),
-            int(saved.get("evidence_hour", -1)),
-            int(saved.get("evidence_count_this_hour", 0)),
+            int(saved.get("alert_hour", -1)),
+            int(saved.get("alert_count", 0)),
         )
 
 
@@ -129,6 +135,22 @@ def _is_saved_time(value: float) -> bool:
     return math.isfinite(value) and value >= 0
 
 
+def _convert_port_to_saved(port_record: dict) -> dict:
+    """
+    Parameters:
+        port_record: a port as kept in memory.
+
+    Returns:
+        the port with the key names used in the saved file.
+    """
+    return {
+        "first_reply": port_record["first_reply_time"],
+        "last_seen": port_record["last_seen"],
+        "normal": port_record["is_normal"],
+        "last_alert": port_record["last_evidence_time"],
+    }
+
+
 def _read_saved_port(port_key: str, saved_port: dict) -> dict:
     """
     Parameters:
@@ -139,9 +161,9 @@ def _read_saved_port(port_key: str, saved_port: dict) -> dict:
         the checked record. raises ValueError if it is broken.
     """
     proto, port = port_key.split(":")
-    first_reply_time = float(saved_port["first_reply_time"])
+    first_reply_time = float(saved_port["first_reply"])
     # -1 means no evidence was set for this port yet
-    last_evidence_time = float(saved_port.get("last_evidence_time", -1))
+    last_evidence_time = float(saved_port.get("last_alert", -1))
     last_seen = float(saved_port.get("last_seen", first_reply_time))
     if (
         proto not in {"tcp", "udp"}
@@ -151,13 +173,13 @@ def _read_saved_port(port_key: str, saved_port: dict) -> dict:
         or last_evidence_time < -1
         or not math.isfinite(last_seen)
         or last_seen < first_reply_time
-        or not isinstance(saved_port["is_normal"], bool)
+        or not isinstance(saved_port["normal"], bool)
     ):
         raise ValueError("Invalid saved host service")
     return {
         "first_reply_time": first_reply_time,
         "last_seen": last_seen,
-        "is_normal": saved_port["is_normal"],
+        "is_normal": saved_port["normal"],
         "last_evidence_time": last_evidence_time,
     }
 
