@@ -150,6 +150,13 @@ uses `POST /api/p2p-catchup/resume` with `{"peer": "full-peer-id"}`; a GET does 
 change transfer state. Request failures appear beside the action without marking
 the whole dashboard unavailable.
 
+Each page request gets an initial attempt and up to ten automatic retries, two
+seconds apart. A valid reply resets that page's retry budget and allows the
+next page to proceed. If no valid reply arrives after the final two-second wait,
+the transfer pauses after about 22 seconds. The table shows retry progress and
+the reason for pausing. Download, storage and bandwidth limits still apply;
+retries do not increase those limits or restart the page cursor.
+
 The transfer table separates peer identity, progress, accepted/skipped counts,
 received bytes and actions. Section titles and column headers have distinct
 styles, and tables scroll within their sections. Empty **Requests and replies**

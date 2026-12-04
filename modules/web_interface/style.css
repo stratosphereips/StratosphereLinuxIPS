@@ -268,7 +268,7 @@ tbody tr:hover { background: #1b2a3540; }
 .p2p-section-title > .muted { margin-left: .35rem; font-size: inherit; font-weight: 500; }
 #p2p .p2p-catchup-section .table-wrap { max-height: 330px; }
 .p2p-transfer-progress { display: grid; gap: .15rem; }
-.p2p-transfer-progress small { color: var(--muted); font-size: .7rem; }
+.p2p-transfer-progress small { max-width: 28rem; white-space: normal; overflow-wrap: anywhere; color: var(--muted); font-size: .7rem; }
 .p2p-transfer-state { font-size: inherit; font-weight: 600; }
 .p2p-transfer-state.partial { color: var(--warn); }
 .p2p-transfer-state.complete, .p2p-transfer-state.receiving { color: var(--accent); }

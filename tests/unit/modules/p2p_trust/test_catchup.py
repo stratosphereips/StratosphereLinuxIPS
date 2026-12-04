@@ -12,6 +12,111 @@ from modules.p2p_trust.catchup import Catchup, CatchupSettings, CatchupStore
 from tests.module_factory import ModuleFactory
 
 
+def test_missing_catchup_page_gets_ten_retries_two_seconds_apart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retry the same page promptly, then pause without unbounded requests.
+
+    Parameters:
+        tmp_path: Isolated catch-up journal.
+        monkeypatch: Advance clocks without sleeping or sending real traffic.
+    """
+    _factory = ModuleFactory()
+    epoch = time.time()
+    elapsed = [0.0]
+    monkeypatch.setattr("modules.p2p_trust.catchup.time.time", lambda: epoch + elapsed[0])
+    monkeypatch.setattr("modules.p2p_trust.catchup.time.monotonic", lambda: elapsed[0])
+    store = CatchupStore(tmp_path / "catchup.sqlite", CatchupSettings())
+    send = Mock()
+    controller = Catchup(store, lambda: "gateway:aa", lambda: "me", send)
+    controller.peer("other", True, True)
+    controller.tick()
+    assert send.call_count == 1
+    for retry_number in range(1, 11):
+        elapsed[0] = retry_number * 2 - 0.25
+        controller.tick()
+        assert send.call_count == retry_number
+        elapsed[0] = retry_number * 2
+        controller.tick()
+        assert send.call_count == retry_number + 1
+        assert store.transfer("gateway:aa", "other")["state"] == "receiving"
+    requests = [sent_call.args[1] for sent_call in send.call_args_list]
+    assert requests == [requests[0]] * 11
+    elapsed[0] = 22
+    controller.tick()
+    paused = store.transfer("gateway:aa", "other")
+    assert paused["state"] == "partial"
+    assert not paused["waiting"]
+    assert "10 retries, 2 seconds apart" in paused["pause_reason"]
+    elapsed[0] = 100
+    controller.tick()
+    assert send.call_count == 11
+
+
+@pytest.mark.parametrize("missed_replies", [1, 4, 10])
+def test_catchup_recovers_after_retries_and_resets_the_next_page_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missed_replies: int
+) -> None:
+    """A delayed valid reply continues the transfer without importing duplicates.
+
+    Parameters:
+        tmp_path: Isolated catch-up journal.
+        monkeypatch: Control time without waiting for network timeouts.
+        missed_replies: Retries sent before the peer answers.
+    """
+    _factory = ModuleFactory()
+    epoch = time.time()
+    elapsed = [0.0]
+    monkeypatch.setattr("modules.p2p_trust.catchup.time.time", lambda: epoch + elapsed[0])
+    monkeypatch.setattr("modules.p2p_trust.catchup.time.monotonic", lambda: elapsed[0])
+    store = CatchupStore(tmp_path / "catchup.sqlite", CatchupSettings())
+    send, imported = Mock(), Mock()
+    controller = Catchup(store, lambda: "gateway:aa", lambda: "me", send, imported)
+    controller.peer("other", True, True)
+    controller.tick()
+    for retry_number in range(1, missed_replies + 1):
+        elapsed[0] = retry_number * 2
+        controller.tick()
+    request = send.call_args.args[1]
+    reply = {**request, "message_type": "catchup_page", "verified": True,
+             "items": [{"record": incident(), "seal": "signed", "verified_author": "origin"}],
+             "cursor": 1, "upto": 1, "more": False, "generation": "source"}
+    controller.handle("other", reply)
+    controller.handle("other", reply)
+    imported.assert_called_once()
+    assert store.transfer("gateway:aa", "other")["retries"] == 0
+    elapsed[0] += 0.5
+    controller.tick()
+    history_request = send.call_args.args[1]
+    assert history_request["lane"] == "history"
+    assert store.transfer("gateway:aa", "other")["retries"] == 1
+    controller.handle("other", {**reply, **history_request, "message_type": "catchup_page", "items": []})
+    assert store.transfer("gateway:aa", "other")["state"] == "complete"
+    assert CatchupStore.view(store.path, "gateway:aa")["total"] == 1
+
+
+def test_catchup_retry_policy_keeps_the_download_budget(tmp_path: Path) -> None:
+    """Extra retry attempts must not permit a larger automatic download.
+
+    Parameters:
+        tmp_path: Isolated catch-up journal.
+    """
+    _factory = ModuleFactory()
+    store = CatchupStore(tmp_path / "catchup.sqlite", CatchupSettings())
+    send = Mock()
+    controller = Catchup(store, lambda: "gateway:aa", lambda: "me", send)
+    controller.peer("other", True, True)
+    controller.tick()
+    transfer = store.transfer("gateway:aa", "other")
+    transfer["bytes"] = 2 * 1048576 - 1
+    store.transfer("gateway:aa", "other", transfer)
+    controller.handle("other", {**send.call_args.args[1], "message_type": "catchup_page", "verified": True,
+        "items": [], "cursor": 1, "upto": 1, "more": True, "generation": "source"})
+    paused = store.transfer("gateway:aa", "other")
+    assert paused["state"] == "partial"
+    assert "download budget" in paused["pause_reason"]
+
+
 def incident(author: str = "origin", **changes: object) -> dict:
     """Return a valid signed-record payload for author with changes applied."""
     now = time.time()

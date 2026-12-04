@@ -6994,6 +6994,10 @@ function renderP2PCatchup(payload = {}) {
       progress.append(text("strong", stateNames[item.state] || item.state || "Waiting", `p2p-transfer-state ${item.state || ""}`),
         text("small", item.lane === "fresh" ? "Recent activity" : item.lane === "history" ? "Incident history" : ""));
       if (item.coverage_start) progress.append(text("small", ["History since ", timeValue(item.coverage_start)]));
+      if (item.state === "receiving" && item.waiting && item.retries > 1 && item.retry_limit) {
+        progress.append(text("small", `Retry ${item.retries - 1} of ${item.retry_limit} · ${item.retry_interval_seconds} seconds apart`));
+      }
+      if (item.state === "partial" && item.pause_reason) progress.append(text("small", item.pause_reason));
       return progress;
     },
     (item) => compact(item.received || 0),

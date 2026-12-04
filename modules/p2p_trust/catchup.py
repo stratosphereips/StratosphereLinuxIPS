@@ -653,6 +653,9 @@ class CatchupStore:
 class Catchup:
     """Schedule directed exchanges while keeping imported history out of live scoring."""
 
+    REQUEST_RETRY_SECONDS = 2
+    MAX_REQUEST_RETRIES = 10
+
     def __init__(
         self,
         store: CatchupStore,
@@ -863,9 +866,15 @@ class Catchup:
         if cursor < transfer.get("after", 0) or (
             message.get("more") and cursor == transfer.get("after", 0)
         ):
-            transfer["state"] = "partial"
+            transfer.update(
+                state="partial",
+                pause_reason="The peer returned a page that did not advance.",
+            )
         elif transfer["bytes"] >= self.settings.initial_transfer_mib * 1048576:
-            transfer["state"] = "partial"
+            transfer.update(
+                state="partial",
+                pause_reason="The transfer reached its download budget.",
+            )
         elif message.get("more"):
             transfer.update(after=cursor, upto=upto)
         elif transfer["lane"] == "fresh":
@@ -876,6 +885,10 @@ class Catchup:
                 history_cursor=upto,
                 after=0,
             )
+            if transfer.get("missing"):
+                transfer["pause_reason"] = (
+                    "Some requested history was unavailable on the peer."
+                )
         self.store.transfer(self.network(), peer, transfer)
 
     def tick(self) -> None:
@@ -934,11 +947,20 @@ class Catchup:
                     continue
                 if (
                     transfer.get("waiting")
-                    and time.time() - transfer.get("sent_at", 0) < 10
+                    and time.time() - transfer.get("sent_at", 0)
+                    < self.REQUEST_RETRY_SECONDS
                 ):
                     continue
-                if transfer.get("waiting") and transfer.get("retries", 0) >= 2:
-                    transfer.update(state="partial", waiting=False)
+                if (
+                    transfer.get("waiting")
+                    and transfer.get("retries", 0)
+                    >= self.MAX_REQUEST_RETRIES + 1
+                ):
+                    transfer.update(
+                        state="partial",
+                        waiting=False,
+                        pause_reason=f"No reply after the initial request and {self.MAX_REQUEST_RETRIES} retries, {self.REQUEST_RETRY_SECONDS} seconds apart.",
+                    )
                     self.store.transfer(network, peer, transfer)
                     continue
             else:
@@ -962,6 +984,8 @@ class Catchup:
                     "nonce": secrets.token_hex(16),
                     "started": time.time(),
                     "since": time.time() - self.settings.history_days * 86400,
+                    "retry_limit": self.MAX_REQUEST_RETRIES,
+                    "retry_interval_seconds": self.REQUEST_RETRY_SECONDS,
                 }
                 active += 1
             if self.allowance < 1024:

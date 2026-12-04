@@ -6167,7 +6167,8 @@ def test_p2p_catchup_continue_posts_and_has_readable_sections(
         "peers": [{"peer_id": peer, "ip": "192.168.1.170", "connected": True,
             "trust": .386, "reliability": .979, "reports_received": 1}],
         "catch_up": {"connected_peers": 1, "total": 19, "local_total": 99, "imported_total": 18,
-            "transfers": [{"peer": peer, "state": "partial", "lane": "fresh", "received": 0, "skipped": 0, "bytes": 0}],
+            "transfers": [{"peer": peer, "state": "partial", "lane": "fresh", "received": 0, "skipped": 0, "bytes": 0,
+                "pause_reason": "No reply after the initial request and 10 retries, 2 seconds apart."}],
             "incidents": [{"author": peer, "via": peer, "target": "192.168.1.196", "last_seen": 1793307160,
                 "evidence_type": "DNS_ARPA_SCAN", "confidence": .7, "threat": 2, "state": "observed"}]}}
 
@@ -6216,6 +6217,16 @@ def test_p2p_catchup_continue_posts_and_has_readable_sections(
             assert page.evaluate("byId('p2p-messages-section').compareDocumentPosition(byId('p2p-catchup')) & Node.DOCUMENT_POSITION_FOLLOWING")
             page.locator("#p2p-catchup > summary").click()
             assert page.locator("#p2p-catchup-transfers-table tbody tr").count() == 1
+            assert "10 retries, 2 seconds apart" in page.locator("#p2p-catchup-transfers-table").inner_text()
+            page.evaluate("""() => {
+              Object.assign(state.p2p.catch_up.transfers[0],{state:'receiving',waiting:true,retries:5,retry_limit:10,retry_interval_seconds:2});
+              renderP2PCatchup(state.p2p.catch_up);
+            }""")
+            assert "Retry 4 of 10 · 2 seconds apart" in page.locator("#p2p-catchup-transfers-table").inner_text()
+            page.evaluate("""() => {
+              state.p2p.catch_up.transfers[0].state='partial';
+              renderP2PCatchup(state.p2p.catch_up);
+            }""")
             assert page.locator("#p2p-catchup-exchange-section").get_attribute("open") is None
             assert "18" in page.locator("#p2p-catchup-counts").inner_text()
             assert "99" in page.locator("#p2p-catchup-counts").inner_text()
