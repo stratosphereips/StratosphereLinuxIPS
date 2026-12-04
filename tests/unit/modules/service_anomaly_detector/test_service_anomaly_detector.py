@@ -97,7 +97,7 @@ def test_devices_are_told_apart_by_mac_address() -> None:
             ),
         }
     )
-    assert len(module.habit_checker.services) == 1
+    assert len(module.habit_tracker.services) == 1
     module.db.set_evidence.assert_not_called()
     module.handle_flow(
         {
@@ -110,7 +110,7 @@ def test_devices_are_told_apart_by_mac_address() -> None:
             ),
         }
     )
-    assert len(module.habit_checker.services) == 2
+    assert len(module.habit_tracker.services) == 2
     module.db.set_evidence.assert_not_called()
 
 
@@ -132,7 +132,7 @@ def test_each_network_is_learned_separately() -> None:
             "flow": flow(4, uid="other-network", saddr="192.0.2.11"),
         }
     )
-    assert len(module.habit_checker.services) == 2
+    assert len(module.habit_tracker.services) == 2
     module.db.set_evidence.assert_not_called()
 
 
@@ -152,7 +152,7 @@ def test_late_flow_belongs_to_the_network_it_happened_on() -> None:
         ],
     }
     module.handle_flow({"twid": "timewindow1", "flow": flow()})
-    assert "02:00:00:00:00:01" in next(iter(module.habit_checker.services))
+    assert "02:00:00:00:00:01" in next(iter(module.habit_tracker.services))
     module.db.get_mac_addr_from_profile.assert_not_called()
 
 
@@ -178,7 +178,7 @@ def test_router_mac_does_not_merge_servers(
                 "flow": flow(uid=server, daddr=server, dmac=router_mac),
             }
         )
-    assert len(module.habit_checker.services) == 2
+    assert len(module.habit_tracker.services) == 2
 
 
 @pytest.mark.parametrize(
@@ -192,7 +192,7 @@ def test_subnet_broadcast_flows_are_ignored(changes: dict) -> None:
     """
     module = ModuleFactory().create_service_anomaly_detector_obj()
     module.handle_flow({"twid": "timewindow1", "flow": flow(**changes)})
-    assert not module.habit_checker.services
+    assert not module.habit_tracker.services
 
 
 def test_main_skips_broken_messages() -> None:
@@ -207,7 +207,7 @@ def test_main_skips_broken_messages() -> None:
     ]
     with patch.object(module, "get_msg", side_effect=messages):
         module.main()
-    assert len(module.habit_checker.services) == 1
+    assert len(module.habit_tracker.services) == 1
     module.db.set_evidence.assert_not_called()
 
 
@@ -230,7 +230,7 @@ def test_flows_labeled_malicious_are_not_learned(field: str) -> None:
     module.handle_flow(payload)
     assert (
         next(
-            iter(module.habit_checker.services.values())
+            iter(module.habit_tracker.services.values())
         ).all_clients_habits.connection_count
         == 0
     )
@@ -238,7 +238,7 @@ def test_flows_labeled_malicious_are_not_learned(field: str) -> None:
     bad_flow.update(flow(4, uid="bad-client", saddr="192.0.2.11"))
     module.handle_flow(payload)
     module.db.set_evidence.assert_called_once()
-    assert module.habit_checker.total_client_count == 1
+    assert module.habit_tracker.total_client_count == 1
 
 
 def test_time_and_duration_reasons_make_one_evidence() -> None:

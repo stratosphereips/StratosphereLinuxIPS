@@ -19,8 +19,8 @@ from .device_identifier import DeviceIdentifier
 from .learned_habits_saver import LearnedHabitsSaver
 from .new_service_finder import NewServiceFinder
 from .service_connection_reader import ServiceConnection
-from .service_evidence_reporter import ServiceEvidenceReporter
-from .service_habit_checker import ServiceHabitChecker
+from .evidence_reporter import ServiceEvidenceReporter
+from .service_habit_tracker import ServiceHabitTracker
 
 # how many flows one main() call handles at most
 MAX_FLOWS_PER_LOOP = 32
@@ -56,7 +56,7 @@ class ServiceAnomalyDetector(IModule):
     def init(self) -> None:
         """Reads the settings and starts with nothing learned."""
         self.settings = ServiceAnomalySettings.read_from_config(self.conf)
-        self.habit_checker = ServiceHabitChecker(self.settings)
+        self.habit_tracker = ServiceHabitTracker(self.settings)
         self.new_service_finder = NewServiceFinder(self.settings)
         # opened in pre_main
         self.saver: LearnedHabitsSaver | None = None
@@ -91,7 +91,7 @@ class ServiceAnomalyDetector(IModule):
         self.saver = LearnedHabitsSaver(
             self._get_database_path(), self.settings
         )
-        self.habit_checker.restore_saved_services(self.saver.load_services())
+        self.habit_tracker.restore_saved_services(self.saver.load_services())
         self.new_service_finder.restore_saved_hosts(self.saver.load_hosts())
         self._record_capture_host_activity()
         self._print_startup_summary()
@@ -112,8 +112,8 @@ class ServiceAnomalyDetector(IModule):
         """Prints the main settings and how much was loaded."""
         self.print(
             f"Service anomaly mode={self.settings.mode}; "
-            f"restored {len(self.habit_checker.services)} services and "
-            f"{self.habit_checker.total_client_count} clients; "
+            f"restored {len(self.habit_tracker.services)} services and "
+            f"{self.habit_tracker.total_client_count} clients; "
             f"timezone={self.settings.timezone}; "
             f"new services={self.settings.detect_new_services}; "
             f"host training={self.settings.training_hours:g} hours; "
@@ -315,7 +315,7 @@ class ServiceAnomalyDetector(IModule):
             service_key,
             allow_learning,
         )
-        habit_reasons = self.habit_checker.check_connection(
+        habit_reasons = self.habit_tracker.check_connection(
             connection,
             service_key,
             client_id,
@@ -350,7 +350,7 @@ class ServiceAnomalyDetector(IModule):
         """
         if (
             not self.settings.detect_new_services
-            or self.habit_checker.is_already_checked(connection.uid)
+            or self.habit_tracker.is_already_checked(connection.uid)
         ):
             return None, False
         network_id, state = network_context
@@ -379,7 +379,7 @@ class ServiceAnomalyDetector(IModule):
             connection.server_port,
             connection.start_time,
             allow_learning=allow_learning,
-            previously_known=self.habit_checker.was_service_learned(
+            previously_known=self.habit_tracker.was_service_learned(
                 service_key, connection.start_time
             ),
         )
@@ -428,7 +428,7 @@ class ServiceAnomalyDetector(IModule):
         self.next_save_time = now + self.settings.seconds_between_saves
         self._try_saving(now)
         if (
-            self.habit_checker.skipped_because_full_count
+            self.habit_tracker.skipped_because_full_count
             or self.new_service_finder.skipped_because_full_count
         ):
             self._print_warning_once_a_minute(
@@ -446,7 +446,7 @@ class ServiceAnomalyDetector(IModule):
             now: the current monotonic time.
         """
         try:
-            self.saver.save(self.habit_checker, self.new_service_finder)
+            self.saver.save(self.habit_tracker, self.new_service_finder)
         except sqlite3.OperationalError as error:
             if not self._is_database_busy(error):
                 raise

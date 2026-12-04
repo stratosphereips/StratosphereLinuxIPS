@@ -27,7 +27,7 @@ def get_half_hour_of_day(local_time: datetime) -> int:
 
 
 @dataclass
-class ClientHabits:
+class ConnectionTimingHabits:
     """
     When connections usually happen and how long they usually last. Used
     for one client of a service, and also for all its clients together.
@@ -144,7 +144,7 @@ class ClientHabits:
     @classmethod
     def build_from_dict(
         cls, saved: dict, settings: ServiceAnomalySettings
-    ) -> "ClientHabits":
+    ) -> "ConnectionTimingHabits":
         """
         Loads saved habits, cut down to the current limits.
 
@@ -224,9 +224,11 @@ class ServiceHabits:
     first_seen: float
     last_seen: float
     timezone: str
-    all_clients_habits: ClientHabits = field(default_factory=ClientHabits)
+    all_clients_habits: ConnectionTimingHabits = field(
+        default_factory=ConnectionTimingHabits
+    )
     # {device id: habits of that client}
-    clients: dict[str, ClientHabits] = field(default_factory=dict)
+    clients: dict[str, ConnectionTimingHabits] = field(default_factory=dict)
     days_with_connections: set[int] = field(default_factory=set)
     # False once a client didn't fit, so "new client" can't be trusted
     is_client_list_complete: bool = True
@@ -372,7 +374,7 @@ class ServiceHabits:
             float(saved["last_seen"]),
             settings.timezone,
         )
-        service.all_clients_habits = ClientHabits.build_from_dict(
+        service.all_clients_habits = ConnectionTimingHabits.build_from_dict(
             saved["summary"], settings
         )
         service._load_saved_clients(saved, settings)
@@ -398,7 +400,7 @@ class ServiceHabits:
             reverse=True,
         )
         self.clients = {
-            client_id: ClientHabits.build_from_dict(
+            client_id: ConnectionTimingHabits.build_from_dict(
                 saved_clients[client_id], settings
             )
             for client_id in newest_first[

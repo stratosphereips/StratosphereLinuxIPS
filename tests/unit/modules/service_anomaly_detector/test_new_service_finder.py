@@ -74,11 +74,11 @@ def test_new_port_on_quiet_host_creates_evidence(changes: dict) -> None:
     assert "known services: 0" in evidence.description
     assert (
         next(
-            iter(module.habit_checker.services.values())
+            iter(module.habit_tracker.services.values())
         ).all_clients_habits.connection_count
         == 0
     )
-    assert module.habit_checker.total_client_count == 0
+    assert module.habit_tracker.total_client_count == 0
 
 
 @pytest.mark.parametrize(
@@ -334,13 +334,13 @@ def test_restart_keeps_host_training_and_new_ports(tmp_path: Path) -> None:
     )
     path = tmp_path / "baseline.sqlite"
     with closing(LearnedHabitsSaver(path, module.settings)) as saver:
-        saver.save(module.habit_checker, module.new_service_finder)
+        saver.save(module.habit_tracker, module.new_service_finder)
     restored = NewServiceFinder(module.settings)
     with closing(LearnedHabitsSaver(path, module.settings)) as saver:
         restored.restore_saved_hosts(saver.load_hosts())
         module.settings.mode = "detect"
         assert restored.check_answering_port(key, "tcp", 23423, start + 61)
-        saver.save(module.habit_checker, restored)
+        saver.save(module.habit_tracker, restored)
     again = NewServiceFinder(module.settings)
     with closing(LearnedHabitsSaver(path, module.settings)) as saver:
         again.restore_saved_hosts(saver.load_hosts())
@@ -357,7 +357,7 @@ def test_old_database_keeps_learned_services(tmp_path: Path) -> None:
     """
     module = ModuleFactory().create_service_anomaly_detector_obj()
     module.handle_flow({"twid": "timewindow1", "flow": flow()})
-    service_key, service = next(iter(module.habit_checker.services.items()))
+    service_key, service = next(iter(module.habit_tracker.services.items()))
     original = json.dumps(service.convert_to_dict())
     path = tmp_path / "baseline.sqlite"
     with sqlite3.connect(path) as connection:
@@ -451,7 +451,7 @@ def test_training_skips_malicious_flows_and_accepts_late_ones() -> None:
     assert (
         "new service" in module.db.set_evidence.call_args.args[0].description
     )
-    assert module.habit_checker.total_client_count == 0
+    assert module.habit_tracker.total_client_count == 0
     module.db.set_evidence.reset_mock()
     module.handle_flow(
         {
@@ -518,11 +518,11 @@ def test_full_port_list_is_remembered(tmp_path: Path) -> None:
     finder.check_answering_port(key, "tcp", 22, start)
     path = tmp_path / "baseline.sqlite"
     with closing(LearnedHabitsSaver(path, module.settings)) as saver:
-        saver.save(module.habit_checker, finder)
+        saver.save(module.habit_tracker, finder)
         assert (
             finder.check_answering_port(key, "tcp", 23423, start + 61) is None
         )
-        saver.save(module.habit_checker, finder)
+        saver.save(module.habit_tracker, finder)
         assert not saver.load_hosts()[key].is_port_list_complete
     data = finder.hosts[key].convert_to_dict()
     data["ports"]["udp:53"] = {

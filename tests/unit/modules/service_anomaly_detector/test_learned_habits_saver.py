@@ -15,7 +15,7 @@ from modules.service_anomaly_detector.service_connection_reader import (
     ServiceConnection,
 )
 from tests.module_factory import ModuleFactory
-from tests.unit.modules.service_anomaly_detector.test_service_habit_checker import (
+from tests.unit.modules.service_anomaly_detector.test_service_habit_tracker import (
     train,
 )
 from tests.unit.modules.service_anomaly_detector.test_service_connection_reader import (
@@ -81,35 +81,35 @@ def test_restart_keeps_learned_clients_and_alert_limits(
     )
     train(module)
     connection = ServiceConnection.build_from_zeek_flow(flow(4, uid="first-b"))
-    assert module.habit_checker.check_connection(connection, "service", "b")
+    assert module.habit_tracker.check_connection(connection, "service", "b")
     path = tmp_path / "baseline.sqlite"
     with closing(LearnedHabitsSaver(path, module.settings)) as saver:
-        saver.save(module.habit_checker)
+        saver.save(module.habit_tracker)
     restored = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=24
     )
     with closing(LearnedHabitsSaver(path, restored.settings)) as saver:
-        restored.habit_checker.restore_saved_services(saver.load_services())
+        restored.habit_tracker.restore_saved_services(saver.load_services())
     assert (
-        restored.habit_checker.services[
+        restored.habit_tracker.services[
             "service"
         ].all_clients_habits.connection_count
         == 60
     )
     assert (
         len(
-            restored.habit_checker.services[
+            restored.habit_tracker.services[
                 "service"
             ].all_clients_habits.log_durations
         )
         == 60
     )
     repeated = ServiceConnection.build_from_zeek_flow(flow(4, uid="restart-b"))
-    assert not restored.habit_checker.check_connection(
+    assert not restored.habit_tracker.check_connection(
         repeated, "service", "b"
     )
     new = ServiceConnection.build_from_zeek_flow(flow(4, uid="restart-c"))
-    assert restored.habit_checker.check_connection(new, "service", "c")
+    assert restored.habit_tracker.check_connection(new, "service", "c")
 
 
 def test_second_writer_is_rejected(tmp_path: Path) -> None:
@@ -124,7 +124,7 @@ def test_second_writer_is_rejected(tmp_path: Path) -> None:
         with pytest.raises(BlockingIOError):
             LearnedHabitsSaver(path, module.settings)
         train(module)
-        saver.save(module.habit_checker)
+        saver.save(module.habit_tracker)
     with closing(LearnedHabitsSaver(path, module.settings)) as saver:
         assert "service" in saver.load_services()
 
@@ -164,7 +164,7 @@ def test_new_timezone_only_forgets_activity_hours(tmp_path: Path) -> None:
     train(module)
     path = tmp_path / "baseline.sqlite"
     with closing(LearnedHabitsSaver(path, module.settings)) as saver:
-        saver.save(module.habit_checker)
+        saver.save(module.habit_tracker)
     changed = ModuleFactory().create_service_anomaly_detector_obj(
         timezone="Europe/Prague"
     )
@@ -185,16 +185,16 @@ def test_lower_client_limit_is_remembered(tmp_path: Path) -> None:
     module = ModuleFactory().create_service_anomaly_detector_obj(mode="train")
     train(module)
     other = ServiceConnection.build_from_zeek_flow(flow(4, uid="client-b"))
-    module.habit_checker.check_connection(other, "service", "client-b")
+    module.habit_tracker.check_connection(other, "service", "client-b")
     path = tmp_path / "baseline.sqlite"
     with closing(LearnedHabitsSaver(path, module.settings)) as saver:
-        saver.save(module.habit_checker)
+        saver.save(module.habit_tracker)
     smaller = ModuleFactory().create_service_anomaly_detector_obj(
         max_clients_kept_in_memory=1
     )
     with closing(LearnedHabitsSaver(path, smaller.settings)) as saver:
-        smaller.habit_checker.restore_saved_services(saver.load_services())
-        saver.save(smaller.habit_checker)
+        smaller.habit_tracker.restore_saved_services(saver.load_services())
+        saver.save(smaller.habit_tracker)
         service = saver.load_services()["service"]
     assert len(service.clients) == 1
     assert not service.is_client_list_complete

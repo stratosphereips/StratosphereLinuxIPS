@@ -54,19 +54,19 @@ def test_short_test_settings_in_docs_work(
     start = flow()["starttime"]
     for index in range(10):
         if index == 9:
-            assert not module.habit_checker.services[
+            assert not module.habit_tracker.services[
                 "service"
             ].has_learned_enough(start + 61, module.settings)
         connection = ServiceConnection.build_from_zeek_flow(
             flow(uid=f"quick-{index}", starttime=start + index * 5)
         )
         assert (
-            module.habit_checker.check_connection(
+            module.habit_tracker.check_connection(
                 connection, "service", "client-a"
             )
             == []
         )
-    service = module.habit_checker.services["service"]
+    service = module.habit_tracker.services["service"]
     assert not service.has_learned_enough(start + 59, module.settings)
     assert service.has_learned_enough(start + 61, module.settings)
     early = ServiceConnection.build_from_zeek_flow(
@@ -79,13 +79,13 @@ def test_short_test_settings_in_docs_work(
         )
     )
     assert (
-        module.habit_checker.check_connection(early, "service", "client-b")
+        module.habit_tracker.check_connection(early, "service", "client-b")
         == []
     )
     connection = ServiceConnection.build_from_zeek_flow(
         flow(uid="quick-anomaly", starttime=start + offset, **changes)
     )
-    reasons = module.habit_checker.check_connection(
+    reasons = module.habit_tracker.check_connection(
         connection, "service", client
     )
     assert [reason["kind"] for reason in reasons] == [kind]
@@ -110,7 +110,7 @@ def train(
                 flow(day, uid=f"train-{day}-{index}", **changes)
             )
             assert (
-                module.habit_checker.check_connection(
+                module.habit_tracker.check_connection(
                     connection, "service", "client-a"
                 )
                 == []
@@ -143,13 +143,13 @@ def test_new_client_is_reported_and_not_learned(
     connection = ServiceConnection.build_from_zeek_flow(
         flow(4, uid="new-b", state=state, history=history, dpkts=packets)
     )
-    reasons = module.habit_checker.check_connection(
+    reasons = module.habit_tracker.check_connection(
         connection, "service", "client-b"
     )
     assert reasons == [
         {"kind": "new_client", "accepted": accepted, "known_clients": 1}
     ]
-    assert "client-b" not in module.habit_checker.services["service"].clients
+    assert "client-b" not in module.habit_tracker.services["service"].clients
 
 
 def test_failed_connections_do_not_create_services() -> None:
@@ -160,10 +160,10 @@ def test_failed_connections_do_not_create_services() -> None:
             flow(uid=state, state=state, history="Sr", dpkts=1)
         )
         assert (
-            module.habit_checker.check_connection(connection, state, "client")
+            module.habit_tracker.check_connection(connection, state, "client")
             == []
         )
-    assert not module.habit_checker.services
+    assert not module.habit_tracker.services
 
 
 def test_one_busy_day_is_not_enough_training() -> None:
@@ -176,15 +176,15 @@ def test_one_busy_day_is_not_enough_training() -> None:
         flow(20, uid="later", saddr="192.0.2.11")
     )
     assert (
-        module.habit_checker.check_connection(connection, "service", "b") == []
+        module.habit_tracker.check_connection(connection, "service", "b") == []
     )
-    assert not module.habit_checker.services["service"].has_learned_enough(
+    assert not module.habit_tracker.services["service"].has_learned_enough(
         connection.start_time, module.settings
     )
     train(module, days=3, samples=2)
     old = ServiceConnection.build_from_zeek_flow(flow(uid="old-completion"))
     assert (
-        module.habit_checker.check_connection(old, "service", "late-original")
+        module.habit_tracker.check_connection(old, "service", "late-original")
         == []
     )
 
@@ -203,12 +203,12 @@ def test_unusual_duration_is_reported_and_not_learned(
         training_hours=24
     )
     train(module)
-    client = module.habit_checker.services["service"].clients["client-a"]
+    client = module.habit_tracker.services["service"].clients["client-a"]
     previous = deepcopy(client.convert_to_dict())
     connection = ServiceConnection.build_from_zeek_flow(
         flow(4, uid="duration", dur=duration)
     )
-    reasons = module.habit_checker.check_connection(
+    reasons = module.habit_tracker.check_connection(
         connection, "service", "client-a"
     )
     assert len(reasons) == 1
@@ -235,7 +235,7 @@ def test_unfinished_and_udp_flows_do_not_teach_durations(
     """
     module = ModuleFactory().create_service_anomaly_detector_obj()
     train(module, days=3, state=state, history=history, proto=proto)
-    summary = module.habit_checker.services["service"].all_clients_habits
+    summary = module.habit_tracker.services["service"].all_clients_habits
     assert summary.connection_count == 60
     assert not summary.log_durations
 
@@ -250,7 +250,7 @@ def test_both_common_durations_stay_normal() -> None:
         connection = ServiceConnection.build_from_zeek_flow(
             flow(4, uid=f"long-{index}", dur=3600)
         )
-        module.habit_checker.check_connection(
+        module.habit_tracker.check_connection(
             connection, "service", "client-a"
         )
     module.settings.mode = "detect"
@@ -259,7 +259,7 @@ def test_both_common_durations_stay_normal() -> None:
             flow(5, uid=f"normal-{duration}", dur=duration)
         )
         assert (
-            module.habit_checker.check_connection(
+            module.habit_tracker.check_connection(
                 connection, "service", "client-a"
             )
             == []
@@ -284,7 +284,7 @@ def test_unusual_hour_is_reported_for_a_regular_client(
     connection = ServiceConnection.build_from_zeek_flow(
         flow(28, hour, uid="time-check")
     )
-    reasons = module.habit_checker.check_connection(
+    reasons = module.habit_tracker.check_connection(
         connection, "service", "client-a"
     )
     assert bool(reasons) is expected
@@ -298,7 +298,7 @@ def test_midnight_and_irregular_schedules_are_not_unusual() -> None:
     module = ModuleFactory().create_service_anomaly_detector_obj(mode="train")
     train(module, days=28, samples=1, hour=23)
     module.settings.mode = "detect"
-    client = module.habit_checker.services["service"].clients["client-a"]
+    client = module.habit_tracker.services["service"].clients["client-a"]
     timestamp = flow(28, 0)["starttime"]
     assert find_unusual_hour(client, timestamp, module.settings) is None
     module.settings.mode = "train"
@@ -307,7 +307,7 @@ def test_midnight_and_irregular_schedules_are_not_unusual() -> None:
             connection = ServiceConnection.build_from_zeek_flow(
                 flow(day, hour, uid=f"variable-{day}-{hour}")
             )
-            module.habit_checker.check_connection(
+            module.habit_tracker.check_connection(
                 connection, "service", "client-a"
             )
     assert (
@@ -324,10 +324,10 @@ def test_weekend_hour_is_not_judged_without_weekend_history() -> None:
             connection = ServiceConnection.build_from_zeek_flow(
                 flow(day, uid=f"weekday-{day}")
             )
-            module.habit_checker.check_connection(
+            module.habit_tracker.check_connection(
                 connection, "service", "client-a"
             )
-    client = module.habit_checker.services["service"].clients["client-a"]
+    client = module.habit_tracker.services["service"].clients["client-a"]
     assert (
         find_unusual_hour(client, flow(33, 3)["starttime"], module.settings)
         is None
@@ -338,7 +338,7 @@ def test_hour_is_not_judged_without_recent_past_history() -> None:
     """History that is too old, or later than the flow, is not used."""
     module = ModuleFactory().create_service_anomaly_detector_obj(mode="train")
     train(module, days=28, samples=1)
-    client = module.habit_checker.services["service"].clients["client-a"]
+    client = module.habit_tracker.services["service"].clients["client-a"]
     assert (
         find_unusual_hour(client, flow(100, 3)["starttime"], module.settings)
         is None
@@ -356,16 +356,16 @@ def test_full_client_list_stops_new_client_reports() -> None:
     )
     train(module)
     connection = ServiceConnection.build_from_zeek_flow(flow(4, uid="at-cap"))
-    module.habit_checker.check_connection(connection, "service", "b")
+    module.habit_tracker.check_connection(connection, "service", "b")
     module.settings.mode = "auto"
     connection = ServiceConnection.build_from_zeek_flow(
         flow(5, uid="after-cap")
     )
     assert (
-        module.habit_checker.check_connection(connection, "service", "c") == []
+        module.habit_tracker.check_connection(connection, "service", "c") == []
     )
-    assert module.habit_checker.total_client_count == 1
-    assert not module.habit_checker.services["service"].is_client_list_complete
+    assert module.habit_tracker.total_client_count == 1
+    assert not module.habit_tracker.services["service"].is_client_list_complete
 
 
 def test_repeated_flows_service_limit_and_expiry() -> None:
@@ -374,22 +374,22 @@ def test_repeated_flows_service_limit_and_expiry() -> None:
         max_services_kept_in_memory=1, days_before_forgetting_inactive=1
     )
     connection = ServiceConnection.build_from_zeek_flow(flow(uid="same"))
-    module.habit_checker.check_connection(connection, "a", "client")
-    module.habit_checker.check_connection(connection, "a", "client")
+    module.habit_tracker.check_connection(connection, "a", "client")
+    module.habit_tracker.check_connection(connection, "a", "client")
     assert (
-        module.habit_checker.services["a"].all_clients_habits.connection_count
+        module.habit_tracker.services["a"].all_clients_habits.connection_count
         == 1
     )
     second = ServiceConnection.build_from_zeek_flow(flow(uid="capacity"))
-    assert module.habit_checker.check_connection(second, "b", "client") == []
-    assert list(module.habit_checker.services) == ["a"]
+    assert module.habit_tracker.check_connection(second, "b", "client") == []
+    assert list(module.habit_tracker.services) == ["a"]
     later = ServiceConnection.build_from_zeek_flow(flow(3, uid="expire"))
-    module.habit_checker.check_connection(later, "a", "client")
+    module.habit_tracker.check_connection(later, "a", "client")
     assert (
-        module.habit_checker.services["a"].all_clients_habits.connection_count
+        module.habit_tracker.services["a"].all_clients_habits.connection_count
         == 1
     )
-    assert "a" not in module.habit_checker.forgotten_keys
+    assert "a" not in module.habit_tracker.forgotten_keys
 
 
 def test_detect_mode_limits_reports_and_does_not_learn() -> None:
@@ -403,20 +403,20 @@ def test_detect_mode_limits_reports_and_does_not_learn() -> None:
         connection = ServiceConnection.build_from_zeek_flow(
             flow(4, uid=f"client-{index}")
         )
-        reasons = module.habit_checker.check_connection(
+        reasons = module.habit_tracker.check_connection(
             connection, "service", f"new-{index}"
         )
         assert bool(reasons) is (index < 2)
     connection = ServiceConnection.build_from_zeek_flow(flow(4, uid="again"))
     assert (
-        module.habit_checker.check_connection(connection, "service", "new-0")
+        module.habit_tracker.check_connection(connection, "service", "new-0")
         == []
     )
-    assert len(module.habit_checker.services["service"].clients) == 1
-    assert not module.habit_checker.check_connection(
+    assert len(module.habit_tracker.services["service"].clients) == 1
+    assert not module.habit_tracker.check_connection(
         connection, "unknown-service", "new"
     )
-    assert "unknown-service" not in module.habit_checker.services
+    assert "unknown-service" not in module.habit_tracker.services
 
 
 def test_detect_mode_keeps_active_services_unchanged() -> None:
@@ -430,17 +430,17 @@ def test_detect_mode_keeps_active_services_unchanged() -> None:
         connection = ServiceConnection.build_from_zeek_flow(
             flow(day, uid=f"keep-{day}")
         )
-        assert not module.habit_checker.check_connection(
+        assert not module.habit_tracker.check_connection(
             connection, "service", "client-a"
         )
     assert (
-        module.habit_checker.services[
+        module.habit_tracker.services[
             "service"
         ].all_clients_habits.connection_count
         == 60
     )
     assert (
-        module.habit_checker.services["service"]
+        module.habit_tracker.services["service"]
         .clients["client-a"]
         .connection_count
         == 60
@@ -453,12 +453,12 @@ def test_missing_mac_does_not_make_a_client_new() -> None:
         training_hours=24
     )
     train(module)
-    service = module.habit_checker.services["service"]
+    service = module.habit_tracker.services["service"]
     service.clients["mac:02:00:00:00:00:10"] = service.clients.pop("client-a")
     connection = ServiceConnection.build_from_zeek_flow(
         flow(4, uid="missing-mac")
     )
-    assert not module.habit_checker.check_connection(
+    assert not module.habit_tracker.check_connection(
         connection, "service", "ip:192.0.2.10"
     )
     assert len(service.clients) == 1
@@ -478,11 +478,11 @@ def test_repeated_clock_change_hour_counts_once() -> None:
                 starttime=datetime.fromisoformat(utc).timestamp(),
             )
         )
-        module.habit_checker.check_connection(
+        module.habit_tracker.check_connection(
             connection, "service", "client-a"
         )
     activity = (
-        module.habit_checker.services["service"]
+        module.habit_tracker.services["service"]
         .clients["client-a"]
         .active_half_hours_per_day
     )

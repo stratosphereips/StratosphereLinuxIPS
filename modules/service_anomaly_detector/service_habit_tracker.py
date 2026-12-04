@@ -3,7 +3,7 @@ connections that don't match."""
 
 from collections import OrderedDict
 
-from .client_habits import ClientHabits, ServiceHabits
+from .learned_service_habits import ConnectionTimingHabits, ServiceHabits
 from .detection_settings_reader import ServiceAnomalySettings
 from .service_connection_reader import ServiceConnection
 from .unusual_duration_checker import find_unusual_duration
@@ -14,7 +14,7 @@ MAX_CHECKED_UIDS = 8192
 FORGET_INTERVAL_SECONDS = 3600
 
 
-class ServiceHabitChecker:
+class ServiceHabitTracker:
     """
     Checks each connection against what was learned about its service,
     then learns from it. Memory is capped by the settings.
@@ -254,7 +254,7 @@ class ServiceHabitChecker:
         self,
         connection: ServiceConnection,
         service: ServiceHabits,
-        client: ClientHabits | None,
+        client: ConnectionTimingHabits | None,
     ) -> list[dict]:
         """
         Compares with the client's own habits, or with the whole service's
@@ -288,7 +288,7 @@ class ServiceHabitChecker:
         self,
         connection: ServiceConnection,
         service_key: str,
-        client: ClientHabits | None,
+        client: ConnectionTimingHabits | None,
     ) -> None:
         """
         Keeps services and clients that are still in use from being
@@ -309,7 +309,7 @@ class ServiceHabitChecker:
     def _should_learn(
         self,
         connection: ServiceConnection,
-        client: ClientHabits | None,
+        client: ConnectionTimingHabits | None,
         is_training: bool,
         reasons: list[dict],
     ) -> bool:
@@ -357,7 +357,7 @@ class ServiceHabitChecker:
 
     def _add_client(
         self, service: ServiceHabits, client_id: str
-    ) -> ClientHabits | None:
+    ) -> ConnectionTimingHabits | None:
         """
         Parameters:
             service: the service the client connects to.
@@ -375,7 +375,7 @@ class ServiceHabitChecker:
             service.is_client_list_complete = False
             self.skipped_because_full_count += 1
             return None
-        client = ClientHabits()
+        client = ConnectionTimingHabits()
         service.clients[client_id] = client
         self.total_client_count += 1
         return client

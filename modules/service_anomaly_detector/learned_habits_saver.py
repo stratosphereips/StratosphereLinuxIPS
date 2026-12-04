@@ -7,10 +7,10 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .client_habits import ServiceHabits
+from .learned_service_habits import ServiceHabits
 from .detection_settings_reader import ServiceAnomalySettings
 from .new_service_finder import HostPorts, NewServiceFinder
-from .service_habit_checker import ServiceHabitChecker
+from .service_habit_tracker import ServiceHabitTracker
 
 DATABASE_VERSION = 1
 SERVICES_TABLE = "services"
@@ -112,28 +112,28 @@ class LearnedHabitsSaver:
 
     def save(
         self,
-        habit_checker: ServiceHabitChecker,
+        habit_tracker: ServiceHabitTracker,
         new_service_finder: NewServiceFinder | None = None,
     ) -> None:
         """
         Writes what changed and deletes what was forgotten, all or nothing.
 
         Parameters:
-            habit_checker: holds the learned services.
+            habit_tracker: holds the learned services.
             new_service_finder: holds the learned computers.
         """
-        if not self._has_unsaved_changes(habit_checker, new_service_finder):
+        if not self._has_unsaved_changes(habit_tracker, new_service_finder):
             return
         with self.connection:
             self._save_table(
                 SERVICES_TABLE,
-                habit_checker.services,
-                habit_checker.unsaved_keys,
-                habit_checker.forgotten_keys,
+                habit_tracker.services,
+                habit_tracker.unsaved_keys,
+                habit_tracker.forgotten_keys,
             )
             self._remove_old_rows(
                 SERVICES_TABLE,
-                habit_checker.latest_timestamp,
+                habit_tracker.latest_timestamp,
                 self.settings.max_services_kept_in_memory,
             )
             if new_service_finder is not None:
@@ -148,26 +148,26 @@ class LearnedHabitsSaver:
                     new_service_finder.latest_timestamp,
                     self.settings.max_hosts_kept_in_memory,
                 )
-        habit_checker.unsaved_keys.clear()
-        habit_checker.forgotten_keys.clear()
+        habit_tracker.unsaved_keys.clear()
+        habit_tracker.forgotten_keys.clear()
         if new_service_finder is not None:
             new_service_finder.unsaved_keys.clear()
             new_service_finder.forgotten_hosts.clear()
 
     @staticmethod
     def _has_unsaved_changes(
-        habit_checker: ServiceHabitChecker,
+        habit_tracker: ServiceHabitTracker,
         new_service_finder: NewServiceFinder | None,
     ) -> bool:
         """
         Parameters:
-            habit_checker: holds the learned services.
+            habit_tracker: holds the learned services.
             new_service_finder: holds the learned computers.
 
         Returns:
             True if something changed since the last save.
         """
-        if habit_checker.unsaved_keys or habit_checker.forgotten_keys:
+        if habit_tracker.unsaved_keys or habit_tracker.forgotten_keys:
             return True
         return bool(
             new_service_finder

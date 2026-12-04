@@ -4,9 +4,9 @@ service. Weekdays and weekends are learned separately."""
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from .client_habits import (
+from .learned_service_habits import (
     HALF_HOURS_PER_DAY,
-    ClientHabits,
+    ConnectionTimingHabits,
     get_half_hour_of_day,
 )
 from .detection_settings_reader import ServiceAnomalySettings
@@ -22,7 +22,7 @@ BUSIEST_HALF_HOURS = 12
 
 
 def find_unusual_hour(
-    habits: ClientHabits,
+    habits: ConnectionTimingHabits,
     start_time: float,
     settings: ServiceAnomalySettings,
 ) -> dict | None:
@@ -63,7 +63,9 @@ def find_unusual_hour(
 
 
 def _get_recent_days(
-    habits: ClientHabits, today: int, settings: ServiceAnomalySettings
+    habits: ConnectionTimingHabits,
+    today: int,
+    settings: ServiceAnomalySettings,
 ) -> dict[int, int]:
     """
     Parameters:
@@ -83,7 +85,7 @@ def _get_recent_days(
 
 
 def _get_hour_profile(
-    habits: ClientHabits,
+    habits: ConnectionTimingHabits,
     recent_days: dict[int, int],
     local_time: datetime,
 ) -> tuple[list[float], int, float]:
