@@ -49,6 +49,29 @@ def _import_adwin():
 
 @dataclass
 class UsualValueTracker:
+    """
+    Remembers what is usual for one number, like the connections a host does
+    per hour or the bytes it exchanges with one server, and says how far a
+    new value is from it.
+
+    Why we need it:
+        - there's no fixed limit that works for every host and server, so
+          every measurement learns its own average, spread and warning limit.
+        - the spread never goes to zero, otherwise a tiny change in a very
+          stable measurement would look huge.
+
+    How we use it:
+        - during training the detector calls update_training(), or update()
+          when training_fit_method is ewma.
+        - calibrate_empirical_threshold() then picks the warning limit from
+          the training values.
+        - robust_zscore() scores a new value, and update() learns it. a
+          bigger alpha means we follow the new value faster.
+        - the detector passes the log of counts and bytes, so one huge value
+          doesn't dominate.
+        - everything is kept in memory only, it doesn't have a db.
+    """
+
     mean: float = 0.0
     var: float = 0.0
     m2: float = 0.0
@@ -197,6 +220,25 @@ class UsualValueTracker:
 
 @dataclass
 class HourlyHTTPSActivity:
+    """
+    The counters of what one host did over HTTPS in one hour: ssl flows,
+    servers, new servers, new JA3s, bytes to known servers, the flow uids and
+    how many flows were unusual.
+
+    Why we need it:
+        - some changes only show up when we add up a whole hour, like a host
+          suddenly talking to many more servers than usual.
+
+    How we use it:
+        - open_current_hour() creates one when a host's flow belongs to a new
+          hour. hours are based on the time of the traffic, not on our clock,
+          so old pcaps work too.
+        - process_ssl_event() adds every ssl flow to it.
+        - close_current_hour() checks and learns it when the next hour starts
+          or when slips stops, then drops it.
+        - the uids are attached to the hourly evidence.
+    """
+
     start_ts: int
     ssl_flows: int = 0
     servers: Set[str] = field(default_factory=set)
@@ -210,6 +252,26 @@ class HourlyHTTPSActivity:
 
 @dataclass
 class HostHTTPSHabits:
+    """
+    Everything we learned about the HTTPS behaviour of one host: the servers,
+    JA3 and JA3S it was seen with, a UsualValueTracker for every hourly
+    measurement and for the bytes of every server, the ADWIN drift detectors,
+    and the times of its recent anomalies.
+
+    Why we need it:
+        - what's normal for one host is not normal for another, so nothing is
+          shared between hosts.
+
+    How we use it:
+        - the detector keeps one per profileid in habits_per_host.
+        - trained_hours counts the closed hours that had ssl flows. we set no
+          evidence until it reaches training_hours.
+        - anomaly_history_ts raises the confidence when a host keeps being
+          unusual.
+        - it only lives in memory, there's no db, so training starts over
+          every time slips starts.
+    """
+
     current_hour: Optional[HourlyHTTPSActivity] = None
     known_servers: Set[str] = field(default_factory=set)
     known_ja3: Set[str] = field(default_factory=set)
@@ -228,6 +290,32 @@ class HostHTTPSHabits:
 
 
 class HTTPSAnomalyDetector(IModule):
+    """
+    The slips module that learns how every host usually uses HTTPS, and sets
+    an Anomalous Flow evidence when it behaves differently: a new server, a
+    new JA3S, an unusual amount of bytes to a known server, or an unusual
+    hour (too many flows, servers, new servers, new JA3s or bytes).
+
+    Why we need it:
+        - HTTPS is encrypted, we can't look inside it. comparing a host with
+          its own past still shows that something changed.
+
+    How we use it:
+        - slips starts it like any module. its settings are under
+          https_anomaly_detector in slips.yaml.
+        - it reads the new_ssl channel and takes the bytes of each flow from
+          its conn flow in the db.
+        - the first training_hours of every host are only learned, after that
+          it detects and keeps adapting. ADWIN (from the river library) helps
+          it tell when the behaviour of a host really changed.
+        - it learns slowly from suspicious traffic, so an attack doesn't
+          quickly become the new normal.
+        - it doesn't manage an sqlite db. what it learned is kept in memory,
+          and what it does is written to
+          <output_dir>/https_anomaly_detector/https_anomaly_detector.log
+          which log_report_builder.py turns into an html report.
+    """
+
     name = "https_anomaly_detector"
     description = (
         "HTTPS anomaly detector with hourly adaptive baselines and "

@@ -153,6 +153,27 @@ COMMON_COLUMN_ORDER = [
 
 @dataclass
 class AlertEvidenceRecord:
+    """
+    One evidence read from alerts.json: its ids, times, source and
+    destination IPs, severity, confidence, description and the uids of the
+    flows behind it.
+
+    Why we need it:
+        - alerts.json is one big file of json lines that's hard to read by
+          hand. we keep only the fields the pages show.
+
+    How we use it:
+        - parse_alerts() creates one per line, then they're sorted by
+          severity and confidence and grouped by source IP.
+        - the uids are used to get the related flows from flows.sqlite, so
+          every evidence gets its own page.
+        - it doesn't create or manage any db. it only needs the flows.sqlite
+          that slips made, usually <output_dir>/flows.sqlite, given with
+          --flows. run it by hand:
+          python3 modules/https_anomaly_detector/alerts_site_builder.py
+          --alerts <alerts.json> --flows <flows.sqlite> --out-dir <folder>
+    """
+
     idx: int
     event_id: str
     start_time: str

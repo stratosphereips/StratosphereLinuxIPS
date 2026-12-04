@@ -33,6 +33,23 @@ LOG_RE = re.compile(
 
 @dataclass
 class DetectorLogEvent:
+    """
+    One line of https_anomaly_detector.log: when it was written, the time of
+    the traffic, the event type, the message and its metrics.
+
+    Why we need it:
+        - the log is colored text, the charts and tables need the values of
+          every line separately.
+
+    How we use it:
+        - parse_log() creates one per line and sorts them by traffic time.
+          lines without a traffic time have None in event_ts and go last.
+        - build_html() makes the report out of them. run it by hand:
+          python3 modules/https_anomaly_detector/log_report_builder.py
+          --log <the log> --out <report.html>
+        - it doesn't use any db.
+    """
+
     wall_iso: str
     traffic_ts: Optional[float]
     event_type: str
