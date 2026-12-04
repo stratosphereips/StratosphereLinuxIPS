@@ -1092,7 +1092,7 @@ service_anomaly_detector:
   enabled: true
   # - auto: learn first, then check.
   # - train: only learn, e.g. to accept legitimate changes.
-  # - detect: only check, accept no new habits.
+  # - detect: only check for anomalies, accept no new habits.
   mode: auto
   # Your local timezone, e.g. Europe/Prague. Changing it clears the learned connection hours.
   timezone: UTC

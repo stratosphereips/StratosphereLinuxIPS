@@ -3,19 +3,16 @@
 The `service_anomaly_detector` module learns how services are normally used,
 and creates evidence when something differs.
 
-| Word | Meaning |
-| --- | --- |
-| Service | A TCP or UDP port on one computer that Slips has seen answer, such as SSH on port 22. |
-| Client | The computer that starts the connection. |
-| Host | A local computer. |
-| Training | Learning what is normal from the connections Slips sees. |
+- **Service:** A TCP or UDP port on one computer that Slips has seen answer,
+  such as SSH on port 22.
+- **Client:** The computer that starts the connection.
+- **Host:** A local computer.
 
 An unusual connection is a reason to investigate, not proof of an attack.
 
 ## Contents
 
 - [What it reports](#what-it-reports)
-- [Quick start](#quick-start)
 - [Settings](#settings)
   - [Main settings](#main-settings)
   - [Training](#training)
@@ -32,58 +29,45 @@ An unusual connection is a reason to investigate, not proof of an attack.
 
 ## What it reports
 
-| Report | Meaning |
-| --- | --- |
-| New service | A port on a local host answers for the first time after that host's training. This works even if the host received no connections during training. |
-| Unknown client | A client that is new to a service tries to connect, even if the attempt fails. |
-| Unusual hour | A connection starts at a time of day that is rare for the client or service. |
-| Unusual length | A TCP connection is much shorter or longer than usual. |
+- **New service:** A port on a local host answers for the first time after that
+  host's training. This works even if the host received no connections during
+  training.
+- **Unknown client:** A client that is new to a service tries to connect, even if
+  the attempt fails.
+- **Unusual hour:** A connection starts at a time of day that is rare for the
+  client or service.
+- **Unusual length:** A TCP connection is much shorter or longer than usual.
 
-- The new service check covers only local hosts. The other checks cover every
+- The "new service" check covers only local hosts. The other checks cover every
   service seen, including Internet servers.
 - Example: computer B usually uses SSH on computer A. Slips can report computer C
   trying it, B connecting at an unusual hour, or B staying connected much longer.
-- A new service is the first answer Slips saw. Slips cannot tell when the port
-  was actually opened.
+- Slips cannot tell when the port was actually opened.
 - Slips checks each TCP and UDP connection when Zeek reports it. It does not read
   application details, such as SSH logins or HTTP requests.
 
-## Quick start
-
-The module is enabled by default. To change its settings, add this section to
-your configuration file and restart Slips:
-
-```yaml
-service_anomaly_detector:
-  enabled: true
-  mode: auto
-  timezone: Europe/Prague
-  training_hours: 168
-  min_connections_before_checking: 30
-  min_days_before_checking: 3
-```
 
 ## Settings
 
 - All settings go under `service_anomaly_detector`, in `config/slips.yaml` or
   in your custom configuration file.
 - A setting missing from the file Slips uses gets the default shown below.
-- This module and the [HTTPS anomaly detector](https_anomaly_detection.md) are
-  enabled separately.
 
 ### Main settings
 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `enabled` | `true` | Turns the module on or off. |
-| `mode` | `auto` | Chooses between learning and checking, see the next table. |
+| `mode` | `auto` | Chooses between learning and checking, see the modes below. |
 | `timezone` | `UTC` | Your local timezone, used for usual hours, weekdays and weekends. `Europe/Prague` follows summer and winter time. Changing it clears the learned hours, but keeps known clients and connection lengths. |
 
-| Mode | What Slips does |
-| --- | --- |
-| `auto` | Learns first, then checks. It can keep learning from known clients, see `keep_learning_from_known_clients`. |
-| `train` | Only learns, and creates no evidence from this module. Use it to accept legitimate new clients, ports or habits, then switch back. |
-| `detect` | Only checks. It accepts no new ports or clients as normal, and does not change learned hours or lengths. A trained host can still report a new service. |
+- `auto`: Learns first, then checks. It can keep learning from known clients, see
+  `keep_learning_from_known_clients`.
+- `train`: Only learns, and creates no evidence from this module. Use it to
+  accept legitimate new clients, ports or habits, then switch back.
+- `detect`: Only checks. It accepts no new ports or clients as normal, and does
+  not change learned hours or lengths. A trained host can still report a new
+  service.
 
 ### Training
 
@@ -96,16 +80,13 @@ service_anomaly_detector:
 - Unknown client, unusual hour and unusual length checks are learned per service.
   All three settings above must be met.
 - The new service check only needs `training_hours`.
-- `training_hours: 0` removes the waiting time, but not the other two
+- `training_hours: 0` removes the training time, but not the other two
   requirements.
-
-When the training time starts:
-
-| Check | Starts at |
-| --- | --- |
-| Client, hour and length | The first reply seen from the service. |
-| New service | The first time the host is seen. For the computer running the capture, when the capture starts. |
-
+- The training time starts at the first reply Slips sees from the service (for
+  the unknown client, unusual hour and unusual length checks), or at the first
+  time Slips sees the host (for the new service check).
+- For the computer running Slips on a capture, that is the moment the capture
+  starts.
 - Time is taken from connection timestamps, so a PCAP covering seven days does
   not take seven days to learn.
 - Gaps between connections count towards `training_hours`. Days without learned
@@ -116,17 +97,13 @@ When the training time starts:
 
 What can teach Slips that a client is normal:
 
-| Connection | Teaches Slips |
-| --- | --- |
-| TCP | Once it is established, even if it has not finished. |
-| UDP | Only with packets in both directions. |
-| Failed attempt | Never. |
-
+- A TCP connection teaches Slips once it is established, even if it has not
+  finished.
+- A UDP connection teaches Slips only with packets in both directions.
+- A failed attempt never teaches Slips.
 - For TCP, Slips must see enough of the handshake to know which side is the
   client. Otherwise the connection is ignored, so that a client's temporary port
   is not taken for a service.
-- When Zeek swaps the two sides of a connection (`^` in its history), Slips uses
-  the final direction.
 
 ### New services
 
@@ -215,22 +192,20 @@ What can teach Slips that a client is normal:
 
 What keeps something from being forgotten:
 
-| Item | Kept by |
-| --- | --- |
-| Port | Answered connections. An unused port is forgotten even if its host stays active. |
-| Client | Successful connections. |
-| Host | Any observed traffic. The computer running a live capture is kept even when quiet. |
-
+- A port is kept by answered connections. An unused port is forgotten even if its
+  host stays active.
+- A client is kept by successful connections.
+- A host is kept by any observed traffic. The computer running a live capture is
+  kept even when quiet.
 - A returning host is trained again. A forgotten port or client may be reported
   as new.
 
 When a limit is full, Slips logs a warning and avoids guessing:
 
-| Full list | Effect |
-| --- | --- |
-| Services | Extra services are not learned. |
-| Ports of a host | No new service evidence for that host. |
-| Clients | No unknown client evidence for the affected service. Hour and length checks still work. |
+- Services full: extra services are not learned.
+- Ports of a host full: no new service evidence for that host.
+- Clients full: no unknown client evidence for the affected service. Hour and
+  length checks still work.
 
 ### Repeated evidence and saving
 
@@ -275,12 +250,16 @@ service_anomaly_detector:
   seconds_before_repeating_evidence: 0
 ```
 
-| To test | Steps |
-| --- | --- |
-| Unknown client | Make 10 successful connections from client A to one service over about a minute. Then try from client B; the service does not need to answer. |
-| Unusual length | After A's 10 TCP connections ended normally, make a much longer one. The three length conditions still apply. |
-| New service | Keep the capture computer free of incoming connections for at least 61 seconds after the capture starts. Then connect to a port on it that Slips has never learned, and close the connection so Zeek reports it. |
-| Unusual hour | Replay recorded connections at a regular hour, followed by one at a distant hour on the same date. |
+- **Unknown client:** Make 10 successful connections from client A to one service
+  over about a minute. Then try from client B; the service does not need to
+  answer.
+- **Unusual length:** After A's 10 TCP connections ended normally, make a much
+  longer one. The three length conditions still apply.
+- **New service:** Keep the capture computer free of incoming connections for at
+  least 61 seconds after the capture starts. Then connect to a port on it that
+  Slips has never learned, and close the connection so Zeek reports it.
+- **Unusual hour:** Replay recorded connections at a regular hour, followed by one
+  at a distant hour on the same date.
 
 - The 10 connections must go to the same service. The new service test does not
   need them.
@@ -297,10 +276,11 @@ service_anomaly_detector:
 - A service is identified by its network, computer, protocol (TCP or UDP) and
   port.
 
-| Identity | How Slips tells them apart |
-| --- | --- |
-| Network | Router MAC address and subnet, so two networks with the same private IPs stay separate. If the network is unknown, as with recorded traffic, learning is only used in the current run. |
-| Computer | Its local MAC address, which follows it across IP changes. Without one, its IP on that network. |
+- A network is told apart by its router MAC address and subnet, so two networks
+  with the same private IPs stay separate. If the network is unknown, as with
+  recorded traffic, learning is only used in the current run.
+- A computer is told apart by its local MAC address, which follows it across IP
+  changes. Without one, its IP on that network is used.
 
 - The router's MAC address is never used to identify computers behind it.
 - A connection that finishes after a network change belongs to the network that
@@ -310,10 +290,10 @@ service_anomaly_detector:
 
 ## Where learning is saved
 
-| Input | File |
-| --- | --- |
-| Live interface or growing capture | `<parameters.permanent_dir>/service_anomaly_detector/baseline.sqlite` |
-| PCAP and other finished input | `<output directory of the run>/service_anomaly_detector/baseline.sqlite` |
+- Live interface or growing capture:
+  `<parameters.permanent_dir>/service_anomaly_detector/baseline.sqlite`
+- PCAP and other finished input:
+  `<output directory of the run>/service_anomaly_detector/baseline.sqlite`
 
 - Analyzing a PCAP does not change what the live capture learned.
 - Slips continues from an existing file. Only one Slips process can write to it.
@@ -322,15 +302,4 @@ service_anomaly_detector:
 - This database is separate from the flows and detection history databases. If
   it is busy, saving is retried later, so capture is not slowed down.
 - The module runs in its own process, adds no Redis keys and does not scan past
-  flows. Checking connections still uses some CPU, so measure it on your capture
-  computer.
-
-## Shared code
-
-`modules/service_anomaly_detector/utils.py` holds calculations that are also
-used by the HTTPS anomaly detector. Each module keeps its own learning.
-
-| Function | What it returns |
-| --- | --- |
-| `get_quantile()` | The value at a chosen position among sorted values, such as the usual upper end. |
-| `get_median_and_spread()` | The middle value and how much values vary around it. A few extreme values have little effect. |
+  flows.
