@@ -64,7 +64,7 @@ def test_new_port_on_quiet_host_creates_evidence(changes: dict) -> None:
 
     module.db.set_evidence.assert_called_once()
     evidence = module.db.set_evidence.call_args.args[0]
-    assert evidence.evidence_type == EvidenceType.ANOMALOUS_FLOW
+    assert evidence.evidence_type == EvidenceType.ANOMALOUS_FLOW_NEW_SERVICE
     assert evidence.uid == [candidate["uid"]]
     assert evidence.profile.ip == candidate["saddr"]
     assert evidence.victim.value == candidate["daddr"]

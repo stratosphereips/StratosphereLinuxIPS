@@ -1,4 +1,4 @@
-"""Writes the description of a service anomaly and sets its evidence."""
+"""Writes the descriptions of service anomalies and sets their evidence."""
 
 from datetime import datetime, timezone
 from typing import Any
@@ -20,27 +20,35 @@ from slips_files.core.structures.evidence import (
 
 from .service_connection_reader import ServiceConnection
 
-# a statistical guess alone is never given more than this
+# a statistical guess alone is never given more than this, all the evidence
+# of one connection together
 MAX_CONFIDENCE = 0.65
+EVIDENCE_TYPE_OF_REASON = {
+    "new_service": EvidenceType.ANOMALOUS_FLOW_NEW_SERVICE,
+    "new_client": EvidenceType.ANOMALOUS_FLOW_UNKNOWN_CLIENT,
+    "unusual_time": EvidenceType.ANOMALOUS_FLOW_UNUSUAL_HOUR,
+    "unusual_duration": EvidenceType.ANOMALOUS_FLOW_UNUSUAL_LENGTH,
+}
 
 
 class ServiceEvidenceReporter:
     """
     Writes the evidence of an unusual connection: the client, the server and
-    port, whether it was answered, and each reason (new service, new client,
-    unusual hour, unusual length) with its numbers.
+    port, whether it was answered, and the reason (new service, unknown
+    client, unusual hour, unusual length) with its numbers.
 
     Why we need it:
         - the trackers only return reasons with numbers, someone has to write
           the description, pick the confidence and give it to the db.
-        - one connection with many reasons gets 1 evidence, not 1 per reason.
+        - each detection has its own evidence type, so a connection with many
+          reasons gets 1 evidence per reason.
 
     How we use it:
         - the module calls set_service_anomaly_evidence() when a connection has
           at least one reason.
-        - it is always an Anomalous Flow evidence with a low threat level, and
-          the confidence never goes above MAX_CONFIDENCE because it is only a
-          statistical guess.
+        - the threat level is always low. the evidence of one connection
+          share its confidence, which never goes above MAX_CONFIDENCE because
+          it is only a statistical guess.
     """
 
     def __init__(self, db: Any) -> None:
@@ -62,10 +70,31 @@ class ServiceEvidenceReporter:
             timewindow_number: the time window of the flow.
             reasons: why it is unusual.
         """
+        # split, so more evidence types don't add up to a higher score
+        confidence = self._calc_confidence(connection, reasons) / len(reasons)
+        for reason in reasons:
+            self._set_reason_evidence(
+                connection, timewindow_number, reason, confidence
+            )
+
+    def _set_reason_evidence(
+        self,
+        connection: ServiceConnection,
+        timewindow_number: int,
+        reason: dict,
+        confidence: float,
+    ) -> None:
+        """
+        Parameters:
+            connection: the unusual connection.
+            timewindow_number: the time window of the flow.
+            reason: one reason why it is unusual.
+            confidence: this evidence's share of the connection's confidence.
+        """
         self.db.set_evidence(
             Evidence(
-                evidence_type=EvidenceType.ANOMALOUS_FLOW,
-                description=self._build_description(connection, reasons),
+                evidence_type=EVIDENCE_TYPE_OF_REASON[reason["kind"]],
+                description=self._build_description(connection, reason),
                 attacker=Attacker(
                     Direction.SRC, IoCType.IP, connection.client_ip
                 ),
@@ -82,7 +111,7 @@ class ServiceEvidenceReporter:
                 dst_port=connection.server_port,
                 interface=connection.interface,
                 method=Method.STATISTICAL,
-                confidence=self._calc_confidence(connection, reasons),
+                confidence=confidence,
             )
         )
 
@@ -96,18 +125,19 @@ class ServiceEvidenceReporter:
             reasons: why it is unusual.
 
         Returns:
-            higher for more reasons and for accepted connections.
+            the confidence of the whole connection, higher for more reasons
+            and for accepted connections.
         """
         confidence = 0.25 + 0.1 * len(reasons) + 0.1 * connection.is_accepted
         return min(MAX_CONFIDENCE, confidence)
 
     def _build_description(
-        self, connection: ServiceConnection, reasons: list[dict]
+        self, connection: ServiceConnection, reason: dict
     ) -> str:
         """
         Parameters:
             connection: the unusual connection.
-            reasons: why it is unusual.
+            reason: one reason why it is unusual.
 
         Returns:
             the evidence description.
@@ -117,13 +147,10 @@ class ServiceEvidenceReporter:
             if connection.is_accepted
             else "connection attempt"
         )
-        details = "; ".join(
-            self._describe_reason(reason) for reason in reasons
-        )
         return (
             f"Service anomaly: {connection.client_ip} → "
             f"{connection.server_ip}:{connection.server_port}/"
-            f"{connection.proto}; {outcome}; {details}"
+            f"{connection.proto}; {outcome}; {self._describe_reason(reason)}"
         )
 
     def _describe_reason(self, reason: dict) -> str:

@@ -62,7 +62,7 @@ def test_new_client_sets_evidence(accepted: bool) -> None:
         }
     )
     evidence = module.db.set_evidence.call_args.args[0]
-    assert evidence.evidence_type is EvidenceType.ANOMALOUS_FLOW
+    assert evidence.evidence_type is EvidenceType.ANOMALOUS_FLOW_UNKNOWN_CLIENT
     assert evidence.method is Method.STATISTICAL
     assert evidence.threat_level is ThreatLevel.LOW
     assert evidence.profile.ip == "192.0.2.11"
@@ -241,8 +241,8 @@ def test_flows_labeled_malicious_are_not_learned(field: str) -> None:
     assert module.habit_tracker.total_client_count == 1
 
 
-def test_time_and_duration_reasons_make_one_evidence() -> None:
-    """Two odd things about one flow set one evidence that mentions both."""
+def test_each_reason_sets_its_own_evidence() -> None:
+    """Two odd things about one flow set two types that share confidence."""
     module = ModuleFactory().create_service_anomaly_detector_obj()
     module.evidence_reporter.set_service_anomaly_evidence(
         ServiceConnection.build_from_zeek_flow(flow()),
@@ -265,8 +265,12 @@ def test_time_and_duration_reasons_make_one_evidence() -> None:
             },
         ],
     )
-    module.db.set_evidence.assert_called_once()
-    evidence = module.db.set_evidence.call_args.args[0]
-    assert "03:00" in evidence.description
-    assert "3600.000s" in evidence.description
-    assert evidence.confidence <= 0.65
+    hour, length = [
+        call.args[0] for call in module.db.set_evidence.call_args_list
+    ]
+    assert hour.evidence_type is EvidenceType.ANOMALOUS_FLOW_UNUSUAL_HOUR
+    assert length.evidence_type is EvidenceType.ANOMALOUS_FLOW_UNUSUAL_LENGTH
+    assert "03:00" in hour.description
+    assert "3600.000s" not in hour.description
+    assert "3600.000s" in length.description
+    assert hour.confidence + length.confidence <= 0.65

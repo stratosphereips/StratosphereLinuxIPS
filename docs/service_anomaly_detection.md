@@ -212,7 +212,7 @@ When a limit is full, Slips logs a warning and avoids guessing:
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `seconds_before_repeating_evidence` | `3600` | Seconds of connection time before the same client, service and reasons are reported again. For new services, it applies per host and port, whoever connects. `0` removes the wait. |
-| `max_evidence_per_service_per_hour` | `10` | Client, hour and length evidence allowed per service in each UTC hour of connection time, for all clients together. |
+| `max_evidence_per_service_per_hour` | `10` | Connections reported for client, hour or length per service in each UTC hour of connection time, for all clients together. |
 | `seconds_between_saves` | `30` | Real seconds between saving to disk, from `1` to `300`. Shorter loses less after a crash but writes more often. Slips also saves on a normal shutdown. |
 
 - Each service remembers only its 16 latest client and reason combinations for
@@ -221,10 +221,19 @@ When a limit is full, Slips logs a warning and avoids guessing:
 
 ## What the evidence contains
 
-- One `ANOMALOUS_FLOW` evidence per reported connection, listing everything
-  unusual about it.
-- The Zeek connection ID (UID), client, server, ports and time.
-- A low threat level. The usual Slips rules decide whether to raise an alert or
+- One evidence per unusual thing about a connection:
+
+| Detection | Evidence type |
+| --- | --- |
+| New service | `ANOMALOUS_FLOW_NEW_SERVICE` |
+| Unknown client | `ANOMALOUS_FLOW_UNKNOWN_CLIENT` |
+| Unusual hour | `ANOMALOUS_FLOW_UNUSUAL_HOUR` |
+| Unusual length | `ANOMALOUS_FLOW_UNUSUAL_LENGTH` |
+
+- The evidence of one connection share its confidence, so several reasons don't
+  multiply the score.
+- Each has the Zeek connection ID (UID), client, server, ports and time.
+- Each has a low threat level. The usual Slips rules decide whether to raise an alert or
   block.
 - To keep the evidence but never block a computer, use a
   [blocking whitelist rule](usage.md#blocking-whitelist).

@@ -1,4 +1,4 @@
-"""Reads Zeek connections and sets an evidence for a new local service, a
+"""Reads Zeek connections and sets evidence for a new local service, a
 new client of a service, an unusual hour or an unusual connection length."""
 
 import json
@@ -37,9 +37,9 @@ class ServiceAnomalyDetector(IModule):
     """
     The slips module that reads zeek TCP and UDP connections, learns which
     ports local computers answer on, which clients use each service, at what
-    hours and for how long. after training, it sets an Anomalous Flow
-    evidence for a new local service, a new client, an unusual start hour or
-    an unusually long or short connection.
+    hours and for how long. after training, it sets evidence for a new local
+    service, an unknown client, an unusual start hour or an unusually long or
+    short connection.
 
     Why we need it:
         - none of these can be seen by looking at one flow, we first have to
@@ -193,7 +193,7 @@ class ServiceAnomalyDetector(IModule):
 
     def handle_flow(self, payload: dict[str, Any]) -> None:
         """
-        Checks one connection and sets at most one evidence for it.
+        Checks one connection and sets one evidence per unusual thing.
 
         Parameters:
             payload: a new_flow message.
