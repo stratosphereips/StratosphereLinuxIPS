@@ -68,6 +68,23 @@ MAC_ADDR = "00:00:5e:00:53:af"
 _MISSING = object()
 
 
+def test_p2p_reports_outlive_busy_connection_telemetry(db: DBManager) -> None:
+    """Connection heartbeats must not evict recorded detection reports.
+
+    Parameters:
+        db: Isolated Redis database, separate from running Slips.
+    """
+    _factory = ModuleFactory()
+    db.rdb.record_p2p_message("received", {"message_type": "report", "peer": "peer-A", "target": "192.0.2.7"})
+    for _ in range(1001):
+        db.rdb.record_p2p_message("received", {"message_type": "connection_update", "peer_id": "peer-A"})
+    assert db.rdb.r.llen(Constants.P2P_MESSAGE_HISTORY) == 1000
+    retained_reports = [json.loads(serialized) for serialized in db.rdb.r.lrange(Constants.P2P_REPORT_HISTORY, 0, -1)]
+    assert len(retained_reports) == 1
+    assert retained_reports[0]["target"] == "192.0.2.7"
+    assert 0 < db.rdb.r.ttl(Constants.P2P_REPORT_HISTORY) <= 7 * 86400
+
+
 @pytest.mark.parametrize("changed_field", [None, "network_id", "mac", "dns_servers", "hostname", "legacy"])
 def test_private_reverse_dns_cache_requires_current_network_and_owner(db: DBManager, changed_field: str | None) -> None:
     """Reject shared private-IP names after roaming or address reassignment.

@@ -1,5 +1,24 @@
 # Local web interface
 
+## Peer activity and report origins
+
+The P2P tab starts with connected peers, reliability and trust plots. **Recent
+messages** and **Network catch-up** are collapsed beneath them. Selecting a peer
+opens its messages. Refreshing keeps these sections in the state you selected.
+
+A connection or ping confirms that a peer is reachable. A **From P2P** evidence
+tag identifies an actual received finding; **Includes P2P** on an individual
+alert means its linked evidence includes a peer finding. An absence of tags
+does not by itself mean the peer connection failed. Summary message counters
+cover the current scoring window; the history views use the selected range.
+
+Detection report history is kept separately from connection updates, so frequent
+heartbeats cannot erase report routes. Both buffers are limited to 1000 entries;
+the report buffer also expires after seven days without a new report. The graph
+shows sender, reported host and recipient with consistent colors, including under
+the web server's strict security policy. Selecting a peer highlights its routes
+without hiding the others. Detailed evidence appears after selecting a route.
+
 ## Private addresses and host names
 
 Private IPs can belong to different devices on different networks. Slips binds

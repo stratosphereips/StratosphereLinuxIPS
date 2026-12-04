@@ -429,8 +429,21 @@ class P2PHandler:
                     pipe.hincrby(peer_key, peer_id, 1)
                     pipe.hexpire(peer_key, self.default_ttl, peer_id, nx=True)
             pipe.execute()
-        self.r.lpush(self.constants.P2P_MESSAGE_HISTORY, json.dumps(record))
+        serialized_record = json.dumps(record)
+        self.r.lpush(self.constants.P2P_MESSAGE_HISTORY, serialized_record)
         self.r.ltrim(self.constants.P2P_MESSAGE_HISTORY, 0, 999)
+        if message_type in {"report", "blame", "catchup"}:
+            with self.r.pipeline() as report_pipeline:
+                report_pipeline.lpush(
+                    self.constants.P2P_REPORT_HISTORY, serialized_record
+                )
+                report_pipeline.ltrim(
+                    self.constants.P2P_REPORT_HISTORY, 0, 999
+                )
+                report_pipeline.expire(
+                    self.constants.P2P_REPORT_HISTORY, 7 * 86400
+                )
+                report_pipeline.execute()
 
     def _p2p_message_counts_key(self) -> str:
         """Per-timewindow key so old counters don't accumulate forever."""

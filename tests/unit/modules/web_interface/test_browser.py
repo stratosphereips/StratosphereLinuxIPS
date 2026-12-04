@@ -21,6 +21,36 @@ from modules.supported_module_names import Modules
 from slips_files.common.slips_utils import utils
 
 
+def test_alert_origin_badges_require_linked_peer_evidence() -> None:
+    """Show P2P origins on individual alerts only when their evidence warrants it."""
+    _factory = ModuleFactory()
+    playwright = pytest.importorskip("playwright.sync_api")
+    assets = Path("modules/web_interface")
+    script = (assets / "app.js").read_text().split("let viewPreferencesTimer = null;", 1)[0]
+    with playwright.sync_playwright() as engine:
+        browser = engine.chromium.launch(channel="chrome", headless=True)
+        try:
+            page = browser.new_page()
+            page.route("**/*", lambda route: route.fulfill(body=script, content_type="text/javascript") if urlparse(route.request.url).path == "/app.js" else route.fulfill(path=str(assets / ("index.html" if urlparse(route.request.url).path == "/" else urlparse(route.request.url).path[1:]))))
+            page.goto("http://slips.test/")
+            badges = page.evaluate("""() => {
+              const examples=[
+                {evidence_types:[{type:'UNKNOWN_PORT',count:1}]},
+                {evidence_types:[{type:'UNKNOWN_PORT',count:1},{type:'P2P_REPORT',count:1}]},
+                {evidence:[{evidence_type:'MALICIOUS_IP_FROM_P2P_NETWORK'}]},
+                {evidence:[{record_type:'P2P_REPORT',evidence_type:'ARP_SCAN'}]},
+              ];
+              return examples.map((alertRecord,index)=>{
+                state.alertsWorkspace.items=[{alert_id:`alert-${index}`,alert_time:Date.now()/1000,evidence_count:2,...alertRecord}];
+                renderAlertTimeline();
+                return document.querySelector('#alerts-list .p2p-origin')?.textContent || null;
+              });
+            }""")
+            assert badges == [None, "Includes P2P", "Includes P2P", "Includes P2P"]
+        finally:
+            browser.close()
+
+
 def test_browser_title_updates_only_alerts_from_existing_heartbeat() -> None:
     """Keep the browser title live outside Overview without other count requests."""
     _factory = ModuleFactory()
@@ -5436,7 +5466,8 @@ def test_p2p_report_graph_direction_selection_filters_and_refresh(theme: str, wi
                 """
                 path = urlparse(route.request.url).path
                 if path in {"/", "/app.js", "/style.css"}:
-                    route.fulfill(path=str(assets / ("index.html" if path == "/" else path[1:])))
+                    route.fulfill(path=str(assets / ("index.html" if path == "/" else path[1:])),
+                        headers={"Content-Security-Policy": "default-src 'self'; style-src 'self'; script-src 'self'"} if path == "/" else {})
                 elif path == "/api/p2p-graph":
                     graph_requests.append(path)
                     route.fulfill(json=payload)
@@ -5457,7 +5488,7 @@ def test_p2p_report_graph_direction_selection_filters_and_refresh(theme: str, wi
 
             page.route("**/*", respond)
             page.goto("http://slips.test/")
-            page.wait_for_function("typeof loadP2PGraph === 'function'")
+            page.wait_for_function("() => typeof loadP2PGraph === 'function'")
             page.evaluate("""theme => {
                 clearTimeout(state.timer); clearTimeout(state.statusTimer); clearInterval(state.titleTimer);
                 state.networkOnly=false; state.computerName='Cherry'; setTheme(theme);
@@ -5465,10 +5496,12 @@ def test_p2p_report_graph_direction_selection_filters_and_refresh(theme: str, wi
                 state.hostNames.set('192.0.2.2',{name:'rpi-one',checkedAt:Date.now()});
             }""", theme)
             page.get_by_role("button", name="P2P Graph", exact=True).click()
-            page.wait_for_function("state.p2pGraph.groups.length===5")
+            page.wait_for_function("() => state.p2pGraph.groups.length===5")
             page.evaluate("clearTimeout(state.timer)")
             assert page.locator("#p2p-graph").is_visible()
             assert page.locator("#p2p-report-graph .p2p-graph-route").count() == 5
+            assert page.locator("#p2p-report-graph .p2p-graph-route path").evaluate_all("paths=>paths.every(path=>getComputedStyle(path).stroke!=='none')")
+            assert page.locator("#p2p-report-graph .p2p-graph-report rect").evaluate_all("rectangles=>rectangles.every(rect=>getComputedStyle(rect).stroke!=='none')")
             assert "rpi-one" in page.locator("#p2p-report-graph").text_content()
             original_boxes = page.locator("#p2p-report-graph [role='button']").count()
             clear_selection = page.get_by_role("button", name="Clear selection", exact=True)
@@ -5521,7 +5554,7 @@ def test_p2p_report_graph_direction_selection_filters_and_refresh(theme: str, wi
             assert "192.0.2.99" in detail.locator(".peer-connection").inner_text()
             detail.locator(".p2p-graph-report-select").nth(1).click()
             detail.locator("details.json-details").evaluate("node=>node.open=true")
-            page.wait_for_function("document.querySelector('#p2p-graph-detail pre')")
+            page.wait_for_function("() => document.querySelector('#p2p-graph-detail pre')")
             original = json.loads(detail.locator("details pre").inner_text())
             assert original["evaluation"]["provenance"][0]["evidence_type"] == "UNKNOWN_PORT"
             page.evaluate("""() => {
@@ -5534,18 +5567,18 @@ def test_p2p_report_graph_direction_selection_filters_and_refresh(theme: str, wi
             assert page.evaluate("window.keptDetailNode===byId('p2p-graph-detail').lastChild && window.keptGraphMessage===state.p2pGraph.message")
             assert detail.locator("details.json-details").evaluate("node=>node.open")
             detail.get_by_role("button", name="Open local evidence", exact=True).click()
-            page.wait_for_function("state.activeTab==='hosts' && state.hostActivity==='evidence' && !state.requests.has('hostEvidence')")
+            page.wait_for_function("() => state.activeTab==='hosts' && state.hostActivity==='evidence' && !state.requests.has('hostEvidence')")
             page.locator("#host-evidence-table").wait_for(state="visible")
             assert page.locator("#host-evidence-table").is_visible()
             assert "Local test finding" in page.locator("#host-evidence-table").inner_text()
             page.get_by_role("button", name="P2P Graph", exact=True).click()
-            page.wait_for_function("!state.requests.has('p2p-graph')")
+            page.wait_for_function("() => !state.requests.has('p2p-graph')")
             detail.get_by_role("button", name="Open local alerts", exact=True).click()
-            page.wait_for_function("state.activeTab==='hosts' && state.hostActivity==='alerts' && !state.requests.has('hostAlerts')")
+            page.wait_for_function("() => state.activeTab==='hosts' && state.hostActivity==='alerts' && !state.requests.has('hostAlerts')")
             page.locator("#host-alerts-panel").wait_for(state="visible")
             assert page.locator("#host-alerts-panel").is_visible()
             page.get_by_role("button", name="P2P Graph", exact=True).click()
-            page.wait_for_function("!state.requests.has('p2p-graph')")
+            page.wait_for_function("() => !state.requests.has('p2p-graph')")
             page.evaluate("clearTimeout(state.timer)")
             before_filters = len(graph_requests)
             page.locator("#p2p-graph-type").select_option("UNKNOWN_PORT")
@@ -5561,6 +5594,8 @@ def test_p2p_report_graph_direction_selection_filters_and_refresh(theme: str, wi
             page.locator("#p2p-graph-search").fill("2001:db8::99")
             page.locator("#p2p-graph-search").press("Enter")
             assert page.locator("#p2p-report-graph .p2p-graph-route").count() == 1
+            assert page.locator("#p2p-report-graph").evaluate("graph=>graph.viewBox.baseVal.height") == 200
+            assert page.locator("#p2p-graph-scroll").bounding_box()["height"] < 400
             page.locator("#p2p-report-graph .p2p-graph-route").click()
             assert detail.locator(".p2p-graph-delivery").inner_text() == "This Slips · Cherry → All peers"
             assert "Individual recipients are not recorded" in detail.inner_text()
@@ -6175,6 +6210,11 @@ def test_p2p_catchup_continue_posts_and_has_readable_sections(
               document.querySelectorAll('.panel').forEach(panel=>panel.classList.toggle('active',panel.id==='p2p'));
               await loadP2P();
             }""", theme)
+            assert not page.locator("#p2p-messages-section").evaluate("section=>section.open")
+            assert not page.locator("#p2p-catchup").evaluate("section=>section.open")
+            assert page.evaluate("document.querySelector('.p2p-peer-overview').compareDocumentPosition(byId('p2p-messages-section')) & Node.DOCUMENT_POSITION_FOLLOWING")
+            assert page.evaluate("byId('p2p-messages-section').compareDocumentPosition(byId('p2p-catchup')) & Node.DOCUMENT_POSITION_FOLLOWING")
+            page.locator("#p2p-catchup > summary").click()
             assert page.locator("#p2p-catchup-transfers-table tbody tr").count() == 1
             assert page.locator("#p2p-catchup-exchange-section").get_attribute("open") is None
             assert "18" in page.locator("#p2p-catchup-counts").inner_text()

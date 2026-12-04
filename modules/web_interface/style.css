@@ -236,6 +236,16 @@ tbody tr:hover { background: #1b2a3540; }
 .p2p-two-column { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; margin-top: .85rem; }
 .p2p-message-workspace { grid-template-columns: minmax(0, 1.5fr) minmax(340px, 1fr); }
 .p2p-two-column > * { min-width: 0; }
+.p2p-peer-overview { grid-template-columns: minmax(0, 1.4fr) minmax(360px, 1fr); align-items: start; }
+.p2p-peer-overview .p2p-trust-legend { flex-wrap: wrap; overflow-x: visible; }
+.p2p-peer-overview .p2p-trust-legend-item { max-width: 100%; flex-wrap: wrap; }
+.p2p-collapsible { margin-top: .85rem; overflow: hidden; }
+.p2p-section-heading { padding: .85rem 1rem; cursor: pointer; color: var(--text); }
+.p2p-section-heading > span:first-child { display: inline-flex; flex-direction: column; gap: .3rem; vertical-align: middle; }
+.p2p-section-heading > .muted, .p2p-section-heading > .p2p-catchup-counts { margin-left: .7rem; font-size: .75rem; }
+.p2p-collapsible[open] > .p2p-section-heading { border-bottom: 1px solid var(--line); }
+.p2p-collapsible > .p2p-message-workspace { margin: 0; padding: .85rem; }
+.p2p-report-status { margin: .65rem 0 0; font-size: .8rem; line-height: 1.5; }
 #p2p .table-heading { gap: .75rem; min-height: 56px; padding: .8rem .9rem; align-items: center; }
 #p2p .table-heading h3 { display: block; margin: 0; color: var(--text); font-size: .92rem; font-weight: 750; }
 #p2p .table-heading p { display: block; margin: .25rem 0 0; font-size: .74rem; line-height: 1.45; }
@@ -1560,12 +1570,12 @@ body.overview-active main { max-width: none; padding: 1rem 1.15rem .75rem; }
 .p2p-graph-filters input, .p2p-graph-filters select, .p2p-graph-filters button { height: 36px; font-family: inherit; font-size: .8rem; }
 .p2p-graph-status, .p2p-graph-scope { margin: .7rem .3rem; font-size: .8rem; }
 .p2p-graph-scope { max-width: 1100px; }
-.p2p-graph-workspace { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(330px, 1fr); gap: 1rem; align-items: start; }
+.p2p-graph-workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-items: start; }
 .p2p-graph-canvas-panel { min-width: 0; overflow: hidden; }
 .p2p-graph-canvas-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .5rem; padding: .7rem 1rem; border-bottom: 1px solid var(--line); color: var(--muted); font-size: .75rem; }
 .p2p-graph-canvas-head > div { display: flex; gap: .3rem; }
 .p2p-graph-canvas-head button { min-height: 28px; padding: .2rem .6rem; font: inherit; }
-.p2p-graph-scroll { height: min(70vh, 850px); min-height: 400px; overflow: auto; }
+.p2p-graph-scroll { max-height: min(70vh, 850px); min-height: 180px; overflow: auto; }
 #p2p-report-graph { display: block; min-width: 820px; height: auto; font-family: inherit; }
 .p2p-graph-column { fill: var(--muted); font-size: 15px; font-weight: 650; }
 .p2p-graph-route path { fill: none; stroke: var(--muted); stroke-width: 1.5; opacity: .55; }

@@ -19,6 +19,8 @@ from unittest.mock import Mock, patch
 import pytest
 import yaml
 import psutil
+
+
 from pytest_mock import MockerFixture
 
 from modules.web_interface.history import connect_history, initialize_history, RUNTIME_RESOURCES_KEY, HistoryCollector
@@ -45,6 +47,23 @@ from slips_files.core.database.sqlite_db.detection_history import (
     DetectionHistory,
     EVIDENCE_NETWORK_INDEX_SQL,
 )
+
+
+@pytest.mark.parametrize("report_count", [1, 1001])
+def test_p2p_reports_survive_heartbeat_history_rollover(report_count: int) -> None:
+    """Keep report content independently of a full connection-update buffer.
+
+    Parameters:
+        report_count: Stored reports, including an oversized-reader edge case.
+    """
+    _factory = ModuleFactory()
+    reader = RunDataReader.__new__(RunDataReader)
+    reader.redis = Mock()
+    reports = [{"message_type": "report", "direction": "received", "peer": "peer-A", "target": "192.0.2.1", "timestamp": index + 1} for index in range(report_count)]
+    heartbeats = [json.dumps({"message_type": "connection_update", "timestamp": 2000 + index}) for index in range(1000)]
+    reader.redis.lrange.side_effect = lambda key, *_: [json.dumps(report) for report in reports] if key == "p2p_report_history" else heartbeats
+    retained_reports = reader._read_p2p_report_history()
+    assert retained_reports == list(reversed(reports))[:1000]
 
 
 def test_immune_views_read_bounded_stores(tmp_path: Path) -> None:
@@ -8641,7 +8660,7 @@ def test_p2p_activity_keeps_report_content_from_retained_history(
 
     result = reader.p2p()
 
-    reader.redis.lrange.assert_called_once_with("p2p_message_history", 0, 999)
+    assert result["report_activity"][0]["message"]["evaluation"] == record["message"]["evaluation"]
     assert result["activity"][0]["message"]["evaluation"] == {
         "score": 0.7,
         "confidence": 0.8,
@@ -10071,14 +10090,14 @@ def test_p2p_graph_is_bounded_run_scoped_and_skips_trust_history(tmp_path: Path,
     result = reader.p2p_graph()
     assert result["local_peer_id"] == "local-id"
     assert result["enabled"] is True
-    assert result["activity"] == [valid, sent] + ([] if ended else [{**valid, "timestamp": now+1000}])
+    expected_reports = [valid, sent] + ([] if ended else [{**valid, "timestamp": now+1000}])
+    assert result["activity"] == sorted(expected_reports, key=lambda report: report["timestamp"], reverse=True)
     assert result["message_limit"] == 1000
     assert len(result["reports"]) == ((101 if ended else 200) if stored else 0)
     assert result["peers"][0] == {"peer_id": "peer-A", "ip": "192.0.2.2"}
     if stored:
         assert {"peer_id": "peer-B", "ip": "192.0.2.3"} in result["peers"]
         assert all(row["peer_id"] != "old-peer" for row in result["reports"])
-    reader.redis.lrange.assert_called_once_with("p2p_message_history", 0, 999)
     reader._p2p_metric_history.assert_not_called()
     reader._p2p_calculated_trust_history.assert_not_called()
 
