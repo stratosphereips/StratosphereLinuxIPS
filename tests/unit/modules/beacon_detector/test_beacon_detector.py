@@ -152,6 +152,11 @@ def test_pre_main_and_subscribe(tmp_path: Path) -> None:
         "new_flow",
         "new_packet_timing",
     ]
+    assert set(module.channels) == {"new_flow", "new_packet_timing"}
+    module.channel_tracker = module.init_channel_tracker()
+    module.db.get_message.return_value = None
+    module.get_msg("new_flow")
+    module.db.get_message.assert_called_once_with(module.channels["new_flow"])
     with patch(
         "modules.beacon_detector.beacon_detector.utils.drop_root_privs_permanently"
     ):

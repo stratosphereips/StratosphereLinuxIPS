@@ -88,6 +88,8 @@ enrichment. Add `-w` to start the web interface. You can pass
 permanent directory, or P2P listen port and discovery group. The profile
 takes precedence for its module and resource settings and honors additional
 modules you disable. Slips applies these settings in memory.
+It also honors `parameters.analysis_direction`: choose `all` to profile
+both source and destination hosts, or `out` for source hosts only.
 
 For a live daemon, add `-D` to the launch command. `--restart` reuses the
 original arguments, including the profile. To change the arguments, stop

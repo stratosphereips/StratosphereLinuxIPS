@@ -555,11 +555,20 @@ def test_add_flow_to_profile_returns_false_for_unsupported_flow():
     )
 
 
-def test_add_flow_to_profile_rejects_invalid_addresses():
+@pytest.mark.parametrize("flow_type", ["conn", "software", "weird"])
+@pytest.mark.parametrize("source_ip", ["", "bad"])
+def test_add_flow_to_profile_rejects_invalid_addresses(flow_type: str, source_ip: str) -> None:
+    """Keep records without a source IP from creating a blank host.
+
+    Parameters:
+        flow_type: Connection or protocol record being profiled.
+        source_ip: Missing or malformed source address.
+    """
     profiler = ModuleFactory().create_profiler_worker_obj()
-    flow = Mock(type_="conn", starttime="1", saddr="bad", daddr=None)
+    flow = Mock(type_=flow_type, starttime="1", saddr=source_ip, daddr=None)
 
     assert profiler.add_flow_to_profile(flow) is False
+    profiler.db.add_profile.assert_not_called()
 
 
 def test_add_flow_to_profile_stops_after_whitelist():
@@ -576,9 +585,16 @@ def test_add_flow_to_profile_stops_after_whitelist():
     profiler.store_features_going_out.assert_not_called()
 
 
-def test_add_flow_to_profile_stores_forward_and_reverse_flows():
+@pytest.mark.parametrize("flow_type,destination_ip", [("conn", "8.8.8.8"), ("software", None), ("weird", None)])
+def test_add_flow_to_profile_stores_forward_and_reverse_flows(flow_type: str, destination_ip: str | None) -> None:
+    """Keep valid source observations even when protocol records lack a destination.
+
+    Parameters:
+        flow_type: Connection or protocol record being profiled.
+        destination_ip: Destination address when present in the record.
+    """
     profiler = ModuleFactory().create_profiler_worker_obj()
-    flow = make_conn(type_="conn")
+    flow = make_conn(type_=flow_type, daddr=destination_ip)
     profiler.analysis_direction = "all"
     profiler.convert_starttime_to_unix_ts = Mock(return_value="2.0")
     profiler._log_flow_latency = Mock()

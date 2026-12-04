@@ -6971,6 +6971,13 @@ class RunDataReader:
         )
         for host in hosts:
             identity = stored.get(host["ip"], {})
+            if (
+                not ipaddress.ip_address(host["ip"]).is_global
+                and host.get("hostname_source") == "rDNS"
+                and not identity.get("name")
+            ):
+                host["hostname"] = ""
+                host["hostname_source"] = ""
             fields = (live_identity or {}).get(host["ip"], {}).get(
                 "fields"
             ) or {}
@@ -7187,6 +7194,12 @@ class RunDataReader:
         names: Dict[str, Dict[str, str]] = {}
         for index, ip in enumerate(ips):
             snapshot = snapshots.get(ip, {})
+            if (
+                not ipaddress.ip_address(ip).is_global
+                and snapshot.get("hostname_source") == "rDNS"
+                and not stored.get(ip, {}).get("name")
+            ):
+                snapshot = {**snapshot, "hostname": ""}
             scoped_local = (
                 bool(network_ids) and not ipaddress.ip_address(ip).is_global
             )
@@ -7241,6 +7254,7 @@ class RunDataReader:
             if (
                 not name
                 and not identity_changed
+                and ipaddress.ip_address(ip).is_global
                 and getattr(self, "cache", None) is not None
             ):
                 try:
@@ -8042,6 +8056,8 @@ class RunDataReader:
                 raw = cache_values[index * len(context_fields) + offset]
                 ti[field] = self._loads(raw, raw)
             rdns = ti.get("reverse_dns") or ""
+            if not ipaddress.ip_address(ip).is_global:
+                rdns = ""
             if isinstance(rdns, (list, tuple)):
                 rdns = rdns[0] if rdns else ""
             domains = dns.get("domains", []) if isinstance(dns, dict) else []
@@ -8101,7 +8117,7 @@ class RunDataReader:
             latest = self._host_latest_event(connection)
             full_total = int(
                 connection.execute(
-                    "SELECT COUNT(*) AS count FROM host_snapshots"
+                    "SELECT COUNT(*) AS count FROM host_snapshots WHERE ip != ''"
                 ).fetchone()["count"]
             )
             evidence_columns = {
@@ -8340,7 +8356,7 @@ class RunDataReader:
                 },
                 "last_seen",
             )
-            clauses = ["1 = 1"]
+            clauses = ["hs.ip != ''"]
             params: List[Any] = []
             if start is not None:
                 candidates = (
@@ -9218,6 +9234,8 @@ class RunDataReader:
                     result[field] = self._loads(value, value)
         except (AttributeError, redis.RedisError):
             pass
+        if not ipaddress.ip_address(ip).is_global:
+            result.pop("reverse_dns", None)
         return result
 
     def _ip_context_for_ip(
@@ -12359,6 +12377,31 @@ class RunDataReader:
             )
         ]
 
+    def _read_p2p_report_history(self) -> List[Dict[str, Any]]:
+        """Keep report routes visible when connection heartbeats fill recent activity.
+
+        Returns:
+            At most 1000 distinct reports, newest first, including legacy history.
+        """
+        serialized_reports = self.redis.lrange("p2p_report_history", 0, 999)
+        serialized_activity = self.redis.lrange("p2p_message_history", 0, 999)
+        report_records = []
+        for serialized_record in dict.fromkeys(
+            [*serialized_reports, *serialized_activity]
+        ):
+            report_record = self._loads(serialized_record, {})
+            if isinstance(report_record, dict) and report_record.get(
+                "message_type"
+            ) in {"report", "blame", "catchup"}:
+                report_records.append(report_record)
+        report_records.sort(
+            key=lambda report_record: self._event_timestamp(
+                report_record.get("timestamp")
+            ),
+            reverse=True,
+        )
+        return report_records[:1000]
+
     @network_filtered
     def p2p_graph(
         self, query: Optional[Dict[str, List[str]]] = None
@@ -12375,8 +12418,7 @@ class RunDataReader:
         run_start = self._event_timestamp(analysis.get("analysis_start"))
         run_end = self._event_timestamp(analysis.get("analysis_end"))
         activity = []
-        for raw in self.redis.lrange("p2p_message_history", 0, 999):
-            item = self._loads(raw, {})
+        for item in self._read_p2p_report_history():
             if (
                 isinstance(item, dict)
                 and item.get("message_type") in {"report", "blame", "catchup"}
@@ -12929,6 +12971,16 @@ class RunDataReader:
             "trust_range": trust_range,
             "reports": current_reports[:200],
             "catch_up": catchup,
+            "report_activity": self._scoped_p2p_events(
+                [
+                    report_record
+                    for report_record in self._read_p2p_report_history()
+                    if not run_start
+                    or self._event_timestamp(report_record.get("timestamp"))
+                    >= run_start
+                ]
+            ),
+            "counter_scope": "current_timewindow",
             "activity": [
                 item
                 for item in activity

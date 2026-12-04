@@ -16,6 +16,11 @@ waiting cells for the same responsible IP.
 The module is started by the normal Slips module loader and is enabled by
 default through `t_cell.enabled: true`.
 
+Each generated pattern has a 10 ms deadline for matching and scoring. When a
+pattern exceeds it, T Cell logs a warning, continues with other patterns, and
+remembers to skip that pattern on later evidence. This applies to previously
+stored patterns as well. Each worker keeps at most 256 such patterns in memory.
+
 ## Goals
 
 The module adds a second-stage decision layer without changing detector

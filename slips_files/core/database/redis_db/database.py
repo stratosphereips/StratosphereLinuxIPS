@@ -8,6 +8,10 @@ from slips_files.common.output_paths import (
     get_redis_logs_path_inside_output_dir,
 )
 from slips_files.common.printer import Printer
+from slips_files.common.network_context import (
+    get_reverse_dns_context,
+    matches_reverse_dns_context,
+)
 from slips_files.common.slips_utils import utils
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.input_type import (
@@ -739,7 +743,37 @@ class RedisDB(
             data = json.loads(data)
         except (json.decoder.JSONDecodeError, TypeError):
             pass
+        if (
+            info_type == "reverse_dns"
+            and not ipaddress.ip_address(ip).is_global
+        ):
+            lookup = self.get_ip_info(ip, "reverse_dns_lookup")
+            if not matches_reverse_dns_context(
+                lookup, self.get_reverse_dns_context(ip)
+            ):
+                return None
+            if lookup.get("hostname") != data:
+                return None
         return data
+
+    def get_reverse_dns_context(self, ip: str) -> dict:
+        """Read the network and device owning a private address for a lookup.
+
+        Parameters:
+            ip: Observed private address.
+
+        Returns:
+            Unambiguous local DNS settings and owner, or an empty mapping.
+        """
+        states = [
+            json.loads(raw)
+            for raw in list(
+                self.r.hgetall(self.constants.NETWORK_STATES).values()
+            )[:32]
+        ]
+        return get_reverse_dns_context(
+            ip, states, self.get_mac_addr_from_profile(f"profile_{ip}") or ""
+        )
 
     def set_new_ip(self, ip: str):
         self.publish("new_ip", ip)

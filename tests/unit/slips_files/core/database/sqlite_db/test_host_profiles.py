@@ -435,9 +435,12 @@ def test_cached_private_identity_does_not_create_a_named_network_visit(
     else:
         other.save_host_identity_from_ip_info("192.168.1.185",{"reverse_dns":"homeassistant.local"})
     profiles = other.get_host_profiles("192.168.1.185")
-    assert {row["network_id"] for row in profiles} == {"gateway:aa:bb:cc:dd:ee:01","run:guest"}
+    expected_networks = {"gateway:aa:bb:cc:dd:ee:01"}
+    if kind == "hostname":
+        expected_networks.add("run:guest")
+    assert {row["network_id"] for row in profiles} == expected_networks
     assert other.get_last_observation_times(["gateway:aa:bb:cc:dd:ee:02"]) == {}
-    assert next(row for row in profiles if row["network_id"]=="run:guest")["endpoint_last_seen"] is None
+    assert all(row["endpoint_last_seen"] is None for row in profiles if row["network_id"] == "run:guest")
 
 
 @pytest.mark.parametrize("migrated", [False, True])
@@ -1123,6 +1126,7 @@ def test_country_facts_are_real_public_geolocations(
     _module_factory = ModuleFactory()
     path = tmp_path / "host_profiles.sqlite"
     store = _module_factory.create_host_profile_store_obj(path, "run", lambda _: {}, [])
+    store.save_host_identity_from_flow(SimpleNamespace(type_="conn", starttime=100, saddr=ip, daddr="9.9.9.9"))
     store.save_host_identity_from_ip_info(ip, {"reverse_dns": "example.org", "geocountry": country})
     profile = store.get_host_profiles(ip)[0]
     saved_countries = {

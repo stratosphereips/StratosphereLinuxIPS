@@ -1,5 +1,37 @@
 # Local web interface
 
+## Peer activity and report origins
+
+The P2P tab starts with connected peers, reliability and trust plots. **Recent
+messages** and **Network catch-up** are collapsed beneath them. Selecting a peer
+opens its messages. Refreshing keeps these sections in the state you selected.
+
+A connection or ping confirms that a peer is reachable. A **From P2P** evidence
+tag identifies an actual received finding; **Includes P2P** on an individual
+alert means its linked evidence includes a peer finding. An absence of tags
+does not by itself mean the peer connection failed. Summary message counters
+cover the current scoring window; the history views use the selected range.
+
+Detection report history is kept separately from connection updates, so frequent
+heartbeats cannot erase report routes. Both buffers are limited to 1000 entries;
+the report buffer also expires after seven days without a new report. The graph
+shows sender, reported host and recipient with consistent colors, including under
+the web server's strict security policy. Selecting a peer highlights its routes
+without hiding the others. Detailed evidence appears after selecting a route.
+
+## Private addresses and host names
+
+Private IPs can belong to different devices on different networks. Slips binds
+local reverse-DNS lookups to the capture network, its DNS servers and the
+observed MAC address. A lookup uses that network's DNS directly rather than
+the operating system's resolver cache, which may contain another network's
+answer. Public reverse-DNS names keep using the shared cache.
+
+Older private reverse-DNS records without network and owner information remain
+in history but are not used as current device names. Slips refreshes them in
+the background. Names learned from DHCP, mDNS and user annotations remain
+available. Captured flows and evidence are preserved when a name is rejected.
+
 ## Immune module views and explanations
 
 The **Regex Generator** tab shows accepted pattern counts by type, stored
@@ -523,6 +555,41 @@ When interface binding is used and the interface changes IPv4 address,
 the web listener restarts on the new address. The new URL appears in
 slips.log. The browser must reconnect there.
 
+### Keep a classroom web tunnel connected
+
+Slips can keep serving a completed analysis while waiting at the console,
+but the browser still needs its SSH tunnel to reach the Docker. Closing the
+tunnel, losing Wi-Fi or suspending the client can interrupt access without
+stopping Slips. Reconnect the tunnel; the analysis does not need restarting.
+
+For a classroom Docker reached through the `bsyclass` SSH alias on port 9101,
+with Slips listening on web port 55213:
+
+```sh
+ssh -NT -p 9101 \
+  -o ExitOnForwardFailure=yes \
+  -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+  -L 127.0.0.1:15513:127.0.0.1:55213 bsyclass
+```
+
+Leave this command running and open **http://127.0.0.1:15513/**. Only the web
+port is forwarded; Redis does not need a tunnel. Keepalive checks help prevent
+idle SSH connections from expiring and detect a broken connection within about
+90 seconds. They cannot maintain access while the client is offline; rerun the
+command after reconnecting. `ExitOnForwardFailure` reports an occupied local
+port instead of leaving an SSH session running without its requested tunnel.
+
+To distinguish a tunnel failure from a server failure, run these checks:
+
+```sh
+# Inside the Docker:
+curl --max-time 5 -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:55213/login
+# On the browser's computer:
+curl --max-time 5 -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:15513/login
+```
+
+HTTP 200 confirms the login page is available. If only the Docker responds,
+check or reconnect the tunnel.
 
 Hover anywhere inside an Overview, P2P, or Host plot to see the nearest sample's
 full local date and time and plotted values. Host score, flow, and byte charts
@@ -682,6 +749,9 @@ completion. A second Ctrl-C forces immediate cleanup. If modules exceed the
 grace period, Slips reports this and stops them before asking about the web
 interface. The web-interface question is also recorded in `slips.log`, so the
 log shows when shutdown is waiting for a console answer.
+If worker cleanup reaches its deadline, Slips stops the remaining workers but
+still offers the web-interface choice after natural completion or the first
+Ctrl-C. A worker timeout does not count as a second Ctrl-C.
 
 If blocking was enabled with `-p` and the `slipsBlocking` chain contains
 Slips-managed rules at shutdown, Slips first asks
@@ -1684,9 +1754,11 @@ and Evidence summary cards, peak score, highest evidence threat, score plot,
 and activity tables use that range and the current-network selection.
 Hiding whitelisted evidence also excludes it from the peak, threat,
 and evidence count. Select **Full run** to inspect earlier findings. The
-header separates the current active time-window score from the peak in the
-selected range. For a grouped device, the host header shows every associated IPv4
-and IPv6 address in full. It uses the available width and wraps addresses,
+first two summary boxes show **Current score** and **Peak score** in large,
+colored text, before alerts and traffic totals. Current score is the active
+time-window score; peak is the highest saved score in the selected range.
+Each value includes the alert threshold. For a grouped device, the host header
+shows every associated IPv4 and IPv6 address in full. It uses the available width and wraps addresses,
 identity details, and controls onto additional lines when needed. The address
 list updates when the host refreshes, including newly learned IPv6 addresses.
 

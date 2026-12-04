@@ -1,6 +1,7 @@
 """Keep learned host names available after transient caches disappear."""
 
 from pathlib import Path
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -8,12 +9,35 @@ import pytest
 from tests.module_factory import ModuleFactory
 
 
+def test_private_cached_name_cannot_spread_to_a_different_device(tmp_path: Path) -> None:
+    """Keep the old home name while rejecting its unscoped guest-network copy.
+
+    Parameters:
+        tmp_path: Independent permanent identity store.
+    """
+    factory = ModuleFactory()
+    state = {"local_network": "192.168.1.0/24", "gateway_mac": "aa:bb:cc:dd:ee:01"}
+    store = factory.create_host_profile_store_obj(tmp_path / "hosts.sqlite", "run", lambda _: state, ["en0"])
+    store._save_host_facts("192.168.1.128", "en0", 100, [("mac", "00:08:9b:d1:04:d2"), ("mdns_hostname", "elhuevito.local")], observed_traffic=True)
+    state["gateway_mac"] = "aa:bb:cc:dd:ee:02"
+    store._network_state_cache.clear()
+    store._save_host_facts("192.168.1.128", "en0", 200, [("mac", "02:00:00:00:00:02"), ("reverse_dns", "elhuevito")], observed_traffic=True)
+    store._save_host_facts("fe80::128", "en0", 200, [("mac", "02:00:00:00:00:02")], observed_traffic=True)
+    guest = ["gateway:aa:bb:cc:dd:ee:02"]
+    assert store.get_identities_of_ips(["fe80::128"], guest)["fe80::128"]["name"] == ""
+    assert store.get_identities_of_ips(["192.168.1.128"], ["gateway:aa:bb:cc:dd:ee:01"])["192.168.1.128"]["name"] == "elhuevito.local"
+    store.save_host_identity_from_ip_info("192.168.1.128", {"reverse_dns": "actual-device.local", "reverse_dns_lookup": {"hostname": "actual-device.local", "network_id": guest[0], "mac": "02:00:00:00:00:02", "checked_at": 200}})
+    assert store.get_identities_of_ips(["fe80::128"], guest)["fe80::128"]["name"] == "actual-device.local"
+    store._save_host_facts("192.168.1.128", "en0", 300, [("mac", "02:00:00:00:00:03")], observed_traffic=True)
+    assert store.get_identities_of_ips(["192.168.1.128"], guest)["192.168.1.128"]["name"] == ""
+
+
 @pytest.mark.parametrize(
     "kind,value,source",
     [
         ("hostname", "elhuevito", "Hostname"),
         ("mdns_hostname", "elhuevito.local", "mDNS"),
-        ("reverse_dns", "elhuevito", "rDNS"),
+        ("reverse_dns_scoped", "elhuevito", "rDNS"),
     ],
 )
 def test_learned_names_survive_network_changes_and_restarts(
@@ -38,7 +62,7 @@ def test_learned_names_survive_network_changes_and_restarts(
         "192.168.1.128",
         "en0",
         100,
-        [("mac", "00:08:9b:d1:04:d2"), (kind, value)],
+        [("mac", "00:08:9b:d1:04:d2"), (kind, json.dumps({"hostname": value, "mac": "00:08:9b:d1:04:d2"}) if kind == "reverse_dns_scoped" else value)],
         observed_traffic=True,
     )
     guest_state = {**state, "gateway_mac": "aa:bb:cc:dd:ee:02"}

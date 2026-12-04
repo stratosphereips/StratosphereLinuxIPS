@@ -19,6 +19,8 @@ from unittest.mock import Mock, patch
 import pytest
 import yaml
 import psutil
+
+
 from pytest_mock import MockerFixture
 
 from modules.web_interface.history import connect_history, initialize_history, RUNTIME_RESOURCES_KEY, HistoryCollector
@@ -45,6 +47,23 @@ from slips_files.core.database.sqlite_db.detection_history import (
     DetectionHistory,
     EVIDENCE_NETWORK_INDEX_SQL,
 )
+
+
+@pytest.mark.parametrize("report_count", [1, 1001])
+def test_p2p_reports_survive_heartbeat_history_rollover(report_count: int) -> None:
+    """Keep report content independently of a full connection-update buffer.
+
+    Parameters:
+        report_count: Stored reports, including an oversized-reader edge case.
+    """
+    _factory = ModuleFactory()
+    reader = RunDataReader.__new__(RunDataReader)
+    reader.redis = Mock()
+    reports = [{"message_type": "report", "direction": "received", "peer": "peer-A", "target": "192.0.2.1", "timestamp": index + 1} for index in range(report_count)]
+    heartbeats = [json.dumps({"message_type": "connection_update", "timestamp": 2000 + index}) for index in range(1000)]
+    reader.redis.lrange.side_effect = lambda key, *_: [json.dumps(report) for report in reports] if key == "p2p_report_history" else heartbeats
+    retained_reports = reader._read_p2p_report_history()
+    assert retained_reports == list(reversed(reports))[:1000]
 
 
 def test_immune_views_read_bounded_stores(tmp_path: Path) -> None:
@@ -908,6 +927,34 @@ def test_host_names_inventory_and_details_reject_ambiguous_mdns(
     assert rows["192.168.1.112"]["user_name"] == "iPad-Storm"
     assert reader.host("192.168.1.1", query)["user_name"] == ""
     assert reader.host("192.168.1.112", query)["user_name"] == "iPad-Storm"
+
+
+def test_private_ptr_name_is_not_restored_from_legacy_snapshot_or_cache(tmp_path: Path) -> None:
+    """Reject the cached Elhuevito label on another LAN's IPv6 device.
+
+    Parameters:
+        tmp_path: Isolated identity and web databases.
+    """
+    factory = ModuleFactory()
+    reader = _network_scope_reader(tmp_path)
+    state = {"local_network": "192.168.1.0/24", "gateway_mac": "aa:bb:cc:dd:ee:01"}
+    store = factory.create_host_profile_store_obj(reader.host_profiles_path, "run", lambda _: state, ["en0"])
+    owner = "02:00:00:00:00:02"
+    store._save_host_facts("192.168.1.128", "en0", 100, [("mac", owner), ("reverse_dns", "elhuevito")], observed_traffic=True)
+    store._save_host_facts("fe80::128", "en0", 100, [("mac", owner)], observed_traffic=True)
+    ip = "fe80::128"
+    snapshot = {"ip": ip, "scope": "local", "mac": owner, "hostname": "elhuevito", "hostname_source": "rDNS"}
+    with connect_history(reader.history_path) as connection:
+        connection.execute("INSERT INTO host_snapshots VALUES (?,?,?)", (ip, 100, json.dumps(snapshot)))
+    reader.redis.pipeline.return_value.execute.return_value = [None, None, None, owner]
+    reader.cache = Mock()
+    reader.cache.hget.return_value = "elhuevito"
+    reader._organization_range_names = Mock(return_value={})
+    query = {"network": ["current"], "ip": [ip]}
+    assert reader.host_names(query)["names"][ip] == {"name": "", "source": ""}
+    reader._restore_host_identities([snapshot], query)
+    assert snapshot["hostname"] == ""
+    assert snapshot["mac"] == owner
 
 
 def _network_scope_reader(tmp_path: Path) -> RunDataReader:
@@ -5267,7 +5314,7 @@ def test_host_names_resolves_live_and_historical_identity(
                 "10.0.0.1",
                 "10.0.0.2",
                 "10.0.0.3",
-                "2001:0DB8:0:0::5",
+                "2001:0486:0:0::5",
                 "invalid",
             ]
         }
@@ -5277,11 +5324,11 @@ def test_host_names_resolves_live_and_historical_identity(
         "10.0.0.1": {"name": "current-host", "source": "Hostname"},
         "10.0.0.2": {"name": "device.local", "source": "DNS"},
         "10.0.0.3": {"name": "new.local", "source": "DNS"},
-        "2001:0DB8:0:0::5": {"name": "cached.example", "source": "rDNS"},
+        "2001:0486:0:0::5": {"name": "cached.example", "source": "rDNS"},
     }
     assert reader.redis.pipeline.return_value.hget.call_count == 16
     reader.cache.hget.assert_called_once_with(
-        "IPsInfo:reverse_dns", "2001:db8::5"
+        "IPsInfo:reverse_dns", "2001:486::5"
     )
 
 
@@ -8312,11 +8359,13 @@ def test_hosts_filter_by_maximum_threat_level(
         }
 
 
-def test_hosts_page_batches_identity_and_counts(tmp_path: Path) -> None:
+@pytest.mark.parametrize("blank_profile", [False, True])
+def test_hosts_page_batches_identity_and_counts(tmp_path: Path, blank_profile: bool) -> None:
     """Load a host page with bounded queries instead of one call per row.
 
     Parameters:
         tmp_path: Isolated run databases.
+        blank_profile: Include an invalid legacy snapshot before the valid hosts.
     """
     factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -8336,6 +8385,8 @@ def test_hosts_page_batches_identity_and_counts(tmp_path: Path) -> None:
         connection.execute("INSERT INTO evidence VALUES ('10.0.0.1')")
         connection.execute("INSERT INTO alerts VALUES ('10.0.0.2')")
     with connect_history(reader.history_path) as connection:
+        if blank_profile:
+            connection.execute("INSERT INTO host_snapshots VALUES ('', 10.0, '{\"ip\":\"\"}')")
         connection.executemany(
             "INSERT INTO host_snapshots VALUES (?, ?, ?)",
             [
@@ -8364,8 +8415,10 @@ def test_hosts_page_batches_identity_and_counts(tmp_path: Path) -> None:
     page = reader.hosts({"range": ["all"]})
 
     by_ip = {item["ip"]: item for item in page["items"]}
+    assert set(by_ip) == {"10.0.0.1", "10.0.0.2"}
+    assert page["total"] == page["full_total"] == 2
     assert by_ip["10.0.0.1"]["hostname"] == "computer"
-    assert by_ip["10.0.0.2"]["dns_name"] == "printer.local"
+    assert by_ip["10.0.0.2"]["dns_name"] == ""
     assert by_ip["10.0.0.1"]["evidence_count"] == 1
     assert by_ip["10.0.0.2"]["alert_count"] == 1
     assert by_ip["10.0.0.1"]["load"]["outbound_bytes"] == 100
@@ -8613,7 +8666,7 @@ def test_p2p_activity_keeps_report_content_from_retained_history(
 
     result = reader.p2p()
 
-    reader.redis.lrange.assert_called_once_with("p2p_message_history", 0, 999)
+    assert result["report_activity"][0]["message"]["evaluation"] == record["message"]["evaluation"]
     assert result["activity"][0]["message"]["evaluation"] == {
         "score": 0.7,
         "confidence": 0.8,
@@ -8923,7 +8976,6 @@ def test_header_name_changes_between_routers_with_the_same_host_ip(tmp_path: Pat
         tmp_path: Isolated permanent network-name database.
     """
     _factory = ModuleFactory()
-    from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
 
     reader = RunDataReader.__new__(RunDataReader)
     reader.redis = Mock()
@@ -10044,14 +10096,14 @@ def test_p2p_graph_is_bounded_run_scoped_and_skips_trust_history(tmp_path: Path,
     result = reader.p2p_graph()
     assert result["local_peer_id"] == "local-id"
     assert result["enabled"] is True
-    assert result["activity"] == [valid, sent] + ([] if ended else [{**valid, "timestamp": now+1000}])
+    expected_reports = [valid, sent] + ([] if ended else [{**valid, "timestamp": now+1000}])
+    assert result["activity"] == sorted(expected_reports, key=lambda report: report["timestamp"], reverse=True)
     assert result["message_limit"] == 1000
     assert len(result["reports"]) == ((101 if ended else 200) if stored else 0)
     assert result["peers"][0] == {"peer_id": "peer-A", "ip": "192.0.2.2"}
     if stored:
         assert {"peer_id": "peer-B", "ip": "192.0.2.3"} in result["peers"]
         assert all(row["peer_id"] != "old-peer" for row in result["reports"])
-    reader.redis.lrange.assert_called_once_with("p2p_message_history", 0, 999)
     reader._p2p_metric_history.assert_not_called()
     reader._p2p_calculated_trust_history.assert_not_called()
 
