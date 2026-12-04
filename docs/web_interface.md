@@ -555,6 +555,41 @@ When interface binding is used and the interface changes IPv4 address,
 the web listener restarts on the new address. The new URL appears in
 slips.log. The browser must reconnect there.
 
+### Keep a classroom web tunnel connected
+
+Slips can keep serving a completed analysis while waiting at the console,
+but the browser still needs its SSH tunnel to reach the Docker. Closing the
+tunnel, losing Wi-Fi or suspending the client can interrupt access without
+stopping Slips. Reconnect the tunnel; the analysis does not need restarting.
+
+For a classroom Docker reached through the `bsyclass` SSH alias on port 9101,
+with Slips listening on web port 55213:
+
+```sh
+ssh -NT -p 9101 \
+  -o ExitOnForwardFailure=yes \
+  -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+  -L 127.0.0.1:15513:127.0.0.1:55213 bsyclass
+```
+
+Leave this command running and open **http://127.0.0.1:15513/**. Only the web
+port is forwarded; Redis does not need a tunnel. Keepalive checks help prevent
+idle SSH connections from expiring and detect a broken connection within about
+90 seconds. They cannot maintain access while the client is offline; rerun the
+command after reconnecting. `ExitOnForwardFailure` reports an occupied local
+port instead of leaving an SSH session running without its requested tunnel.
+
+To distinguish a tunnel failure from a server failure, run these checks:
+
+```sh
+# Inside the Docker:
+curl --max-time 5 -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:55213/login
+# On the browser's computer:
+curl --max-time 5 -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:15513/login
+```
+
+HTTP 200 confirms the login page is available. If only the Docker responds,
+check or reconnect the tunnel.
 
 Hover anywhere inside an Overview, P2P, or Host plot to see the nearest sample's
 full local date and time and plotted values. Host score, flow, and byte charts
