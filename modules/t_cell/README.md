@@ -34,6 +34,11 @@ Main behavior:
 - containment reuses the existing `new_blocking` payload shape
 - all T Cell state is stored in its own SQLite DB and log file
 
+Generated patterns have a 10 ms matching deadline, including the match-strength
+calculation. A pattern that times out is logged and skipped for later evidence
+in that worker. The worker remembers at most 256 timed-out patterns. This also
+protects matching against patterns already saved by older versions.
+
 ## State Machine
 
 ```mermaid
