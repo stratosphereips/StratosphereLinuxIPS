@@ -16,15 +16,15 @@ ALLOWED_RANGES = {
     "horizontal_success_history_seconds": (1, 86400),
     "horizontal_alert_cooldown_seconds": (1, 86400),
     "horizontal_evaluation_interval_seconds": (0, 60),
-    "horizontal_max_groups": (1, 4096),
+    "horizontal_max_source_port_pairs": (1, 4096),
     "horizontal_max_targets": (5, 4096),
     "vertical_window_seconds": (1, 86400),
     "vertical_min_ports": (5, 4096),
     "vertical_alert_cooldown_seconds": (1, 86400),
-    "vertical_max_groups": (1, 4096),
+    "vertical_max_source_destination_pairs": (1, 4096),
     "vertical_max_ports": (5, 4096),
-    "other_scan_max_groups": (1, 4096),
-    "other_scan_quiet_seconds": (1, 86400),
+    "dhcp_icmp_max_sources": (1, 4096),
+    "dhcp_icmp_quiet_seconds": (1, 86400),
     "dhcp_min_addresses": (2, 100),
 }
 
@@ -45,15 +45,15 @@ class ScanSettings:
     horizontal_success_history_seconds: float = 3600.0
     horizontal_alert_cooldown_seconds: float = 300.0
     horizontal_evaluation_interval_seconds: float = 1.0
-    horizontal_max_groups: int = 256
+    horizontal_max_source_port_pairs: int = 256
     horizontal_max_targets: int = 256
     vertical_window_seconds: float = 3600.0
     vertical_min_ports: int = 10
     vertical_alert_cooldown_seconds: float = 300.0
-    vertical_max_groups: int = 256
+    vertical_max_source_destination_pairs: int = 256
     vertical_max_ports: int = 256
-    other_scan_max_groups: int = 256
-    other_scan_quiet_seconds: float = 300.0
+    dhcp_icmp_max_sources: int = 256
+    dhcp_icmp_quiet_seconds: float = 300.0
     dhcp_min_addresses: int = 4
 
     @classmethod

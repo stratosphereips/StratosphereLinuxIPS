@@ -19,8 +19,8 @@ from tests.module_factory import ModuleFactory
     # not a number, or not a whole number where one is needed
     ("horizontal_fast_min_targets", 10.1),
     ("horizontal_fast_window_seconds", float("nan")),
-    ("horizontal_max_groups", True),
-    ("other_scan_max_groups", True),
+    ("horizontal_max_source_port_pairs", True),
+    ("dhcp_icmp_max_sources", True),
     ("horizontal_alert_cooldown_seconds", "300"),
     # fine alone, but too small for the other settings
     ("horizontal_max_targets", 10),
