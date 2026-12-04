@@ -8117,7 +8117,7 @@ class RunDataReader:
             latest = self._host_latest_event(connection)
             full_total = int(
                 connection.execute(
-                    "SELECT COUNT(*) AS count FROM host_snapshots"
+                    "SELECT COUNT(*) AS count FROM host_snapshots WHERE ip != ''"
                 ).fetchone()["count"]
             )
             evidence_columns = {
@@ -8356,7 +8356,7 @@ class RunDataReader:
                 },
                 "last_seen",
             )
-            clauses = ["1 = 1"]
+            clauses = ["hs.ip != ''"]
             params: List[Any] = []
             if start is not None:
                 candidates = (

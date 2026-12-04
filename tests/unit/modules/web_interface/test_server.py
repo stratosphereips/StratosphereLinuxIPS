@@ -8359,11 +8359,13 @@ def test_hosts_filter_by_maximum_threat_level(
         }
 
 
-def test_hosts_page_batches_identity_and_counts(tmp_path: Path) -> None:
+@pytest.mark.parametrize("blank_profile", [False, True])
+def test_hosts_page_batches_identity_and_counts(tmp_path: Path, blank_profile: bool) -> None:
     """Load a host page with bounded queries instead of one call per row.
 
     Parameters:
         tmp_path: Isolated run databases.
+        blank_profile: Include an invalid legacy snapshot before the valid hosts.
     """
     factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -8383,6 +8385,8 @@ def test_hosts_page_batches_identity_and_counts(tmp_path: Path) -> None:
         connection.execute("INSERT INTO evidence VALUES ('10.0.0.1')")
         connection.execute("INSERT INTO alerts VALUES ('10.0.0.2')")
     with connect_history(reader.history_path) as connection:
+        if blank_profile:
+            connection.execute("INSERT INTO host_snapshots VALUES ('', 10.0, '{\"ip\":\"\"}')")
         connection.executemany(
             "INSERT INTO host_snapshots VALUES (?, ?, ?)",
             [
@@ -8411,6 +8415,8 @@ def test_hosts_page_batches_identity_and_counts(tmp_path: Path) -> None:
     page = reader.hosts({"range": ["all"]})
 
     by_ip = {item["ip"]: item for item in page["items"]}
+    assert set(by_ip) == {"10.0.0.1", "10.0.0.2"}
+    assert page["total"] == page["full_total"] == 2
     assert by_ip["10.0.0.1"]["hostname"] == "computer"
     assert by_ip["10.0.0.2"]["dns_name"] == ""
     assert by_ip["10.0.0.1"]["evidence_count"] == 1

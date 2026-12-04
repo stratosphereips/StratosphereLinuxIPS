@@ -85,7 +85,6 @@ def apply_lite_profile(config: dict, live: bool) -> dict:
     )
     overrides = {
         "modules": {"disable": sorted(disabled)},
-        "parameters": {"analysis_direction": "out"},
         "update": {"auto_update_slips": False},
         "web_interface": {"enabled": False},
         "global_p2p": {"use_global_p2p": False},

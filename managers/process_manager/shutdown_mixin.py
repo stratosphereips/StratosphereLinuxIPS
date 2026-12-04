@@ -916,7 +916,6 @@ class ShutdownMixin:
                 f"{timeout:g} seconds."
             )
             print(shutdown_reason)
-            self.force_shutdown_requested = True
         return shutdown_reason
 
     def _wrap_up_analysis(self, normal_completion: bool) -> float:
@@ -1030,7 +1029,6 @@ class ShutdownMixin:
                 deadline, timeout, print
             )
             graceful_shutdown = not shutdown_reason
-            normal_completion = normal_completion and graceful_shutdown
 
             self.kill_all_children(force=not graceful_shutdown)
             self._save_whitelist_backup_file(print)

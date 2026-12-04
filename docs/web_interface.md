@@ -749,6 +749,9 @@ completion. A second Ctrl-C forces immediate cleanup. If modules exceed the
 grace period, Slips reports this and stops them before asking about the web
 interface. The web-interface question is also recorded in `slips.log`, so the
 log shows when shutdown is waiting for a console answer.
+If worker cleanup reaches its deadline, Slips stops the remaining workers but
+still offers the web-interface choice after natural completion or the first
+Ctrl-C. A worker timeout does not count as a second Ctrl-C.
 
 If blocking was enabled with `-p` and the `slipsBlocking` chain contains
 Slips-managed rules at shutdown, Slips first asks

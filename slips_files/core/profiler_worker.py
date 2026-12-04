@@ -562,11 +562,12 @@ class ProfilerWorker(IModule):
 
         try:
             ipaddress.ip_address(flow.saddr)
+        except (ValueError, AttributeError):
+            return False
+        try:
             ipaddress.ip_address(flow.daddr)
-        except (ipaddress.AddressValueError, ValueError, AttributeError):
-            # Its a mac
+        except (ValueError, AttributeError):
             if flow.type_ not in ("software", "weird"):
-                # software and weird.log flows are allowed to not have a daddr
                 return False
 
         flow_starttime = self.convert_starttime_to_unix_ts(flow.starttime)
