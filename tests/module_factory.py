@@ -19,6 +19,9 @@ from multiprocessing import Queue
 import unittest.mock as mock
 
 if TYPE_CHECKING:
+    from modules.service_anomaly_detector.service_anomaly_detector import (
+        ServiceAnomalyDetector,
+    )
     from slips_files.core.helpers.whitelist.blocking_whitelist import (
         BlockingWhitelist,
     )
@@ -152,6 +155,56 @@ class ModuleFactory:
             )
             module._setup()
         module.print = Mock()
+        return module
+
+    def create_service_anomaly_detector_obj(
+        self,
+        output_dir: str = "output/unit_service_anomaly_detector",
+        is_live_capture: bool = True,
+        **settings: object,
+    ) -> "ServiceAnomalyDetector":
+        """
+        Creates the service anomaly module with a mocked database. The
+        checking code is the real one.
+
+        Parameters:
+            output_dir: where this test may write.
+            is_live_capture: False to act as if slips reads an old file.
+            settings: module options to use instead of the defaults.
+        """
+        from modules.service_anomaly_detector.service_anomaly_detector import (
+            ServiceAnomalyDetector,
+        )
+
+        conf = Mock()
+        conf.read_configuration.side_effect = (
+            lambda section, key, default: settings.get(key, default)
+        )
+        conf.permanent_dir.return_value = os.path.join(output_dir, "permanent")
+        db = Mock()
+        db.get_input_type.return_value = (
+            InputType.INTERFACE if is_live_capture else InputType.PCAP
+        )
+        db.get_network_state.return_value = {
+            "gateway_mac": "aa:bb:cc:dd:ee:ff",
+            "local_network": "192.0.2.0/24",
+            "changed_at": 0,
+        }
+        db.get_mac_addr_from_profile.return_value = None
+        with patch(MODULE_DB_MANAGER, return_value=db):
+            module = ServiceAnomalyDetector(
+                logger=Mock(),
+                output_dir=output_dir,
+                redis_port=6379,
+                termination_event=Mock(),
+                slips_args=SimpleNamespace(interface=["eth0"], growing=False),
+                conf=conf,
+                ppid=12345,
+                bloom_filters_manager=Mock(),
+            )
+            module._setup()
+        module.print = Mock()
+        module.capture_start_time = 0.0
         return module
 
     def __init__(self):

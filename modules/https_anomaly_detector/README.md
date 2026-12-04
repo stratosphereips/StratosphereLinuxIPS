@@ -1,8 +1,8 @@
-# Anomaly Detection HTTPS Module
+# HTTPS Anomaly Detector Module
 
 ## Overview
 
-`AnomalyDetectionHTTPS` is a stateful, host-centric anomaly detector for TLS/HTTPS behavior in Slips.
+`HTTPSAnomalyDetector` is a stateful, host-centric anomaly detector for TLS/HTTPS behavior in Slips.
 
 It combines:
 
@@ -12,7 +12,11 @@ It combines:
 
 The implementation lives in:
 
-- `modules/anomaly_detection_https/anomaly_detection_https.py`
+- `modules/https_anomaly_detector/https_anomaly_detector.py`
+
+- `modules/service_anomaly_detector/utils.py`: quantile and median calculations,
+  shared with the service anomaly detector. Learning, change detection and
+  features stay in this module.
 
 
 ## Why this design
@@ -82,18 +86,20 @@ Note:
 
 The model state is per `profileid`:
 
-- current hour bucket,
+- the current hour (`HourlyHTTPSActivity`),
 - known servers set,
 - known JA3 / JA3S sets,
 - per-feature moment models (Welford fit in training, EWMA adaptation post-training),
 - per-server byte models (same two-stage update policy).
 
-Each hour bucket aggregates:
+Each hour adds up:
 
 - `ssl_flows`: count of SSL flows in the hour,
 - `servers`: unique servers seen this hour,
 - `new_servers`: servers never seen before by this host,
 - `known_servers_total_bytes` and `known_servers_flow_count`,
+- `ja3_changes`: number of first-seen JA3 values (per server) in the hour,
+- `uids`: flow UIDs of the hour, attached to hourly evidence,
 - `flow_anomaly_count`: number of anomalous flow events in the hour.
 
 
@@ -136,9 +142,9 @@ JA3 client fingerprints are handled as an hourly statistical feature
    - compute robust z-score (median/MAD based),
    - alert if robust z-score >= effective threshold (empirical from benign training if available, otherwise default `flow_zscore_threshold`).
 
-Flow anomalies are logged as JSON lines in:
+Flow anomalies are logged as text lines with a JSON metrics payload in:
 
-- `anomaly_detection_https.log` with event type `flow_detection`.
+- `https_anomaly_detector.log` with event type `flow_detection`.
 
 
 ### 5) Hourly anomaly checks
@@ -159,12 +165,12 @@ Each feature is scored against its baseline:
 
 If robust z-score >= effective threshold, that feature is anomalous.
 
-Hourly anomalies are logged as JSON lines with:
+Hourly anomalies are logged with event type `hourly_detection` and these metrics:
 
 - total `anomaly_score` (sum of anomalous feature z-scores),
-- list of anomalous features,
+- list of anomalous features (`anomalies`),
 - `flow_anomaly_count`,
-- `"type": "hourly"`.
+- confidence level, score and factors.
 
 
 ## Adaptive retraining strategy
@@ -232,6 +238,10 @@ At **flow level** (used for per-server-bytes model update speed):
 - `flow_anomalies` is the list of reasons triggered for that flow (`new_server`, `new_ja3s`, `bytes_to_known_server`).
 - a flow is **small** iff `0 < len(flow_anomalies) <= max_small_flow_anomalies`.
 - a flow is **suspicious** iff `len(flow_anomalies) > max_small_flow_anomalies`.
+- with ADWIN enabled, a flow uses `baseline_alpha` unless ADWIN signals drift;
+  after a signal it is small only if the sum of its reason scores is
+  `<= adaptation_score_threshold` (a reason without a z-score counts as `2.0`)
+  and `len(flow_anomalies) <= max_small_flow_anomalies`.
 
 Why:
 
@@ -246,7 +256,7 @@ When enabled and `river` is available, ADWIN is used as a drift trigger on raw s
 - **Per-flow stream** receives each raw per-flow signal separately (`new_server`, `new_ja3s`, `bytes_to_known_server` when available).
 - If ADWIN signals drift, update path is classified as `drift_update` or `suspicious_update` using existing thresholds.
 - If ADWIN does not signal drift, update path is `baseline_update` with `baseline_alpha`.
-- During benign training, ADWIN is still updated with benign scores to warm its windows and reduce post-training cold-start noise.
+- During benign training, ADWIN is still updated with the raw benign signals to warm its windows and reduce post-training cold-start noise.
 
 Performance impact:
 
@@ -306,6 +316,8 @@ Scoring:
    - `sigma_robust = max(1.4826 * MAD, min_std_floor)`
 3. Robust z-score:
    - `z_robust = |y_t - m| / sigma_robust`
+   - with fewer than 7 recent values, `|y_t - mean| / max(sqrt(var), min_std_floor)`
+     is used instead.
 
 Residual-based floor maintenance (stability mechanism):
 
@@ -334,7 +346,8 @@ Empirical threshold calibration (when `training_hours > 0`):
 - Set threshold as a high quantile of benign robust z-score distribution:
   - `threshold_signal = Quantile_q(z_robust_train)`, where `q = empirical_threshold_quantile`.
 - This creates feature-specific thresholds learned from local benign behavior.
-- If there is no benign training (or too few points), fallback thresholds are used:
+- Learned thresholds are kept between `1.5` and `15`.
+- If there is no benign training (or fewer than 10 training values), fallback thresholds are used:
   - `hourly_zscore_threshold` for hourly features,
   - `flow_zscore_threshold` for per-flow bytes feature.
 
@@ -363,10 +376,14 @@ Empirical threshold calibration (when `training_hours > 0`):
 
 ## Configuration reference
 
-Configuration section:
+- The [configuration guide](../../docs/https_anomaly_detection.md#configuration-keys)
+  explains every setting. `config/slips.yaml` also has a comment for each one.
+- The example shows the defaults used for missing keys.
+- `config/slips.yaml` sets `training_hours: 2` and `baseline_alpha: 0.5` instead
+  of `24` and `0.1`.
 
 ```yaml
-anomaly_detection_https:
+https_anomaly_detector:
   training_hours: 24
   training_fit_method: welford
   training_alpha: 1.0
@@ -387,65 +404,21 @@ anomaly_detection_https:
   ja3_min_variants_per_server: 3
 ```
 
-Parameter meaning:
-
-- `training_hours`:
-  number of per-host hours used for benign-only baseline.
-  If set to `0`, baseline learning starts online from the first seen traffic.
-- `training_fit_method`:
-  training fit technique, `welford` or `ewma`.
-- `training_alpha`:
-  training fit strength.
-  used when `training_fit_method=ewma`.
-- `hourly_zscore_threshold`:
-  trigger threshold for aggregated hourly features.
-- `flow_zscore_threshold`:
-  trigger threshold for bytes-to-known-server deviations.
-- `adaptation_score_threshold`:
-  upper bound on `hourly_score` for classifying a closed hour as small/drift-like.
-- `baseline_alpha`:
-  default EWMA update speed in post-training normal (non-anomalous) updates.
-- `drift_alpha`:
-  update speed when an anomaly is classified as small/drift-like.
-- `suspicious_alpha`:
-  update speed when an anomaly is classified as suspicious; keeps adaptation conservative.
-- `min_baseline_points`:
-  minimum history count before z-score checks are trusted.
-- `max_small_flow_anomalies`:
-  threshold used in both paths:
-  max anomalous flows per hour still considered drift-like, and
-  max anomaly reasons per flow still considered small.
-- `use_adwin_drift`:
-  default is `true`. if `river` is installed, ADWIN triggers drift transitions.
-  if disabled, pre-ADWIN threshold-only drift logic is used.
-- `adwin_delta`, `adwin_clock`, `adwin_grace_period`, `adwin_min_window_length`:
-  ADWIN hyperparameters used when `use_adwin_drift=true`.
-- `empirical_threshold_quantile`:
-  percentile of benign-training robust z-scores used to calibrate per-feature thresholds.
-  active when `training_hours > 0`; fallback is default thresholds otherwise.
-- `ja3_min_variants_per_server`:
-  fallback gate used only when `training_hours = 0`:
-  `ja3_changes` is not scored as anomalous unless hourly value is at least
-  this threshold.
-
-
 ## Operational log
 
 The module writes one operational log file in the current Slips output directory:
 
-1. `anomaly_detection_https.log`
+1. `https_anomaly_detector.log`
    - line-based operational events,
    - includes wall-clock timestamp and traffic timestamp,
    - includes event type, clear message, and JSON metrics payload.
-
-The log is now production-oriented (the SNI test log was removed).
 
 ### Verbosity control
 
 Use these config keys:
 
 ```yaml
-anomaly_detection_https:
+https_anomaly_detector:
   log_verbosity: 3
 ```
 
@@ -480,7 +453,8 @@ The module explicitly logs:
 - **ADWIN drift signal** (`adwin_drift_signal`):
   emitted when ADWIN reports drift (hourly stream and per-flow stream).
 - **baseline adaptation** (`baseline_update`):
-  post-training update used when ADWIN is enabled but does not signal drift.
+  post-training update used when ADWIN does not signal drift, or, without
+  ADWIN, for a flow with no anomaly.
 - **model updates** (`model_update`):
   model update details (feature/server, value, mean, variance, alpha, count, fit method).
 - **detections**:
@@ -522,7 +496,7 @@ Depending on event type, metrics include:
 - host/profile context (`profileid`),
 - flow context (`uid`, `server`, `sni`),
 - timestamp context (wall clock + traffic time),
-- hourly features (`ssl_flows`, `unique_servers`, `new_servers`, `known_server_avg_bytes`),
+- hourly features (`ssl_flows`, `unique_servers`, `new_servers`, `ja3_changes`, `known_server_avg_bytes`),
 - anomaly details (feature names, values, means, z-scores),
 - adaptation details (`hourly_score`, `flow_anomaly_count`, selected `alpha`),
 - model state (`mean`, `var`, `count`, `min_std_floor`).
@@ -567,12 +541,16 @@ Evidence design:
 
 Description includes:
 
+- a short headline (hourly activity or one connection) with the source host,
+- the destination, for one connection, when known,
+- what was observed, with the usual value when there is one.
+
+`detection_details.https_anomaly` in the evidence includes:
+
 - anomaly kind (`flow` or `hourly`),
-- confidence level and score,
-- confidence factors (severity, persistence, baseline quality, multi-signal, max_z),
-- server/SNI/destination context,
-- detection reasons (feature/value/mean/zscore when available),
-- extra metrics (for example `bytes_total`, `anomaly_score`, `flow_anomaly_count`).
+- detection reasons (feature/value, plus mean/z-score/threshold for numbers),
+- confidence level, score and factors (severity, persistence, baseline quality, multi-signal, max_z),
+- start and end of the hour, for hourly anomalies.
 
 
 ## Current scope and limitations
@@ -617,9 +595,9 @@ If detector misses changes:
 Use the included script to generate a local HTML analysis dashboard from the module log:
 
 ```bash
-python3 modules/anomaly_detection_https/analyze_ad_log.py \
-  --log output/<run>/anomaly_detection_https.log \
-  --out output/<run>/anomaly_detection_https_report.html
+python3 modules/https_anomaly_detector/log_report_builder.py \
+  --log output/<run>/https_anomaly_detector/https_anomaly_detector.log \
+  --out output/<run>/https_anomaly_detector_report.html
 ```
 
 What it generates:
@@ -640,4 +618,4 @@ What it generates:
 - auto-generated "What Happened" explanation,
 - recent events table with parsed metrics.
 
-Open the generated `anomaly_detection_https_report.html` in a web browser.
+Open the generated `https_anomaly_detector_report.html` in a web browser.

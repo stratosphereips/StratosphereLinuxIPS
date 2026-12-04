@@ -503,7 +503,7 @@ tr:nth-child(even) {
   </tr>
   <tr>
     <td>https</td>
-    <td>training&test of RandomForest to detect malicious https flows</td>
+    <td>Learns each host's usual HTTPS traffic and reports unusual changes.</td>
     <td>⏳</td>
   </tr>
   <tr>
@@ -605,6 +605,20 @@ The path of the file can be modified by changing the ```RiskIQ_credentials_path`
 This module on runs on pcaps, it uses YARA rules to detect leaks.
 
 You can add your own YARA rule in ```modules/leak_detector/yara_rules/rules``` and it will be automatically compiled and stored in ```modules/leak_detector/yara_rules/compiled``` and matched against every pcap.
+
+### Service anomaly detection
+
+The `service_anomaly_detector` module learns how services are normally used.
+It is enabled by default and reports:
+
+- new services on local computers,
+- unknown clients, even when their attempt fails,
+- connections at unusual hours,
+- unusually short or long TCP connections.
+
+What it learns is saved, so it survives restarts. See
+[Service anomaly detection](service_anomaly_detection.md) for settings, tests and
+limits.
 
 ### Blocking Module
 
