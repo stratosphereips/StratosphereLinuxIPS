@@ -98,6 +98,8 @@ Each hour bucket aggregates:
 - `servers`: unique servers seen this hour,
 - `new_servers`: servers never seen before by this host,
 - `known_servers_total_bytes` and `known_servers_flow_count`,
+- `ja3_changes`: number of first-seen JA3 values (per server) in the hour,
+- `uids`: flow UIDs of the hour, attached to hourly evidence,
 - `flow_anomaly_count`: number of anomalous flow events in the hour.
 
 
@@ -140,7 +142,7 @@ JA3 client fingerprints are handled as an hourly statistical feature
    - compute robust z-score (median/MAD based),
    - alert if robust z-score >= effective threshold (empirical from benign training if available, otherwise default `flow_zscore_threshold`).
 
-Flow anomalies are logged as JSON lines in:
+Flow anomalies are logged as text lines with a JSON metrics payload in:
 
 - `anomaly_detection_https.log` with event type `flow_detection`.
 
@@ -163,12 +165,12 @@ Each feature is scored against its baseline:
 
 If robust z-score >= effective threshold, that feature is anomalous.
 
-Hourly anomalies are logged as JSON lines with:
+Hourly anomalies are logged with event type `hourly_detection` and these metrics:
 
 - total `anomaly_score` (sum of anomalous feature z-scores),
-- list of anomalous features,
+- list of anomalous features (`anomalies`),
 - `flow_anomaly_count`,
-- `"type": "hourly"`.
+- confidence level, score and factors.
 
 
 ## Adaptive retraining strategy
@@ -236,6 +238,10 @@ At **flow level** (used for per-server-bytes model update speed):
 - `flow_anomalies` is the list of reasons triggered for that flow (`new_server`, `new_ja3s`, `bytes_to_known_server`).
 - a flow is **small** iff `0 < len(flow_anomalies) <= max_small_flow_anomalies`.
 - a flow is **suspicious** iff `len(flow_anomalies) > max_small_flow_anomalies`.
+- with ADWIN enabled, a flow uses `baseline_alpha` unless ADWIN signals drift;
+  after a signal it is small only if the sum of its reason scores is
+  `<= adaptation_score_threshold` (a reason without a z-score counts as `2.0`)
+  and `len(flow_anomalies) <= max_small_flow_anomalies`.
 
 Why:
 
@@ -250,7 +256,7 @@ When enabled and `river` is available, ADWIN is used as a drift trigger on raw s
 - **Per-flow stream** receives each raw per-flow signal separately (`new_server`, `new_ja3s`, `bytes_to_known_server` when available).
 - If ADWIN signals drift, update path is classified as `drift_update` or `suspicious_update` using existing thresholds.
 - If ADWIN does not signal drift, update path is `baseline_update` with `baseline_alpha`.
-- During benign training, ADWIN is still updated with benign scores to warm its windows and reduce post-training cold-start noise.
+- During benign training, ADWIN is still updated with the raw benign signals to warm its windows and reduce post-training cold-start noise.
 
 Performance impact:
 
@@ -310,6 +316,8 @@ Scoring:
    - `sigma_robust = max(1.4826 * MAD, min_std_floor)`
 3. Robust z-score:
    - `z_robust = |y_t - m| / sigma_robust`
+   - with fewer than 7 recent values, `|y_t - mean| / max(sqrt(var), min_std_floor)`
+     is used instead.
 
 Residual-based floor maintenance (stability mechanism):
 
@@ -338,7 +346,8 @@ Empirical threshold calibration (when `training_hours > 0`):
 - Set threshold as a high quantile of benign robust z-score distribution:
   - `threshold_signal = Quantile_q(z_robust_train)`, where `q = empirical_threshold_quantile`.
 - This creates feature-specific thresholds learned from local benign behavior.
-- If there is no benign training (or too few points), fallback thresholds are used:
+- Learned thresholds are kept between `1.5` and `15`.
+- If there is no benign training (or fewer than 10 training values), fallback thresholds are used:
   - `hourly_zscore_threshold` for hourly features,
   - `flow_zscore_threshold` for per-flow bytes feature.
 
@@ -404,8 +413,6 @@ The module writes one operational log file in the current Slips output directory
    - includes wall-clock timestamp and traffic timestamp,
    - includes event type, clear message, and JSON metrics payload.
 
-The log is now production-oriented (the SNI test log was removed).
-
 ### Verbosity control
 
 Use these config keys:
@@ -446,7 +453,8 @@ The module explicitly logs:
 - **ADWIN drift signal** (`adwin_drift_signal`):
   emitted when ADWIN reports drift (hourly stream and per-flow stream).
 - **baseline adaptation** (`baseline_update`):
-  post-training update used when ADWIN is enabled but does not signal drift.
+  post-training update used when ADWIN does not signal drift, or, without
+  ADWIN, for a flow with no anomaly.
 - **model updates** (`model_update`):
   model update details (feature/server, value, mean, variance, alpha, count, fit method).
 - **detections**:
@@ -488,7 +496,7 @@ Depending on event type, metrics include:
 - host/profile context (`profileid`),
 - flow context (`uid`, `server`, `sni`),
 - timestamp context (wall clock + traffic time),
-- hourly features (`ssl_flows`, `unique_servers`, `new_servers`, `known_server_avg_bytes`),
+- hourly features (`ssl_flows`, `unique_servers`, `new_servers`, `ja3_changes`, `known_server_avg_bytes`),
 - anomaly details (feature names, values, means, z-scores),
 - adaptation details (`hourly_score`, `flow_anomaly_count`, selected `alpha`),
 - model state (`mean`, `var`, `count`, `min_std_floor`).
@@ -533,12 +541,16 @@ Evidence design:
 
 Description includes:
 
+- a short headline (hourly activity or one connection) with the source host,
+- the destination, for one connection, when known,
+- what was observed, with the usual value when there is one.
+
+`detection_details.https_anomaly` in the evidence includes:
+
 - anomaly kind (`flow` or `hourly`),
-- confidence level and score,
-- confidence factors (severity, persistence, baseline quality, multi-signal, max_z),
-- server/SNI/destination context,
-- detection reasons (feature/value/mean/zscore when available),
-- extra metrics (for example `bytes_total`, `anomaly_score`, `flow_anomaly_count`).
+- detection reasons (feature/value, plus mean/z-score/threshold for numbers),
+- confidence level, score and factors (severity, persistence, baseline quality, multi-signal, max_z),
+- start and end of the hour, for hourly anomalies.
 
 
 ## Current scope and limitations
