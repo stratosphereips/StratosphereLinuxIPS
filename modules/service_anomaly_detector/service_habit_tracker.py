@@ -16,8 +16,23 @@ FORGET_INTERVAL_SECONDS = 3600
 
 class ServiceHabitTracker:
     """
-    Checks each connection against what was learned about its service,
-    then learns from it. Memory is capped by the settings.
+    Keeps a ServiceHabits record for every service, and compares each new
+    connection with the record of the service it goes to. it can find 3
+    things: a new client, an unusual start hour, and an unusually long or
+    short connection.
+
+    Why we need it:
+        - it decides when a service has learned enough, what is unusual, and
+          what is safe to learn. it checks before learning, so an attacker
+          can't teach us that they're normal in the same connection.
+
+    How we use it:
+        - the module calls check_connection() for each connection, it returns
+          the reasons to report, or an empty list.
+        - services and clients not seen for too long are forgotten, and memory
+          is capped by the settings.
+        - the saver reads unsaved_keys and forgotten_keys to know what to
+          write.
     """
 
     def __init__(self, settings: ServiceAnomalySettings) -> None:

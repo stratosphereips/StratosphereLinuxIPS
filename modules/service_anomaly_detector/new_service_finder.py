@@ -12,7 +12,23 @@ MAX_IPS_PER_HOST = 8
 
 @dataclass
 class HostPorts:
-    """The ports one local computer was seen answering on."""
+    """
+    The record of one local computer: its recent IPs, when we first and last
+    saw it, and every TCP or UDP port it answered on. each port is marked as
+    normal or not, with the times it first answered, was last seen and last
+    caused an evidence.
+
+    Why we need it:
+        - to know that a port is new, we need to remember the ports this
+          computer already had, and when we started watching it.
+        - it also counts its evidence, so one computer can't flood us with new
+          service evidence.
+
+    How we use it:
+        - NewServiceFinder keeps one per host key (network and device).
+        - LearnedHabitsSaver stores it in the "host_services" table of
+          baseline.sqlite.
+    """
 
     first_seen: float
     last_seen: float
@@ -186,9 +202,24 @@ def _read_saved_port(port_key: str, saved_port: dict) -> dict:
 
 class NewServiceFinder:
     """
-    Keeps the answering ports of every local computer, and finds new ones.
-    A computer's learning starts when it is first seen, even if nobody
-    connects to it. Memory is capped by the settings.
+    Keeps a HostPorts record for every local computer. ports that answer
+    during the first training_hours of watching a computer are normal for it,
+    a port that starts answering after that is reported as a new service.
+
+    Why we need it:
+        - a new open port on a local computer may be a backdoor or something
+          that was installed without anyone noticing.
+        - each computer is trained on its own, starting from the first time we
+          see it, even if nobody connects to it.
+
+    How we use it:
+        - the module calls record_host_activity() for the local computers of a
+          connection, then check_answering_port() if the server replied. it
+          returns the reason to report, or None.
+        - computers and ports not seen for too long are forgotten, and memory
+          is capped by the settings.
+        - the saver reads unsaved_keys and forgotten_hosts to know what to
+          write.
     """
 
     def __init__(self, settings: ServiceAnomalySettings) -> None:

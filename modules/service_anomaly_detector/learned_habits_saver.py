@@ -19,8 +19,31 @@ HOSTS_TABLE = "host_services"
 
 class LearnedHabitsSaver:
     """
-    Reads and writes the learned services and computers. Only one process
-    may use a file at a time.
+    Saves every ServiceHabits and HostPorts record as json in an SQLite db,
+    in the "services" and "host_services" tables, and loads them back.
+
+    Path of the db (see ServiceAnomalyDetector._get_database_path):
+        - live traffic (interface or growing zeek dir):
+          <permanent_dir>/service_anomaly_detector/baseline.sqlite
+          permanent_dir is "permanent" by default in slips.yaml. it is kept
+          between runs.
+        - old pcaps and zeek files:
+          <output_dir>/service_anomaly_detector/baseline.sqlite
+          so each analysis starts clean.
+        - baseline.sqlite.lock is created next to it.
+
+    Why we need it:
+        - learning what is normal takes days, we can't lose it on every
+          restart.
+        - redis is flushed when slips starts, so it can't be kept there.
+
+    How we use it:
+        - the module creates it in pre_main(), then calls load_services() and
+          load_hosts() to refill the trackers.
+        - save() is called every seconds_between_saves and on shutdown. it only
+          writes what changed, and deletes what is old or over the limits.
+        - only 1 process can use the file at a time, and we never wait for a
+          busy db, the next save tries again.
     """
 
     def __init__(self, path: Path, settings: ServiceAnomalySettings) -> None:

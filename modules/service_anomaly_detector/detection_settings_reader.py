@@ -14,8 +14,21 @@ SUPPORTED_MODES = ("auto", "train", "detect")
 @dataclass
 class ServiceAnomalySettings:
     """
-    The options of the service anomaly module. Each field has the same
-    name as its option in slips.yaml, where it is explained.
+    The service_anomaly_detector section of slips.yaml, read and checked:
+    the mode, the timezone, how long to train, when an hour or a length
+    counts as unusual, evidence limits, memory limits and how often to save.
+    each field has the same name as its option there, where it is explained.
+
+    Why we need it:
+        - the module has a lot of options, and many classes need them.
+        - a wrong value stops us here with a ValueError that says which option
+          is wrong, instead of causing weird detections later.
+
+    How we use it:
+        - the module calls read_from_config() once in init(). options missing
+          from slips.yaml get the defaults written here.
+        - the same object is then passed to the habit tracker, the new service
+          finder and the saver.
     """
 
     mode: str = "auto"

@@ -20,8 +20,22 @@ SINGLE_DEVICE_MAC_TYPES = {"locally_administered", "universally_administered"}
 
 class DeviceIdentifier:
     """
-    Answers questions about networks and devices, caching what it reads
-    from the database.
+    Answers 4 questions about a connection: which network it was on, whether
+    it is a broadcast, whether an IP is a computer on our local network, and
+    which id to save that computer under ("mac:..." or "ip:...").
+
+    Why we need it:
+        - IPs change, so what we learned about a computer is saved under its
+          MAC when we know it, and under its IP when we don't.
+        - the same private IP in 2 different networks is not the same computer,
+          so everything is also separated by network (gateway MAC and local
+          network). old pcaps and zeek files get an id of this run only.
+
+    How we use it:
+        - the module creates one in init() and asks it about every connection
+          before checking it.
+        - what it reads from the db is cached for a few seconds, so we don't
+          query redis for every flow.
     """
 
     def __init__(

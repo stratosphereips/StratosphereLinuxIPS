@@ -35,15 +35,25 @@ DATABASE_FILE_NAME = "baseline.sqlite"
 
 class ServiceAnomalyDetector(IModule):
     """
-    Learns how the local services are normally used and reports changes.
+    The slips module that reads zeek TCP and UDP connections, learns which
+    ports local computers answer on, which clients use each service, at what
+    hours and for how long. after training, it sets an Anomalous Flow
+    evidence for a new local service, a new client, an unusual start hour or
+    an unusually long or short connection.
 
-    Usage:
-    - Started by slips. It reads new_flow and sets Anomalous Flow
-      evidence.
+    Why we need it:
+        - none of these can be seen by looking at one flow, we first have to
+          know what is normal in this network.
 
-    Why it is needed:
-    - A new open port, an unknown client or a connection at a strange hour
-      can't be seen by looking at one flow without knowing what is normal.
+    How we use it:
+        - slips starts it if service_anomaly_detector.enabled isn't false. it
+          reads the new_flow channel.
+        - each connection goes to the NewServiceFinder and the
+          ServiceHabitTracker, and their reasons go to the
+          ServiceEvidenceReporter.
+        - what was learned is saved by LearnedHabitsSaver in
+          service_anomaly_detector/baseline.sqlite, inside permanent_dir for
+          live traffic, or inside the output dir for old files.
     """
 
     name = Modules.SERVICE_ANOMALY_DETECTOR.value
@@ -204,6 +214,7 @@ class ServiceAnomalyDetector(IModule):
             (connection.client_ip, connection.server_ip), state
         ):
             return
+
         server_id = self.device_identifier.get_device_id(
             connection.server_ip,
             flow.get("dmac", ""),
@@ -218,7 +229,7 @@ class ServiceAnomalyDetector(IModule):
             state,
             is_current,
         )
-        reasons = self._find_reasons(
+        reasons = self._find_why_conn_is_unusual(
             connection,
             (network_id, state),
             (client_id, server_id),
@@ -282,7 +293,7 @@ class ServiceAnomalyDetector(IModule):
         }
         return bool(labels & ATTACK_LABELS)
 
-    def _find_reasons(
+    def _find_why_conn_is_unusual(
         self,
         connection: ServiceConnection,
         network_context: tuple[str, dict],

@@ -29,8 +29,25 @@ def get_half_hour_of_day(local_time: datetime) -> int:
 @dataclass
 class ConnectionTimingHabits:
     """
-    When connections usually happen and how long they usually last. Used
-    for one client of a service, and also for all its clients together.
+    The history of the connections of one client to a service, or of all its
+    clients together: how many we learned, at which half hours of each day
+    they started, how long the ones that closed normally lasted, when we
+    last saw one, and the last client IPs.
+
+    e.g. "this client connects on most days between 09:00 and 10:30, and its
+    connections usually last a few seconds".
+
+    Why we need it:
+        - to say that a connection started at a strange hour or is unusually
+          long or short, we need to know what the usual is.
+
+    How we use it:
+        - every ServiceHabits has one for each client, and one for all clients
+          together, used when we don't know the client.
+        - learn_connection() adds to it, and the unusual hour and unusual
+          duration checkers read it.
+        - the history is capped by the settings, and it is saved to disk as
+          part of its service.
     """
 
     connection_count: int = 0
@@ -219,7 +236,26 @@ class ConnectionTimingHabits:
 
 @dataclass
 class ServiceHabits:
-    """What is known about one service: a TCP or UDP port of a computer."""
+    """
+    The learned record of one service, e.g. tcp port 22 of one computer.
+    It holds the list of clients that connect to it with the
+    ConnectionTimingHabits of each, the same habits for all clients
+    together, the days it had connections, and the evidence it already
+    caused.
+
+    Why we need it:
+        - a client or an hour is only strange compared to a specific service.
+        - it also remembers the evidence it caused, so we don't repeat the same
+          evidence over and over.
+
+    How we use it:
+        - ServiceHabitTracker keeps one per service key (network, server,
+          protocol and port).
+        - nothing is reported about a service until has_learned_enough() is
+          True.
+        - LearnedHabitsSaver stores it in the "services" table of
+          baseline.sqlite.
+    """
 
     first_seen: float
     last_seen: float

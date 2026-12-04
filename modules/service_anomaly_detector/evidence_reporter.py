@@ -25,7 +25,23 @@ MAX_CONFIDENCE = 0.65
 
 
 class ServiceEvidenceReporter:
-    """Turns the reasons a connection is unusual into one evidence."""
+    """
+    Writes the evidence of an unusual connection: the client, the server and
+    port, whether it was answered, and each reason (new service, new client,
+    unusual hour, unusual length) with its numbers.
+
+    Why we need it:
+        - the trackers only return reasons with numbers, someone has to write
+          the description, pick the confidence and give it to the db.
+        - one connection with many reasons gets 1 evidence, not 1 per reason.
+
+    How we use it:
+        - the module calls set_service_anomaly_evidence() when a connection has
+          at least one reason.
+        - it is always an Anomalous Flow evidence with a low threat level, and
+          the confidence never goes above MAX_CONFIDENCE because it is only a
+          statistical guess.
+    """
 
     def __init__(self, db: Any) -> None:
         """

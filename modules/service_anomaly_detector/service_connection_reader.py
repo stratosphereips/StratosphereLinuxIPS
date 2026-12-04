@@ -24,7 +24,22 @@ MAX_UID_LENGTH = 256
 
 @dataclass(frozen=True)
 class ServiceConnection:
-    """One TCP or UDP connection from a client to a port of a server."""
+    """
+    One TCP or UDP connection from a client to a port of a server, with
+    only the fields this module needs.
+
+    Why we need it:
+        - the new_flow dict can have missing or broken values, and it doesn't
+          directly say if the server replied or accepted the connection.
+        - we work that out once here, so the rest of the module doesn't deal
+          with zeek states and history.
+
+    How we use it:
+        - build_from_zeek_flow() returns None for flows we can't use, like
+          broadcast, multicast or non zeek flows.
+        - it is frozen, the same object is passed to the trackers and the
+          evidence reporter.
+    """
 
     uid: str
     client_ip: str
