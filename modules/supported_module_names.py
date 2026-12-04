@@ -11,7 +11,7 @@ class Modules(str, Enum):
 
     ALERT_SUMMARY = "alert_summary"
     ANOMALY_DETECTION_HTTPS = "anomaly_detection_https"
-    ANOMALY_DETECTION_SERVICES = "anomaly_detection_services"
+    SERVICE_ANOMALY_DETECTOR = "service_anomaly_detector"
     BEACON_DETECTOR = "beacon_detector"
     ARP = "arp"
     ARP_POISONER = "arp_poisoner"

@@ -1,6 +1,6 @@
 # Service anomaly detection
 
-The `anomaly_detection_services` module learns how services are normally used,
+The `service_anomaly_detector` module learns how services are normally used,
 and creates evidence when something differs.
 
 | Word | Meaning |
@@ -54,7 +54,7 @@ The module is enabled by default. To change its settings, add this section to
 your configuration file and restart Slips:
 
 ```yaml
-anomaly_detection_services:
+service_anomaly_detector:
   enabled: true
   mode: auto
   timezone: Europe/Prague
@@ -65,7 +65,7 @@ anomaly_detection_services:
 
 ## Settings
 
-- All settings go under `anomaly_detection_services`, in `config/slips.yaml` or
+- All settings go under `service_anomaly_detector`, in `config/slips.yaml` or
   in your custom configuration file.
 - A setting missing from the file Slips uses gets the default shown below.
 - This module and the [HTTPS anomaly detector](https_anomaly_detection.md) are
@@ -259,7 +259,7 @@ When a limit is full, Slips logs a warning and avoids guessing:
 Use these settings in a separate test run:
 
 ```yaml
-anomaly_detection_services:
+service_anomaly_detector:
   enabled: true
   mode: auto
   timezone: UTC
@@ -312,8 +312,8 @@ anomaly_detection_services:
 
 | Input | File |
 | --- | --- |
-| Live interface or growing capture | `<parameters.permanent_dir>/anomaly_detection_services/baseline.sqlite` |
-| PCAP and other finished input | `<output directory of the run>/anomaly_detection_services/baseline.sqlite` |
+| Live interface or growing capture | `<parameters.permanent_dir>/service_anomaly_detector/baseline.sqlite` |
+| PCAP and other finished input | `<output directory of the run>/service_anomaly_detector/baseline.sqlite` |
 
 - Analyzing a PCAP does not change what the live capture learned.
 - Slips continues from an existing file. Only one Slips process can write to it.
@@ -327,7 +327,7 @@ anomaly_detection_services:
 
 ## Shared code
 
-`modules/anomaly_detection_services/utils.py` holds calculations that are also
+`modules/service_anomaly_detector/utils.py` holds calculations that are also
 used by the HTTPS anomaly detector. Each module keeps its own learning.
 
 | Function | What it returns |

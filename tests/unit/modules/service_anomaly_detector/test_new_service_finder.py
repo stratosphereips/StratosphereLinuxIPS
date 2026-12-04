@@ -8,16 +8,16 @@ from unittest.mock import patch
 
 import pytest
 
-from modules.anomaly_detection_services.new_service_finder import (
+from modules.service_anomaly_detector.new_service_finder import (
     HostPorts,
     NewServiceFinder,
 )
-from modules.anomaly_detection_services.learned_habits_saver import (
+from modules.service_anomaly_detector.learned_habits_saver import (
     LearnedHabitsSaver,
 )
 from slips_files.core.structures.evidence import EvidenceType
 from tests.module_factory import ModuleFactory
-from tests.unit.modules.anomaly_detection_services.test_service_connection_reader import (
+from tests.unit.modules.service_anomaly_detector.test_service_connection_reader import (
     flow,
 )
 
@@ -37,7 +37,7 @@ def test_new_port_on_quiet_host_creates_evidence(changes: dict) -> None:
     Parameters:
         changes: Connection fields of the answered flow.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=0.0167
     )
     start = flow()["starttime"]
@@ -47,7 +47,7 @@ def test_new_port_on_quiet_host_creates_evidence(changes: dict) -> None:
         mac="02:00:00:00:00:20",
     )
     with patch(
-        "modules.anomaly_detection_services.anomaly_detection_services.time.time",
+        "modules.service_anomaly_detector.service_anomaly_detector.time.time",
         return_value=start,
     ):
         module._record_capture_host_activity()
@@ -96,7 +96,7 @@ def test_unanswered_port_is_ignored(changes: dict) -> None:
     Parameters:
         changes: Connection fields of the unanswered or refused flow.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=0.0167
     )
     start = flow()["starttime"]
@@ -125,7 +125,7 @@ def test_outgoing_traffic_starts_host_training(live: bool) -> None:
     Parameters:
         live: Whether Slips is reading live traffic.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=0.0167, is_live_capture=live
     )
     start = flow()["starttime"]
@@ -157,7 +157,7 @@ def test_outgoing_traffic_starts_host_training(live: bool) -> None:
 
 def test_new_hosts_and_internet_servers_create_no_evidence() -> None:
     """Train each new local host first and never learn Internet servers."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=0.0167
     )
     start = flow()["starttime"]
@@ -183,7 +183,7 @@ def test_new_hosts_and_internet_servers_create_no_evidence() -> None:
 
 def test_new_port_is_reported_again_after_cooldown() -> None:
     """Keep reporting a new port until train mode marks it as normal."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=0.0167,
         seconds_before_repeating_evidence=60,
     )
@@ -203,7 +203,7 @@ def test_new_port_is_reported_again_after_cooldown() -> None:
 
 def test_known_ports_and_repeated_flows_create_no_extra_evidence() -> None:
     """Report a new port once per flow, and not at all when turned off."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=0.0167,
         seconds_before_repeating_evidence=0,
     )
@@ -229,7 +229,7 @@ def test_known_ports_and_repeated_flows_create_no_extra_evidence() -> None:
 
 def test_ports_belong_to_one_device_on_one_network() -> None:
     """Keep ports when the MAC or IP changes, but not for another device."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=0.0167
     )
     finder = module.new_service_finder
@@ -271,7 +271,7 @@ def test_ports_belong_to_one_device_on_one_network() -> None:
 
 def test_host_address_and_port_limits() -> None:
     """Stay within the limits without reporting ports that did not fit."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         max_hosts_kept_in_memory=1,
         max_services_kept_in_memory=1,
         training_hours=0.0167,
@@ -302,7 +302,7 @@ def test_host_address_and_port_limits() -> None:
 
 def test_new_port_evidence_is_limited_per_host_per_hour() -> None:
     """Count all new ports of a host towards the same hourly limit."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=0.0167,
         max_new_service_evidence_per_host_per_hour=2,
     )
@@ -325,7 +325,7 @@ def test_restart_keeps_host_training_and_new_ports(tmp_path: Path) -> None:
     Parameters:
         tmp_path: Temporary directory for the saved file.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=0.0167
     )
     start = flow()["starttime"]
@@ -355,7 +355,7 @@ def test_old_database_keeps_learned_services(tmp_path: Path) -> None:
     Parameters:
         tmp_path: Temporary directory for the old database.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj()
+    module = ModuleFactory().create_service_anomaly_detector_obj()
     module.handle_flow({"twid": "timewindow1", "flow": flow()})
     service_key, service = next(iter(module.habit_checker.services.items()))
     original = json.dumps(service.convert_to_dict())
@@ -385,7 +385,7 @@ def test_old_database_keeps_learned_services(tmp_path: Path) -> None:
 
 def test_unused_ports_and_hosts_expire() -> None:
     """Forget old ports of an active host, and later the idle host itself."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         days_before_forgetting_inactive=1
     )
     finder = module.new_service_finder
@@ -407,7 +407,7 @@ def test_unused_ports_and_hosts_expire() -> None:
 
 def test_removed_host_list_stays_small_without_saving() -> None:
     """Limit the removed hosts waiting to be deleted when saving never runs."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         max_hosts_kept_in_memory=1, days_before_forgetting_inactive=1
     )
     finder = module.new_service_finder
@@ -425,7 +425,7 @@ def test_removed_host_list_stays_small_without_saving() -> None:
 
 def test_training_skips_malicious_flows_and_accepts_late_ones() -> None:
     """Ignore ports from malicious flows and judge late flows by start time."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=0.0167
     )
     start = flow()["starttime"]
@@ -479,7 +479,7 @@ def test_training_skips_malicious_flows_and_accepts_late_ones() -> None:
 
 def test_reused_ip_goes_to_most_recent_device() -> None:
     """Without a MAC, match a restored IP to the device that used it last."""
-    module = ModuleFactory().create_anomaly_detection_services_obj()
+    module = ModuleFactory().create_service_anomaly_detector_obj()
     finder = module.new_service_finder
     newest = json.dumps(
         ["network", "mac:02:00:00:00:00:20"], separators=(",", ":")
@@ -507,7 +507,7 @@ def test_full_port_list_is_remembered(tmp_path: Path) -> None:
     Parameters:
         tmp_path: Temporary directory for the saved file.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         max_services_kept_in_memory=1, training_hours=0.0167
     )
     finder = module.new_service_finder
@@ -537,7 +537,7 @@ def test_full_port_list_is_remembered(tmp_path: Path) -> None:
 
 def test_ipv6_host_is_trained_separately_per_network() -> None:
     """Report a new IPv6 port, but start training again behind a new router."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=0.0167
     )
     start = flow()["starttime"]
@@ -551,7 +551,7 @@ def test_ipv6_host_is_trained_separately_per_network() -> None:
         ],
     )
     with patch(
-        "modules.anomaly_detection_services.anomaly_detection_services.time.time",
+        "modules.service_anomaly_detector.service_anomaly_detector.time.time",
         return_value=start,
     ):
         module._record_capture_host_activity()
@@ -592,7 +592,7 @@ def test_invalid_saved_host_is_rejected(changes: dict) -> None:
     Parameters:
         changes: Invalid saved field.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj()
+    module = ModuleFactory().create_service_anomaly_detector_obj()
     data = {"first_seen": 100, "last_seen": 200, **changes}
     with pytest.raises((ValueError, TypeError)):
         HostPorts.build_from_dict(data, module.settings)

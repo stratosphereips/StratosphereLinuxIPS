@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from modules.anomaly_detection_services.detection_settings_reader import (
+from modules.service_anomaly_detector.detection_settings_reader import (
     ServiceAnomalySettings,
 )
 from tests.module_factory import ModuleFactory
@@ -37,12 +37,12 @@ def test_invalid_setting_is_rejected(name: str, value: object) -> None:
     """
     factory = ModuleFactory()
     with pytest.raises((ValueError, KeyError)):
-        factory.create_anomaly_detection_services_obj(**{name: value})
+        factory.create_service_anomaly_detector_obj(**{name: value})
 
 
 def test_shipped_config_matches_default_settings() -> None:
     """The values in config/slips.yaml are the same as the code defaults."""
-    module = ModuleFactory().create_anomaly_detection_services_obj()
+    module = ModuleFactory().create_service_anomaly_detector_obj()
     shipped = yaml.safe_load(Path("config/slips.yaml").read_text())[
         module.name
     ]

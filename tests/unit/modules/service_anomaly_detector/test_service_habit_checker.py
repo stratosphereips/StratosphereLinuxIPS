@@ -8,14 +8,14 @@ from pathlib import Path
 import pytest
 import yaml
 
-from modules.anomaly_detection_services.service_connection_reader import (
+from modules.service_anomaly_detector.service_connection_reader import (
     ServiceConnection,
 )
-from modules.anomaly_detection_services.unusual_hour_checker import (
+from modules.service_anomaly_detector.unusual_hour_checker import (
     find_unusual_hour,
 )
 from tests.module_factory import ModuleFactory
-from tests.unit.modules.anomaly_detection_services.test_service_connection_reader import (
+from tests.unit.modules.service_anomaly_detector.test_service_connection_reader import (
     flow,
 )
 
@@ -48,9 +48,9 @@ def test_short_test_settings_in_docs_work(
     guide = Path("docs/service_anomaly_detection.md").read_text()
     section = guide.split("## Short tests", 1)[1]
     snippet = section.split("```yaml", 1)[1].split("```", 1)[0]
-    settings = yaml.safe_load(snippet)["anomaly_detection_services"]
+    settings = yaml.safe_load(snippet)["service_anomaly_detector"]
     assert settings.pop("enabled") is True
-    module = factory.create_anomaly_detection_services_obj(**settings)
+    module = factory.create_service_anomaly_detector_obj(**settings)
     start = flow()["starttime"]
     for index in range(10):
         if index == 9:
@@ -136,7 +136,7 @@ def test_new_client_is_reported_and_not_learned(
         packets: Packets sent by the server.
         accepted: Whether the connection was established.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=24
     )
     train(module)
@@ -154,7 +154,7 @@ def test_new_client_is_reported_and_not_learned(
 
 def test_failed_connections_do_not_create_services() -> None:
     """Rejected or unanswered connections do not prove a service exists."""
-    module = ModuleFactory().create_anomaly_detection_services_obj()
+    module = ModuleFactory().create_service_anomaly_detector_obj()
     for state in ("REJ", "S0"):
         connection = ServiceConnection.build_from_zeek_flow(
             flow(uid=state, state=state, history="Sr", dpkts=1)
@@ -168,7 +168,7 @@ def test_failed_connections_do_not_create_services() -> None:
 
 def test_one_busy_day_is_not_enough_training() -> None:
     """Training needs several days of traffic, and old flows raise nothing."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=24
     )
     train(module, days=1, samples=100)
@@ -199,7 +199,7 @@ def test_unusual_duration_is_reported_and_not_learned(
         duration: Connection length in seconds.
         direction: Whether it is expected to be long or short.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=24
     )
     train(module)
@@ -233,7 +233,7 @@ def test_unfinished_and_udp_flows_do_not_teach_durations(
         history: Zeek connection history.
         proto: Transport protocol.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj()
+    module = ModuleFactory().create_service_anomaly_detector_obj()
     train(module, days=3, state=state, history=history, proto=proto)
     summary = module.habit_checker.services["service"].all_clients_habits
     assert summary.connection_count == 60
@@ -242,7 +242,7 @@ def test_unfinished_and_udp_flows_do_not_teach_durations(
 
 def test_both_common_durations_stay_normal() -> None:
     """A service with short and long sessions accepts both lengths."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         mode="train", training_hours=24
     )
     train(module, dur=60)
@@ -276,7 +276,7 @@ def test_unusual_hour_is_reported_for_a_regular_client(
         hour: Hour of the new connection.
         expected: Whether that hour is expected to be reported.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         mode="train", min_connections_before_checking=10
     )
     train(module, days=28, samples=1)
@@ -295,9 +295,7 @@ def test_unusual_hour_is_reported_for_a_regular_client(
 
 def test_midnight_and_irregular_schedules_are_not_unusual() -> None:
     """23:00 is close to 00:00, and an all-day client has no routine."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
-        mode="train"
-    )
+    module = ModuleFactory().create_service_anomaly_detector_obj(mode="train")
     train(module, days=28, samples=1, hour=23)
     module.settings.mode = "detect"
     client = module.habit_checker.services["service"].clients["client-a"]
@@ -320,9 +318,7 @@ def test_midnight_and_irregular_schedules_are_not_unusual() -> None:
 
 def test_weekend_hour_is_not_judged_without_weekend_history() -> None:
     """A client seen only on weekdays has no known weekend routine."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
-        mode="train"
-    )
+    module = ModuleFactory().create_service_anomaly_detector_obj(mode="train")
     for day in range(28):
         if day % 7 < 5:
             connection = ServiceConnection.build_from_zeek_flow(
@@ -340,9 +336,7 @@ def test_weekend_hour_is_not_judged_without_weekend_history() -> None:
 
 def test_hour_is_not_judged_without_recent_past_history() -> None:
     """History that is too old, or later than the flow, is not used."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
-        mode="train"
-    )
+    module = ModuleFactory().create_service_anomaly_detector_obj(mode="train")
     train(module, days=28, samples=1)
     client = module.habit_checker.services["service"].clients["client-a"]
     assert (
@@ -357,7 +351,7 @@ def test_hour_is_not_judged_without_recent_past_history() -> None:
 
 def test_full_client_list_stops_new_client_reports() -> None:
     """When some clients could not be saved, nobody can be called new."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         mode="train", training_hours=0, max_clients_kept_in_memory=1
     )
     train(module)
@@ -376,7 +370,7 @@ def test_full_client_list_stops_new_client_reports() -> None:
 
 def test_repeated_flows_service_limit_and_expiry() -> None:
     """Count a flow once, cap the services and forget inactive ones."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         max_services_kept_in_memory=1, days_before_forgetting_inactive=1
     )
     connection = ServiceConnection.build_from_zeek_flow(flow(uid="same"))
@@ -400,7 +394,7 @@ def test_repeated_flows_service_limit_and_expiry() -> None:
 
 def test_detect_mode_limits_reports_and_does_not_learn() -> None:
     """Detect mode learns nothing and caps the reports per service."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         mode="train", training_hours=0, max_evidence_per_service_per_hour=2
     )
     train(module)
@@ -427,7 +421,7 @@ def test_detect_mode_limits_reports_and_does_not_learn() -> None:
 
 def test_detect_mode_keeps_active_services_unchanged() -> None:
     """A service still in use is not expired and its counts stay the same."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=24, days_before_forgetting_inactive=10
     )
     train(module)
@@ -455,7 +449,7 @@ def test_detect_mode_keeps_active_services_unchanged() -> None:
 
 def test_missing_mac_does_not_make_a_client_new() -> None:
     """A device known by its MAC is not new when only its IP is seen."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=24
     )
     train(module)
@@ -472,7 +466,7 @@ def test_missing_mac_does_not_make_a_client_new() -> None:
 
 def test_repeated_clock_change_hour_counts_once() -> None:
     """The hour repeated when clocks go back is not counted twice."""
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         mode="train", timezone="Europe/Prague"
     )
     for index, utc in enumerate(

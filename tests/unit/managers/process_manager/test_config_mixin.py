@@ -17,9 +17,11 @@ def test_service_anomaly_module_can_be_turned_off(enabled: bool) -> None:
         enabled: Value of the setting in slips.yaml.
     """
     manager = ModuleFactory().create_process_manager_obj()
-    manager.main.conf.is_anomaly_detection_services_enabled.return_value = enabled
+    manager.main.conf.is_service_anomaly_detector_enabled.return_value = (
+        enabled
+    )
     disabled = manager._get_feature_toggled_disabled_modules()
-    assert (Modules.ANOMALY_DETECTION_SERVICES in disabled) is not enabled
+    assert (Modules.SERVICE_ANOMALY_DETECTOR in disabled) is not enabled
 
 
 @pytest.mark.parametrize(
@@ -65,7 +67,9 @@ def test_get_user_disabled_modules(
     process_manager.main.conf.regex_generator_enabled.return_value = True
     process_manager.main.conf.read_configuration.reset_mock()
     process_manager.main.conf.read_configuration.side_effect = None
-    process_manager.main.conf.read_configuration.return_value = configured_modules
+    process_manager.main.conf.read_configuration.return_value = (
+        configured_modules
+    )
 
     disabled_modules = process_manager.get_user_disabled_modules()
 
@@ -75,7 +79,9 @@ def test_get_user_disabled_modules(
     )
 
 
-def test_get_runtime_disabled_modules_recomputes_from_current_settings() -> None:
+def test_get_runtime_disabled_modules_recomputes_from_current_settings() -> (
+    None
+):
     process_manager = ModuleFactory().create_process_manager_obj()
     process_manager.main.args.clearblocking = False
     process_manager.main.args.blocking = False
@@ -184,7 +190,9 @@ def test_get_user_disabled_modules_includes_feature_toggled_modules(
     process_manager.main.conf.read_configuration.side_effect = None
     process_manager.main.conf.read_configuration.return_value = []
     process_manager.main.conf.llm_enabled.return_value = llm_enabled
-    process_manager.main.conf.alert_summary_enabled.return_value = alert_summary_enabled
+    process_manager.main.conf.alert_summary_enabled.return_value = (
+        alert_summary_enabled
+    )
     process_manager.main.conf.regex_generator_enabled.return_value = (
         regex_generator_enabled
     )
@@ -305,7 +313,10 @@ def test_get_module_dependencies(
     module_factory = ModuleFactory()
     process_manager = module_factory.create_process_manager_obj()
 
-    assert process_manager.get_module_dependencies(module_name) == expected_dependencies
+    assert (
+        process_manager.get_module_dependencies(module_name)
+        == expected_dependencies
+    )
 
 
 def test_get_dependency_disabled_modules_disables_llm_dependents() -> None:
@@ -379,7 +390,9 @@ def test_web_interface_feature_toggle(
 ) -> None:
     process_manager = ModuleFactory().create_process_manager_obj()
     process_manager.main.args.webinterface = cli_enabled
-    process_manager.main.conf.web_interface_enabled.return_value = config_enabled
+    process_manager.main.conf.web_interface_enabled.return_value = (
+        config_enabled
+    )
 
     disabled = process_manager._get_feature_toggled_disabled_modules()
 

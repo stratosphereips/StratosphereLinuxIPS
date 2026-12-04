@@ -33,7 +33,7 @@ ATTACK_LABELS = {"malicious", "malware", "attack"}
 DATABASE_FILE_NAME = "baseline.sqlite"
 
 
-class AnomalyDetectionServices(IModule):
+class ServiceAnomalyDetector(IModule):
     """
     Learns how the local services are normally used and reports changes.
 
@@ -46,7 +46,7 @@ class AnomalyDetectionServices(IModule):
       can't be seen by looking at one flow without knowing what is normal.
     """
 
-    name = Modules.ANOMALY_DETECTION_SERVICES.value
+    name = Modules.SERVICE_ANOMALY_DETECTOR.value
     description = (
         "Finds new local services and unusual clients, hours and "
         "connection lengths"

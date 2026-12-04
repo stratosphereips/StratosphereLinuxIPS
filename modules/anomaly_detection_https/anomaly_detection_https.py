@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Dict, Optional, Set, List, Any
 
 from slips_files.common.abstracts.imodule import IModule
-from modules.anomaly_detection_services.utils import (
+from modules.service_anomaly_detector.utils import (
     get_quantile,
     get_median_and_spread,
 )

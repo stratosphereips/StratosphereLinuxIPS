@@ -3,7 +3,7 @@ usual."""
 
 import math
 
-from modules.anomaly_detection_services.utils import (
+from modules.service_anomaly_detector.utils import (
     get_median_and_spread,
     get_quantile,
 )

@@ -14,7 +14,7 @@ The implementation lives in:
 
 - `modules/anomaly_detection_https/anomaly_detection_https.py`
 
-- `modules/anomaly_detection_services/utils.py`: quantile and median calculations,
+- `modules/service_anomaly_detector/utils.py`: quantile and median calculations,
   shared with the service anomaly detector. Learning, change detection and
   features stay in this module.
 

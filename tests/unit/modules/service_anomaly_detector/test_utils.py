@@ -5,7 +5,7 @@ from copy import deepcopy
 import pytest
 
 from modules.anomaly_detection_https.anomaly_detection_https import EWMAStats
-from modules.anomaly_detection_services.utils import (
+from modules.service_anomaly_detector.utils import (
     get_quantile,
     get_median_and_spread,
 )
@@ -36,7 +36,7 @@ def test_get_quantile(
         method: How to pick a value between two numbers.
         expected: Expected result.
     """
-    _module = ModuleFactory().create_anomaly_detection_services_obj()
+    _module = ModuleFactory().create_service_anomaly_detector_obj()
     original = deepcopy(values)
     assert get_quantile(values, probability, method) == pytest.approx(expected)
     assert get_quantile(
@@ -47,7 +47,7 @@ def test_get_quantile(
 
 def test_get_quantile_rejects_unknown_method() -> None:
     """An unknown method name raises an error."""
-    _module = ModuleFactory().create_anomaly_detection_services_obj()
+    _module = ModuleFactory().create_service_anomaly_detector_obj()
     with pytest.raises(ValueError, match="quantile method"):
         get_quantile([1.0, 2.0], 0.5, "nearest")
 
@@ -73,7 +73,7 @@ def test_get_median_and_spread(
         center: Expected median.
         scale: Expected spread.
     """
-    _module = ModuleFactory().create_anomaly_detection_services_obj()
+    _module = ModuleFactory().create_service_anomaly_detector_obj()
     assert get_median_and_spread(values, floor) == pytest.approx(
         (center, scale)
     )
@@ -81,7 +81,7 @@ def test_get_median_and_spread(
 
 def test_https_score_threshold_and_floor() -> None:
     """Check the HTTPS detector's score, learned threshold and spread floor."""
-    _module = ModuleFactory().create_anomaly_detection_services_obj()
+    _module = ModuleFactory().create_service_anomaly_detector_obj()
     stats = EWMAStats(
         min_std_floor=0.25,
         value_window=[float(value) for value in range(11)],
@@ -98,7 +98,7 @@ def test_https_score_threshold_and_floor() -> None:
 
 def test_https_fallbacks_with_little_or_constant_data() -> None:
     """Too few or identical values fall back to simple defaults."""
-    _module = ModuleFactory().create_anomaly_detection_services_obj()
+    _module = ModuleFactory().create_service_anomaly_detector_obj()
     stats = EWMAStats(mean=2.0, var=4.0, value_window=[2.0])
     assert stats.robust_zscore(8.0) == 3.0
     stats.calibrate_empirical_threshold(3.5)

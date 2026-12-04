@@ -608,7 +608,7 @@ You can add your own YARA rule in ```modules/leak_detector/yara_rules/rules``` a
 
 ### Service anomaly detection
 
-The `anomaly_detection_services` module learns how services are normally used.
+The `service_anomaly_detector` module learns how services are normally used.
 It is enabled by default and reports:
 
 - new services on local computers,

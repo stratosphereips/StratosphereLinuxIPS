@@ -19,8 +19,8 @@ from multiprocessing import Queue
 import unittest.mock as mock
 
 if TYPE_CHECKING:
-    from modules.anomaly_detection_services.anomaly_detection_services import (
-        AnomalyDetectionServices,
+    from modules.service_anomaly_detector.service_anomaly_detector import (
+        ServiceAnomalyDetector,
     )
     from slips_files.core.helpers.whitelist.blocking_whitelist import (
         BlockingWhitelist,
@@ -157,12 +157,12 @@ class ModuleFactory:
         module.print = Mock()
         return module
 
-    def create_anomaly_detection_services_obj(
+    def create_service_anomaly_detector_obj(
         self,
-        output_dir: str = "output/unit_anomaly_detection_services",
+        output_dir: str = "output/unit_service_anomaly_detector",
         is_live_capture: bool = True,
         **settings: object,
-    ) -> "AnomalyDetectionServices":
+    ) -> "ServiceAnomalyDetector":
         """
         Creates the service anomaly module with a mocked database. The
         checking code is the real one.
@@ -172,8 +172,8 @@ class ModuleFactory:
             is_live_capture: False to act as if slips reads an old file.
             settings: module options to use instead of the defaults.
         """
-        from modules.anomaly_detection_services.anomaly_detection_services import (
-            AnomalyDetectionServices,
+        from modules.service_anomaly_detector.service_anomaly_detector import (
+            ServiceAnomalyDetector,
         )
 
         conf = Mock()
@@ -192,7 +192,7 @@ class ModuleFactory:
         }
         db.get_mac_addr_from_profile.return_value = None
         with patch(MODULE_DB_MANAGER, return_value=db):
-            module = AnomalyDetectionServices(
+            module = ServiceAnomalyDetector(
                 logger=Mock(),
                 output_dir=output_dir,
                 redis_port=6379,

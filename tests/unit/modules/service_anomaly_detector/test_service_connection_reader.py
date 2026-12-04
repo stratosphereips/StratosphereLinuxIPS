@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from modules.anomaly_detection_services.service_connection_reader import (
+from modules.service_anomaly_detector.service_connection_reader import (
     ServiceConnection,
 )
 from tests.module_factory import ModuleFactory
@@ -73,7 +73,7 @@ def test_unusable_flows_are_ignored(changes: dict) -> None:
     Parameters:
         changes: Flow fields that make the flow unusable.
     """
-    _module = ModuleFactory().create_anomaly_detection_services_obj()
+    _module = ModuleFactory().create_service_anomaly_detector_obj()
     assert ServiceConnection.build_from_zeek_flow(flow(**changes)) is None
 
 
@@ -103,7 +103,7 @@ def test_connection_outcome_is_read_from_flow(
         accepted: Whether the connection can be learned as normal.
         complete: Whether its duration can be compared.
     """
-    _module = ModuleFactory().create_anomaly_detection_services_obj()
+    _module = ModuleFactory().create_service_anomaly_detector_obj()
     connection = ServiceConnection.build_from_zeek_flow(flow(**changes))
     assert connection is not None
     assert (

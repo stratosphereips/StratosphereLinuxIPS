@@ -8,17 +8,17 @@ from unittest.mock import patch
 
 import pytest
 
-from modules.anomaly_detection_services.learned_habits_saver import (
+from modules.service_anomaly_detector.learned_habits_saver import (
     LearnedHabitsSaver,
 )
-from modules.anomaly_detection_services.service_connection_reader import (
+from modules.service_anomaly_detector.service_connection_reader import (
     ServiceConnection,
 )
 from tests.module_factory import ModuleFactory
-from tests.unit.modules.anomaly_detection_services.test_service_habit_checker import (
+from tests.unit.modules.service_anomaly_detector.test_service_habit_checker import (
     train,
 )
-from tests.unit.modules.anomaly_detection_services.test_service_connection_reader import (
+from tests.unit.modules.service_anomaly_detector.test_service_connection_reader import (
     flow,
 )
 
@@ -36,7 +36,7 @@ def test_shutdown_saves_last_flows(
         live: Whether Slips is reading live traffic.
         folder: Folder expected to hold the saved file.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         str(tmp_path), is_live_capture=live, mode="train"
     )
     messages = [
@@ -52,7 +52,7 @@ def test_shutdown_saves_last_flows(
         for index in range(20)
     ]
     with patch(
-        "modules.anomaly_detection_services.anomaly_detection_services.utils.drop_root_privs_permanently"
+        "modules.service_anomaly_detector.service_anomaly_detector.utils.drop_root_privs_permanently"
     ):
         module.pre_main()
     with patch.object(module, "get_msg", side_effect=[*messages, None]):
@@ -76,7 +76,7 @@ def test_restart_keeps_learned_clients_and_alert_limits(
     Parameters:
         tmp_path: Temporary directory for the saved file.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj(
+    module = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=24
     )
     train(module)
@@ -85,7 +85,7 @@ def test_restart_keeps_learned_clients_and_alert_limits(
     path = tmp_path / "baseline.sqlite"
     with closing(LearnedHabitsSaver(path, module.settings)) as saver:
         saver.save(module.habit_checker)
-    restored = ModuleFactory().create_anomaly_detection_services_obj(
+    restored = ModuleFactory().create_service_anomaly_detector_obj(
         training_hours=24
     )
     with closing(LearnedHabitsSaver(path, restored.settings)) as saver:
@@ -118,7 +118,7 @@ def test_second_writer_is_rejected(tmp_path: Path) -> None:
     Parameters:
         tmp_path: Temporary directory for the saved file.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj()
+    module = ModuleFactory().create_service_anomaly_detector_obj()
     path = tmp_path / "baseline.sqlite"
     with closing(LearnedHabitsSaver(path, module.settings)) as saver:
         with pytest.raises(BlockingIOError):
@@ -135,7 +135,7 @@ def test_busy_database_is_saved_later(tmp_path: Path) -> None:
     Parameters:
         tmp_path: Temporary directory for the saved file.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj()
+    module = ModuleFactory().create_service_anomaly_detector_obj()
     train(module)
     host = module.new_service_finder.record_host_activity(
         "network", "ip:192.0.2.20", "192.0.2.20", flow()["starttime"]
@@ -160,12 +160,12 @@ def test_new_timezone_only_forgets_activity_hours(tmp_path: Path) -> None:
     Parameters:
         tmp_path: Temporary directory for the saved file.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj()
+    module = ModuleFactory().create_service_anomaly_detector_obj()
     train(module)
     path = tmp_path / "baseline.sqlite"
     with closing(LearnedHabitsSaver(path, module.settings)) as saver:
         saver.save(module.habit_checker)
-    changed = ModuleFactory().create_anomaly_detection_services_obj(
+    changed = ModuleFactory().create_service_anomaly_detector_obj(
         timezone="Europe/Prague"
     )
     with closing(LearnedHabitsSaver(path, changed.settings)) as saver:
@@ -182,16 +182,14 @@ def test_lower_client_limit_is_remembered(tmp_path: Path) -> None:
     Parameters:
         tmp_path: Temporary directory for the saved file.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj(
-        mode="train"
-    )
+    module = ModuleFactory().create_service_anomaly_detector_obj(mode="train")
     train(module)
     other = ServiceConnection.build_from_zeek_flow(flow(4, uid="client-b"))
     module.habit_checker.check_connection(other, "service", "client-b")
     path = tmp_path / "baseline.sqlite"
     with closing(LearnedHabitsSaver(path, module.settings)) as saver:
         saver.save(module.habit_checker)
-    smaller = ModuleFactory().create_anomaly_detection_services_obj(
+    smaller = ModuleFactory().create_service_anomaly_detector_obj(
         max_clients_kept_in_memory=1
     )
     with closing(LearnedHabitsSaver(path, smaller.settings)) as saver:
@@ -216,7 +214,7 @@ def test_broken_saved_data_is_reported_and_kept(
         table: Table holding the broken record.
         loader: Name of the method that reads the table.
     """
-    module = ModuleFactory().create_anomaly_detection_services_obj()
+    module = ModuleFactory().create_service_anomaly_detector_obj()
     path = tmp_path / "baseline.sqlite"
     with closing(LearnedHabitsSaver(path, module.settings)) as saver:
         saver.connection.execute(

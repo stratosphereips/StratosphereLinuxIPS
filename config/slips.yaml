@@ -1086,7 +1086,7 @@ beacon_detector:
   c2_score_threshold: 0.5
 
 #############################
-anomaly_detection_services:
+service_anomaly_detector:
   # Learns how services (a computer's TCP/UDP port) are used and reports new local services,
   # unknown clients, unusual hours and unusual connection lengths. See docs/service_anomaly_detection.md
   enabled: true

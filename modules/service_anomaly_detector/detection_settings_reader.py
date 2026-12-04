@@ -1,4 +1,4 @@
-"""Reads the anomaly_detection_services options from slips.yaml and checks
+"""Reads the service_anomaly_detector options from slips.yaml and checks
 their values."""
 
 import math
@@ -60,7 +60,7 @@ class ServiceAnomalySettings:
         configured_values = {}
         for option in fields(cls):
             value = conf.read_configuration(
-                Modules.ANOMALY_DETECTION_SERVICES.value,
+                Modules.SERVICE_ANOMALY_DETECTOR.value,
                 option.name,
                 option.default,
             )

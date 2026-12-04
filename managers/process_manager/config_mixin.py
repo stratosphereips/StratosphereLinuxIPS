@@ -23,8 +23,8 @@ class ConfigMixin:
         (Modules.ALERT_SUMMARY, "alert_summary_enabled"),
         (Modules.REGEX_GENERATOR, "regex_generator_enabled"),
         (
-            Modules.ANOMALY_DETECTION_SERVICES,
-            "is_anomaly_detection_services_enabled",
+            Modules.SERVICE_ANOMALY_DETECTOR,
+            "is_service_anomaly_detector_enabled",
         ),
         (Modules.BEACON_DETECTOR, "is_beacon_detector_enabled"),
         (Modules.SMB_ANALYZER, "is_smb_analyzer_enabled"),
