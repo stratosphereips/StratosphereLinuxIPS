@@ -72,3 +72,7 @@ This is the main guide to the documentation related to the changes done to Slips
   *Small models (Qwen3-0.6B, Qwen3.5-0.8B):*
   - [Small Models Training Procedure](https://stratospherelinuxips.readthedocs.io/en/develop/immune/finetuning_small_models_procedure.html) - Same recipe on 2–2.5× smaller models, dequantized QLoRA merge, GGUF export fixes
   - [Small Models: Evaluation Results](https://stratospherelinuxips.readthedocs.io/en/develop/immune/finetuning_small_models_results.html) - Summary and risk benchmark vs GPT-4o and Qwen2.5-1.5B, quantization and BF16 impact, Raspberry Pi 5 performance and deployment recommendation
+
+  *Deployment and maintenance:*
+  - [Deploying the Fine-Tuned Models with Slips](https://stratospherelinuxips.readthedocs.io/en/develop/immune/finetuning_deployment.html) - Download, serve with llama.cpp or Ollama on the Raspberry Pi 5, and connect to Slips through llm_proxy
+  - [Model Maintenance and Update Strategy](https://stratospherelinuxips.readthedocs.io/en/develop/immune/finetuning_maintenance.html) - How the models adapt to new threats: update strategies, triggers, pipeline, evaluation gate and rollout
