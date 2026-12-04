@@ -9,6 +9,70 @@ from slips_files.common.mac import normalize_mac
 NETWORK_POLL_GRACE_SECONDS = 10.0
 
 
+def get_reverse_dns_context(ip: str, states: list[dict], mac: str) -> dict:
+    """Bind a private PTR lookup to one observed device and its local DNS.
+
+    Parameters:
+        ip: Address being resolved.
+        states: Current settings of monitored interfaces.
+        mac: Hardware address observed for this IP.
+
+    Returns:
+        Network, owner and DNS servers, or an empty mapping when ambiguous.
+    """
+    address = ipaddress.ip_address(ip)
+    owner = normalize_mac(mac)
+    if address.is_global or not owner:
+        return {}
+    candidates = {}
+    for state in states[:32]:
+        if not isinstance(state, dict) or not state.get("connected"):
+            continue
+        networks = [state.get("local_network", "")]
+        networks.extend(
+            item.get("network", "") for item in state.get("addresses", [])[:64]
+        )
+        local = address.is_link_local
+        for network in networks:
+            try:
+                local = local or address in ipaddress.ip_network(
+                    network, strict=False
+                )
+            except ValueError:
+                continue
+        gateway = str(state.get("gateway_mac") or "").strip().lower()
+        servers = list(dict.fromkeys(state.get("dns_servers") or []))[:4]
+        if local and gateway and servers:
+            candidates[f"gateway:{gateway}"] = {
+                "network_id": f"gateway:{gateway}",
+                "mac": owner,
+                "dns_servers": servers,
+            }
+    if len(candidates) != 1:
+        return {}
+    return next(iter(candidates.values()))
+
+
+def matches_reverse_dns_context(lookup: dict, context: dict) -> bool:
+    """Check that a cached local lookup belongs to this network and owner.
+
+    Parameters:
+        lookup: Saved PTR lookup metadata.
+        context: Current private-address lookup context.
+
+    Returns:
+        Whether the saved name or failure can safely be reused.
+    """
+    return (
+        bool(context)
+        and isinstance(lookup, dict)
+        and all(
+            lookup.get(field) == context.get(field)
+            for field in ("network_id", "mac", "dns_servers")
+        )
+    )
+
+
 def _snapshot_time(state: dict) -> float | None:
     """Read a finite snapshot timestamp from state; return None if invalid."""
     try:

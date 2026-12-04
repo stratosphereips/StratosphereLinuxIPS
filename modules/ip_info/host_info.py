@@ -8,6 +8,7 @@ from typing import Any, Awaitable, Callable
 
 import redis
 
+from slips_files.common.network_context import matches_reverse_dns_context
 from slips_files.core.database.database_manager import DBManager
 
 # rowid of a stored flow, and the flow itself
@@ -275,6 +276,12 @@ class HostInfo:
         if (
             isinstance(previous_lookup, dict)
             and previous_lookup.get("retry_after", 0) > time.time()
+            and (
+                address.is_global
+                or matches_reverse_dns_context(
+                    previous_lookup, self.db.get_reverse_dns_context(ip)
+                )
+            )
         ):
             return
         self.db.set_new_ip(ip)

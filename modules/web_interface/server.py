@@ -6969,6 +6969,13 @@ class RunDataReader:
         )
         for host in hosts:
             identity = stored.get(host["ip"], {})
+            if (
+                not ipaddress.ip_address(host["ip"]).is_global
+                and host.get("hostname_source") == "rDNS"
+                and not identity.get("name")
+            ):
+                host["hostname"] = ""
+                host["hostname_source"] = ""
             fields = (live_identity or {}).get(host["ip"], {}).get(
                 "fields"
             ) or {}
@@ -7185,6 +7192,12 @@ class RunDataReader:
         names: Dict[str, Dict[str, str]] = {}
         for index, ip in enumerate(ips):
             snapshot = snapshots.get(ip, {})
+            if (
+                not ipaddress.ip_address(ip).is_global
+                and snapshot.get("hostname_source") == "rDNS"
+                and not stored.get(ip, {}).get("name")
+            ):
+                snapshot = {**snapshot, "hostname": ""}
             scoped_local = (
                 bool(network_ids) and not ipaddress.ip_address(ip).is_global
             )
@@ -7239,6 +7252,7 @@ class RunDataReader:
             if (
                 not name
                 and not identity_changed
+                and ipaddress.ip_address(ip).is_global
                 and getattr(self, "cache", None) is not None
             ):
                 try:
@@ -8040,6 +8054,8 @@ class RunDataReader:
                 raw = cache_values[index * len(context_fields) + offset]
                 ti[field] = self._loads(raw, raw)
             rdns = ti.get("reverse_dns") or ""
+            if not ipaddress.ip_address(ip).is_global:
+                rdns = ""
             if isinstance(rdns, (list, tuple)):
                 rdns = rdns[0] if rdns else ""
             domains = dns.get("domains", []) if isinstance(dns, dict) else []
@@ -9216,6 +9232,8 @@ class RunDataReader:
                     result[field] = self._loads(value, value)
         except (AttributeError, redis.RedisError):
             pass
+        if not ipaddress.ip_address(ip).is_global:
+            result.pop("reverse_dns", None)
         return result
 
     def _ip_context_for_ip(

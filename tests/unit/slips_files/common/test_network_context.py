@@ -4,8 +4,32 @@ from types import SimpleNamespace
 
 import pytest
 
-from slips_files.common.network_context import network_state_at
+from slips_files.common.network_context import get_reverse_dns_context, network_state_at
 from tests.module_factory import ModuleFactory
+
+
+@pytest.mark.parametrize("ip,mac,other_network,expected", [
+    ("192.168.1.128", "02:00:00:00:00:01", False, True),
+    ("192.168.1.128", "", False, False),
+    ("192.168.1.128", "02:00:00:00:00:01", True, False),
+    ("fe80::128", "02:00:00:00:00:01", True, False),
+    ("8.8.8.8", "02:00:00:00:00:01", False, False),
+])
+def test_private_dns_requires_an_unambiguous_network_and_owner(ip: str, mac: str, other_network: bool, expected: bool) -> None:
+    """Avoid resolving an overlapping private address on the wrong interface.
+
+    Parameters:
+        ip: Address being resolved.
+        mac: Observed owner, if known.
+        other_network: Whether another interface uses the same private subnet.
+        expected: Whether local DNS can safely be selected.
+    """
+    _factory = ModuleFactory()
+    state = {"connected": True, "local_network": "192.168.1.0/24", "gateway_mac": "aa:bb:cc:dd:ee:01", "dns_servers": ["192.168.1.1"]}
+    states = [state]
+    if other_network:
+        states.append({**state, "gateway_mac": "aa:bb:cc:dd:ee:02"})
+    assert bool(get_reverse_dns_context(ip, states, mac)) is expected
 
 
 @pytest.fixture

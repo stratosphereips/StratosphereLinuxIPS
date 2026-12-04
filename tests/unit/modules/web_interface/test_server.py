@@ -910,6 +910,34 @@ def test_host_names_inventory_and_details_reject_ambiguous_mdns(
     assert reader.host("192.168.1.112", query)["user_name"] == "iPad-Storm"
 
 
+def test_private_ptr_name_is_not_restored_from_legacy_snapshot_or_cache(tmp_path: Path) -> None:
+    """Reject the cached Elhuevito label on another LAN's IPv6 device.
+
+    Parameters:
+        tmp_path: Isolated identity and web databases.
+    """
+    factory = ModuleFactory()
+    reader = _network_scope_reader(tmp_path)
+    state = {"local_network": "192.168.1.0/24", "gateway_mac": "aa:bb:cc:dd:ee:01"}
+    store = factory.create_host_profile_store_obj(reader.host_profiles_path, "run", lambda _: state, ["en0"])
+    owner = "02:00:00:00:00:02"
+    store._save_host_facts("192.168.1.128", "en0", 100, [("mac", owner), ("reverse_dns", "elhuevito")], observed_traffic=True)
+    store._save_host_facts("fe80::128", "en0", 100, [("mac", owner)], observed_traffic=True)
+    ip = "fe80::128"
+    snapshot = {"ip": ip, "scope": "local", "mac": owner, "hostname": "elhuevito", "hostname_source": "rDNS"}
+    with connect_history(reader.history_path) as connection:
+        connection.execute("INSERT INTO host_snapshots VALUES (?,?,?)", (ip, 100, json.dumps(snapshot)))
+    reader.redis.pipeline.return_value.execute.return_value = [None, None, None, owner]
+    reader.cache = Mock()
+    reader.cache.hget.return_value = "elhuevito"
+    reader._organization_range_names = Mock(return_value={})
+    query = {"network": ["current"], "ip": [ip]}
+    assert reader.host_names(query)["names"][ip] == {"name": "", "source": ""}
+    reader._restore_host_identities([snapshot], query)
+    assert snapshot["hostname"] == ""
+    assert snapshot["mac"] == owner
+
+
 def _network_scope_reader(tmp_path: Path) -> RunDataReader:
     """Build independent run data with fresh cache timestamps and older network activity.
 
@@ -5267,7 +5295,7 @@ def test_host_names_resolves_live_and_historical_identity(
                 "10.0.0.1",
                 "10.0.0.2",
                 "10.0.0.3",
-                "2001:0DB8:0:0::5",
+                "2001:0486:0:0::5",
                 "invalid",
             ]
         }
@@ -5277,11 +5305,11 @@ def test_host_names_resolves_live_and_historical_identity(
         "10.0.0.1": {"name": "current-host", "source": "Hostname"},
         "10.0.0.2": {"name": "device.local", "source": "DNS"},
         "10.0.0.3": {"name": "new.local", "source": "DNS"},
-        "2001:0DB8:0:0::5": {"name": "cached.example", "source": "rDNS"},
+        "2001:0486:0:0::5": {"name": "cached.example", "source": "rDNS"},
     }
     assert reader.redis.pipeline.return_value.hget.call_count == 16
     reader.cache.hget.assert_called_once_with(
-        "IPsInfo:reverse_dns", "2001:db8::5"
+        "IPsInfo:reverse_dns", "2001:486::5"
     )
 
 
@@ -8365,7 +8393,7 @@ def test_hosts_page_batches_identity_and_counts(tmp_path: Path) -> None:
 
     by_ip = {item["ip"]: item for item in page["items"]}
     assert by_ip["10.0.0.1"]["hostname"] == "computer"
-    assert by_ip["10.0.0.2"]["dns_name"] == "printer.local"
+    assert by_ip["10.0.0.2"]["dns_name"] == ""
     assert by_ip["10.0.0.1"]["evidence_count"] == 1
     assert by_ip["10.0.0.2"]["alert_count"] == 1
     assert by_ip["10.0.0.1"]["load"]["outbound_bytes"] == 100
@@ -8923,7 +8951,6 @@ def test_header_name_changes_between_routers_with_the_same_host_ip(tmp_path: Pat
         tmp_path: Isolated permanent network-name database.
     """
     _factory = ModuleFactory()
-    from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
 
     reader = RunDataReader.__new__(RunDataReader)
     reader.redis = Mock()

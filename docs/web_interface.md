@@ -1,5 +1,18 @@
 # Local web interface
 
+## Private addresses and host names
+
+Private IPs can belong to different devices on different networks. Slips binds
+local reverse-DNS lookups to the capture network, its DNS servers and the
+observed MAC address. A lookup uses that network's DNS directly rather than
+the operating system's resolver cache, which may contain another network's
+answer. Public reverse-DNS names keep using the shared cache.
+
+Older private reverse-DNS records without network and owner information remain
+in history but are not used as current device names. Slips refreshes them in
+the background. Names learned from DHCP, mDNS and user annotations remain
+available. Captured flows and evidence are preserved when a name is rejected.
+
 ## Immune module views and explanations
 
 The **Regex Generator** tab shows accepted pattern counts by type, stored
