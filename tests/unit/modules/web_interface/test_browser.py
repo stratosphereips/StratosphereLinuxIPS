@@ -3382,7 +3382,7 @@ def test_host_device_flows_match_cards_and_charts(tmp_path: Path, theme: str, sc
             await Promise.all([loadHostFlows(), loadHostSummary()]); clearError();
         }""", {"host": host, "theme": theme, "scope": scope})
         expected = "2" if scope.startswith("device") else "0"
-        assert page.locator("#host-summary .summary-card").nth(2).locator("strong").inner_text() == expected
+        assert page.locator("#host-summary .summary-card").nth(4).locator("strong").inner_text() == expected
         assert page.locator("#host-flows-tab-count").count() == 0
         assert page.evaluate("state.pages.hostFlows.items.length") == int(expected)
         if scope.startswith("device"):
@@ -3484,7 +3484,8 @@ def test_host_header_shows_full_device_addresses_in_chrome(theme: str) -> None:
         assert "Example device manufacturer" in heading.inner_text()
         assert "b8:7b:d4:97:ce:be" in heading.inner_text()
         assert heading.locator(".mac-badge").text_content() == "U"
-        assert "Current 0 / 5 · Peak 3.36 / 5" == page.locator("#host-score-pill").inner_text()
+        assert page.locator("#host-current-score strong").inner_text() == "0 / 5"
+        assert page.locator("#host-peak-score strong").inner_text() == "3.36 / 5"
         for width in (900, 1334, 1920):
             page.set_viewport_size({"width": width, "height": 1100})
             geometry = page.evaluate("""addresses => {
@@ -3501,7 +3502,7 @@ def test_host_header_shows_full_device_addresses_in_chrome(theme: str) -> None:
                         range.setStart(list.firstChild,start); range.setEnd(list.firstChild,start+ip.length);
                         return [...range.getClientRects()].every(fits);
                     }),
-                    identity:[...header.querySelectorAll('.host-label,.host-name,#host-subtitle,#host-score-pill')]
+                    identity:[...header.querySelectorAll('.host-label,.host-name,#host-subtitle')]
                         .every(node => fits(node.getBoundingClientRect())),
                     controls:[...header.querySelectorAll('button,select,input')]
                         .filter(node => !node.hidden && node.getClientRects().length)
@@ -3509,6 +3510,16 @@ def test_host_header_shows_full_device_addresses_in_chrome(theme: str) -> None:
             }""", addresses)
             assert all(geometry.values()), (width, geometry)
             assert address_list.bounding_box()["width"] > 400
+            assert page.evaluate("""() => {
+                const cards=[...byId('host-summary').children];
+                return cards[0].id==='host-current-score' && cards[1].id==='host-peak-score'
+                    && cards.slice(0,2).every(card => {
+                        const score=card.querySelector('.slips-score');
+                        const box=card.getBoundingClientRect();const value=score.getBoundingClientRect();
+                        return parseFloat(getComputedStyle(score).fontSize)>=23
+                            && value.left>=box.left && value.right<=box.right && box.right<=innerWidth;
+                    });
+            }"""), width
         page.set_viewport_size({"width": 1334, "height": 1100})
         page.screenshot(path=f"output/host-device-addresses-{theme}.png")
         rotated = addresses[:-1] + ["2001:db8:1234:abcd:aaaa:bbbb:cccc:dddd"]
@@ -4360,7 +4371,7 @@ def test_host_findings_range_and_saved_filters_in_chrome(
         assert page.locator("#host-evidence-search").input_value() == ""
         assert page.locator("#host-range").input_value() == "all"
         assert page.evaluate("state.host.evidence_count") == 1
-        assert "Peak 0.49" in page.locator("#host-score-pill").inner_text()
+        assert page.locator("#host-peak-score strong").inner_text() == "0.49 / 5"
         notice = page.locator("#host-activity-filter-notice")
         assert not notice.is_visible()
         page.locator("#host-evidence-threat").evaluate("node => { node.value='high_or_more'; node.dispatchEvent(new Event('change')); }")

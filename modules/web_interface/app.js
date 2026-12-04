@@ -9322,6 +9322,8 @@ function renderHostCards(host) {
   const findingsRange = byId("host-range").selectedOptions[0]?.textContent || "selected range";
   const findingsScope = `${findingsRange}${networkScoped ? " · current network" : ""}`;
   setSummaryCards([
+    ["Current score", slipsScore(host)],
+    ["Peak score", pastPeakSlipsScore(host)],
     [`Alerts · ${findingsScope}`, exactAggregates ? compact(host.alert_count) : "—"],
     [`Evidence · ${findingsScope}`, exactAggregates ? compact(host.evidence_count) : "—"],
     [networkScoped ? "Flows in / out · current network" : "Flows in / out", exactAggregates ? compact(host.load?.flows) : "—"],
@@ -9332,11 +9334,12 @@ function renderHostCards(host) {
       : `${compact(verifiedNetworks)} network${verifiedNetworks === 1 ? "" : "s"}`],
   ], "host-summary");
   const summaryCards = byId("host-summary").children;
-  summaryCards[2].append(text("small", `${compact(host.load?.inbound_flows)} in / ${compact(host.load?.outbound_flows)} out`));
-  summaryCards[3].append(text("small", `${formatBytes(host.load?.inbound_bytes)} in / ${formatBytes(host.load?.outbound_bytes)} out`));
-  const scorePill = byId("host-score-pill");
-  scorePill.replaceChildren(text("span", "Current "), slipsScore(host),
-    text("span", " · Peak "), pastPeakSlipsScore(host));
+  ["host-current-score", "host-peak-score"].forEach((id, index) => {
+    summaryCards[index].id = id;
+    summaryCards[index].classList.add("host-score-card");
+  });
+  summaryCards[4].append(text("small", `${compact(host.load?.inbound_flows)} in / ${compact(host.load?.outbound_flows)} out`));
+  summaryCards[5].append(text("small", `${formatBytes(host.load?.inbound_bytes)} in / ${formatBytes(host.load?.outbound_bytes)} out`));
   const identity = byId("host-identity");
   const editingCurrentHost = identity.dataset.profileIp === host.ip
     && identity.contains(document.activeElement)

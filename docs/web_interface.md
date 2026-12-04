@@ -1751,9 +1751,11 @@ and Evidence summary cards, peak score, highest evidence threat, score plot,
 and activity tables use that range and the current-network selection.
 Hiding whitelisted evidence also excludes it from the peak, threat,
 and evidence count. Select **Full run** to inspect earlier findings. The
-header separates the current active time-window score from the peak in the
-selected range. For a grouped device, the host header shows every associated IPv4
-and IPv6 address in full. It uses the available width and wraps addresses,
+first two summary boxes show **Current score** and **Peak score** in large,
+colored text, before alerts and traffic totals. Current score is the active
+time-window score; peak is the highest saved score in the selected range.
+Each value includes the alert threshold. For a grouped device, the host header
+shows every associated IPv4 and IPv6 address in full. It uses the available width and wraps addresses,
 identity details, and controls onto additional lines when needed. The address
 list updates when the host refreshes, including newly learned IPv6 addresses.
 

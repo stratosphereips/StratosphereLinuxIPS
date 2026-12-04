@@ -899,14 +899,15 @@ body.hosts-active main { max-width: none; padding: 0; }
 #host-networks-seen .host-clue-row { flex-direction: column; align-items: flex-start; gap: .1rem; }
 #host-networks-seen .host-clue-row > :first-child { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
 #host-networks-seen .host-clue-row small { white-space: normal; }
-#host-score-pill { flex: none; padding: .33rem .55rem; border: 1px solid #633039; border-radius: 5px; color: #ee9fa8; font-size: .72rem; }
-#host-score-pill .slips-score { min-width: 0; }
 .host-workspace-head .toolbar { max-width: 100%; margin-left: auto; flex-wrap: wrap; }
 .host-workspace-head .toolbar button, .host-workspace-head .toolbar select { min-width: 0; padding: .38rem .48rem; font-size: .71rem; }
-#host-detail-view > #host-summary { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .4rem; margin: .45rem .65rem; }
+#host-detail-view > #host-summary { grid-template-columns: repeat(8, minmax(0, 1fr)); gap: .4rem; margin: .45rem .65rem; }
 #host-detail-view > #host-summary .summary-card { min-height: 55px; padding: .5rem .65rem; }
 #host-detail-view > #host-summary .summary-card span { font-size: .69rem; }
 #host-detail-view > #host-summary .summary-card strong { margin-top: .12rem; font-size: 1.1rem; white-space: nowrap; }
+#host-detail-view > #host-summary .host-score-card { border-top: 3px solid var(--accent); }
+#host-detail-view > #host-summary .host-score-card strong { font-size: 1.45rem; }
+#host-detail-view > #host-summary .host-score-card .slips-score { min-width: 0; font-size: inherit; }
 #host-detail-view > #host-summary .summary-card small { display: block; overflow: hidden; color: var(--muted); font-size: .62rem; text-overflow: ellipsis; white-space: nowrap; }
 .host-workspace-grid { display: grid; min-height: 0; grid-template-columns: minmax(260px, 18%) minmax(440px, 1fr) minmax(220px, 16%); gap: .45rem; flex: 1; padding: 0 .65rem .55rem; }
 .host-workspace-grid figure { position: relative; }
@@ -981,11 +982,16 @@ body.hosts-active main { max-width: none; padding: 0; }
 .host-right-column .bar-row { font-size: .7rem; }
 .host-right-column .bar-meter { display: block; min-width: 2px; height: 4px; border-radius: 3px; background: var(--blue); }
 .host-right-column #host-traffic-status { font-size: .66rem; }
+@media (max-width: 1500px) {
+  #host-detail-view > #host-summary { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 @media (max-width: 1180px) {
   .hosts-toolbar { overflow-x: auto; }
   .host-workspace-grid { grid-template-columns: minmax(230px, 27%) minmax(400px, 1fr); }
   .host-right-column { display: none; }
-  #host-detail-view > #host-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  #host-detail-view > #host-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .host-workspace-grid.has-evidence { grid-template-columns: minmax(170px, 14%) minmax(240px, var(--host-evidence-list-width, 32%)) 8px minmax(320px, 1fr); }
 .host-workspace-grid.has-evidence > .host-right-column { display: none; }
@@ -1496,7 +1502,7 @@ body.overview-active main { max-width: none; padding: 1rem 1.15rem .75rem; }
 [data-theme="light"] .alerts-pane-divider, [data-theme="light"] .evidence-pane-divider { border-color: #b7cad5; background: #dbe6ed; }
 [data-theme="light"] .alerts-pane-divider::after { background: #8aa7b8; }
 [data-theme="light"] .hosts-list-table, [data-theme="light"] .hosts-list-footer, [data-theme="light"] .evidence-flow-table th, [data-theme="light"] .evidence-flow-table td { border-color: var(--line); }
-[data-theme="light"] #host-score-pill, [data-theme="light"] .evidence-detail-alert-count { border-color: #e9bac4; color: var(--danger); }
+[data-theme="light"] .evidence-detail-alert-count { border-color: #e9bac4; color: var(--danger); }
 [data-theme="light"] .host-left-column .host-clue-row { border-color: var(--line); }
 [data-theme="light"] .evidence-active-type { background: #e1f4ec; }
 [data-theme="light"] .evidence-right-panel, [data-theme="light"] .evidence-detail-banner, [data-theme="light"] .evidence-detail-flows > .investigation-section-head, [data-theme="light"] .evidence-detail-flow-list > .flow-card, [data-theme="light"] .evidence-detail-side .surface, [data-theme="light"] .evidence-detail-stats .investigation-stat { background: #ffffff; border-color: var(--line); }
