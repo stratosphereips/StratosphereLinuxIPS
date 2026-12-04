@@ -2,12 +2,12 @@
 # SPDX-FileCopyrightText: 2026 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
 """
-Create a local HTML report from anomaly_detection_https.log.
+Create a local HTML report from https_anomaly_detector.log.
 
 Usage:
-  python3 modules/anomaly_detection_https/analyze_ad_log.py \
-    --log output/.../anomaly_detection_https.log \
-    --out output/.../anomaly_detection_https_report.html
+  python3 modules/https_anomaly_detector/analyze_ad_log.py \
+    --log output/.../https_anomaly_detector.log \
+    --out output/.../https_anomaly_detector_report.html
 """
 
 from __future__ import annotations
@@ -49,11 +49,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--log",
         required=True,
-        help="Path to anomaly_detection_https.log",
+        help="Path to https_anomaly_detector.log",
     )
     parser.add_argument(
         "--out",
-        default="anomaly_detection_https_report.html",
+        default="https_anomaly_detector_report.html",
         help="Output HTML path",
     )
     return parser.parse_args()
@@ -108,7 +108,10 @@ def parse_log(log_path: Path) -> List[Event]:
             )
     return sorted(
         events,
-        key=lambda e: (e.event_ts is None, e.event_ts if e.event_ts is not None else 0.0),
+        key=lambda e: (
+            e.event_ts is None,
+            e.event_ts if e.event_ts is not None else 0.0,
+        ),
     )
 
 
@@ -504,7 +507,9 @@ def svg_polyline_chart(
 
     # series polylines + hoverable points
     for name, vals in series_map.items():
-        pts = " ".join(f"{x_at(j):.1f},{y_at(v):.1f}" for j, v in enumerate(vals))
+        pts = " ".join(
+            f"{x_at(j):.1f},{y_at(v):.1f}" for j, v in enumerate(vals)
+        )
         color = colors.get(name, "#2563eb")
         lines.append(
             f'<polyline points="{pts}" fill="none" stroke="{color}" '
@@ -571,12 +576,12 @@ def svg_polyline_chart(
         )
 
     svg = (
-        f'<h3>{escape(title)}</h3>'
+        f"<h3>{escape(title)}</h3>"
         f'<svg id="{chart_id}" class="ad-chart" width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
         f'xmlns="http://www.w3.org/2000/svg" role="img">'
         + "".join(lines)
         + "</svg>"
-        + f'<div class="small chart-controls">Use mouse wheel to zoom, drag to pan, Shift+drag to zoom X, double-click to reset.</div>'
+        + '<div class="small chart-controls">Use mouse wheel to zoom, drag to pan, Shift+drag to zoom X, double-click to reset.</div>'
     )
     return svg
 
@@ -808,9 +813,13 @@ def build_html(
         "Detections Over Time (by confidence)",
         labels,
         {
-            "detections_total": series.get("detections_total", [0] * len(labels)),
+            "detections_total": series.get(
+                "detections_total", [0] * len(labels)
+            ),
             "detection_high": series.get("detection_high", [0] * len(labels)),
-            "detection_medium": series.get("detection_medium", [0] * len(labels)),
+            "detection_medium": series.get(
+                "detection_medium", [0] * len(labels)
+            ),
             "detection_low": series.get("detection_low", [0] * len(labels)),
         },
         colors={
@@ -832,7 +841,9 @@ def build_html(
         "Hourly Detection Events Over Time",
         labels,
         {
-            "hourly_detection": series.get("hourly_detection", [0] * len(labels)),
+            "hourly_detection": series.get(
+                "hourly_detection", [0] * len(labels)
+            ),
             "flow_detection": series.get("flow_detection", [0] * len(labels)),
         },
         colors={"hourly_detection": "#7c3aed", "flow_detection": "#ef4444"},
@@ -858,7 +869,8 @@ def build_html(
         {
             k: v
             for k, v in feature_series.items()
-            if k in (
+            if k
+            in (
                 "ssl_flows",
                 "unique_servers",
                 "new_servers",
@@ -912,9 +924,7 @@ def build_html(
     recent_rows = []
     for e in recent:
         event_ts_str = (
-            to_human_ts(float(e.event_ts))
-            if e.event_ts is not None
-            else "n/a"
+            to_human_ts(float(e.event_ts)) if e.event_ts is not None else "n/a"
         )
         recent_rows.append(
             (

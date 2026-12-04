@@ -1,6 +1,6 @@
 # HTTPS Anomaly Detection Module
 
-This document describes how the `anomaly_detection_https` module detects anomalies from TLS/HTTPS traffic in Slips.
+This document describes how the `https_anomaly_detector` module detects anomalies from TLS/HTTPS traffic in Slips.
 
 ![HTTPS anomaly detection example](images/Slips-AD-example.png)
 
@@ -232,7 +232,7 @@ For example:
 
 ## Configuration keys
 
-Set these under `anomaly_detection_https` in `config/slips.yaml`, or in the file
+Set these under `https_anomaly_detector` in `config/slips.yaml`, or in the file
 passed with `-c`, and restart Slips. The
 [service anomaly detector](service_anomaly_detection.md) has its own section.
 

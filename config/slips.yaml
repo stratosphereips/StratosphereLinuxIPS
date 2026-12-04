@@ -1147,7 +1147,7 @@ service_anomaly_detector:
   seconds_between_saves: 30
 
 #############################
-anomaly_detection_https:
+https_anomaly_detector:
   # Hours with HTTPS traffic to learn per computer before reporting. Whole numbers only, 0 = no training.
   training_hours: 2
   # - welford: all training values weigh the same.

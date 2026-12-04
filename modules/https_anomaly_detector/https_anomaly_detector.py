@@ -226,7 +226,7 @@ class HostState:
 
 
 class AnomalyDetectionHTTPS(IModule):
-    name = "anomaly_detection_https"
+    name = "https_anomaly_detector"
     description = (
         "HTTPS anomaly detector with hourly adaptive baselines and "
         "flow-level checks."
@@ -237,7 +237,7 @@ class AnomalyDetectionHTTPS(IModule):
         self.classifier = FlowClassifier()
         self.read_configuration()
         self.operational_log_path = self.get_module_specific_output_path(
-            "anomaly_detection_https.log"
+            "https_anomaly_detector.log"
         )
         self.operational_log = RotatingTextLog(
             Path(self.operational_log_path), self.log_rotation_policy

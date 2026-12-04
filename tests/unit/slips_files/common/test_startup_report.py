@@ -39,7 +39,7 @@ def test_format_started_line_pads_columns_consistently():
     ):
         short_kind = format_started_line("main", 1, 19, 1, "d")
         long_kind = format_started_line(
-            "anomaly_detection_https", 1, 19, 1, "d"
+            "https_anomaly_detector", 1, 19, 1, "d"
         )
 
     # the pid column (and everything after it) starts at the same

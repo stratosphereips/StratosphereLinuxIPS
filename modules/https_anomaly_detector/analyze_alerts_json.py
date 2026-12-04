@@ -8,7 +8,7 @@ Hierarchy:
   index (IPs) -> IP pages (evidences) -> evidence pages (related flows)
 
 Usage:
-  python3 modules/anomaly_detection_https/analyze_alerts_json.py \
+  python3 modules/https_anomaly_detector/analyze_alerts_json.py \
     --alerts /path/to/alerts.json \
     --flows /path/to/flows.sqlite \
     --out-dir /path/to/alerts_site
@@ -166,11 +166,17 @@ class EvidenceRecord:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Generate offline report from alerts.json + flows.sqlite")
-    parser.add_argument("--alerts", required=True, help="Path to alerts.json (JSON lines).")
+    parser = argparse.ArgumentParser(
+        description="Generate offline report from alerts.json + flows.sqlite"
+    )
+    parser.add_argument(
+        "--alerts", required=True, help="Path to alerts.json (JSON lines)."
+    )
     parser.add_argument("--flows", required=True, help="Path to flows.sqlite.")
     parser.add_argument("--out-dir", required=True, help="Output folder.")
-    parser.add_argument("--ip-page-size", type=int, default=600, help="Evidences per IP page.")
+    parser.add_argument(
+        "--ip-page-size", type=int, default=600, help="Evidences per IP page."
+    )
     parser.add_argument(
         "--max-string-len",
         type=int,
@@ -249,7 +255,12 @@ def parse_alerts(alerts_path: Path) -> List[EvidenceRecord]:
 def sort_records(records: List[EvidenceRecord]) -> List[EvidenceRecord]:
     return sorted(
         records,
-        key=lambda r: (-THREAT_RANK.get(r.severity, 0), -r.confidence, r.start_time, r.event_id),
+        key=lambda r: (
+            -THREAT_RANK.get(r.severity, 0),
+            -r.confidence,
+            r.start_time,
+            r.event_id,
+        ),
     )
 
 
@@ -264,7 +275,9 @@ def trim_value(value: Any, max_string_len: int) -> Any:
         return value[:max_string_len] + "..."
     if isinstance(value, list):
         if len(value) > 10:
-            return [trim_value(v, max_string_len) for v in value[:10]] + [f"... ({len(value)} total)"]
+            return [trim_value(v, max_string_len) for v in value[:10]] + [
+                f"... ({len(value)} total)"
+            ]
         return [trim_value(v, max_string_len) for v in value]
     if isinstance(value, dict):
         out: Dict[str, Any] = {}
@@ -274,12 +287,16 @@ def trim_value(value: Any, max_string_len: int) -> Any:
     return value
 
 
-def compact_flow(flow_obj: Dict[str, Any], max_string_len: int) -> Dict[str, Any]:
+def compact_flow(
+    flow_obj: Dict[str, Any], max_string_len: int
+) -> Dict[str, Any]:
     # Keep all decoded keys so protocol-specific fields (e.g. DNS query) are not lost.
     return trim_value(flow_obj, max_string_len)
 
 
-def fetch_flow_data(sqlite_path: Path, uids: List[str], max_string_len: int) -> Dict[str, List[Dict[str, Any]]]:
+def fetch_flow_data(
+    sqlite_path: Path, uids: List[str], max_string_len: int
+) -> Dict[str, List[Dict[str, Any]]]:
     by_uid: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     if not uids:
         return by_uid
@@ -437,12 +454,17 @@ def build_index_page(
     now = datetime.now(tz=timezone.utc).isoformat().replace("+00:00", "Z")
 
     rows = []
-    for ip, ip_records in sorted(records_by_ip.items(), key=lambda kv: len(kv[1]), reverse=True):
+    for ip, ip_records in sorted(
+        records_by_ip.items(), key=lambda kv: len(kv[1]), reverse=True
+    ):
         ctr = Counter(r.severity for r in ip_records)
-        ip_avg = sum(r.confidence for r in ip_records) / max(1, len(ip_records))
+        ip_avg = sum(r.confidence for r in ip_records) / max(
+            1, len(ip_records)
+        )
         page_count = max(1, math.ceil(len(ip_records) / ip_page_size))
         pages = " ".join(
-            f"<a href='ip/{escape(ip_slug(ip))}_p{p}.html'>p{p}</a>" for p in range(1, page_count + 1)
+            f"<a href='ip/{escape(ip_slug(ip))}_p{p}.html'>p{p}</a>"
+            for p in range(1, page_count + 1)
         )
         rows.append(
             "<tr>"
@@ -471,11 +493,17 @@ def build_index_page(
     write_text(out_dir / "index.html", html)
 
 
-def paginate(items: List[EvidenceRecord], size: int) -> List[List[EvidenceRecord]]:
+def paginate(
+    items: List[EvidenceRecord], size: int
+) -> List[List[EvidenceRecord]]:
     return [items[i : i + size] for i in range(0, len(items), size)]
 
 
-def build_ip_pages(out_dir: Path, records_by_ip: Dict[str, List[EvidenceRecord]], ip_page_size: int):
+def build_ip_pages(
+    out_dir: Path,
+    records_by_ip: Dict[str, List[EvidenceRecord]],
+    ip_page_size: int,
+):
     for ip, ip_records in records_by_ip.items():
         ip_pages = paginate(ip_records, ip_page_size)
         slug = ip_slug(ip)
@@ -551,9 +579,8 @@ def build_evidence_pages(
             for group_key, group_items in sorted(grouped.items()):
                 table_name, flow_kind = group_key.split(":", 1)
                 cols = ordered_columns_for_records(group_items)
-                header_cols = (
-                    "<th>Profile</th><th>Timewindow</th>"
-                    + "".join(f"<th>{escape(FLOW_LABELS.get(c, c))}</th>" for c in cols)
+                header_cols = "<th>Profile</th><th>Timewindow</th>" + "".join(
+                    f"<th>{escape(FLOW_LABELS.get(c, c))}</th>" for c in cols
                 )
                 rows = []
                 for item in group_items:
@@ -562,7 +589,10 @@ def build_evidence_pages(
                         "<tr>"
                         f"<td>{escape(str(item.get('profileid', '')))}</td>"
                         f"<td>{escape(str(item.get('twid', '')))}</td>"
-                        + "".join(f"<td>{render_cell_value(flow_obj.get(c))}</td>" for c in cols)
+                        + "".join(
+                            f"<td>{render_cell_value(flow_obj.get(c))}</td>"
+                            for c in cols
+                        )
                         + "</tr>"
                     )
 
@@ -576,7 +606,9 @@ def build_evidence_pages(
                     + "</tbody></table></div>"
                 )
 
-            flow_sections.append("<div class='card'>" + "".join(uid_blocks) + "</div>")
+            flow_sections.append(
+                "<div class='card'>" + "".join(uid_blocks) + "</div>"
+            )
 
         if not flow_sections:
             flow_sections.append("<p>No UIDs in this evidence.</p>")
@@ -620,13 +652,19 @@ def main():
         records_by_ip[rec.src_ip].append(rec)
         all_uids.extend(rec.uids)
 
-    flows_by_uid = fetch_flow_data(sqlite_path, all_uids, max_string_len=max(16, args.max_string_len))
+    flows_by_uid = fetch_flow_data(
+        sqlite_path, all_uids, max_string_len=max(16, args.max_string_len)
+    )
 
     page_size = max(1, args.ip_page_size)
     write_assets(out_dir)
-    build_index_page(out_dir, alerts_path, sqlite_path, records, records_by_ip, page_size)
+    build_index_page(
+        out_dir, alerts_path, sqlite_path, records, records_by_ip, page_size
+    )
     build_ip_pages(out_dir, records_by_ip, page_size)
-    build_evidence_pages(out_dir, records, flows_by_uid, page_size, records_by_ip)
+    build_evidence_pages(
+        out_dir, records, flows_by_uid, page_size, records_by_ip
+    )
 
     print(f"Site written to: {out_dir}")
     print(f"Open: {out_dir / 'index.html'}")

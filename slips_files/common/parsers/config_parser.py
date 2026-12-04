@@ -1145,7 +1145,7 @@ class ConfigParser(object):
 
     def https_anomaly_training_hours(self) -> int:
         training_hours = self.read_configuration(
-            "anomaly_detection_https", "training_hours", 24
+            "https_anomaly_detector", "training_hours", 24
         )
         try:
             training_hours = int(training_hours)
@@ -1155,7 +1155,7 @@ class ConfigParser(object):
 
     def https_anomaly_training_alpha(self) -> float:
         alpha = self.read_configuration(
-            "anomaly_detection_https", "training_alpha", 1.0
+            "https_anomaly_detector", "training_alpha", 1.0
         )
         try:
             alpha = float(alpha)
@@ -1165,7 +1165,7 @@ class ConfigParser(object):
 
     def https_anomaly_training_fit_method(self) -> str:
         method = self.read_configuration(
-            "anomaly_detection_https", "training_fit_method", "welford"
+            "https_anomaly_detector", "training_fit_method", "welford"
         )
         method = str(method).strip().lower()
         if method not in ("welford", "ewma"):
@@ -1174,7 +1174,7 @@ class ConfigParser(object):
 
     def https_anomaly_hourly_zscore_thr(self) -> float:
         threshold = self.read_configuration(
-            "anomaly_detection_https", "hourly_zscore_threshold", 3.0
+            "https_anomaly_detector", "hourly_zscore_threshold", 3.0
         )
         try:
             threshold = float(threshold)
@@ -1184,7 +1184,7 @@ class ConfigParser(object):
 
     def https_anomaly_flow_zscore_thr(self) -> float:
         threshold = self.read_configuration(
-            "anomaly_detection_https", "flow_zscore_threshold", 3.5
+            "https_anomaly_detector", "flow_zscore_threshold", 3.5
         )
         try:
             threshold = float(threshold)
@@ -1194,7 +1194,7 @@ class ConfigParser(object):
 
     def https_anomaly_adapt_score_thr(self) -> float:
         threshold = self.read_configuration(
-            "anomaly_detection_https", "adaptation_score_threshold", 2.0
+            "https_anomaly_detector", "adaptation_score_threshold", 2.0
         )
         try:
             threshold = float(threshold)
@@ -1204,7 +1204,7 @@ class ConfigParser(object):
 
     def https_anomaly_baseline_alpha(self) -> float:
         alpha = self.read_configuration(
-            "anomaly_detection_https", "baseline_alpha", 0.1
+            "https_anomaly_detector", "baseline_alpha", 0.1
         )
         try:
             alpha = float(alpha)
@@ -1214,7 +1214,7 @@ class ConfigParser(object):
 
     def https_anomaly_drift_alpha(self) -> float:
         alpha = self.read_configuration(
-            "anomaly_detection_https", "drift_alpha", 0.05
+            "https_anomaly_detector", "drift_alpha", 0.05
         )
         try:
             alpha = float(alpha)
@@ -1224,7 +1224,7 @@ class ConfigParser(object):
 
     def https_anomaly_suspicious_alpha(self) -> float:
         alpha = self.read_configuration(
-            "anomaly_detection_https", "suspicious_alpha", 0.005
+            "https_anomaly_detector", "suspicious_alpha", 0.005
         )
         try:
             alpha = float(alpha)
@@ -1234,7 +1234,7 @@ class ConfigParser(object):
 
     def https_anomaly_min_baseline_points(self) -> int:
         points = self.read_configuration(
-            "anomaly_detection_https", "min_baseline_points", 6
+            "https_anomaly_detector", "min_baseline_points", 6
         )
         try:
             points = int(points)
@@ -1244,7 +1244,7 @@ class ConfigParser(object):
 
     def https_anomaly_max_small_flow_anomalies(self) -> int:
         threshold = self.read_configuration(
-            "anomaly_detection_https", "max_small_flow_anomalies", 1
+            "https_anomaly_detector", "max_small_flow_anomalies", 1
         )
         try:
             threshold = int(threshold)
@@ -1254,7 +1254,7 @@ class ConfigParser(object):
 
     def https_anomaly_ja3_min_variants_per_server(self) -> int:
         threshold = self.read_configuration(
-            "anomaly_detection_https", "ja3_min_variants_per_server", 3
+            "https_anomaly_detector", "ja3_min_variants_per_server", 3
         )
         try:
             threshold = int(threshold)
@@ -1264,7 +1264,7 @@ class ConfigParser(object):
 
     def https_anomaly_use_adwin_drift(self) -> bool:
         value = self.read_configuration(
-            "anomaly_detection_https", "use_adwin_drift", True
+            "https_anomaly_detector", "use_adwin_drift", True
         )
         if isinstance(value, bool):
             return value
@@ -1272,7 +1272,7 @@ class ConfigParser(object):
 
     def https_anomaly_adwin_delta(self) -> float:
         delta = self.read_configuration(
-            "anomaly_detection_https", "adwin_delta", 0.01
+            "https_anomaly_detector", "adwin_delta", 0.01
         )
         try:
             delta = float(delta)
@@ -1282,7 +1282,7 @@ class ConfigParser(object):
 
     def https_anomaly_adwin_clock(self) -> int:
         clock = self.read_configuration(
-            "anomaly_detection_https", "adwin_clock", 1
+            "https_anomaly_detector", "adwin_clock", 1
         )
         try:
             clock = int(clock)
@@ -1292,7 +1292,7 @@ class ConfigParser(object):
 
     def https_anomaly_adwin_grace_period(self) -> int:
         grace = self.read_configuration(
-            "anomaly_detection_https", "adwin_grace_period", 5
+            "https_anomaly_detector", "adwin_grace_period", 5
         )
         try:
             grace = int(grace)
@@ -1302,7 +1302,7 @@ class ConfigParser(object):
 
     def https_anomaly_adwin_min_window_length(self) -> int:
         min_win = self.read_configuration(
-            "anomaly_detection_https", "adwin_min_window_length", 5
+            "https_anomaly_detector", "adwin_min_window_length", 5
         )
         try:
             min_win = int(min_win)
@@ -1312,7 +1312,7 @@ class ConfigParser(object):
 
     def https_anomaly_empirical_threshold_quantile(self) -> float:
         value = self.read_configuration(
-            "anomaly_detection_https", "empirical_threshold_quantile", 0.995
+            "https_anomaly_detector", "empirical_threshold_quantile", 0.995
         )
         try:
             value = float(value)
@@ -1322,7 +1322,7 @@ class ConfigParser(object):
 
     def https_anomaly_log_verbosity(self) -> int:
         verbosity = self.read_configuration(
-            "anomaly_detection_https", "log_verbosity", 3
+            "https_anomaly_detector", "log_verbosity", 3
         )
         try:
             verbosity = int(verbosity)
@@ -1332,7 +1332,7 @@ class ConfigParser(object):
 
     def https_anomaly_log_emojis(self) -> bool:
         value = self.read_configuration(
-            "anomaly_detection_https", "log_emojis", True
+            "https_anomaly_detector", "log_emojis", True
         )
         if isinstance(value, bool):
             return value
@@ -1340,7 +1340,7 @@ class ConfigParser(object):
 
     def https_anomaly_log_colors(self) -> bool:
         value = self.read_configuration(
-            "anomaly_detection_https", "log_colors", True
+            "https_anomaly_detector", "log_colors", True
         )
         if isinstance(value, bool):
             return value

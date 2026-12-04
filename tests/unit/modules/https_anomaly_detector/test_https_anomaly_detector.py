@@ -7,7 +7,7 @@ import pytest
 
 from tests.module_factory import ModuleFactory
 
-from modules.anomaly_detection_https.anomaly_detection_https import (
+from modules.https_anomaly_detector.https_anomaly_detector import (
     AnomalyDetectionHTTPS,
 )
 from slips_files.core.structures.evidence import EvidenceType, ThreatLevel
@@ -49,7 +49,7 @@ def test_https_anomaly_module_is_instantiable_and_subscribes_to_new_ssl(
             "slips_files.common.abstracts.imodule.DBManager", return_value=db
         ),
         patch(
-            "modules.anomaly_detection_https.anomaly_detection_https.ConfigParser",
+            "modules.https_anomaly_detector.https_anomaly_detector.ConfigParser",
             return_value=conf,
         ),
     ):
@@ -66,10 +66,10 @@ def test_https_anomaly_module_is_instantiable_and_subscribes_to_new_ssl(
         module._setup()
 
     assert isinstance(module, AnomalyDetectionHTTPS)
-    assert module.output_dir == str(tmp_path / "anomaly_detection_https")
+    assert module.output_dir == str(tmp_path / "https_anomaly_detector")
     assert module.parent_output_dir == str(tmp_path)
     assert module.operational_log_path == str(
-        tmp_path / "anomaly_detection_https" / "anomaly_detection_https.log"
+        tmp_path / "https_anomaly_detector" / "https_anomaly_detector.log"
     )
 
     module.subscribe_to_channels()
@@ -139,7 +139,7 @@ def _create_https_anomaly_module(tmp_path):
             return_value=db,
         ),
         patch(
-            "modules.anomaly_detection_https.anomaly_detection_https.ConfigParser",
+            "modules.https_anomaly_detector.https_anomaly_detector.ConfigParser",
             return_value=conf,
         ),
     ):

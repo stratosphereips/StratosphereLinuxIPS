@@ -1,4 +1,4 @@
-# Anomaly Detection HTTPS Module
+# HTTPS Anomaly Detector Module
 
 ## Overview
 
@@ -12,7 +12,7 @@ It combines:
 
 The implementation lives in:
 
-- `modules/anomaly_detection_https/anomaly_detection_https.py`
+- `modules/https_anomaly_detector/https_anomaly_detector.py`
 
 - `modules/service_anomaly_detector/utils.py`: quantile and median calculations,
   shared with the service anomaly detector. Learning, change detection and
@@ -144,7 +144,7 @@ JA3 client fingerprints are handled as an hourly statistical feature
 
 Flow anomalies are logged as text lines with a JSON metrics payload in:
 
-- `anomaly_detection_https.log` with event type `flow_detection`.
+- `https_anomaly_detector.log` with event type `flow_detection`.
 
 
 ### 5) Hourly anomaly checks
@@ -383,7 +383,7 @@ Empirical threshold calibration (when `training_hours > 0`):
   of `24` and `0.1`.
 
 ```yaml
-anomaly_detection_https:
+https_anomaly_detector:
   training_hours: 24
   training_fit_method: welford
   training_alpha: 1.0
@@ -408,7 +408,7 @@ anomaly_detection_https:
 
 The module writes one operational log file in the current Slips output directory:
 
-1. `anomaly_detection_https.log`
+1. `https_anomaly_detector.log`
    - line-based operational events,
    - includes wall-clock timestamp and traffic timestamp,
    - includes event type, clear message, and JSON metrics payload.
@@ -418,7 +418,7 @@ The module writes one operational log file in the current Slips output directory
 Use these config keys:
 
 ```yaml
-anomaly_detection_https:
+https_anomaly_detector:
   log_verbosity: 3
 ```
 
@@ -595,9 +595,9 @@ If detector misses changes:
 Use the included script to generate a local HTML analysis dashboard from the module log:
 
 ```bash
-python3 modules/anomaly_detection_https/analyze_ad_log.py \
-  --log output/<run>/anomaly_detection_https.log \
-  --out output/<run>/anomaly_detection_https_report.html
+python3 modules/https_anomaly_detector/analyze_ad_log.py \
+  --log output/<run>/https_anomaly_detector.log \
+  --out output/<run>/https_anomaly_detector_report.html
 ```
 
 What it generates:
@@ -618,4 +618,4 @@ What it generates:
 - auto-generated "What Happened" explanation,
 - recent events table with parsed metrics.
 
-Open the generated `anomaly_detection_https_report.html` in a web browser.
+Open the generated `https_anomaly_detector_report.html` in a web browser.

@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from modules.anomaly_detection_https.anomaly_detection_https import EWMAStats
+from modules.https_anomaly_detector.https_anomaly_detector import EWMAStats
 from modules.service_anomaly_detector.utils import (
     get_quantile,
     get_median_and_spread,
