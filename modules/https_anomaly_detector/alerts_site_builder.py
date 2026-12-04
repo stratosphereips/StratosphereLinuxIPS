@@ -8,7 +8,7 @@ Hierarchy:
   index (IPs) -> IP pages (evidences) -> evidence pages (related flows)
 
 Usage:
-  python3 modules/https_anomaly_detector/analyze_alerts_json.py \
+  python3 modules/https_anomaly_detector/alerts_site_builder.py \
     --alerts /path/to/alerts.json \
     --flows /path/to/flows.sqlite \
     --out-dir /path/to/alerts_site

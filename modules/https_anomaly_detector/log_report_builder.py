@@ -5,7 +5,7 @@
 Create a local HTML report from https_anomaly_detector.log.
 
 Usage:
-  python3 modules/https_anomaly_detector/analyze_ad_log.py \
+  python3 modules/https_anomaly_detector/log_report_builder.py \
     --log output/.../https_anomaly_detector.log \
     --out output/.../https_anomaly_detector_report.html
 """

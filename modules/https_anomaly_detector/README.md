@@ -595,8 +595,8 @@ If detector misses changes:
 Use the included script to generate a local HTML analysis dashboard from the module log:
 
 ```bash
-python3 modules/https_anomaly_detector/analyze_ad_log.py \
-  --log output/<run>/https_anomaly_detector.log \
+python3 modules/https_anomaly_detector/log_report_builder.py \
+  --log output/<run>/https_anomaly_detector/https_anomaly_detector.log \
   --out output/<run>/https_anomaly_detector_report.html
 ```
 
