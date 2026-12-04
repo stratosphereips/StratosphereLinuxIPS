@@ -142,7 +142,7 @@ An update of both models, excluding labelling, fits in a working day.
 
 4. **New base models are part of maintenance.** The same data and recipe moved from Qwen2.5-1.5B to Qwen3.5-0.8B with equal quality at half the size; each new small model family is a candidate update.
 
-5. **Model benchmarks are not enough; the integration has to be tested too.** Running Slips end to end on the Pi with the recommended model showed that the model answered correctly, but Slips lost the summaries when analyzing a file, because its LLM modules are stopped before the alerts are produced and before the replies arrive. No model benchmark could have found this. It was reported with a proposed fix ([Slips #2239](https://github.com/stratosphereips/StratosphereLinuxIPS/issues/2239)), and an end-to-end run is now part of the evaluation gate and of every Slips update.
+5. **Model benchmarks are not enough; the integration has to be tested too.** Running Slips end to end on the Pi with the recommended model showed that the model answered correctly, but Slips lost the summaries when analyzing a file, because its LLM modules are stopped before the alerts are produced and before the replies arrive. No model benchmark could have found this. It was reported ([Slips #2239](https://github.com/stratosphereips/StratosphereLinuxIPS/issues/2239)) and fixed in Slips ([#2240](https://github.com/stratosphereips/StratosphereLinuxIPS/pull/2240)), and an end-to-end run is now part of the evaluation gate and of every Slips update.
 
 ---
 
