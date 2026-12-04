@@ -152,7 +152,7 @@ COMMON_COLUMN_ORDER = [
 
 
 @dataclass
-class EvidenceRecord:
+class AlertEvidenceRecord:
     idx: int
     event_id: str
     start_time: str
@@ -213,8 +213,8 @@ def first_ip(field: Any) -> str:
     return "unknown"
 
 
-def parse_alerts(alerts_path: Path) -> List[EvidenceRecord]:
-    records: List[EvidenceRecord] = []
+def parse_alerts(alerts_path: Path) -> List[AlertEvidenceRecord]:
+    records: List[AlertEvidenceRecord] = []
     with alerts_path.open("r", encoding="utf-8", errors="replace") as handle:
         for i, line in enumerate(handle, start=1):
             line = line.strip()
@@ -236,7 +236,7 @@ def parse_alerts(alerts_path: Path) -> List[EvidenceRecord]:
             confidence = max(0.0, min(1.0, confidence))
 
             records.append(
-                EvidenceRecord(
+                AlertEvidenceRecord(
                     idx=i,
                     event_id=str(obj.get("ID", f"event_{i}")),
                     start_time=str(obj.get("StartTime", "")),
@@ -252,7 +252,9 @@ def parse_alerts(alerts_path: Path) -> List[EvidenceRecord]:
     return records
 
 
-def sort_records(records: List[EvidenceRecord]) -> List[EvidenceRecord]:
+def sort_records(
+    records: List[AlertEvidenceRecord],
+) -> List[AlertEvidenceRecord]:
     return sorted(
         records,
         key=lambda r: (
@@ -352,7 +354,7 @@ def ip_slug(ip: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_.-]", "_", ip)
 
 
-def evidence_slug(rec: EvidenceRecord) -> str:
+def evidence_slug(rec: AlertEvidenceRecord) -> str:
     safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", rec.event_id)[:40]
     return f"ev_{rec.idx:07d}_{safe_id}"
 
@@ -445,8 +447,8 @@ def build_index_page(
     out_dir: Path,
     alerts_path: Path,
     sqlite_path: Path,
-    records: List[EvidenceRecord],
-    records_by_ip: Dict[str, List[EvidenceRecord]],
+    records: List[AlertEvidenceRecord],
+    records_by_ip: Dict[str, List[AlertEvidenceRecord]],
     ip_page_size: int,
 ):
     threat_counts = Counter(r.severity for r in records)
@@ -494,14 +496,14 @@ def build_index_page(
 
 
 def paginate(
-    items: List[EvidenceRecord], size: int
-) -> List[List[EvidenceRecord]]:
+    items: List[AlertEvidenceRecord], size: int
+) -> List[List[AlertEvidenceRecord]]:
     return [items[i : i + size] for i in range(0, len(items), size)]
 
 
 def build_ip_pages(
     out_dir: Path,
-    records_by_ip: Dict[str, List[EvidenceRecord]],
+    records_by_ip: Dict[str, List[AlertEvidenceRecord]],
     ip_page_size: int,
 ):
     for ip, ip_records in records_by_ip.items():
@@ -548,10 +550,10 @@ def build_ip_pages(
 
 def build_evidence_pages(
     out_dir: Path,
-    records: List[EvidenceRecord],
+    records: List[AlertEvidenceRecord],
     flows_by_uid: Dict[str, List[Dict[str, Any]]],
     ip_page_size: int,
-    records_by_ip: Dict[str, List[EvidenceRecord]],
+    records_by_ip: Dict[str, List[AlertEvidenceRecord]],
 ):
     ip_page_map: Dict[int, int] = {}
     for ip, ip_records in records_by_ip.items():
@@ -646,7 +648,7 @@ def main():
         raise FileNotFoundError(f"flows sqlite not found: {sqlite_path}")
 
     records = sort_records(parse_alerts(alerts_path))
-    records_by_ip: Dict[str, List[EvidenceRecord]] = defaultdict(list)
+    records_by_ip: Dict[str, List[AlertEvidenceRecord]] = defaultdict(list)
     all_uids: List[str] = []
     for rec in records:
         records_by_ip[rec.src_ip].append(rec)

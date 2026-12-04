@@ -2,7 +2,7 @@
 
 ## Overview
 
-`AnomalyDetectionHTTPS` is a stateful, host-centric anomaly detector for TLS/HTTPS behavior in Slips.
+`HTTPSAnomalyDetector` is a stateful, host-centric anomaly detector for TLS/HTTPS behavior in Slips.
 
 It combines:
 
@@ -86,13 +86,13 @@ Note:
 
 The model state is per `profileid`:
 
-- current hour bucket,
+- the current hour (`HourlyHTTPSActivity`),
 - known servers set,
 - known JA3 / JA3S sets,
 - per-feature moment models (Welford fit in training, EWMA adaptation post-training),
 - per-server byte models (same two-stage update policy).
 
-Each hour bucket aggregates:
+Each hour adds up:
 
 - `ssl_flows`: count of SSL flows in the hour,
 - `servers`: unique servers seen this hour,

@@ -8,7 +8,7 @@ import pytest
 from tests.module_factory import ModuleFactory
 
 from modules.https_anomaly_detector.https_anomaly_detector import (
-    AnomalyDetectionHTTPS,
+    HTTPSAnomalyDetector,
 )
 from slips_files.core.structures.evidence import EvidenceType, ThreatLevel
 
@@ -53,7 +53,7 @@ def test_https_anomaly_module_is_instantiable_and_subscribes_to_new_ssl(
             return_value=conf,
         ),
     ):
-        module = AnomalyDetectionHTTPS(
+        module = HTTPSAnomalyDetector(
             logger=Mock(),
             output_dir=str(tmp_path),
             redis_port=6379,
@@ -65,7 +65,7 @@ def test_https_anomaly_module_is_instantiable_and_subscribes_to_new_ssl(
         )
         module._setup()
 
-    assert isinstance(module, AnomalyDetectionHTTPS)
+    assert isinstance(module, HTTPSAnomalyDetector)
     assert module.output_dir == str(tmp_path / "https_anomaly_detector")
     assert module.parent_output_dir == str(tmp_path)
     assert module.operational_log_path == str(
@@ -143,7 +143,7 @@ def _create_https_anomaly_module(tmp_path):
             return_value=conf,
         ),
     ):
-        module = AnomalyDetectionHTTPS(
+        module = HTTPSAnomalyDetector(
             logger=Mock(),
             output_dir=str(tmp_path),
             redis_port=6379,

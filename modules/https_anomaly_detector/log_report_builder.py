@@ -24,7 +24,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
-
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 LOG_RE = re.compile(
     r"^(?P<wall>\S+)\s+traffic_ts=(?P<traffic>\S+)\s+.*?\[(?P<event>[^\]]+)\]\s+"
@@ -33,7 +32,7 @@ LOG_RE = re.compile(
 
 
 @dataclass
-class Event:
+class DetectorLogEvent:
     wall_iso: str
     traffic_ts: Optional[float]
     event_type: str
@@ -63,8 +62,8 @@ def parse_iso_to_ts(iso_str: str) -> float:
     return datetime.fromisoformat(iso_str.replace("Z", "+00:00")).timestamp()
 
 
-def parse_log(log_path: Path) -> List[Event]:
-    events: List[Event] = []
+def parse_log(log_path: Path) -> List[DetectorLogEvent]:
+    events: List[DetectorLogEvent] = []
     with log_path.open("r", encoding="utf-8", errors="replace") as f:
         for line_no, raw_line in enumerate(f, start=1):
             line = ANSI_RE.sub("", raw_line.strip())
@@ -97,7 +96,7 @@ def parse_log(log_path: Path) -> List[Event]:
 
             event_ts = traffic_ts
             events.append(
-                Event(
+                DetectorLogEvent(
                     wall_iso=wall_iso,
                     traffic_ts=traffic_ts,
                     event_type=event_type,
@@ -123,7 +122,9 @@ def to_human_ts(ts: float) -> str:
     )
 
 
-def bin_events(events: List[Event], n_bins: int = 40) -> Dict[str, Any]:
+def bin_events(
+    events: List[DetectorLogEvent], n_bins: int = 40
+) -> Dict[str, Any]:
     timed_events = [e for e in events if e.event_ts is not None]
     if not timed_events:
         return {"bins": [], "series": {}}
@@ -173,7 +174,7 @@ def _marker_bins_from_series(values: List[int]) -> List[int]:
 
 
 def update_transition_timestamps(
-    events: List[Event], event_types: List[str]
+    events: List[DetectorLogEvent], event_types: List[str]
 ) -> Dict[str, List[float]]:
     """
     Return hour-level timestamps for selected event types.
@@ -197,7 +198,7 @@ def update_transition_timestamps(
 
 
 def build_hourly_feature_series(
-    events: List[Event], bins: Dict[str, Any]
+    events: List[DetectorLogEvent], bins: Dict[str, Any]
 ) -> Dict[str, List[float]]:
     n_bins = int(bins.get("n_bins", 0))
     if n_bins <= 0:
@@ -237,7 +238,7 @@ def build_hourly_feature_series(
 
 
 def build_confidence_score_series(
-    events: List[Event], bins: Dict[str, Any]
+    events: List[DetectorLogEvent], bins: Dict[str, Any]
 ) -> Dict[str, List[float]]:
     n_bins = int(bins.get("n_bins", 0))
     if n_bins <= 0:
@@ -275,7 +276,7 @@ def build_confidence_score_series(
     }
 
 
-def get_config_training_hours(events: List[Event]) -> int:
+def get_config_training_hours(events: List[DetectorLogEvent]) -> int:
     for e in events:
         if e.event_type != "module_start":
             continue
@@ -287,7 +288,7 @@ def get_config_training_hours(events: List[Event]) -> int:
     return 0
 
 
-def detect_training_window(events: List[Event]) -> Dict[str, Any]:
+def detect_training_window(events: List[DetectorLogEvent]) -> Dict[str, Any]:
     training_ts = sorted(
         float(e.event_ts)
         for e in events
@@ -302,7 +303,7 @@ def detect_training_window(events: List[Event]) -> Dict[str, Any]:
         }
 
     configured_training_hours = get_config_training_hours(events)
-    # training_fit is logged on hour-close for hour buckets.
+    # training_fit is logged each time a training hour closes.
     # Plot a fixed-width training window that matches configuration, not
     # the span between first/last training_fit across different hosts.
     start_ts = training_ts[0]
@@ -586,7 +587,7 @@ def svg_polyline_chart(
     return svg
 
 
-def host_anomaly_rows(events: List[Event]) -> List[tuple]:
+def host_anomaly_rows(events: List[DetectorLogEvent]) -> List[tuple]:
     host_stats: Dict[str, Dict[str, Any]] = defaultdict(
         lambda: {
             "total": 0,
@@ -640,7 +641,7 @@ def host_anomaly_rows(events: List[Event]) -> List[tuple]:
     return rows
 
 
-def summarize(events: List[Event]) -> Dict[str, Any]:
+def summarize(events: List[DetectorLogEvent]) -> Dict[str, Any]:
     summary: Dict[str, Any] = {}
     summary["total_events"] = len(events)
     event_counts = Counter(e.event_type for e in events)
@@ -737,7 +738,7 @@ def table_rows(rows: List[tuple]) -> str:
     )
 
 
-def is_important_event(e: Event) -> bool:
+def is_important_event(e: DetectorLogEvent) -> bool:
     # Keep only anomaly/drift signals for the bottom event table.
     important_types = {
         "flow_detection",
@@ -763,7 +764,7 @@ def build_html(
     log_path: Path,
     summary: Dict[str, Any],
     bins: Dict[str, Any],
-    events: List[Event],
+    events: List[DetectorLogEvent],
 ) -> str:
     labels = bins["bins"]
     series = bins["series"]

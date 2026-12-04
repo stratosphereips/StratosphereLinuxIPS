@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from modules.https_anomaly_detector.https_anomaly_detector import EWMAStats
+from modules.https_anomaly_detector.https_anomaly_detector import UsualValueTracker
 from modules.service_anomaly_detector.utils import (
     get_quantile,
     get_median_and_spread,
@@ -82,7 +82,7 @@ def test_get_median_and_spread(
 def test_https_score_threshold_and_floor() -> None:
     """Check the HTTPS detector's score, learned threshold and spread floor."""
     _module = ModuleFactory().create_service_anomaly_detector_obj()
-    stats = EWMAStats(
+    stats = UsualValueTracker(
         min_std_floor=0.25,
         value_window=[float(value) for value in range(11)],
         training_values=[float(value) for value in range(10)] + [50.0],
@@ -99,7 +99,7 @@ def test_https_score_threshold_and_floor() -> None:
 def test_https_fallbacks_with_little_or_constant_data() -> None:
     """Too few or identical values fall back to simple defaults."""
     _module = ModuleFactory().create_service_anomaly_detector_obj()
-    stats = EWMAStats(mean=2.0, var=4.0, value_window=[2.0])
+    stats = UsualValueTracker(mean=2.0, var=4.0, value_window=[2.0])
     assert stats.robust_zscore(8.0) == 3.0
     stats.calibrate_empirical_threshold(3.5)
     assert stats.empirical_threshold == 3.5
