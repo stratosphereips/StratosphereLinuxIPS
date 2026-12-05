@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -13,6 +14,163 @@ from slips_files.core.database.sqlite_db.detection_history import EVIDENCE_NETWO
 from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
 from tests.module_factory import ModuleFactory
 from tests.unit.modules.web_interface.test_server import _network_scope_reader
+
+
+@pytest.mark.parametrize("grouping", ["", "host", "type", "host_type"])
+@pytest.mark.parametrize("network", ["current", "connection"])
+@pytest.mark.parametrize(
+    "live_network", ["phone", "disconnected", "same-router"]
+)
+def test_stale_capture_cannot_supply_another_networks_connection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    grouping: str,
+    network: str,
+    live_network: str,
+) -> None:
+    """Keep old evidence hidden when the header has moved to another network.
+
+    Parameters:
+        tmp_path: Isolated captured history.
+        monkeypatch: Fix the capture clock.
+        grouping: Evidence table grouping.
+        network: Current-network history or current-connection selection.
+        live_network: New network, lost connection, or an IPv6 address change.
+    """
+    _factory = ModuleFactory()
+    monkeypatch.setattr(
+        "modules.web_interface.server.time.time", lambda: 2_000_000_000.0
+    )
+    reader = repeated_visits(tmp_path)
+    del reader._refresh_network_states
+    stored = json.loads(reader.redis.hget("network_states", "en0"))
+    stored.update(host_ip="192.168.1.22", addresses=[{"ip": "192.168.1.22"}])
+    original_hget = reader.redis.hget.side_effect
+    reader.redis.hget.side_effect = lambda key, field: (
+        json.dumps(stored)
+        if key == "network_states"
+        else original_hget(key, field)
+    )
+    current = {
+        "interface": "en0",
+        "connected": live_network != "disconnected",
+        "host_ip": (
+            "172.20.10.2" if live_network == "phone" else "192.168.1.22"
+        ),
+        "gateway_mac": (
+            "aa:bb:cc:dd:ee:03"
+            if live_network == "phone"
+            else stored["gateway_mac"]
+        ),
+        "local_network": (
+            "172.20.10.0/28"
+            if live_network == "phone"
+            else stored["local_network"]
+        ),
+    }
+    reader._interface_addresses = Mock(
+        return_value={
+            "ipv4": [current["host_ip"]] if current["connected"] else [],
+            "ipv6": ["2001:db8::2"] if current["connected"] else [],
+        }
+    )
+    query = {"range": ["7d"], "network": [network], "limit": ["100"]}
+    if grouping:
+        query["group"] = [grouping]
+    with patch(
+        "modules.web_interface.server.collect_network_state",
+        return_value=current,
+    ) as collect:
+        header = reader._current_header_network(refresh=True)
+        payload = reader.evidence(query)
+        expected = (
+            (5 if network == "current" else 2)
+            if live_network == "same-router"
+            else 0
+        )
+        assert payload.get("matching_total", payload["total"]) == expected
+        assert (header["connection_start"] is not None) == (
+            live_network == "same-router"
+        )
+        assert reader._current_network_start() == header["connection_start"]
+        assert reader.alerts({"range": ["connection"]})["total"] == (
+            2 if live_network == "same-router" else 0
+        )
+        collect.assert_called_once_with("en0", 1)
+    reader.redis.hset.assert_not_called()
+    with sqlite3.connect(reader.sqlite_path) as connection:
+        assert (
+            connection.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
+            == 9
+        )
+
+
+def test_capture_recovery_restores_current_connection_without_page_reload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resume filtering as soon as capture records the new network boundary.
+
+    Parameters:
+        tmp_path: Isolated run history.
+        monkeypatch: Fix the capture clock.
+    """
+    _factory = ModuleFactory()
+    monkeypatch.setattr(
+        "modules.web_interface.server.time.time", lambda: 2_000_000_000.0
+    )
+    reader = repeated_visits(tmp_path)
+    del reader._refresh_network_states
+    phone = {
+        "interface": "en0",
+        "connected": True,
+        "host_ip": "172.20.10.2",
+        "addresses": [{"ip": "172.20.10.2"}],
+        "local_network": "172.20.10.0/28",
+        "gateway_mac": "aa:bb:cc:dd:ee:03",
+    }
+    reader._interface_addresses = Mock(
+        return_value={"ipv4": ["172.20.10.2"], "ipv6": []}
+    )
+    query = {"range": ["connection"]}
+    with patch(
+        "modules.web_interface.server.collect_network_state",
+        return_value=phone,
+    ):
+        assert reader.evidence(query)["total"] == 0
+        assert (
+            reader._current_header_network(refresh=True)["connection_start"]
+            is None
+        )
+        original_hget = reader.redis.hget.side_effect
+        phone = {**phone, "changed_at": 1_999_999_990.0}
+        reader.redis.hget.side_effect = lambda key, field: (
+            json.dumps(phone)
+            if key == "network_states"
+            else original_hget(key, field)
+        )
+        with sqlite3.connect(reader.sqlite_path) as connection:
+            connection.execute(
+                "INSERT INTO evidence VALUES ('phone-new',1999999999,'172.20.10.2','tw','low','SCAN',"
+                "'network_discovery','phone finding',1,?,0,0)",
+                (
+                    json.dumps(
+                        {
+                            "interface": "en0",
+                            "detection_provenance": {
+                                "network_id": "gateway:aa:bb:cc:dd:ee:03"
+                            },
+                        }
+                    ),
+                ),
+            )
+        assert {
+            record["id"] for record in reader.evidence(query)["items"]
+        } == {"phone-new"}
+        assert (
+            reader._current_header_network(refresh=True)["connection_start"]
+            == phone["changed_at"]
+        )
 
 
 def repeated_visits(tmp_path: Path) -> RunDataReader:

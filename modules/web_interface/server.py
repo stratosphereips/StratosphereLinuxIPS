@@ -2883,8 +2883,13 @@ class RunDataReader:
             names = sorted(states) if isinstance(states, dict) else []
         return list(dict.fromkeys(names))
 
-    def _network_members(self) -> tuple[tuple[str, NetworkScope], ...]:
+    def _network_members(
+        self, current_states: Optional[List[Dict[str, Any]]] = None
+    ) -> tuple[tuple[str, NetworkScope], ...]:
         """Cache each capture interface's recorded network and session boundary.
+
+        Parameters:
+            current_states: Optional shared header snapshot of live interfaces.
 
         Returns:
             Interface scopes, including disconnected entries for display.
@@ -2898,6 +2903,14 @@ class RunDataReader:
             (name, value if isinstance(value, dict) else {})
             for name, value in states
         ]
+        if current_states is None:
+            current_states = self._refresh_network_states(
+                analysis,
+                [{**state, "interface": name} for name, state in states],
+            )
+        current_by_interface = {
+            state["interface"]: state for state in current_states
+        }
         run_name = self._network_run_name()
         signature = (
             json.dumps(
@@ -2919,6 +2932,22 @@ class RunDataReader:
                 sort_keys=True,
             ),
             run_name,
+            json.dumps(
+                [
+                    {
+                        key: state.get(key)
+                        for key in (
+                            "interface",
+                            "connected",
+                            "gateway_mac",
+                            "local_network",
+                            "live_reading",
+                        )
+                    }
+                    for state in current_states
+                ],
+                sort_keys=True,
+            ),
         )
         lock = self.__dict__.setdefault(
             "_network_scope_lock", threading.Lock()
@@ -2943,6 +2972,17 @@ class RunDataReader:
             members = []
             for name, state in states:
                 checkpoint = network_connection_scope(state, saved.get(name))
+                current = current_by_interface.get(name, state)
+                if current.get("live_reading") and (
+                    bool(current.get("connected"))
+                    != bool(state.get("connected"))
+                    or HostProfileStore.build_network_id(current, run_name)
+                    != HostProfileStore.build_network_id(state, run_name)
+                    or current.get("local_network")
+                    != state.get("local_network")
+                ):
+                    # A display-only OS reading cannot establish capture history.
+                    checkpoint = {"start": None}
                 try:
                     visits = (
                         record_network_visits(
@@ -4070,39 +4110,14 @@ class RunDataReader:
             )
         addresses = self._interface_addresses(",".join(interfaces))
         if refresh:
-            key = (
-                json.dumps(states, sort_keys=True),
-                json.dumps(addresses, sort_keys=True),
-            )
-            lock = self.__dict__.setdefault(
-                "_header_network_lock", threading.Lock()
-            )
-            with lock:
-                cached = getattr(self, "_header_network_snapshot", None)
-                if (
-                    cached
-                    and cached[0] == key
-                    and time.monotonic() - cached[1] < 5
-                ):
-                    states = cached[2]
-                else:
-                    states = self._current_network_states(
-                        {**analysis, "interface": ",".join(interfaces)},
-                        states,
-                        addresses,
-                    )
-                    self._header_network_snapshot = (
-                        key,
-                        time.monotonic(),
-                        states,
-                    )
+            states = self._refresh_network_states(analysis, states)
         try:
             states = self._named_network_states(states)
         except sqlite3.Error:
             pass
         starts = {
             name: scope.connection_start
-            for name, scope in self._network_members()
+            for name, scope in self._network_members(states)
         }
         networks = [
             {
@@ -10760,6 +10775,53 @@ class RunDataReader:
                 if normalized not in result[family]:
                     result[family].append(normalized)
         return result
+
+    def _refresh_network_states(
+        self,
+        analysis: Dict[str, Any],
+        saved_states: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Share a bounded live snapshot between the header and activity filters.
+
+        Parameters:
+            analysis: Run input metadata.
+            saved_states: Capture interfaces and their recorded network settings.
+
+        Returns:
+            Current interface settings, without rewriting captured observations.
+        """
+        if (
+            getattr(self, "saved_view", False)
+            or analysis.get("input_type") != "interface"
+            or analysis.get("analysis_end")
+        ):
+            return saved_states
+        interfaces = ",".join(state["interface"] for state in saved_states)
+        addresses = self._interface_addresses(interfaces)
+        signature = (
+            json.dumps(saved_states, sort_keys=True),
+            json.dumps(addresses, sort_keys=True),
+        )
+        lock = self.__dict__.setdefault(
+            "_header_network_lock", threading.Lock()
+        )
+        with lock:
+            cached = getattr(self, "_header_network_snapshot", None)
+            if (
+                cached
+                and cached[0] == signature
+                and time.monotonic() - cached[1] < 5
+            ):
+                return cached[2]
+            current_states = self._current_network_states(
+                {**analysis, "interface": interfaces}, saved_states, addresses
+            )
+            self._header_network_snapshot = (
+                signature,
+                time.monotonic(),
+                current_states,
+            )
+            return current_states
 
     @staticmethod
     def _current_network_states(

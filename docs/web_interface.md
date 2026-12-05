@@ -163,6 +163,12 @@ the graph filters restores the input source's default time range. Older saved
 ranges matching the previous defaults migrate to the new defaults; other
 saved range choices are retained.
 
+The header and filters share the same live network snapshot. If the computer
+has moved to another network before capture records its new connection,
+**This connection** shows no matching activity until that boundary is available.
+It does not reuse the previous network's start time. Stored detections remain
+available in **Full run** with **Current network only** disabled.
+
 With several interfaces, **This connection** uses each selected interface's
 own session boundary. Reconnecting Wi-Fi does not discard Ethernet activity
 from its still-active connection. Interfaces on the same identified LAN share
