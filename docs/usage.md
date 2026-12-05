@@ -245,6 +245,11 @@ start Slips:
 - Saved history and alerts are never deleted.
 - `-S`/`--stopdaemon` is now `--stop`.
 
+The configured `wait_for_modules_to_finish` applies after normal input completion.
+Stop requests and failed capture allow modules up to 30 seconds to finish before
+remaining owned workers are terminated. A stop signal also shortens a longer
+drain wait already in progress, rather than waiting for its original deadline.
+
 #### Restarting
 
 - `--restart` stops the daemon, then starts it again with the same command and folder.
