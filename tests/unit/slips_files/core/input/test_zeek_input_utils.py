@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
 import json
+from datetime import datetime, timedelta
 import threading
 import pytest
 from pathlib import Path
@@ -9,6 +10,42 @@ from unittest.mock import Mock, patch
 from tests.module_factory import ModuleFactory
 from slips_files.common.input_type import InputType
 from slips_files.core.input.zeek.utils.zeek_input_utils import ZeekInputUtils
+
+
+@pytest.mark.parametrize("startup_seconds", [31, 300])
+def test_pcap_idle_timeout_waits_for_decoder_and_late_logs(
+    startup_seconds: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Do not mistake delayed PCAP decoding for an empty completed capture.
+
+    Parameters:
+        startup_seconds: Decoder startup delay beyond the usual idle timeout.
+        monkeypatch: Replace the wall clock without sleeping.
+    """
+    input_process = ModuleFactory().create_input_obj("", InputType.PCAP)
+    reader = input_process.zeek_utils
+    input_process.bro_timeout = 30
+    reader.pcap_process = Mock()
+    reader.pcap_process.poll.return_value = None
+    started = datetime(2026, 1, 1)
+    reader.last_updated_file_time = started
+    clock = Mock(return_value=started + timedelta(seconds=startup_seconds))
+    monkeypatch.setattr(
+        "slips_files.core.input.zeek.utils.zeek_input_utils.datetime",
+        SimpleNamespace(datetime=SimpleNamespace(now=clock)),
+    )
+    assert reader.reached_timeout() is False
+    reader.pcap_process.poll.return_value = 0
+    completed = started + timedelta(seconds=startup_seconds + 1)
+    clock.return_value = completed
+    assert reader.reached_timeout() is False
+    clock.return_value = completed + timedelta(seconds=29)
+    assert reader.reached_timeout() is False
+    reader.last_updated_file_time = completed + timedelta(seconds=20)
+    clock.return_value = completed + timedelta(seconds=40)
+    assert reader.reached_timeout() is False
+    clock.return_value = completed + timedelta(seconds=51)
+    assert reader.reached_timeout() is True
 
 
 @pytest.mark.parametrize(
@@ -80,6 +117,7 @@ def test_start_zeek_process_stores_pid(
 
     assert result is zeek_process
     assert input_process.zeek_utils.zeek_pids == [4321]
+    assert input_process.zeek_utils.pcap_process is zeek_process
     owned.track.assert_called_once_with(4321)
     popen.assert_called_once_with(
         ["zeek", "-r", "capture.pcap"],
