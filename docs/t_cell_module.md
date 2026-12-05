@@ -525,8 +525,9 @@ Recommended usage:
 Performance note:
 
 - with `decision_trace_mode: off`, there is effectively no extra trace cost
-- trace mode performs extra observation lookups and extra file writes, so it
-  should be treated as a verification feature, not the normal default path
+- cells responding to one evidence event share the same observation windows
+  for scoring and tracing. The next event reads fresh observations and matches
+- tracing also ranks contributors and writes their details to the trace file
 
 ### Offline HTML Report
 
