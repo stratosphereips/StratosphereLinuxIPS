@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -134,6 +135,56 @@ def test_one_interface_reconnects_without_resetting_the_other(tmp_path: Path, mo
     states["wlan_ap0"].update(connected=True, changed_at=NOW-10)
     assert reader.evidence(query)["total"] == 2
     assert reader._current_network_start() == NOW-600
+
+
+def test_stale_ap_snapshot_does_not_hide_the_other_interface(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject the AP's stale connection while keeping the Ethernet session.
+
+    Parameters:
+        tmp_path: Isolated captured networks.
+        monkeypatch: Fix the capture clock.
+    """
+    _factory = ModuleFactory()
+    monkeypatch.setattr("modules.web_interface.server.time.time", lambda: NOW)
+    reader, states = multiple_reader(tmp_path)
+    del reader._refresh_network_states
+    states["eth0"]["addresses"] = [{"ip": "192.168.1.100"}]
+    states["wlan_ap0"]["addresses"] = [{"ip": "192.168.1.200"}]
+    phone = {
+        "interface": "wlan_ap0",
+        "connected": True,
+        "host_ip": "172.20.10.2",
+        "local_network": "172.20.10.0/28",
+        "gateway_mac": "aa:bb:cc:dd:ee:03",
+    }
+    addresses = {"eth0": "192.168.1.100", "wlan_ap0": "172.20.10.2"}
+    with (
+        patch.object(
+            RunDataReader,
+            "_interface_addresses",
+            side_effect=lambda names: {
+                "ipv4": [addresses[name] for name in names.split(",")],
+                "ipv6": [],
+            },
+        ),
+        patch(
+            "modules.web_interface.server.collect_network_state",
+            return_value=phone,
+        ) as collect,
+    ):
+        header = reader._current_header_network(refresh=True)
+        result = reader.evidence({"range": ["connection"]})
+        assert {record["id"] for record in result["items"]} == {
+            "eth-earlier",
+            "eth-new",
+        }
+        assert [
+            network["connection_start"] for network in header["networks"]
+        ] == [NOW - 600, None]
+        collect.assert_called_once_with("wlan_ap0", 2)
 
 
 def test_interface_filter_can_include_other_network_visits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

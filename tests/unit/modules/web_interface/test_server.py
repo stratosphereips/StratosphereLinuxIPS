@@ -997,6 +997,7 @@ def _network_scope_reader(tmp_path: Path) -> RunDataReader:
         )
     )
     reader._attach_current_host_scores = Mock()
+    reader._refresh_network_states = Mock(side_effect=lambda analysis, states: states)
     reader._ip_context_for_ip = Mock(return_value={})
     reader._ti_for_ip = Mock(return_value={})
     initialize_history(reader.history_path)
@@ -6423,6 +6424,7 @@ def test_current_network_scope_stops_at_prior_connection(
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
+    reader._refresh_network_states = Mock(side_effect=lambda analysis, states: states)
     reader.redis = Mock()
     reader.redis.hgetall.return_value = {
         "input_type": "interface", "interface": "en0"
@@ -6501,6 +6503,7 @@ def test_current_network_scope_filters_durable_detection_pages(
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
+    reader._refresh_network_states = Mock(side_effect=lambda analysis, states: states)
     reader.sqlite_path = tmp_path / "flows.sqlite"
     reader.redis = Mock()
     reader.redis.hgetall.return_value = {
