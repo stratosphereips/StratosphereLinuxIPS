@@ -800,6 +800,31 @@ def test_did_a_core_module_fail_for_file_input(
     assert process_manager._did_a_core_module_fail() == expected_result
 
 
+@pytest.mark.parametrize("input_done", [False, True])
+@pytest.mark.parametrize("profiler_done", [False, True])
+@pytest.mark.parametrize("profiler_exitcode", [0, 1, -9])
+def test_finished_profiler_can_exit_before_input(
+    input_done: bool, profiler_done: bool, profiler_exitcode: int
+) -> None:
+    """Allow a successful file drain while input is waking up to finish.
+
+    Parameters:
+        input_done: Input has queued all flows and stop markers.
+        profiler_done: Profiler has signalled that its workers drained.
+        profiler_exitcode: Clean exit, exception, or killed profiler.
+    """
+    manager = ModuleFactory().create_process_manager_obj()
+    manager.main.db.is_running_non_stop.return_value = False
+    manager.input_process = Mock(exitcode=None)
+    manager.profiler_process = Mock(exitcode=profiler_exitcode)
+    manager.evidence_process = Mock(exitcode=None)
+    manager.is_input_done_event.is_set = Mock(return_value=input_done)
+    manager.is_profiler_done_event.is_set = Mock(return_value=profiler_done)
+    assert manager._did_a_core_module_fail() is not (
+        input_done and profiler_done and profiler_exitcode == 0
+    )
+
+
 @pytest.mark.parametrize(
     "input_type",
     [

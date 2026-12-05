@@ -484,11 +484,18 @@ class ShutdownMixin:
             if not evidence_running:
                 failed_modules.append(("evidence", evidence_exit_code))
         else:
-            # input can stop before the profiler if it's done receiving new
-            # flows from the file it's reading.
-            # but the profiler should never stop without the input. if it
-            # did then something went wrong.
-            if not profiler_running and input_running:
+            # Input waits for the profiler's completion event before exiting.
+            # Its process can still be alive briefly after a successful drain.
+            profiler_completed = (
+                profiler_exit_code == 0
+                and self.is_input_done_event.is_set()
+                and self.is_profiler_done_event.is_set()
+            )
+            if (
+                not profiler_running
+                and input_running
+                and not profiler_completed
+            ):
                 failed_modules.append(("profiler", profiler_exit_code))
 
             if not evidence_running:
