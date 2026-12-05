@@ -14,6 +14,7 @@ from re import split
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from modules.supported_module_names import Modules
+from slips_files.common.input_type import InputType
 from slips_files.common.parsers.analysis_config import (
     is_isolated_run,
 )
@@ -35,6 +36,8 @@ class ZeekInputUtils:
         self.zeek_files: Dict[str, str] = {}
         self.zeek_threads: List[threading.Thread] = []
         self.zeek_pids: List[int] = []
+        self.pcap_process: Optional[subprocess.Popen] = None
+        self.pcap_exit_seen = False
         self.zeek_processes = OwnedProcesses()
         # is set by zeek_input_utils if slips is live updating and
         # requesting to stop the zeek proc.
@@ -234,20 +237,26 @@ class ZeekInputUtils:
         return True
 
     def reached_timeout(self) -> bool:
-        # If we don't have any cached lines to send,
-        # it may mean that new lines are not arriving. Check
+        """Check idle log completion after the owned PCAP decoder has finished.
+
+        A decoder can take longer to start or write output under CPU pressure.
+        Its quiet period begins after exit so late file notifications can arrive.
+
+        Returns:
+            Whether the applicable log idle period has elapsed.
+        """
         if not self.cache_lines:
-            # Verify that we didn't have any new lines in the
-            # last 10 seconds. Seems enough for any network to have
-            # ANY traffic
-            # Since we actually read something form any file, update
-            # the last time of read
-            diff = utils.get_time_diff(
-                self.last_updated_file_time, datetime.datetime.now()
-            )
+            now = datetime.datetime.now()
+            if self.input.input_type == InputType.PCAP and self.pcap_process:
+                if self.pcap_process.poll() is None:
+                    self.last_updated_file_time = now
+                    return False
+                if not self.pcap_exit_seen:
+                    self.pcap_exit_seen = True
+                    self.last_updated_file_time = now
+                    return False
+            diff = utils.get_time_diff(self.last_updated_file_time, now)
             if diff >= self.input.bro_timeout:
-                # It has been <bro_timeout> seconds without any file
-                # being updated. So stop Zeek
                 return True
         return False
 
@@ -670,9 +679,8 @@ class ZeekInputUtils:
                 # _did_zeek_startup_successfully zeek would have alreadu finished!
                 # this is why we only check successfull startup when
                 # analyzing interface.
-                # when analyzing pcaps, we just start zeek and wait for it
-                # to finish or wait for slips to timeout if zeek didn't
-                # finish (check bro_timeout in pcap_input for more details)
+                # The PCAP log reader waits for this process to finish before
+                # applying its idle timeout for late file notifications.
                 startup_finished_event.set()
                 return
 
@@ -790,6 +798,9 @@ class ZeekInputUtils:
         )
         # you have to get the pid before communicate()
         self.zeek_pids.append(zeek.pid)
+        if self.input.input_type == InputType.PCAP:
+            self.pcap_process = zeek
+            self.pcap_exit_seen = False
         self.zeek_processes.track(zeek.pid)
         return zeek
 
