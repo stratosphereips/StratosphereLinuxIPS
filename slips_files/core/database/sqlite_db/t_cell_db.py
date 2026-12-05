@@ -124,6 +124,10 @@ class TCellSQLiteDB(_BaseTCellSQLiteDB):
             "ON observations (profile_ip, observed_at)"
         )
         self.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tcell_observations_time "
+            "ON observations (observed_at)"
+        )
+        self.execute(
             "CREATE INDEX IF NOT EXISTS idx_tcell_observations_signal_time "
             "ON observations (evidence_signal, observed_at)"
         )
@@ -232,6 +236,7 @@ class TCellSQLiteDB(_BaseTCellSQLiteDB):
         since_ts: float,
         until_ts: float | None = None,
         evidence_signal: str | None = None,
+        scoring_only: bool = False,
     ) -> list[dict]:
         condition_parts = ["profile_ip = ?", "observed_at >= ?"]
         params = [profile_ip, since_ts]
@@ -242,13 +247,37 @@ class TCellSQLiteDB(_BaseTCellSQLiteDB):
             condition_parts.append("evidence_signal = ?")
             params.append(evidence_signal)
 
+        columns = "*"
+        if scoring_only:
+            columns = (
+                "id, evidence_id, evidence_type, evidence_signal, observed_at, "
+                "confidence, threat_level, threat_level_value, antigens_json, "
+                "matched_regexes_json"
+            )
         rows = self.select(
             "observations",
+            columns=columns,
             condition=" AND ".join(condition_parts),
             params=tuple(params),
             order_by="observed_at DESC, id DESC",
         )
         rows = rows or []
+        if scoring_only:
+            return [
+                {
+                    "id": row[0],
+                    "evidence_id": row[1],
+                    "evidence_type": row[2],
+                    "evidence_signal": row[3],
+                    "observed_at": row[4],
+                    "confidence": row[5],
+                    "threat_level": row[6],
+                    "threat_level_value": row[7],
+                    "antigens": self._loads(row[8], []),
+                    "matched_regexes": self._loads(row[9], []),
+                }
+                for row in rows
+            ]
         return [self._row_to_observation(row) for row in rows]
 
     def prune_observations(self, created_before: float):
@@ -623,12 +652,14 @@ class TCellStorage:
         since_ts: float,
         until_ts: float | None = None,
         evidence_signal: str | None = None,
+        scoring_only: bool = False,
     ) -> list[dict]:
         return self.db.get_recent_observations(
             profile_ip,
             since_ts,
             until_ts=until_ts,
             evidence_signal=evidence_signal,
+            scoring_only=scoring_only,
         )
 
     def prune_observations(self, created_before: float):

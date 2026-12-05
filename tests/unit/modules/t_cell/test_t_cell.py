@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import pytest
+
 from modules.t_cell.t_cell import (
     STATE_ACTIVATED,
     STATE_ANERGIC,
@@ -1157,6 +1159,56 @@ def test_t_cell_damp_reverifies_waiting_co_stimulation_cells(tmp_path):
         and transition["evidence_id"] == evidence_damp.id
         for transition in transitions
     )
+
+
+@pytest.mark.parametrize("trace_mode", [0, 2])
+def test_share_windows_across_waiting_cells_for_one_event(
+    tmp_path: Path, trace_mode: int
+) -> None:
+    """Reuse history for both cells, then include the next event at the same time.
+
+    Parameters:
+        tmp_path: Isolated T-cell store and logs.
+        trace_mode: Exercise scoring alone and scoring with waiting traces.
+    """
+    t_cell, storage = _prepare_t_cell(tmp_path, trace_mode=trace_mode)
+    t_cell.db.get_altflow_from_uid.side_effect = {
+        "dns-a": {"type_": "dns", "query": "a.example.com"},
+        "dns-b": {"type_": "dns", "query": "b.example.com"},
+    }.get
+    t_cell.db.get_generated_regexes.return_value = [
+        {
+            "regex": r"^[ab]\.example\.com$",
+            "regex_hash": "both",
+            "created_at": 1,
+        }
+    ]
+    seed = _build_evidence("seed", uids=["dns-a", "dns-b"])
+    _process_evidence_at(t_cell, seed, 1000)
+    assert len(storage.get_all_cells()) == 2
+
+    with patch.object(
+        storage,
+        "get_recent_observations",
+        wraps=storage.get_recent_observations,
+    ) as read_window:
+        for event_number in (1, 2):
+            damp = _build_evidence(
+                f"damp-{event_number}",
+                signal=EvidenceSignal.DAMP,
+                confidence=0.1,
+            )
+            _process_evidence_at(t_cell, damp, 1001)
+            assert read_window.call_count == 2 * event_number
+            for cell in storage.get_all_cells():
+                score = cell["context"]["co_stimulation"]
+                assert score["confidence_evidence_id"] == damp.id
+                assert score["damp_danger_score"] == pytest.approx(
+                    event_number
+                    * damp.confidence
+                    * damp.threat_level.value
+                    / t_cell.danger_saturation
+                )
 
 
 def test_t_cell_damp_reverifies_waiting_context_cells(tmp_path):

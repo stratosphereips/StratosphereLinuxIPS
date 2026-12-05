@@ -10,11 +10,13 @@ from urllib.parse import urlparse
 from modules.regex_generator.match_strength import (
     measure_regex_specificity,
 )
+from modules.t_cell.observation_history import ObservationHistory
 from modules.t_cell.regex_matcher import RegexMatcher
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
 from slips_files.core.structures.evidence import (
+    Evidence,
     EvidenceSignal,
     dict_to_evidence,
 )
@@ -393,14 +395,16 @@ class TCell(IModule):
                 "raw_evidence": raw_evidence,
             }
         )
+        history = ObservationHistory(
+            self.storage, responsible_ip, observation_id
+        )
         matched_regexes = []
 
         reevaluated_count = 0
         if evidence.evidence_signal == EvidenceSignal.DAMP:
             reevaluated_count = self._reevaluate_waiting_cells(
                 evidence=evidence,
-                observation_id=observation_id,
-                responsible_ip=responsible_ip,
+                history=history,
                 now=now,
             )
             self._log_event(
@@ -441,10 +445,9 @@ class TCell(IModule):
         for candidate in antigens:
             match = self._process_candidate(
                 evidence,
-                observation_id,
+                history,
                 candidate,
                 now,
-                responsible_ip,
             )
             if match:
                 matched_regexes.append(match.as_dict())
@@ -456,12 +459,13 @@ class TCell(IModule):
 
     def _process_candidate(
         self,
-        evidence,
-        observation_id: int,
+        evidence: Evidence,
+        history: ObservationHistory,
         candidate: AntigenCandidate,
         now: float,
-        responsible_ip: str,
     ) -> RegexMatch | None:
+        observation_id = history.observation_id
+        responsible_ip = history.profile_ip
         signal_name = self._signal_name(evidence.evidence_signal)
         cell = self._get_or_create_cell(
             responsible_ip, candidate.regex_type, candidate.value, now
@@ -695,11 +699,10 @@ class TCell(IModule):
         return self._advance_cell_with_match(
             cell=cell,
             evidence=evidence,
-            observation_id=observation_id,
+            history=history,
             candidate=candidate,
             match=match,
             now=now,
-            responsible_ip=responsible_ip,
         )
 
     def _get_or_create_cell(
@@ -1053,11 +1056,11 @@ class TCell(IModule):
 
     def _reevaluate_waiting_cells(
         self,
-        evidence,
-        observation_id: int,
-        responsible_ip: str,
+        evidence: Evidence,
+        history: ObservationHistory,
         now: float,
     ) -> int:
+        responsible_ip = history.profile_ip
         waiting_cells = self.storage.get_cells_for_profile_states(
             responsible_ip,
             [STATE_ANTIGEN_RECOGNIZED, STATE_ACTIVATED],
@@ -1086,11 +1089,10 @@ class TCell(IModule):
             self._advance_cell_with_match(
                 cell=cell,
                 evidence=evidence,
-                observation_id=observation_id,
+                history=history,
                 candidate=candidate,
                 match=match,
                 now=now,
-                responsible_ip=responsible_ip,
             )
             reevaluated += 1
         return reevaluated
@@ -1098,13 +1100,14 @@ class TCell(IModule):
     def _advance_cell_with_match(
         self,
         cell: dict,
-        evidence,
-        observation_id: int,
+        evidence: Evidence,
+        history: ObservationHistory,
         candidate: AntigenCandidate,
         match: RegexMatch,
         now: float,
-        responsible_ip: str,
     ) -> RegexMatch:
+        observation_id = history.observation_id
+        responsible_ip = history.profile_ip
         if (
             cell.get("last_observation_id") != observation_id
             or cell.get("last_evidence_id") != evidence.id
@@ -1148,8 +1151,7 @@ class TCell(IModule):
             return match
 
         co_stimulation = self._compute_co_stimulation(
-            responsible_ip,
-            observation_id,
+            history,
             candidate,
             match,
             now,
@@ -1177,8 +1179,7 @@ class TCell(IModule):
                     candidate=candidate,
                     match=match,
                     co_stimulation=co_stimulation,
-                    responsible_ip=responsible_ip,
-                    observation_id=observation_id,
+                    history=history,
                     now=now,
                     from_state=cell["state"],
                     to_state=STATE_ACTIVATED,
@@ -1240,8 +1241,7 @@ class TCell(IModule):
                         "wait_limit": wait_limit,
                         "anergic_until": now + self.anergy_ttl_seconds,
                     },
-                    responsible_ip=responsible_ip,
-                    observation_id=observation_id,
+                    history=history,
                     now=now,
                     from_state=cell["state"],
                     to_state=STATE_ANERGIC,
@@ -1285,8 +1285,7 @@ class TCell(IModule):
                         "elapsed": wait_elapsed,
                         "wait_limit": wait_limit,
                     },
-                    responsible_ip=responsible_ip,
-                    observation_id=observation_id,
+                    history=history,
                     now=now,
                     from_state=cell["state"],
                     to_state=cell["state"],
@@ -1325,8 +1324,7 @@ class TCell(IModule):
                 return match
 
         context = self._compute_context_signals(
-            responsible_ip,
-            observation_id,
+            history,
             candidate,
             match,
             now,
@@ -1354,8 +1352,7 @@ class TCell(IModule):
                 candidate=candidate,
                 match=match,
                 context=context,
-                responsible_ip=responsible_ip,
-                observation_id=observation_id,
+                history=history,
                 now=now,
                 from_state=cell["state"],
                 to_state=STATE_EFFECTOR,
@@ -1395,8 +1392,7 @@ class TCell(IModule):
                 candidate=candidate,
                 match=match,
                 context=context,
-                responsible_ip=responsible_ip,
-                observation_id=observation_id,
+                history=history,
                 now=now,
                 from_state=cell["state"],
                 to_state=STATE_MEMORY,
@@ -1445,8 +1441,7 @@ class TCell(IModule):
                     "elapsed": wait_elapsed,
                     "wait_limit": wait_limit,
                 },
-                responsible_ip=responsible_ip,
-                observation_id=observation_id,
+                history=history,
                 now=now,
                 from_state=cell["state"],
                 to_state=STATE_MATURE,
@@ -1486,8 +1481,7 @@ class TCell(IModule):
                 "elapsed": wait_elapsed,
                 "wait_limit": wait_limit,
             },
-            responsible_ip=responsible_ip,
-            observation_id=observation_id,
+            history=history,
             now=now,
             from_state=cell["state"],
             to_state=cell["state"],
@@ -1525,30 +1519,26 @@ class TCell(IModule):
 
     def _compute_co_stimulation(
         self,
-        profile_ip: str,
-        observation_id: int,
+        history: ObservationHistory,
         candidate: AntigenCandidate,
         match: RegexMatch,
         now: float,
         priming_profile: dict,
         exclude_observation_ids: set[int] | None = None,
     ) -> dict:
+        observation_id = history.observation_id
         exclude_observation_ids = self._normalize_observation_ids(
             exclude_observation_ids
         )
-        pamp_observations = self.storage.get_recent_observations(
-            profile_ip,
+        pamp_observations = history.read_window(
             now - self.related_lookback_seconds,
             evidence_signal="PAMP",
         )
-        damp_observations = self.storage.get_recent_observations(
-            profile_ip,
+        damp_observations = history.read_window(
             now - self.related_lookback_seconds,
             evidence_signal="DAMP",
         )
-        current_observation = (
-            self.storage.get_observation(observation_id) or {}
-        )
+        current_observation = history.current_observation
         confidence = float(current_observation.get("confidence", 0.0))
         related_exclusions = set(exclude_observation_ids)
         related_exclusions.add(int(observation_id))
@@ -1636,38 +1626,35 @@ class TCell(IModule):
 
     def _compute_context_signals(
         self,
-        profile_ip: str,
-        observation_id: int,
+        history: ObservationHistory,
         candidate: AntigenCandidate,
         match: RegexMatch,
         now: float,
         priming_profile: dict,
         exclude_observation_ids: set[int] | None = None,
     ) -> dict:
+        observation_id = history.observation_id
+        profile_ip = history.profile_ip
         exclude_observation_ids = self._normalize_observation_ids(
             exclude_observation_ids
         )
         recent_start = now - self.context_recent_window_seconds
         previous_start = now - (2 * self.context_recent_window_seconds)
 
-        recent_pamp_observations = self.storage.get_recent_observations(
-            profile_ip,
+        recent_pamp_observations = history.read_window(
             recent_start,
             evidence_signal="PAMP",
         )
-        recent_damp_observations = self.storage.get_recent_observations(
-            profile_ip,
+        recent_damp_observations = history.read_window(
             recent_start,
             evidence_signal="DAMP",
         )
-        previous_pamp_observations = self.storage.get_recent_observations(
-            profile_ip,
+        previous_pamp_observations = history.read_window(
             previous_start,
             until_ts=recent_start,
             evidence_signal="PAMP",
         )
-        previous_damp_observations = self.storage.get_recent_observations(
-            profile_ip,
+        previous_damp_observations = history.read_window(
             previous_start,
             until_ts=recent_start,
             evidence_signal="DAMP",
@@ -1810,17 +1797,18 @@ class TCell(IModule):
     def _maybe_trace_co_stimulation(
         self,
         action: str,
-        evidence,
+        evidence: Evidence,
         cell: dict,
         candidate: AntigenCandidate,
         match: RegexMatch,
         co_stimulation: dict,
-        responsible_ip: str,
-        observation_id: int,
+        history: ObservationHistory,
         now: float,
         from_state: int,
         to_state: int,
-    ):
+    ) -> None:
+        observation_id = history.observation_id
+        responsible_ip = history.profile_ip
         if not self._should_write_decision_trace(action):
             return
 
@@ -1830,19 +1818,15 @@ class TCell(IModule):
         )
         related_exclusions = set(consumed_observation_ids)
         related_exclusions.add(int(observation_id))
-        pamp_observations = self.storage.get_recent_observations(
-            responsible_ip,
+        pamp_observations = history.read_window(
             since_ts,
             evidence_signal="PAMP",
         )
-        damp_observations = self.storage.get_recent_observations(
-            responsible_ip,
+        damp_observations = history.read_window(
             since_ts,
             evidence_signal="DAMP",
         )
-        current_observation = (
-            self.storage.get_observation(observation_id) or {}
-        )
+        current_observation = history.current_observation
         related_trace = self._build_related_trace(
             pamp_observations,
             candidate,
@@ -1990,40 +1974,37 @@ class TCell(IModule):
     def _maybe_trace_context(
         self,
         action: str,
-        evidence,
+        evidence: Evidence,
         cell: dict,
         candidate: AntigenCandidate,
         match: RegexMatch,
         context: dict,
-        responsible_ip: str,
-        observation_id: int,
+        history: ObservationHistory,
         now: float,
         from_state: int,
         to_state: int,
-    ):
+    ) -> None:
+        observation_id = history.observation_id
+        responsible_ip = history.profile_ip
         if not self._should_write_decision_trace(action):
             return
 
         recent_start = now - self.context_recent_window_seconds
         previous_start = now - (2 * self.context_recent_window_seconds)
-        recent_pamp_observations = self.storage.get_recent_observations(
-            responsible_ip,
+        recent_pamp_observations = history.read_window(
             recent_start,
             evidence_signal="PAMP",
         )
-        recent_damp_observations = self.storage.get_recent_observations(
-            responsible_ip,
+        recent_damp_observations = history.read_window(
             recent_start,
             evidence_signal="DAMP",
         )
-        previous_pamp_observations = self.storage.get_recent_observations(
-            responsible_ip,
+        previous_pamp_observations = history.read_window(
             previous_start,
             until_ts=recent_start,
             evidence_signal="PAMP",
         )
-        previous_damp_observations = self.storage.get_recent_observations(
-            responsible_ip,
+        previous_damp_observations = history.read_window(
             previous_start,
             until_ts=recent_start,
             evidence_signal="DAMP",
@@ -2033,9 +2014,7 @@ class TCell(IModule):
         )
         related_exclusions = set(consumed_observation_ids)
         related_exclusions.add(int(observation_id))
-        current_observation = (
-            self.storage.get_observation(observation_id) or {}
-        )
+        current_observation = history.current_observation
         related_trace = self._build_related_trace(
             recent_pamp_observations,
             candidate,
