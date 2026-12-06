@@ -95,6 +95,43 @@ For a live daemon, add `-D` to the launch command. `--restart` reuses the
 original arguments, including the profile. To change the arguments, stop
 the daemon and start it with the new command.
 
+## ML Lite profile
+
+Use `--profile ml-lite` to keep the lightweight input, storage and P2P
+settings while also running these detectors:
+
+- `ml_linear_model`: classify flows with the supplied linear model.
+- `ml_online_model`: classify flows with the supplied River model.
+- `anomaly_detection_https`: learn each host's usual HTTPS behavior.
+- `anomaly_detection_services`: learn local services and their clients,
+  usual hours and connection lengths.
+
+```bash
+./slips.py --profile ml-lite -m -f capture.pcap -o output/ml-lite-pcap -w
+./slips.py --profile ml-lite -i en0 -o output/ml-lite-live -w
+```
+
+RNN, T-cell, LLM, summary and regex-generator modules stay disabled, even
+if their feature flags are enabled in the configuration. ML metric logs
+are disabled to reduce disk writes. Other Lite restrictions still apply;
+LAN P2P is enabled only for live capture. `-w` enables the web interface.
+
+The default ML `mode: test` uses the bundled trained artifacts. Configure
+models, training modes and anomaly thresholds in your YAML as usual.
+An explicit `modules.disable` entry or a detector's `enabled: false` still
+opts that detector out. Neither profile edits your configuration file.
+
+Install NumPy, pandas, scikit-learn and River in the selected Python
+environment. Use the dependency versions matching the bundled artifacts;
+TensorFlow is not needed. The Linux kit provides `bash setup.sh ml-lite`
+for these optional dependencies, then `source activate.sh` as usual.
+
+ML Lite uses more CPU and memory than Lite. Anomaly detectors first need
+training data: their configured hours refer to timestamps in the capture,
+not the time Slips spends processing it. Short PCAPs may stay in training
+and produce no anomaly findings. ML Lite does not shorten those training
+requirements or change detection thresholds.
+
 ## Reading the input
 
 The table below shows the different parameter Slips uses for different inputs.

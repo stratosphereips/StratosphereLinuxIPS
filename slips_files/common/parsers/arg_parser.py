@@ -8,9 +8,36 @@ import argparse
 import textwrap
 
 from slips_files.common.parsers.run_profiles import (
-    LITE,
-    add_run_profile_argument,
+    LIGHT_PROFILES,
 )
+
+
+def add_run_profile_argument(argument_parser: argparse.ArgumentParser) -> None:
+    """Register the lightweight profile choices on a Slips parser.
+
+    Parameters:
+        argument_parser: Startup or early configuration parser.
+    """
+    argument_parser.add_argument(
+        "--profile",
+        choices=LIGHT_PROFILES,
+        help="Use lite detection or ml-lite with ML and anomaly detectors.",
+    )
+
+
+def create_run_profile_parser() -> argparse.ArgumentParser:
+    """Read a profile and interface before loading configuration.
+
+    Returns:
+        Parser that leaves unrelated Slips options untouched.
+    """
+    profile_parser = argparse.ArgumentParser(
+        add_help=False, allow_abbrev=False
+    )
+    add_run_profile_argument(profile_parser)
+    profile_parser.add_argument("-i", "--interface")
+    profile_parser.add_argument("-im", "--input-module")
+    return profile_parser
 
 
 def parse_web_port(value: str) -> int:
@@ -504,7 +531,7 @@ class ArgumentParser(argparse.ArgumentParser):
         except argparse.ArgumentError:
             pass
         args = self.parse_args()
-        if args.profile == LITE and not (
+        if args.profile in LIGHT_PROFILES and not (
             getattr(args, "help", False) or args.version
         ):
             if args.blocking or args.clearblocking:
@@ -517,10 +544,10 @@ class ArgumentParser(argparse.ArgumentParser):
                 or args.db
             ):
                 self.error(
-                    "--profile lite requires -f PCAP or one interface (-i)"
+                    f"--profile {args.profile} requires -f PCAP or one interface (-i)"
                 )
             if args.filepath and not os.path.isfile(args.filepath):
                 self.error(
-                    "--profile lite requires an existing PCAP or PCAPNG file with -f"
+                    f"--profile {args.profile} requires an existing PCAP or PCAPNG file with -f"
                 )
         return args
