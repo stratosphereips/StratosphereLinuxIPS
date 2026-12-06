@@ -477,21 +477,23 @@ def test_packet_and_service_anomaly_defaults(enabled: bool | None) -> None:
 
 
 @pytest.mark.parametrize(
-    "input_args,live,enabled", [
+    "capture_arguments,live,expected_enabled_module", [
         (["-f", __file__], False, Modules.LEAK_DETECTOR),
         (["-i", "en0"], True, Modules.P2P_TRUST),
         (["--interface=en0"], True, Modules.P2P_TRUST),
     ],
 )
 @pytest.mark.parametrize("analysis_direction", ["all", "out"])
-def test_profile_uses_lite_defaults_and_keeps_user_settings(
+@pytest.mark.parametrize("profile_name", ["lite", "ml-lite"])
+def test_light_profile_preserves_settings_and_selects_capture_modules(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    input_args: list[str], live: bool, enabled: Modules, analysis_direction: str,
+    capture_arguments: list[str], live: bool, expected_enabled_module: Modules, analysis_direction: str,
+    profile_name: str,
 ) -> None:
     """Check that the CLI selects the expected modules without saving changes."""
     _factory = ModuleFactory()
-    config = tmp_path / "slips.yaml"
-    original = f"""
+    configuration_path = tmp_path / "slips.yaml"
+    original_yaml = f"""
 parameters:
   permanent_dir: private-state
   analysis_direction: {analysis_direction}
@@ -502,27 +504,27 @@ local_p2p:
 modules:
   disable: [arp]
 """
-    config.write_text(original)
+    configuration_path.write_text(original_yaml)
     monkeypatch.setattr(
         sys, "argv",
-        ["slips.py", "-c", str(config), "--profile", "lite", *input_args],
+        ["slips.py", "-c", str(configuration_path), "--profile", profile_name, *capture_arguments],
     )
     monkeypatch.setattr(ConfigParser, "_instance", None)
-    parser = ConfigParser()
+    configuration_parser = ConfigParser()
 
-    disabled = parser.read_configuration("modules", "disable", [])
-    assert parser.get_args().profile == "lite"
-    assert parser.lite_live is live
-    assert parser.permanent_dir() == "private-state"
-    assert parser.read_configuration("parameters", "analysis_direction", "") == analysis_direction
-    assert parser.use_local_p2p() is live
-    assert parser.read_configuration("local_p2p", "listen_port", 0) == 16668
-    assert not parser.read_configuration("local_p2p", "catch_up", {})["enabled"]
-    assert Modules.ARP.value in disabled
-    assert Modules.ML_LINEAR_MODEL.value in disabled
-    assert (Modules.P2P_TRUST.value not in disabled) is live
-    assert enabled.value not in disabled
-    assert config.read_text() == original
+    disabled_modules = configuration_parser.read_configuration("modules", "disable", [])
+    assert configuration_parser.get_args().profile == profile_name
+    assert configuration_parser.lite_live is live
+    assert configuration_parser.permanent_dir() == "private-state"
+    assert configuration_parser.read_configuration("parameters", "analysis_direction", "") == analysis_direction
+    assert configuration_parser.use_local_p2p() is live
+    assert configuration_parser.read_configuration("local_p2p", "listen_port", 0) == 16668
+    assert not configuration_parser.read_configuration("local_p2p", "catch_up", {})["enabled"]
+    assert Modules.ARP.value in disabled_modules
+    assert (Modules.ML_LINEAR_MODEL.value not in disabled_modules) is (profile_name == "ml-lite")
+    assert (Modules.P2P_TRUST.value not in disabled_modules) is live
+    assert expected_enabled_module.value not in disabled_modules
+    assert configuration_path.read_text() == original_yaml
 
 
 @pytest.mark.parametrize("arguments", [
@@ -533,6 +535,10 @@ modules:
     ["--profile", "lite", "-i", "en0", "-g", "zeek"],
     ["--profile", "lite-pcap", "-f", __file__],
     ["--profile", "lite-live", "-i", "en0"],
+    ["--profile", "ml-lite"],
+    ["--profile", "ml-lite", "-f", __file__, "-i", "en0"],
+    ["--profile", "ml-lite", "-i", "en0", "-p"],
+    ["--profile", "ml-lite", "-f", "missing-profile-input.pcap"],
 ])
 def test_profile_rejects_incompatible_flags(
     monkeypatch: pytest.MonkeyPatch, arguments: list[str]
@@ -543,3 +549,69 @@ def test_profile_rejects_incompatible_flags(
     with pytest.raises(SystemExit) as error:
         ArgumentParser().parse_arguments()
     assert error.value.code == 2
+
+
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize("profile_name", ["lite", "ml-lite"])
+def test_light_profiles_select_ml_and_exclude_heavy_modules(
+    live: bool, profile_name: str,
+) -> None:
+    """Keep expensive optional features out even when the input enables them.
+
+    Parameters:
+        live: Whether the profile captures an interface.
+        profile_name: Lightweight detector selection.
+    """
+    _module_factory = ModuleFactory()
+    from copy import deepcopy
+    from slips_files.common.parsers.run_profiles import apply_lite_profile, ML_AD_MODULES
+
+    original_configuration = {
+        module.value: {"enabled": True}
+        for module in (
+            Modules.T_CELL, Modules.LLM_PROXY,
+            Modules.REGEX_GENERATOR, Modules.ALERT_SUMMARY,
+        )
+    }
+    preserved_configuration = deepcopy(original_configuration)
+    profile_configuration = apply_lite_profile(original_configuration, live, profile_name)
+    disabled_modules = set(profile_configuration["modules"]["disable"])
+    for ml_module in ML_AD_MODULES:
+        assert (ml_module.value not in disabled_modules) is (profile_name == "ml-lite")
+    for excluded_module in (
+        Modules.RNN_CC_DETECTION, Modules.T_CELL, Modules.LLM_PROXY,
+        Modules.REGEX_GENERATOR, Modules.ALERT_SUMMARY,
+    ):
+        assert excluded_module.value in disabled_modules
+        if profile_name == "ml-lite" and excluded_module != Modules.RNN_CC_DETECTION:
+            assert profile_configuration[excluded_module.value]["enabled"] is False
+    assert profile_configuration["local_p2p"]["use_p2p"] is live
+    assert original_configuration == preserved_configuration
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_ml_lite_preserves_detector_settings_and_explicit_opt_outs(live: bool) -> None:
+    """Use supplied models and baseline thresholds without re-enabling opt-outs.
+
+    Parameters:
+        live: Whether the profile captures an interface.
+    """
+    _module_factory = ModuleFactory()
+    from slips_files.common.parsers.run_profiles import apply_lite_profile, ML_LITE
+
+    original_configuration = {
+        "modules": {"disable": [Modules.ML_ONLINE_MODEL.value]},
+        Modules.ML_LINEAR_MODEL.value: {
+            "mode": "test", "model_load_path": "models/linear.bin",
+            "create_performance_metrics_log_files": True,
+        },
+        Modules.ANOMALY_DETECTION_HTTPS.value: {"training_hours": 4},
+        Modules.ANOMALY_DETECTION_SERVICES.value: {"enabled": False},
+    }
+    profile_configuration = apply_lite_profile(original_configuration, live, ML_LITE)
+    assert Modules.ML_ONLINE_MODEL.value in profile_configuration["modules"]["disable"]
+    assert profile_configuration[Modules.ML_LINEAR_MODEL.value]["mode"] == "test"
+    assert profile_configuration[Modules.ML_LINEAR_MODEL.value]["model_load_path"] == "models/linear.bin"
+    assert not profile_configuration[Modules.ML_LINEAR_MODEL.value]["create_performance_metrics_log_files"]
+    assert profile_configuration[Modules.ANOMALY_DETECTION_HTTPS.value]["training_hours"] == 4
+    assert profile_configuration[Modules.ANOMALY_DETECTION_SERVICES.value]["enabled"] is False
