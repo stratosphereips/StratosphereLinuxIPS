@@ -50,7 +50,9 @@ class ConfigParser(object):
         self.config = self.read_config_file(configfile)
         self.run_profile, self.lite_live = get_run_profile()
         if self.run_profile:
-            self.config = apply_lite_profile(self.config, self.lite_live)
+            self.config = apply_lite_profile(
+                self.config, self.lite_live, self.run_profile
+            )
         self.home_network_ranges = (
             "192.168.0.0/16",
             "172.16.0.0/12",

@@ -40,7 +40,7 @@ from slips_files.common.style import (
     yellow,
 )
 from slips_files.common.input_type import InputType
-from slips_files.common.parsers.run_profiles import LITE
+from slips_files.common.parsers.run_profiles import LIGHT_PROFILES
 from slips_files.core.database.database_manager import DBManager
 from slips_files.core.helpers.bloom_filters_manager import BFManager
 from slips_files.core.helpers.whitelist.whitelist_backup import WhitelistBackup
@@ -106,12 +106,12 @@ class Main:
                 self.line_type,
             ) = self.checker.get_input_type()
             if (
-                self.args.profile == LITE
+                self.args.profile in LIGHT_PROFILES
                 and self.args.filepath
                 and self.input_type != InputType.PCAP
             ):
                 self.conf.get_parser().error(
-                    "--profile lite requires a PCAP or PCAPNG file with -f"
+                    f"--profile {self.args.profile} requires a PCAP or PCAPNG file with -f"
                 )
             self.checker.verify_flags_that_require_an_interface(
                 self.input_type
