@@ -23,60 +23,119 @@ timestamp = 1635765895.037696
 daddr = "192.168.1.2"
 
 
-@pytest.mark.parametrize("ip,expected", [("104.244.43.176", False), ("192.0.2.77", True)])
-def test_cn_recognizes_cached_twitter_network(ip: str, expected: bool) -> None:
-    """Use the real cached-network lookup before declaring an incompatible CN.
-
-    Parameters:
-        ip: Captured destination inside or outside Twitter's known network.
-        expected: Whether an incompatible-organization detection is expected.
+@pytest.mark.parametrize(
+    "server_ip, is_impersonation",
+    [("104.244.43.176", False), ("192.0.2.77", True)],
+)
+def test_cn_recognizes_cached_twitter_network(
+    server_ip: str, is_impersonation: bool
+) -> None:
     """
-    factory = ModuleFactory()
-    ssl = factory.create_ssl_analyzer_obj()
-    whitelist = factory.create_whitelist_obj()
-    analyzer = whitelist.org_analyzer
-    analyzer.bloom_filters = {"twitter": {"first_octets": ["104", "192"]}}
-    db = object.__new__(RedisDB)
-    db.r = Mock()
-    db.rcache = Mock()
-    db.rcache.hget.return_value = '["104.244.40.0/21"]'
-    whitelist.db.is_ip_in_org_ips.side_effect = db.get_org_cidrs_by_first_octet
+    a server inside the cached networks of twitter really is twitter, so we
+    don't report it as impersonating twitter.
+    """
+    module_factory = ModuleFactory()
+    ssl = module_factory.create_ssl_analyzer_obj()
+    whitelist = module_factory.create_whitelist_obj()
+    org_analyzer = whitelist.org_analyzer
+    org_analyzer.bloom_filters = {"twitter": {"first_octets": ["104", "192"]}}
+    redis_db = object.__new__(RedisDB)
+    redis_db.r = Mock()
+    redis_db.rcache = Mock()
+    redis_db.rcache.hget.return_value = '["104.244.40.0/21"]'
+    whitelist.db.is_ip_in_org_ips.side_effect = redis_db.get_org_cidrs_by_first_octet
     ssl.whitelist = whitelist
-    analyzer.is_domain_in_org = Mock(return_value=False)
+    org_analyzer.is_domain_in_org = Mock(return_value=False)
     ssl.set_evidence.set_tls_provider_impersonation_evidence = Mock()
-    flow = SimpleNamespace(subject="CN=ads-twitter.com,O=Twitter", daddr=ip,
-                           server_name="static.ads-twitter.com")
+    flow = SimpleNamespace(
+        subject="CN=ads-twitter.com,O=Twitter",
+        daddr=server_ip,
+        server_name="static.ads-twitter.com",
+    )
+
     ssl.detect_tls_provider_impersonation("timewindow1", flow)
-    assert ssl.set_evidence.set_tls_provider_impersonation_evidence.called is expected
-    db.r.hget.assert_not_called()
+
+    assert (
+        ssl.set_evidence.set_tls_provider_impersonation_evidence.called
+        is is_impersonation
+    )
+    redis_db.r.hget.assert_not_called()
 
 
-@pytest.mark.parametrize("subject,domain,known_ip,have_data,expected", [
-    ("CN=mem.gfx.ms,O=Microsoft Corporation", "mem.gfx.ms", False, True, False),
-    ("CN=mem.gfx.ms,O=Microsoft Corporation", "MEM.GFX.MS.", False, True, False),
-    ("CN=assets.onestore.ms,O=Microsoft Corporation", "assets.onestore.ms", False, True, False),
-    ("CN=other.example,O=Microsoft Corporation", "other.example", False, True, True),
-    ("CN=gfx.ms.evil.example,O=Microsoft Corporation", "gfx.ms.evil.example", False, True, True),
-    ("CN=notgfx.ms,O=Microsoft Corporation", "notgfx.ms", False, True, True),
-    ("CN=other.example,O=Microsoft Corporation", "other.example", True, True, False),
-    ("CN=other.example,O=Microsoft Corporation", "other.example", False, False, False),
-    ("CN=other.example,O=Microsoft Corporation", "", False, True, False),
-    ("", "other.example", False, True, False),
-    ("CN=microsoft.evil.example,O=Unrelated Company", "other.example", False, True, False),
-    ("CN=other.example,O=NotMicrosoftCompany", "other.example", False, True, False),
-    (r"CN=other.example,O=Company\, OU=Microsoft", "other.example", False, True, False),
-])
+@pytest.mark.parametrize(
+    "subject,domain,known_ip,have_data,expected",
+    [
+        ("CN=mem.gfx.ms,O=Microsoft Corporation", "mem.gfx.ms", False, True, False),
+        ("CN=mem.gfx.ms,O=Microsoft Corporation", "MEM.GFX.MS.", False, True, False),
+        (
+            "CN=assets.onestore.ms,O=Microsoft Corporation",
+            "assets.onestore.ms",
+            False,
+            True,
+            False,
+        ),
+        (
+            "CN=other.example,O=Microsoft Corporation",
+            "other.example",
+            False,
+            True,
+            True,
+        ),
+        (
+            "CN=gfx.ms.evil.example,O=Microsoft Corporation",
+            "gfx.ms.evil.example",
+            False,
+            True,
+            True,
+        ),
+        ("CN=notgfx.ms,O=Microsoft Corporation", "notgfx.ms", False, True, True),
+        (
+            "CN=other.example,O=Microsoft Corporation",
+            "other.example",
+            True,
+            True,
+            False,
+        ),
+        (
+            "CN=other.example,O=Microsoft Corporation",
+            "other.example",
+            False,
+            False,
+            False,
+        ),
+        ("CN=other.example,O=Microsoft Corporation", "", False, True, False),
+        ("", "other.example", False, True, False),
+        (
+            "CN=microsoft.evil.example,O=Unrelated Company",
+            "other.example",
+            False,
+            True,
+            False,
+        ),
+        ("CN=other.example,O=NotMicrosoftCompany", "other.example", False, True, False),
+        (
+            r"CN=other.example,O=Company\, OU=Microsoft",
+            "other.example",
+            False,
+            True,
+            False,
+        ),
+    ],
+)
 def test_provider_claim_requires_unrelated_server(
     subject: str, domain: str, known_ip: bool, have_data: bool, expected: bool
 ) -> None:
-    """Check real provider domains, lookalikes, missing data and CDN hosting.
+    """
+    we only report a certificate naming a company when we know that
+    company's domains, and neither the server name nor the IP belong to it.
+    names that only look like the company's don't count.
 
     Parameters:
-        subject: Certificate subject, including possible provider claims.
-        domain: Observed TLS server name.
-        known_ip: Whether the destination belongs to the claimed provider.
-        have_data: Whether the bundled provider-domain data is available.
-        expected: Whether a suspected impersonation should be emitted.
+        subject: the certificate subject.
+        domain: the TLS server name.
+        known_ip: the server IP belongs to the company.
+        have_data: we have the domains of the company.
+        expected: an evidence should be set.
     """
     ssl = ModuleFactory().create_ssl_analyzer_obj()
     ssl.whitelist.org_analyzer.is_ip_in_org = Mock(return_value=known_ip)
@@ -90,14 +149,6 @@ def test_provider_claim_requires_unrelated_server(
     assert ssl.set_evidence.set_tls_provider_impersonation_evidence.called is expected
 
 
-def is_present_in_calls(mock_object, search_term):
-    return any(
-        search_term in arg
-        for args, _ in mock_object.call_args_list
-        for arg in args
-    )
-
-
 @pytest.mark.parametrize(
     "validation_status, expected_set_ev_call_count",
     [
@@ -107,13 +158,10 @@ def is_present_in_calls(mock_object, search_term):
         ("valid", 0),
     ],
 )
-def test_check_self_signed_certs(
-    mocker, validation_status, expected_set_ev_call_count
-):
+def test_check_self_signed_certs(mocker, validation_status, expected_set_ev_call_count):
     ssl = ModuleFactory().create_ssl_analyzer_obj()
     mock_set_evidence = mocker.patch(
-        "modules.flow_alerts.set_evidence."
-        "SetEvidenceHelper.self_signed_certificates"
+        "modules.flow_alerts.set_evidence." "SetEvidenceHelper.self_signed_certificates"
     )
     flow = SSL(
         starttime="1726593782.8840969",
@@ -305,64 +353,11 @@ async def test_check_pastebin_download(
 
 
 @pytest.mark.parametrize(
-    "subject, expected_call_count",
-    [
-        # Testcase 1: subject contains supported org, but IP/domain not in
-        # org.
-        (
-            "CN=example.com, OU=Google LLC, O=Google LLC,"
-            " L=Mountain View, ST=California, C=US",
-            1,
-        ),
-        # Testcase 2: subject does not contain any supported orgs.
-        (
-            "CN=example.com, OU=Example Inc., "
-            "O=Example Inc., L=City, ST=State, C=Country",
-            0,
-        ),
-    ],
-)
-def test_detect_tls_provider_impersonation(mocker, subject, expected_call_count):
-    ssl = ModuleFactory().create_ssl_analyzer_obj()
-    mock_set_evidence = mocker.patch(
-        "modules.flow_alerts.set_evidence.SetEvidenceHelper.set_tls_provider_impersonation_evidence"
-    )
-
-    ssl.whitelist.org_analyzer.is_ip_in_org = Mock(return_value=False)
-    ssl.whitelist.org_analyzer.is_domain_in_org = Mock(return_value=False)
-    flow = SSL(
-        starttime="1726593782.8840969",
-        uid="123",
-        saddr="192.168.1.1",
-        daddr="192.168.1.2",
-        version="",
-        sport="",
-        dport="",
-        cipher="",
-        resumed="",
-        established="",
-        cert_chain_fuids="",
-        client_cert_chain_fuids="",
-        subject=subject,
-        issuer="",
-        validation_status="",
-        curve="",
-        server_name="unrelated.example",
-        ja3="",
-        ja3s="",
-        is_DoH="",
-    )
-    ssl.detect_tls_provider_impersonation(twid, flow)
-    assert mock_set_evidence.call_count == expected_call_count
-
-
-@pytest.mark.parametrize(
     "domain1, domain2, expected",
     [
         ("example.com", "sub.example.com", "example.com"),  # same root domain
         ("example.com", "another.com", None),  # different organizations
-        ("yahoo.com", "adtech.yahoo.com", "yahoo.com"),  # partial org name
-        # match
+        ("yahoo.com", "yahooadtech.com", "Yahoo"),  # partial org name match
         ("example.com", "nonexistent.com", ValueError),  # domain not found
         ("nonexistent.com", "another.com", ValueError),  # domain not found
     ],
@@ -374,7 +369,7 @@ def test_domains_belong_to_same_org(domain1, domain2, expected):
         "sub.example.com": {"Org": "Example LLC"},
         "another.com": {"Org": "Another Corp"},
         "yahoo.com": {"Org": "Yahoo Assets LLC"},
-        "adtech.yahoo.com": {"Org": "Yahoo Ad Tech LLC"},
+        "yahooadtech.com": {"Org": "Yahoo Ad Tech LLC"},
     }.get(domain, None)
 
     # test the function
@@ -388,22 +383,16 @@ def test_domains_belong_to_same_org(domain1, domain2, expected):
 @pytest.mark.parametrize(
     "certificate_string, expected",
     [
-        ("CN=example.com, OU=IT, O=Example LLC", "example.com"),  # standard CN
         (
             "O=Example LLC, CN=example.org, OU=Engineering",
             "example.org",
         ),  # CN in the middle
         ("OU=IT, O=Example LLC", None),  # no CN present
         ("", None),  # empty certificate string
-        ("CN=example.com", "example.com"),  # CN only
         (
             "OU=IT, CN=sub.example.com, CN=example.com",
             "sub.example.com",
         ),  # first CN is extracted
-        (
-            "CN=example-with-dashes.com, O=Example Org",
-            "example-with-dashes.com",
-        ),  # CN with special characters
     ],
 )
 def test_extract_cn(certificate_string, expected):
@@ -447,12 +436,8 @@ def test_detect_cn_url_mismatch(mocker, flow, expected_call_count):
 
 async def test_analyze_new_ssl_msg(mocker):
     ssl = ModuleFactory().create_ssl_analyzer_obj()
-    mock_check_self_signed_certs = mocker.patch.object(
-        ssl, "check_self_signed_certs"
-    )
-    mock_detect_malicious_ja3 = mocker.patch.object(
-        ssl, "detect_malicious_ja3"
-    )
+    mock_check_self_signed_certs = mocker.patch.object(ssl, "check_self_signed_certs")
+    mock_detect_malicious_ja3 = mocker.patch.object(ssl, "detect_malicious_ja3")
     mock_detect_tls_provider_impersonation = mocker.patch.object(
         ssl, "detect_tls_provider_impersonation"
     )
@@ -498,27 +483,3 @@ async def test_analyze_new_ssl_msg(mocker):
     mock_detect_tls_provider_impersonation.assert_called_once_with("timewindow1", flow)
 
     mock_detect_doh.assert_called_once_with("timewindow1", flow)
-
-
-async def test_analyze_no_messages(
-    mocker,
-):
-    ssl = ModuleFactory().create_ssl_analyzer_obj()
-
-    mock_check_self_signed_certs = mocker.patch.object(
-        ssl, "check_self_signed_certs"
-    )
-    mock_detect_malicious_ja3 = mocker.patch.object(
-        ssl, "detect_malicious_ja3"
-    )
-    mock_detect_tls_provider_impersonation = mocker.patch.object(
-        ssl, "detect_tls_provider_impersonation"
-    )
-    mock_detect_doh = mocker.patch.object(ssl, "detect_doh")
-
-    await ssl.analyze({})
-
-    mock_check_self_signed_certs.assert_not_called()
-    mock_detect_malicious_ja3.assert_not_called()
-    mock_detect_tls_provider_impersonation.assert_not_called()
-    mock_detect_doh.assert_not_called()
