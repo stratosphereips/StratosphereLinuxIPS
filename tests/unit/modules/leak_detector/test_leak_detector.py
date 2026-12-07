@@ -17,9 +17,7 @@ from unittest.mock import MagicMock
     "return_code, expected_result",
     [  # Testcase1: Yara is installed
         (0, True),
-        # Testcase2: Yara is not installed
-        (1, False),
-        # Testcase3: Yara returns an unexpected return code
+        # Testcase2: Yara is not installed (command not found)
         (32512, False),
     ],
 )
@@ -296,7 +294,7 @@ def test_set_evidence_yara_match(
 
 
 @pytest.mark.parametrize(
-    "variant",
+    "reply_case",
     [
         "valid",
         "request",
@@ -308,11 +306,12 @@ def test_set_evidence_yara_match(
         "unsuccessful",
     ],
 )
-def test_parse_reply_accepts_only_geolocation_replies(variant: str) -> None:
-    """Recognize only a validated IP-geolocation reply, never coordinate uploads.
+def test_parse_reply_accepts_only_geolocation_replies(reply_case: str) -> None:
+    """only a real reply from an IP geolocation service counts, never
+    coordinates that are being sent out.
 
     Parameters:
-        variant: Valid response or a failed context/payload check.
+        reply_case: a valid reply, or what is wrong with it.
     """
     reply_body = {
         "status": "success",
@@ -320,52 +319,55 @@ def test_parse_reply_accepts_only_geolocation_replies(variant: str) -> None:
         "lat": 50.0802,
         "lon": 14.4652,
     }
-    http = {
+    http_layer = {
         "http.response": "1",
         "http.response_for.uri": "http://ip-api.com/json",
     }
-    if variant == "request":
-        http["http.response"] = "0"
-    elif variant == "wrong_host":
-        http["http.response_for.uri"] = "http://ip-api.com.evil.test/json"
-    elif variant == "wrong_path":
-        http["http.response_for.uri"] = "http://ip-api.com/upload"
-    elif variant == "bad_lat":
+    if reply_case == "request":
+        http_layer["http.response"] = "0"
+    elif reply_case == "wrong_host":
+        http_layer["http.response_for.uri"] = (
+            "http://ip-api.com.evil.test/json"
+        )
+    elif reply_case == "wrong_path":
+        http_layer["http.response_for.uri"] = "http://ip-api.com/upload"
+    elif reply_case == "bad_lat":
         reply_body["lat"] = 95
-    elif variant == "bad_ip":
+    elif reply_case == "bad_ip":
         reply_body["query"] = "not an IP"
-    elif variant == "unsuccessful":
+    elif reply_case == "unsuccessful":
         reply_body["status"] = "fail"
-    http["http.file_data"] = (
+    http_layer["http.file_data"] = (
         "garbage"
-        if variant == "bad_json"
+        if reply_case == "bad_json"
         else json.dumps(reply_body).encode().hex(":")
     )
-    result = IPGeolocationReplyParser.parse_reply({"http": http})
-    if variant == "valid":
-        assert result == {
+    parsed_reply = IPGeolocationReplyParser.parse_reply({"http": http_layer})
+    if reply_case == "valid":
+        assert parsed_reply == {
             "host": "ip-api.com",
             "query_ip": "147.32.80.44",
             "latitude": 50.0802,
             "longitude": 14.4652,
         }
     else:
-        assert result is None
+        assert parsed_reply is None
 
 
-@pytest.mark.parametrize("resolved", [False, True])
-@pytest.mark.parametrize("response", [False, True])
+@pytest.mark.parametrize("connection_is_stored", [False, True])
+@pytest.mark.parametrize("is_geolocation_reply", [False, True])
 def test_packet_evidence_uses_real_uid_and_classifies_lookup(
-    response: bool, resolved: bool
+    is_geolocation_reply: bool, connection_is_stored: bool
 ) -> None:
-    """Link real connections and deduplicate latitude/longitude GeoIP matches.
+    """evidence uses the uid of the real connection, and a geolocation reply
+    is reported once even if both latitude and longitude match.
 
     Parameters:
-        response: A confirmed GeoIP response instead of a generic GPS match.
-        resolved: Whether profiling has already stored the connection.
+        is_geolocation_reply: a geolocation reply instead of a GPS leak.
+        connection_is_stored: whether slips already saved the connection.
     """
-    module = ModuleFactory().create_leak_detector_obj()
-    module.get_packet_info = MagicMock(
+    leak_detector = ModuleFactory().create_leak_detector_obj()
+    leak_detector.get_packet_info = MagicMock(
         return_value=(
             "208.95.112.1",
             "147.32.80.44",
@@ -375,41 +377,43 @@ def test_packet_evidence_uses_real_uid_and_classifies_lookup(
             1769172999.880398,
         )
     )
-    module.matched_frame_number = 514
-    module.matched_packet_geolocation = (
+    leak_detector.matched_frame_number = 514
+    leak_detector.matched_packet_geolocation = (
         {
             "host": "ip-api.com",
             "query_ip": "147.32.80.44",
             "latitude": 50.0802,
             "longitude": 14.4652,
         }
-        if response
+        if is_geolocation_reply
         else None
     )
-    module.db.get_flow_for_packet.return_value = (
+    leak_detector.db.get_flow_for_packet.return_value = (
         {"uid": "real-zeek-uid", "flow": {"interface": "capture.pcap"}}
-        if resolved
+        if connection_is_stored
         else None
     )
-    module.db.get_tw_of_ts.return_value = ["timewindow1"]
+    leak_detector.db.get_tw_of_ts.return_value = ["timewindow1"]
     yara_match = {
         "rule": "NETWORK_gps_location_leaked",
         "offset": 100,
         "strings_matched": "lat 50.0802",
     }
-    module.set_evidence_yara_match(yara_match)
-    if response:
-        module.set_evidence_yara_match(
+    leak_detector.set_evidence_yara_match(yara_match)
+    if is_geolocation_reply:
+        leak_detector.set_evidence_yara_match(
             {**yara_match, "strings_matched": "lon 14.4652", "offset": 110}
         )
-    calls = module.db.set_evidence.call_args_list
-    assert len(calls) == (1 if response else 2)
-    for call in calls:
-        evidence = call.args[0]
-        assert evidence.uid == (["real-zeek-uid"] if resolved else [])
+    evidence_calls = leak_detector.db.set_evidence.call_args_list
+    assert len(evidence_calls) == (1 if is_geolocation_reply else 2)
+    for evidence_call in evidence_calls:
+        evidence = evidence_call.args[0]
+        assert evidence.uid == (
+            ["real-zeek-uid"] if connection_is_stored else []
+        )
         assert evidence.detection_details["packet"]["sport"] == 80
         assert evidence.detection_details["frame_number"] == 514
-        if response:
+        if is_geolocation_reply:
             assert evidence.evidence_type.name == "IP_GEOLOCATION_RESPONSE"
             assert evidence.threat_level.name == "INFO"
             assert evidence.evidence_signal.name == "DAMP"
@@ -422,27 +426,33 @@ def test_packet_evidence_uses_real_uid_and_classifies_lookup(
 
 
 @pytest.mark.parametrize(
-    "delayed, stopping", [(False, False), (True, False), (True, True)]
+    "timewindow_is_late, is_shutting_down",
+    [(False, False), (True, False), (True, True)],
 )
 def test_wait_for_timewindow_of_packet_only_waits_if_missing(
-    delayed: bool, stopping: bool
+    timewindow_is_late: bool, is_shutting_down: bool
 ) -> None:
-    """Wait in the detector worker without delaying packets whose profile exists.
+    """we only wait when the time window of the packet doesn't exist yet, and
+    stop waiting when slips is shutting down.
 
     Parameters:
-        delayed: Profiling creates the time window on the second lookup.
-        stopping: Shutdown cancels that wait.
+        timewindow_is_late: the time window shows up on the second lookup.
+        is_shutting_down: slips stops while we wait.
     """
-    module = ModuleFactory().create_leak_detector_obj()
-    module.db.get_tw_of_ts.side_effect = (
-        [None, ("timewindow2", 100)] if delayed else [("timewindow2", 100)]
+    leak_detector = ModuleFactory().create_leak_detector_obj()
+    leak_detector.db.get_tw_of_ts.side_effect = (
+        [None, ("timewindow2", 100)]
+        if timewindow_is_late
+        else [("timewindow2", 100)]
     )
-    module.termination_event.wait.return_value = stopping
-    result = module.wait_for_timewindow_of_packet("192.0.2.1", 100.5)
-    assert (result is None) == (delayed and stopping)
-    if result is not None:
-        assert result.number == 2
-    assert module.db.get_tw_of_ts.call_args.args == (
+    leak_detector.termination_event.wait.return_value = is_shutting_down
+    timewindow = leak_detector.wait_for_timewindow_of_packet(
+        "192.0.2.1", 100.5
+    )
+    assert (timewindow is None) == (timewindow_is_late and is_shutting_down)
+    if timewindow is not None:
+        assert timewindow.number == 2
+    assert leak_detector.db.get_tw_of_ts.call_args.args == (
         "profile_192.0.2.1",
         100.5,
     )

@@ -16,12 +16,12 @@ from tests.module_factory import ModuleFactory
 
 
 def http_flow(**changes: object) -> HTTP:
-    """Build an HTTP transaction with optional field overrides.
+    """builds a zeek http flow.
 
-    :param changes: Fields to replace in the transaction.
-    :return: A Zeek HTTP flow.
+    :param changes: fields to replace in the default flow.
+    :return: the http flow.
     """
-    values = dict(
+    flow_fields = dict(
         starttime=1635765895.037696,
         uid="Cheader1",
         saddr="10.0.2.102",
@@ -41,8 +41,8 @@ def http_flow(**changes: object) -> HTTP:
         resp_mime_types="",
         resp_fuids="",
     )
-    values.update(changes)
-    return HTTP(**values)
+    flow_fields.update(changes)
+    return HTTP(**flow_fields)
 
 
 @pytest.mark.parametrize(
@@ -63,16 +63,19 @@ def http_flow(**changes: object) -> HTTP:
     ],
 )
 def test_literal_ip_host(host: str, expected: bool) -> None:
-    """Recognize only literal IP authorities, including bracketed IPv6.
+    """only a Host header that is an IP address (with or without a port) is
+    reported.
 
     :param host: Host header to check.
-    :param expected: Whether informational evidence should be produced.
+    :param expected: whether informational evidence should be set.
     """
-    analyzer = ModuleFactory().create_http_analyzer_obj()
-    analyzer.check_http_header_anomalies("timewindow1", http_flow(host=host))
-    assert analyzer.db.set_evidence.call_count == int(expected)
+    http_analyzer = ModuleFactory().create_http_analyzer_obj()
+    http_analyzer.check_http_header_anomalies(
+        "timewindow1", http_flow(host=host)
+    )
+    assert http_analyzer.db.set_evidence.call_count == int(expected)
     if expected:
-        evidence = analyzer.db.set_evidence.call_args.args[0]
+        evidence = http_analyzer.db.set_evidence.call_args.args[0]
         assert evidence.evidence_type == EvidenceType.HTTP_IP_HOST
         assert evidence.threat_level == ThreatLevel.INFO
         assert evidence.profile.ip == "10.0.2.102"
@@ -100,21 +103,24 @@ def test_literal_ip_host(host: str, expected: bool) -> None:
 def test_binary_post_needs_all_conditions(
     changes: dict, expected: bool
 ) -> None:
-    """Unknown MIME, missing headers, normal text and encoded bodies are insufficient.
+    """a POST is only reported when zeek saw all the headers, found no
+    Content-Type or encoding, and the body is a binary file.
 
-    :param changes: Overrides for the otherwise matching transaction.
-    :param expected: Whether the binary POST check should match.
+    :param changes: fields changed in a request that would be reported.
+    :param expected: whether evidence should be set.
     """
-    analyzer = ModuleFactory().create_http_analyzer_obj()
-    values = dict(
+    http_analyzer = ModuleFactory().create_http_analyzer_obj()
+    flow_fields = dict(
         request_headers_complete=True,
         orig_mime_types=["application/x-dosexec"],
     )
-    values.update(changes)
-    analyzer.check_http_header_anomalies("timewindow1", http_flow(**values))
-    assert analyzer.db.set_evidence.call_count == int(expected)
+    flow_fields.update(changes)
+    http_analyzer.check_http_header_anomalies(
+        "timewindow1", http_flow(**flow_fields)
+    )
+    assert http_analyzer.db.set_evidence.call_count == int(expected)
     if expected:
-        evidence = analyzer.db.set_evidence.call_args.args[0]
+        evidence = http_analyzer.db.set_evidence.call_args.args[0]
         assert (
             evidence.evidence_type
             == EvidenceType.HTTP_BINARY_POST_WITHOUT_CONTENT_TYPE
@@ -145,22 +151,24 @@ def test_binary_post_needs_all_conditions(
 def test_binary_html_response_scores_server(
     changes: dict, expected: bool
 ) -> None:
-    """A response mismatch belongs to the server, rather than its client.
+    """a binary body sent as html is blamed on the server, not the client.
 
-    :param changes: Overrides for the otherwise matching response.
-    :param expected: Whether the response check should match.
+    :param changes: fields changed in a response that would be reported.
+    :param expected: whether evidence should be set.
     """
-    analyzer = ModuleFactory().create_http_analyzer_obj()
-    values = dict(
+    http_analyzer = ModuleFactory().create_http_analyzer_obj()
+    flow_fields = dict(
         response_headers_complete=True,
         response_content_type="text/html",
         resp_mime_types=["image/png"],
     )
-    values.update(changes)
-    analyzer.check_http_header_anomalies("timewindow1", http_flow(**values))
-    assert analyzer.db.set_evidence.call_count == int(expected)
+    flow_fields.update(changes)
+    http_analyzer.check_http_header_anomalies(
+        "timewindow1", http_flow(**flow_fields)
+    )
+    assert http_analyzer.db.set_evidence.call_count == int(expected)
     if expected:
-        evidence = analyzer.db.set_evidence.call_args.args[0]
+        evidence = http_analyzer.db.set_evidence.call_args.args[0]
         assert (
             evidence.evidence_type == EvidenceType.HTTP_BINARY_RESPONSE_AS_HTML
         )
@@ -172,8 +180,9 @@ def test_binary_html_response_scores_server(
 
 
 def test_checks_are_independent_and_keep_transaction_identity() -> None:
-    """One request can get all three evidence, each with its ports."""
-    analyzer = ModuleFactory().create_http_analyzer_obj()
+    """one request can get all three evidence, each with its uid, ports and
+    request number."""
+    http_analyzer = ModuleFactory().create_http_analyzer_obj()
     flow = http_flow(
         host="195.219.57.34:8080",
         orig_mime_types=["image/png"],
@@ -183,34 +192,36 @@ def test_checks_are_independent_and_keep_transaction_identity() -> None:
         response_content_type="text/html",
         trans_depth=3,
     )
-    analyzer.check_http_header_anomalies("timewindow1", flow)
-    records = [
-        call.args[0] for call in analyzer.db.set_evidence.call_args_list
+    http_analyzer.check_http_header_anomalies("timewindow1", flow)
+    all_evidence = [
+        call.args[0] for call in http_analyzer.db.set_evidence.call_args_list
     ]
-    assert {record.evidence_type for record in records} == {
+    assert {evidence.evidence_type for evidence in all_evidence} == {
         EvidenceType.HTTP_IP_HOST,
         EvidenceType.HTTP_BINARY_POST_WITHOUT_CONTENT_TYPE,
         EvidenceType.HTTP_BINARY_RESPONSE_AS_HTML,
     }
     assert all(
-        record.detection_details["http_transaction"] == 3 for record in records
+        evidence.detection_details["http_transaction"] == 3
+        for evidence in all_evidence
     )
-    assert all(record.uid == [flow.uid] for record in records)
+    assert all(evidence.uid == [flow.uid] for evidence in all_evidence)
     assert all(
-        record.src_port == 49167 and record.dst_port == 8080
-        for record in records
+        evidence.src_port == 49167 and evidence.dst_port == 8080
+        for evidence in all_evidence
     )
 
 
-@pytest.mark.parametrize("enriched", [False, True])
-def test_zeek_parser_and_flow_roundtrip(enriched: bool) -> None:
-    """New HTTP fields survive ingestion; older logs never imply missing headers.
+@pytest.mark.parametrize("has_header_fields", [False, True])
+def test_zeek_parser_and_flow_roundtrip(has_header_fields: bool) -> None:
+    """the header fields survive parsing. logs without them are never
+    treated as if the headers were missing.
 
-    :param enriched: Whether the Zeek script logged the header fields.
+    :param has_header_fields: whether our zeek script logged the headers.
     """
-    analyzer = ModuleFactory().create_http_analyzer_obj()
-    parser = ZeekJSON(analyzer.db)
-    row = {
+    http_analyzer = ModuleFactory().create_http_analyzer_obj()
+    parser = ZeekJSON(http_analyzer.db)
+    http_log_line = {
         "ts": 1635765895.037696,
         "uid": "Cheader1",
         "id.orig_h": "10.0.2.102",
@@ -226,30 +237,33 @@ def test_zeek_parser_and_flow_roundtrip(enriched: bool) -> None:
         "orig_mime_types": ["image/png"],
         "resp_mime_types": ["image/png"],
     }
-    if enriched:
-        row.update(
+    if has_header_fields:
+        http_log_line.update(
             slips_request_headers_complete=True,
             slips_request_content_type="",
             slips_response_headers_complete=True,
             slips_response_content_type="text/html",
         )
     flow, error = parser.process_line(
-        {"type": "http.log", "interface": "test", "data": row}
+        {"type": "http.log", "interface": "test", "data": http_log_line}
     )
     assert not error
-    recovered = FlowClassifier().convert_to_flow_obj(asdict(flow))
-    assert recovered.trans_depth == 2
-    assert recovered.orig_mime_types == ["image/png"]
-    assert recovered.sport == 49167 and recovered.dport == 8080
-    analyzer.check_http_header_anomalies("timewindow1", recovered)
-    assert analyzer.db.set_evidence.call_count == (2 if enriched else 0)
+    restored_flow = FlowClassifier().convert_to_flow_obj(asdict(flow))
+    assert restored_flow.trans_depth == 2
+    assert restored_flow.orig_mime_types == ["image/png"]
+    assert restored_flow.sport == 49167 and restored_flow.dport == 8080
+    http_analyzer.check_http_header_anomalies("timewindow1", restored_flow)
+    assert http_analyzer.db.set_evidence.call_count == (
+        2 if has_header_fields else 0
+    )
 
 
 def test_tsv_empty_header_is_not_a_content_type() -> None:
-    """Zeek TSV empty markers and boolean flags retain their header meaning."""
-    analyzer = ModuleFactory().create_http_analyzer_obj()
-    parser = ZeekTabs(analyzer.db)
-    row = {
+    """in tab separated logs, "(empty)" means an empty header and "T" means
+    true."""
+    http_analyzer = ModuleFactory().create_http_analyzer_obj()
+    parser = ZeekTabs(http_analyzer.db)
+    http_log_line = {
         "ts": "1635765895.037696",
         "uid": "Cheader1",
         "id.orig_h": "10.0.2.102",
@@ -271,22 +285,24 @@ def test_tsv_empty_header_is_not_a_content_type() -> None:
         "slips_response_content_type": "text/html",
         "slips_response_content_encoding": "(empty)",
     }
-    fields = {
+    header_line_message = {
         "type": "http.log",
         "interface": "test",
-        "data": "#fields\t" + "\t".join(row),
+        "data": "#fields\t" + "\t".join(http_log_line),
     }
-    parser.process_line(fields)
-    # The mocked DB cannot return the field index mapping published by the parser.
-    analyzer.db.get_lines_processors.return_value = parser.line_processor_cache
+    parser.process_line(header_line_message)
+    # the db is mocked, so give it the column positions the parser stored
+    http_analyzer.db.get_lines_processors.return_value = (
+        parser.line_processor_cache
+    )
     flow, error = parser.process_line(
         {
             "type": "http.log",
             "interface": "test",
-            "data": "\t".join(row.values()),
+            "data": "\t".join(http_log_line.values()),
         }
     )
     assert not error
     assert flow.request_content_type == ""
-    analyzer.check_http_header_anomalies("timewindow1", flow)
-    assert analyzer.db.set_evidence.call_count == 2
+    http_analyzer.check_http_header_anomalies("timewindow1", flow)
+    assert http_analyzer.db.set_evidence.call_count == 2

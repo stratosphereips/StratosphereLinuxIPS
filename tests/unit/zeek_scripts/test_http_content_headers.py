@@ -1,4 +1,4 @@
-"""Replay HTTP exchanges through Zeek without letting Slips read body bytes."""
+"""runs real http traffic through zeek and our http headers script."""
 
 import json
 import shutil
@@ -15,11 +15,12 @@ from tests.module_factory import ModuleFactory
 
 @pytest.mark.parametrize("interim", [False, True])
 def test_log_headers_of_each_http_transaction(interim: bool) -> None:
-    """Keep final, top-level headers and MIME signatures separate on keep-alive.
+    """each request on a reused connection gets its own headers and file
+    types, taken from the final reply and not from multipart parts.
 
-    :param interim: Whether the first transaction includes a 100 Continue reply.
+    :param interim: whether the first request gets a 100 Continue reply first.
     """
-    analyzer = ModuleFactory().create_http_analyzer_obj()
+    http_analyzer = ModuleFactory().create_http_analyzer_obj()
     zeek = shutil.which("zeek") or shutil.which("bro")
     if not zeek:
         pytest.skip("Zeek is not installed")
@@ -73,7 +74,7 @@ def test_log_headers_of_each_http_transaction(interim: bool) -> None:
             ),
         ]
     )
-    # Include a multipart upload: its inner Content-Type must not replace the outer header.
+    # the Content-Type inside a multipart upload must not replace the outer one
     multipart = (
         b"--boundary\r\nContent-Type: image/png\r\nContent-Disposition: form-data; name=file\r\n\r\n"
         + png
@@ -134,58 +135,64 @@ def test_log_headers_of_each_http_transaction(interim: bool) -> None:
     with tempfile.TemporaryDirectory(
         dir="output", prefix="http-headers-"
     ) as directory:
-        root = Path(directory)
-        scapy.wrpcap(str(root / "input.pcap"), packets)
-        result = subprocess.run(
+        zeek_output_dir = Path(directory)
+        scapy.wrpcap(str(zeek_output_dir / "input.pcap"), packets)
+        zeek_run = subprocess.run(
             [
                 zeek,
                 "-C",
                 "-r",
-                str(root / "input.pcap"),
+                str(zeek_output_dir / "input.pcap"),
                 "zeek-scripts/http-content-headers.zeek",
                 "LogAscii::use_json=T",
                 "-e",
-                f'redef Log::default_logdir = "{root}";',
+                f'redef Log::default_logdir = "{zeek_output_dir}";',
             ],
             capture_output=True,
             text=True,
             timeout=15,
             check=False,
         )
-        assert result.returncode == 0, result.stderr
-        rows = [
+        assert zeek_run.returncode == 0, zeek_run.stderr
+        http_log_lines = [
             json.loads(line)
-            for line in (root / "http.log").read_text().splitlines()
+            for line in (zeek_output_dir / "http.log").read_text().splitlines()
         ]
-    assert len(rows) == 4
-    assert len({row["uid"] for row in rows}) == 1
-    assert [row["trans_depth"] for row in rows] == [1, 2, 3, 4]
-    assert rows[0]["slips_request_content_type"] == ""
-    assert rows[0]["slips_response_content_type"] == "text/html; charset=utf-8"
-    assert rows[0]["orig_mime_types"] == ["image/png"]
-    assert rows[0]["resp_mime_types"] == ["image/png"]
-    assert rows[1]["slips_request_content_type"] == "image/png"
-    assert rows[1]["slips_response_content_type"] == "image/png"
-    assert rows[2]["slips_response_content_encoding"] == "gzip"
+    assert len(http_log_lines) == 4
+    assert len({http_log_line["uid"] for http_log_line in http_log_lines}) == 1
+    assert [
+        http_log_line["trans_depth"] for http_log_line in http_log_lines
+    ] == [1, 2, 3, 4]
+    assert http_log_lines[0]["slips_request_content_type"] == ""
     assert (
-        rows[3]["slips_request_content_type"]
+        http_log_lines[0]["slips_response_content_type"]
+        == "text/html; charset=utf-8"
+    )
+    assert http_log_lines[0]["orig_mime_types"] == ["image/png"]
+    assert http_log_lines[0]["resp_mime_types"] == ["image/png"]
+    assert http_log_lines[1]["slips_request_content_type"] == "image/png"
+    assert http_log_lines[1]["slips_response_content_type"] == "image/png"
+    assert http_log_lines[2]["slips_response_content_encoding"] == "gzip"
+    assert (
+        http_log_lines[3]["slips_request_content_type"]
         == "multipart/form-data; boundary=boundary"
     )
-    parser = ZeekJSON(analyzer.db)
-    for row in rows:
+    parser = ZeekJSON(http_analyzer.db)
+    for http_log_line in http_log_lines:
         flow, error = parser.process_line(
-            {"type": "http.log", "interface": "test", "data": row}
+            {"type": "http.log", "interface": "test", "data": http_log_line}
         )
         assert not error
-        analyzer.check_http_header_anomalies("timewindow1", flow)
-    records = [
-        call.args[0] for call in analyzer.db.set_evidence.call_args_list
+        http_analyzer.check_http_header_anomalies("timewindow1", flow)
+    all_evidence = [
+        call.args[0] for call in http_analyzer.db.set_evidence.call_args_list
     ]
-    assert [record.evidence_type for record in records] == [
+    assert [evidence.evidence_type for evidence in all_evidence] == [
         EvidenceType.HTTP_IP_HOST,
         EvidenceType.HTTP_BINARY_POST_WITHOUT_CONTENT_TYPE,
         EvidenceType.HTTP_BINARY_RESPONSE_AS_HTML,
     ]
     assert all(
-        record.detection_details["http_transaction"] == 1 for record in records
+        evidence.detection_details["http_transaction"] == 1
+        for evidence in all_evidence
     )

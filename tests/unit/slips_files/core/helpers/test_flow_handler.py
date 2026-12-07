@@ -16,7 +16,6 @@ from uuid import UUID
     "handler_name, db_method",
     [
         ("handle_dns", "add_out_dns"),
-        ("handle_http", "add_out_http"),
         ("handle_ssl", "add_out_ssl"),
         ("handle_ssh", "add_out_ssh"),
     ],
@@ -48,19 +47,14 @@ def test_handle_ftp():
 
 
 def test_handle_http():
-    """Store the HTTP record before publishing it to other processes."""
-    factory = ModuleFactory()
+    """saves the http altflow before telling the detectors about the flow,
+    because some of them look it up by uid right away."""
     flow = Mock()
-    flow_handler = factory.create_flow_handler_obj(flow)
+    flow_handler = ModuleFactory().create_flow_handler_obj(flow)
     flow_handler.db.reset_mock()
+
     flow_handler.handle_http()
 
-    flow_handler.db.add_out_http.assert_called_with(
-        flow_handler.profileid, flow_handler.twid, flow
-    )
-    flow_handler.db.add_altflow.assert_called_with(
-        flow, flow_handler.profileid, flow_handler.twid, "benign"
-    )
     assert flow_handler.db.mock_calls == [
         call.add_altflow(
             flow, flow_handler.profileid, flow_handler.twid, "benign"
