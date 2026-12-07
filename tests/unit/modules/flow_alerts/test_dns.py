@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Unit test for modules/flow_alerts/dns.py"""
 
+import asyncio
 from dataclasses import asdict
 
 from slips_files.core.flows.zeek import DNS
@@ -645,6 +646,46 @@ def test_detect_dga_realerts_only_for_new_distinct_names() -> None:
     evidence_calls = dns.set_evidence.dga.call_args_list
     assert [call.args[2] for call in evidence_calls] == [10, 15]
     assert [call.args[3] for call in evidence_calls] == [uids[:10], uids]
+
+    # asking for a reported name again doesn't count
+    assert dns.detect_dga(profileid, twid, flow) is False
+    assert len(dns.nxdomains[f"{profileid}_{twid}"][0]) == 15
+
+
+def test_closing_a_timewindow_forgets_only_its_failed_names() -> None:
+    """
+    the msg goes through flow_alerts, the same way slips sends it when a
+    timewindow closes.
+    """
+    dns = ModuleFactory().create_dns_analyzer_obj()
+    dns.pre_analyze = Mock()
+    flowalerts = dns.flowalerts
+    flowalerts.dns = dns
+    dns.nxdomains = {
+        "profile_192.168.1.5_timewindow1": (["a.com"], ["uid1"]),
+        "profile_192.168.1.5_timewindow2": (["b.com"], ["uid2"]),
+    }
+    closed_tw_msg = {
+        "channel": "tw_closed",
+        "data": json.dumps(
+            {"text": "profile_192.168.1.5_timewindow1", "version": "1"}
+        ),
+    }
+    flowalerts.get_msg = lambda channel: (
+        closed_tw_msg if channel == "tw_closed" else None
+    )
+
+    async def run_one_loop() -> None:
+        with patch(
+            "modules.flow_alerts.flow_alerts.utils.drop_root_privs_permanently"
+        ):
+            flowalerts.pre_main()
+        await flowalerts.main()
+        await asyncio.gather(*flowalerts.tasks)
+
+    asyncio.run(run_one_loop())
+
+    assert list(dns.nxdomains) == ["profile_192.168.1.5_timewindow2"]
 
 
 def get_dns_obj():

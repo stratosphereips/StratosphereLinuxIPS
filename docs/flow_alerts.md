@@ -302,6 +302,8 @@ These are not counted:
 When evidence is created:
 
 - At 10 different names, and again every 5 new names (15, 20, and so on).
+- A name that was already counted or reported is not counted again in the same time window.
+- Slips forgets the names when the time window closes. A new time window starts from zero.
 - Some DNS servers block domains by answering NXDOMAIN. This DNS filtering can also cause the evidence.
 - Check the linked DNS flows and your DNS server's rules before you decide the host is infected.
 - Slips does not change evidence saved earlier. Restart Slips to count new DNS traffic this way.

@@ -338,6 +338,7 @@ Slips counts the different domain names that failed to resolve, for each source 
 - The same name asked again, or with a `.lan` ending added, counts once.
 - Local service discovery names, reverse lookups, `.local` and `.invalid` names are not counted.
 - Evidence is created at 10 different names, and again at 15, 20 and every 5 more.
+- A reported name is not counted again in the same time window. Slips forgets the names when the window closes.
 - DNS filtering that answers NXDOMAIN for blocked domains can also cause this evidence.
 
 ### Connection to multiple ports

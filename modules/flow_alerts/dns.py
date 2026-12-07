@@ -528,8 +528,9 @@ class DNS(IFlowalertsAnalyzer):
 
     def detect_dga(self, profileid: str, twid: str, flow: DNSFlow) -> bool:
         """
-        alerts when a source gets NXDOMAIN for 10, 15, 20, etc. different
-        names in the same timewindow.
+        alerts when a source gets NXDOMAIN for 10 different names in the same
+        timewindow, then again every 5 new names. the names are kept until the
+        timewindow closes, so a reported name is never counted again in it.
 
         Parameters:
             profileid: profile of the source IP.
@@ -557,6 +558,17 @@ class DNS(IFlowalertsAnalyzer):
             self.set_evidence.dga(twid, flow, number_of_nxdomains, uids.copy())
             return True
         return False
+
+    def forget_nxdomains_of_closed_timewindow(self, msg: dict) -> None:
+        """
+        the failed names are only needed while their timewindow is open.
+        removing them here keeps memory from growing forever.
+
+        Parameters:
+            msg: a tw_closed msg, e.g. about profile_10.0.0.1_timewindow1.
+        """
+        profileid_twid = utils.get_msg_payload(msg)
+        self.nxdomains.pop(profileid_twid, None)
 
     def check_dns_arpa_scan(self, profileid, twid, flow):
         """
@@ -687,8 +699,12 @@ class DNS(IFlowalertsAnalyzer):
     async def analyze(self, msg):
         """
         is only used by flow_alerts.py
-        runs whenever we get a new_dns message
+        runs whenever we get a new_dns or tw_closed message
         """
+        if utils.is_msg_intended_for(msg, "tw_closed"):
+            self.forget_nxdomains_of_closed_timewindow(msg)
+            return
+
         if not utils.is_msg_intended_for(msg, "new_dns"):
             return False
 
