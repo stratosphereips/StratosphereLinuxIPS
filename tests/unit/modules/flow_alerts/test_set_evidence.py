@@ -175,7 +175,7 @@ def test_multiple_ssh_versions(
 def test_different_localnet_usage(
     saddr: str, daddr: str, dport: str, proto: str, outside: str,
 ) -> None:
-    """Store one finding on each endpoint, with severity fixed by its role.
+    """Store one evidence on each endpoint, with severity fixed by its role.
 
     Parameters:
         saddr: Connecting host address.
@@ -195,11 +195,11 @@ def test_different_localnet_usage(
 
     set_ev.different_localnet_usage("timewindow3", flow, ip_outside_localnet=outside)
 
-    findings = [call.args[0] for call in set_ev.db.set_evidence.call_args_list]
-    assert len(findings) == 2
+    evidence_list = [call.args[0] for call in set_ev.db.set_evidence.call_args_list]
+    assert len(evidence_list) == 2
     for evidence, host, direction, other, other_direction, level in (
-        (findings[0], saddr, Direction.SRC, daddr, Direction.DST, ThreatLevel.HIGH),
-        (findings[1], daddr, Direction.DST, saddr, Direction.SRC, ThreatLevel.INFO),
+        (evidence_list[0], saddr, Direction.SRC, daddr, Direction.DST, ThreatLevel.HIGH),
+        (evidence_list[1], daddr, Direction.DST, saddr, Direction.SRC, ThreatLevel.INFO),
     ):
         assert evidence.evidence_type == EvidenceType.DIFFERENT_LOCALNET
         assert evidence.profile.ip == evidence.attacker.value == host
@@ -210,8 +210,8 @@ def test_different_localnet_usage(
         assert evidence.timewindow.number == 3
         assert evidence.uid == [flow.uid]
         assert "outside the local network 192.168.0.0/16" in evidence.description
-    assert findings[0].rel_id == [findings[1].id]
-    assert findings[1].rel_id == [findings[0].id]
+    assert evidence_list[0].rel_id == [evidence_list[1].id]
+    assert evidence_list[1].rel_id == [evidence_list[0].id]
 
 
 @pytest.mark.parametrize(
@@ -234,7 +234,7 @@ def test_different_localnet_usage(
         ),
     ],
 )
-def test_tls_provider_impersonation(org: str, daddr: str) -> None:
+def test_set_tls_provider_impersonation_evidence(org: str, daddr: str) -> None:
     """Attribute a high-threat provider claim to the presenting server.
 
     Parameters:
@@ -265,7 +265,7 @@ def test_tls_provider_impersonation(org: str, daddr: str) -> None:
         ja3s="",
         is_DoH="",
     )
-    set_ev.tls_provider_impersonation("timewindow1", flow, org)
+    set_ev.set_tls_provider_impersonation_evidence("timewindow1", flow, org)
 
     assert set_ev.db.set_evidence.call_count == 1
     args, _ = set_ev.db.set_evidence.call_args
@@ -328,7 +328,7 @@ def test_dga(nxdomains, expected_confidence):
     assert evidence.timewindow.number == 2
     assert evidence.uid == ["1234"]
     assert evidence.confidence == expected_confidence
-    assert "DNS filtering can also cause this" in evidence.description
+    assert evidence.description.endswith("Possible DGA or domain scanning.")
 
 
 @pytest.mark.parametrize(

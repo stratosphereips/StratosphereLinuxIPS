@@ -24,28 +24,32 @@ DHCPV6_PORTS = {"546", "547"}
 SPECIAL_IPV4 = SPECIAL_IPV4_ADDRESSES
 
 
-def network_state_for_flow(
-    db: DBManager, flow: Any, state: dict | None = None
+def get_network_state_for_flow(
+    db: DBManager, flow: Any, current_network_state: dict | None = None
 ) -> dict | None:
-    """Select the network settings active when a live flow was recorded.
+    """
+    gets the network settings that were used when the flow was captured,
+    because the computer may have changed networks since then.
 
     Parameters:
-        db: Database manager holding current and recent network settings.
-        flow: Flow with an interface and optional Unix start time.
-        state: Already loaded current settings, if available.
+        db: holds the current and recent network settings.
+        flow: the flow with an interface and optionally a unix start time.
+        current_network_state: pass it if it's already loaded.
 
     Returns:
-        Matching settings, or None when the network is unknown.
+        the matching settings, or None when we don't know them.
     """
-    if state is None:
-        state = db.get_network_state(getattr(flow, "interface", ""))
-    if not isinstance(state, dict):
+    if current_network_state is None:
+        current_network_state = db.get_network_state(
+            getattr(flow, "interface", "")
+        )
+    if not isinstance(current_network_state, dict):
         return None
     try:
         timestamp = float(flow.starttime)
     except (AttributeError, TypeError, ValueError):
-        return state
-    return network_state_at(state, timestamp, flow)
+        return current_network_state
+    return network_state_at(current_network_state, timestamp, flow)
 
 
 def get_ip_to_check(flow: Any, what_to_check: str) -> str:
@@ -168,25 +172,29 @@ def should_check_different_localnet(
     )
 
 
-def local_network_for_flow(db: DBManager, flow: Any) -> str:
-    """Read the local subnet that applied when a flow was captured.
+def get_local_network_for_flow(db: DBManager, flow: Any) -> str:
+    """
+    gets the local subnet that was used when the flow was captured.
 
     Parameters:
-        db: Database holding live network history or the recording's subnet.
-        flow: Flow with an interface and optional capture time.
+        db: holds the network history of live traffic, or the subnet of the
+            recording.
+        flow: the flow with an interface and optionally a start time.
 
     Returns:
-        Local subnet, or an empty string when it is unknown.
+        the subnet, or an empty string when we don't know it.
     """
-    state = db.get_network_state(getattr(flow, "interface", ""))
-    if isinstance(state, dict):
-        active = network_state_for_flow(db, flow, state)
-        own_local_network = active.get("local_network", "") if active else ""
-    else:
-        own_local_network = db.get_local_network(
-            getattr(flow, "interface", "")
-        )
-    return own_local_network or ""
+    interface = getattr(flow, "interface", "")
+    current_network_state = db.get_network_state(interface)
+    if not isinstance(current_network_state, dict):
+        return db.get_local_network(interface) or ""
+
+    state_at_capture = get_network_state_for_flow(
+        db, flow, current_network_state
+    )
+    if not state_at_capture:
+        return ""
+    return state_at_capture.get("local_network", "") or ""
 
 
 def is_ip_outside_local_network(
@@ -194,17 +202,19 @@ def is_ip_outside_local_network(
     flow: Any,
     ip_to_check: str,
 ) -> bool:
-    """Check an address against the subnet active at capture time.
+    """
+    compares the IP with the local subnet used when the flow was captured.
 
     Parameters:
-        db: Database holding the interface subnet.
-        flow: Flow with an interface and optional capture time.
-        ip_to_check: Address to compare with that subnet.
+        db: holds the interface subnet.
+        flow: the flow with an interface and optionally a start time.
+        ip_to_check: the IP to compare with that subnet.
 
     Returns:
-        True for an address of the same IP version outside a known subnet.
+        True if we know the subnet, and the IP has the same version but
+        isn't in it.
     """
-    if not (own_local_network := local_network_for_flow(db, flow)):
+    if not (own_local_network := get_local_network_for_flow(db, flow)):
         return False
 
     ip_obj = ipaddress.ip_address(ip_to_check)
@@ -217,111 +227,151 @@ def is_ip_outside_local_network(
     return ip_obj not in own_local_network_obj
 
 
-def different_localnet_context(db: DBManager, flow: Any) -> tuple[str, str]:
-    """Compare both ends of one flow with the same local subnet.
+def find_flow_sides_outside_localnet(
+    db: DBManager, flow: Any
+) -> tuple[str, str]:
+    """
+    checks both IPs of the flow against the same local subnet. known dns
+    servers on port 53 aren't counted.
 
     Parameters:
-        db: Database holding network settings and detected DNS servers.
-        flow: Eligible private-address connection.
+        db: holds the network settings and the detected dns servers.
+        flow: a connection with private IPs.
 
     Returns:
-        Subnet and outside direction (srcip, dstip, both, or empty).
+        (local subnet, which side is outside it: "srcip", "dstip", "both"
+        or an empty string).
     """
-    local_network = local_network_for_flow(db, flow)
+    local_network = get_local_network_for_flow(db, flow)
     if not local_network:
         return "", ""
     network = ipaddress.ip_network(local_network, strict=False)
-    outside = []
-    for direction in ("srcip", "dstip"):
-        ip = get_ip_to_check(flow, direction)
+    sides_outside = []
+    for side in ("srcip", "dstip"):
+        ip = get_ip_to_check(flow, side)
         ip_obj = ipaddress.ip_address(ip)
         if (
             ip_obj.version != network.version
             or is_ip_allowed_outside_localnet(ip)
             or ip_obj in network
-            or is_official_dns_server(db, flow, direction)
+            or is_official_dns_server(db, flow, side)
         ):
             continue
-        outside.append(direction)
-    direction = "both" if len(outside) == 2 else next(iter(outside), "")
-    return local_network, direction
+        sides_outside.append(side)
+
+    if len(sides_outside) == 2:
+        return local_network, "both"
+    return local_network, next(iter(sides_outside), "")
 
 
-def different_localnet_findings(
-    twid: str, flow: Any, ip_outside_localnet: str, local_network: str
-) -> tuple[Evidence, ...]:
-    """Build high source and informational destination subnet findings.
+def _describe_ips_outside_localnet(
+    flow: Any, ip_outside_localnet: str, local_network: str
+) -> str:
+    """
+    writes the part of the evidence description that both hosts share.
 
     Parameters:
-        twid: Detection time window.
-        flow: Connection with its original addresses and transport fields.
-        ip_outside_localnet: Outside direction: srcip, dstip, or both.
-        local_network: Subnet used by the detector for this flow.
-
-    Returns:
-        One finding per endpoint, or none for a connection to the same IP.
+        flow: the flow with its protocol and ports.
+        ip_outside_localnet: "srcip", "dstip" or "both".
+        local_network: the subnet the IPs were compared with.
     """
-    if ipaddress.ip_address(flow.saddr) == ipaddress.ip_address(flow.daddr):
-        return ()
-    outside_description = {
+    which_ips_are_outside = {
         "srcip": "the private source address is",
         "dstip": "the private destination address is",
         "both": "both private addresses are",
     }[ip_outside_localnet]
     proto = flow.proto.lower()
-    context = (
+    description = (
         f" using {proto.upper()}: "
-        f"{outside_description} outside the local network {local_network}."
+        f"{which_ips_are_outside} outside the local network {local_network}."
     )
     if proto in {"tcp", "udp"}:
-        context += f" Destination port: {flow.dport}/{proto.upper()}."
+        description += f" Destination port: {flow.dport}/{proto.upper()}."
     elif proto in {"icmp", "icmp6", "icmpv6"}:
-        context += f" ICMP type: {flow.sport}; code: {flow.dport}."
+        # zeek puts the icmp type and code in the port fields
+        description += f" ICMP type: {flow.sport}; code: {flow.dport}."
+    return description
 
-    findings = []
-    for host, direction, other, other_direction, level, description in (
-        (
-            flow.saddr,
-            Direction.SRC,
-            flow.daddr,
-            Direction.DST,
-            ThreatLevel.HIGH,
-            f"{flow.saddr} initiated a connection to {flow.daddr}",
+
+def _build_localnet_evidence_of_one_host(
+    twid: str,
+    flow: Any,
+    attacker: Attacker,
+    victim: Victim,
+    threat_level: ThreatLevel,
+    description: str,
+) -> Evidence:
+    """
+    Parameters:
+        twid: the timewindow of the flow.
+        flow: the flow that caused the detection.
+        attacker: the host this evidence is about.
+        victim: the other host of the connection.
+        threat_level: depends on the role of the host.
+        description: what the user reads.
+    """
+    return Evidence(
+        evidence_type=EvidenceType.DIFFERENT_LOCALNET,
+        attacker=attacker,
+        victim=victim,
+        threat_level=threat_level,
+        description=description,
+        profile=ProfileID(ip=attacker.value),
+        timewindow=TimeWindow(number=int(twid.replace("timewindow", ""))),
+        uid=[flow.uid],
+        timestamp=flow.starttime,
+        interface=flow.interface,
+        proto=flow.proto,
+        confidence=1.0,
+        src_port=flow.sport,
+        dst_port=flow.dport,
+    )
+
+
+def build_different_localnet_evidence(
+    twid: str, flow: Any, ip_outside_localnet: str, local_network: str
+) -> tuple[Evidence, ...]:
+    """
+    builds one high evidence for the source and one info evidence for the
+    destination, linked to each other.
+
+    Parameters:
+        twid: the timewindow of the flow.
+        flow: the connection that caused the detection.
+        ip_outside_localnet: "srcip", "dstip" or "both".
+        local_network: the subnet the IPs were compared with.
+
+    Returns:
+        (source evidence, destination evidence), or nothing when a host
+        connected to its own IP.
+    """
+    if ipaddress.ip_address(flow.saddr) == ipaddress.ip_address(flow.daddr):
+        return ()
+    shared_description = _describe_ips_outside_localnet(
+        flow, ip_outside_localnet, local_network
+    )
+    source = _build_localnet_evidence_of_one_host(
+        twid,
+        flow,
+        Attacker(
+            direction=Direction.SRC, ioc_type=IoCType.IP, value=flow.saddr
         ),
-        (
-            flow.daddr,
-            Direction.DST,
-            flow.saddr,
-            Direction.SRC,
-            ThreatLevel.INFO,
-            f"{flow.daddr} received a connection from {flow.saddr}",
+        Victim(direction=Direction.DST, ioc_type=IoCType.IP, value=flow.daddr),
+        ThreatLevel.HIGH,
+        f"{flow.saddr} initiated a connection to {flow.daddr}"
+        f"{shared_description}",
+    )
+    destination = _build_localnet_evidence_of_one_host(
+        twid,
+        flow,
+        Attacker(
+            direction=Direction.DST, ioc_type=IoCType.IP, value=flow.daddr
         ),
-    ):
-        findings.append(
-            Evidence(
-                evidence_type=EvidenceType.DIFFERENT_LOCALNET,
-                attacker=Attacker(
-                    direction=direction, ioc_type=IoCType.IP, value=host
-                ),
-                victim=Victim(
-                    direction=other_direction, ioc_type=IoCType.IP, value=other
-                ),
-                threat_level=level,
-                description=description + context,
-                profile=ProfileID(ip=host),
-                timewindow=TimeWindow(
-                    number=int(twid.replace("timewindow", ""))
-                ),
-                uid=[flow.uid],
-                timestamp=flow.starttime,
-                interface=flow.interface,
-                proto=flow.proto,
-                confidence=1.0,
-                src_port=flow.sport,
-                dst_port=flow.dport,
-            )
-        )
-    source, destination = findings
+        Victim(direction=Direction.SRC, ioc_type=IoCType.IP, value=flow.saddr),
+        ThreatLevel.INFO,
+        f"{flow.daddr} received a connection from {flow.saddr}"
+        f"{shared_description}",
+    )
     source.rel_id = [destination.id]
     destination.rel_id = [source.id]
     return source, destination
@@ -352,52 +402,86 @@ def is_interface_timeout_reached(
     return diff >= wait_time
 
 
+def _get_port_53_ip(flow: Any, what_to_check: str) -> str:
+    """
+    Parameters:
+        flow: the flow with addresses and ports.
+        what_to_check: side of the flow, either srcip or dstip.
+
+    Returns:
+        the IP of that side if it used port 53, or an empty string.
+    """
+    if what_to_check == "dstip":
+        ip = getattr(flow, "daddr", "")
+        port = getattr(flow, "dport", "")
+    elif what_to_check == "srcip":
+        ip = getattr(flow, "saddr", "")
+        port = getattr(flow, "sport", "")
+    else:
+        return ""
+
+    if str(port) != "53":
+        return ""
+    return ip
+
+
+def _is_dns_server_of_network(
+    server_ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    network_state: dict,
+) -> bool:
+    """
+    Parameters:
+        server_ip_obj: the IP to look for.
+        network_state: the interface settings with its dns servers.
+    """
+    for configured_ip in network_state.get("dns_servers", []):
+        try:
+            if server_ip_obj == ipaddress.ip_address(configured_ip):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def is_official_dns_server(
     db: DBManager,
     flow: Any,
     what_to_check: str,
 ) -> bool:
-    """Match a resolver's DNS endpoint in the flow's network context.
+    """
+    checks if one side of the flow is a dns server we know, using the
+    servers that were configured when the flow was captured.
 
     Parameters:
-        db: Database holding interface resolver settings and PCAP discoveries.
-        flow: Connection with transport, endpoints and optional capture time.
-        what_to_check: Resolver endpoint, either srcip or dstip.
+        db: holds the interface dns settings and the servers seen in pcaps.
+        flow: the flow with protocol, addresses and ports.
+        what_to_check: side of the flow, either srcip or dstip.
 
     Returns:
-        Whether the endpoint is a known resolver on TCP or UDP port 53.
+        True if that side is a known dns server on TCP or UDP port 53.
     """
     if str(getattr(flow, "proto", "")).lower() not in {"tcp", "udp"}:
         return False
-    if what_to_check == "dstip":
-        dns_server_ip = getattr(flow, "daddr", "")
-        dns_server_port = getattr(flow, "dport", "")
-    elif what_to_check == "srcip":
-        dns_server_ip = getattr(flow, "saddr", "")
-        dns_server_port = getattr(flow, "sport", "")
-    else:
-        return False
-
-    if str(dns_server_port) != "53" or not dns_server_ip:
+    dns_server_ip = _get_port_53_ip(flow, what_to_check)
+    if not dns_server_ip:
         return False
 
     try:
-        server = ipaddress.ip_address(dns_server_ip)
+        server_ip_obj = ipaddress.ip_address(dns_server_ip)
     except ValueError:
         return False
-    state = db.get_network_state(getattr(flow, "interface", ""))
-    if isinstance(state, dict):
-        active = network_state_for_flow(db, flow, state)
-        if not active:
-            return False
-        for candidate in active.get("dns_servers", []):
-            try:
-                if server == ipaddress.ip_address(candidate):
-                    return True
-            except ValueError:
-                continue
+    current_network_state = db.get_network_state(
+        getattr(flow, "interface", "")
+    )
+    if not isinstance(current_network_state, dict):
+        return db.is_official_dns_server(str(server_ip_obj))
+
+    state_at_capture = get_network_state_for_flow(
+        db, flow, current_network_state
+    )
+    if not state_at_capture:
         return False
-    return db.is_official_dns_server(str(server))
+    return _is_dns_server_of_network(server_ip_obj, state_at_capture)
 
 
 def should_ignore_dns_or_dhcpv6_flow(
@@ -412,8 +496,8 @@ def should_ignore_dns_or_dhcpv6_flow(
     flow: Flow-like object being analyzed.
 
     Return:
-    bool: True for configured or protocol-identified DNS service traffic on
-    port 53, or DHCPv6 service traffic.
+    bool: True for DHCPv6 traffic, and for port 53 traffic that zeek labeled
+    as dns or that uses a known dns server.
     """
     proto = getattr(flow, "proto", "").lower()
     if proto not in {"udp", "tcp"}:
@@ -424,20 +508,19 @@ def should_ignore_dns_or_dhcpv6_flow(
     dport = str(getattr(flow, "dport", ""))
     sport = str(getattr(flow, "sport", ""))
 
-    dns_protocol = "dns" in str(getattr(flow, "appproto", "")).lower().split(
-        ","
-    )
+    detected_services = str(getattr(flow, "appproto", "")).lower().split(",")
+    is_labeled_as_dns = "dns" in detected_services
     if (
         dport == "53"
         and daddr
-        and (dns_protocol or is_official_dns_server(db, flow, "dstip"))
+        and (is_labeled_as_dns or is_official_dns_server(db, flow, "dstip"))
     ):
         return True
 
     if (
         sport == "53"
         and saddr
-        and (dns_protocol or is_official_dns_server(db, flow, "srcip"))
+        and (is_labeled_as_dns or is_official_dns_server(db, flow, "srcip"))
     ):
         return True
 

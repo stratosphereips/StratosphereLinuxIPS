@@ -17,7 +17,7 @@ from threading import Thread, Event
 
 
 from modules.flow_alerts.utils import (
-    different_localnet_context,
+    find_flow_sides_outside_localnet,
     is_dns_flow,
     is_interface_timeout_reached as has_interface_timeout_reached,
     should_check_different_localnet,
@@ -31,6 +31,9 @@ from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
 from slips_files.core.flows.zeek import DNS as DNSFlow
 from slips_files.core.structures.evidence import Direction
+
+# normal .arpa answers often have long encoded text about devices and services
+ARPA_TXT_ENTROPY_THRESHOLD = 5.8
 
 
 class DNS(IFlowalertsAnalyzer):
@@ -439,12 +442,11 @@ class DNS(IFlowalertsAnalyzer):
         Uses shannon entropy to detect DNS TXT answers
         with encoded/encrypted strings
         """
-        # mDNS service discovery often publishes encoded TXT values, including
-        # Pigeon's peer addresses. These local announcements are not DNS
-        # tunneling signals, regardless of the source address.
-        if ipaddress.ip_address(flow.saddr).is_multicast or (
-            flow.query or ""
-        ).rstrip(".").lower().endswith(".local"):
+        queried_name = (flow.query or "").rstrip(".").lower()
+        # local devices often announce encoded values in mDNS TXT records
+        if ipaddress.ip_address(
+            flow.saddr
+        ).is_multicast or queried_name.endswith(".local"):
             return
 
         if not flow.answers:
@@ -456,8 +458,8 @@ class DNS(IFlowalertsAnalyzer):
 
             entropy = self.estimate_shannon_entropy(answer)
             threshold = self.shannon_entropy_threshold
-            if (flow.query or "").rstrip(".").lower().endswith(".arpa"):
-                threshold = max(threshold, 5.8)
+            if queried_name.endswith(".arpa"):
+                threshold = max(threshold, ARPA_TXT_ENTROPY_THRESHOLD)
             if entropy >= threshold:
                 self.set_evidence.suspicious_dns_answer(
                     twid,
@@ -491,20 +493,19 @@ class DNS(IFlowalertsAnalyzer):
                 # avoid FP "DNS without connection" evidence
                 self.db.delete_dns_resolution(answer)
 
-    def detect_dga(self, profileid: str, twid: str, flow: DNSFlow) -> bool:
+    def _get_nxdomain_name_to_count(self, flow: DNSFlow) -> str:
         """
-        Detect ten or more distinct failed DNS names in a source time window.
+        skips lookups that fail for normal reasons, like local and service
+        discovery names, and whitelisted domains.
 
         Parameters:
-            profileid: Source profile identifier.
-            twid: Time window identifier.
-            flow: DNS flow with the failed lookup.
+            flow: the dns flow.
 
         Returns:
-            Whether this lookup crossed a distinct-name alert threshold.
+            the cleaned up name to count for DGA, or an empty string.
         """
         if not flow.rcode_name:
-            return False
+            return ""
 
         query = (flow.query or "").strip().rstrip(".").lower()
 
@@ -518,10 +519,30 @@ class DNS(IFlowalertsAnalyzer):
                 flow.query, Direction.DST, "alerts"
             )
         ):
-            return False
+            return ""
 
+        # the local network may add .lan to a failed name, count both once
         if query.endswith(".lan") and "." in query[:-4]:
             query = query[:-4]
+        return query
+
+    def detect_dga(self, profileid: str, twid: str, flow: DNSFlow) -> bool:
+        """
+        alerts when a source gets NXDOMAIN for 10, 15, 20, etc. different
+        names in the same timewindow.
+
+        Parameters:
+            profileid: profile of the source IP.
+            twid: the timewindow of the flow.
+            flow: the dns flow.
+
+        Returns:
+            True if this lookup set an evidence.
+        """
+        query = self._get_nxdomain_name_to_count(flow)
+        if not query:
+            return False
+
         profileid_twid = f"{profileid}_{twid}"
         queries, uids = self.nxdomains.setdefault(profileid_twid, ([], []))
         if query in queries:
@@ -608,11 +629,13 @@ class DNS(IFlowalertsAnalyzer):
         return self.db.is_official_dns_server(ip_to_check)
 
     def check_different_localnet_usage(self, twid: str, flow: Any) -> None:
-        """Report both hosts' subnet roles for a DNS query on UDP port 53.
+        """
+        alerts when a dns query on UDP port 53 uses a private IP outside our
+        local network. other connections are checked by conn_analyzer.
 
         Parameters:
-            twid: Detection time window.
-            flow: DNS flow; other connections are handled by conn_analyzer.
+            twid: the timewindow of the flow.
+            flow: the dns flow.
         """
         if not is_dns_flow(flow):
             # the non dns flows are checked in conn.py
@@ -625,14 +648,16 @@ class DNS(IFlowalertsAnalyzer):
         ):
             return
 
-        local_network, outside = different_localnet_context(self.db, flow)
-        if not outside:
+        local_network, sides_outside = find_flow_sides_outside_localnet(
+            self.db, flow
+        )
+        if not sides_outside:
             return
 
         self.set_evidence.different_localnet_usage(
             twid,
             flow,
-            ip_outside_localnet=outside,
+            ip_outside_localnet=sides_outside,
             local_network=local_network,
         )
 
@@ -647,8 +672,7 @@ class DNS(IFlowalertsAnalyzer):
                 f"{self.flowalerts.should_stop()}"
             )
 
-        # Thread queues have no feeder processes to close or join. Drain
-        # pending flows after the checker stops adding entries.
+        # the checker thread stopped adding to the queue, check what's left
         self.check_dns_without_connection_of_all_pending_flows()
 
     def pre_analyze(self):

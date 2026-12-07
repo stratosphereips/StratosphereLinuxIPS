@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
-"""Regression tests for separate source and destination subnet findings."""
+"""Regression tests for separate source and destination subnet evidence."""
 
 import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import pytest
 from modules.supported_module_names import Modules
@@ -58,7 +58,7 @@ from tests.module_factory import ModuleFactory
 @pytest.mark.parametrize(
     "proto, dport", [("tcp", 80), ("udp", 53), ("icmp", 0)]
 )
-def test_one_finding_per_host_across_connection_and_dns_analyzers(
+def test_one_evidence_per_host_across_connection_and_dns_analyzers(
     saddr: str,
     daddr: str,
     subnet: str,
@@ -66,7 +66,7 @@ def test_one_finding_per_host_across_connection_and_dns_analyzers(
     proto: str,
     dport: int,
 ) -> None:
-    """Keep high source and informational destination findings separate.
+    """Keep high source and informational destination evidence separate.
 
     Parameters:
         saddr: Source address.
@@ -98,10 +98,10 @@ def test_one_finding_per_host_across_connection_and_dns_analyzers(
     conn.check_different_localnet_usage("timewindow1", flow)
     dns.check_different_localnet_usage("timewindow1", flow)
 
-    findings = [call.args[0] for call in conn.db.set_evidence.call_args_list]
-    assert len(findings) == 2
-    assert {item.profile.ip for item in findings} == {saddr, daddr}
-    source, destination = findings
+    evidence_list = [call.args[0] for call in conn.db.set_evidence.call_args_list]
+    assert len(evidence_list) == 2
+    assert {item.profile.ip for item in evidence_list} == {saddr, daddr}
+    source, destination = evidence_list
     assert source.threat_level == ThreatLevel.HIGH
     assert source.profile.ip == source.attacker.value == saddr
     assert source.attacker.direction == Direction.SRC
@@ -120,7 +120,7 @@ def test_one_finding_per_host_across_connection_and_dns_analyzers(
     assert destination.description.startswith(
         f"{daddr} received a connection from {saddr}"
     )
-    for evidence in findings:
+    for evidence in evidence_list:
         assert evidence.evidence_type == EvidenceType.DIFFERENT_LOCALNET
         assert evidence.uid == [flow.uid]
         assert outside in evidence.description
@@ -135,7 +135,7 @@ def test_one_finding_per_host_across_connection_and_dns_analyzers(
             )
 
 
-async def test_recorded_icmp_flow_produces_one_finding_per_host_in_main() -> (
+async def test_recorded_icmp_flow_produces_one_evidence_per_host_in_main() -> (
     None
 ):
     """Replay the reported dataset flow through the connection message handler."""
@@ -191,13 +191,13 @@ async def test_recorded_icmp_flow_produces_one_finding_per_host_in_main() -> (
 
     await conn.main()
 
-    findings = [call.args[0] for call in conn.db.set_evidence.call_args_list]
-    assert len(findings) == 2
-    assert [(item.profile.ip, item.threat_level) for item in findings] == [
+    evidence_list = [call.args[0] for call in conn.db.set_evidence.call_args_list]
+    assert len(evidence_list) == 2
+    assert [(item.profile.ip, item.threat_level) for item in evidence_list] == [
         ("10.0.2.2", ThreatLevel.HIGH),
         ("10.0.2.15", ThreatLevel.INFO),
     ]
-    for evidence in findings:
+    for evidence in evidence_list:
         assert evidence.uid == ["C6VlUE4fyYvUJHu3ei"]
         assert "both private addresses are outside" in evidence.description
 
@@ -244,12 +244,12 @@ def test_delayed_flow_description_uses_the_original_subnet(
 
     module.check_different_localnet_usage("timewindow1", flow)
 
-    findings = [call.args[0] for call in module.db.set_evidence.call_args_list]
-    assert len(findings) == 2
-    for evidence in findings:
+    evidence_list = [call.args[0] for call in module.db.set_evidence.call_args_list]
+    assert len(evidence_list) == 2
+    for evidence in evidence_list:
         assert "192.168.0.0/16" in evidence.description
         assert "10.0.2.0/24" not in evidence.description
-    assert [item.threat_level for item in findings] == [
+    assert [item.threat_level for item in evidence_list] == [
         ThreatLevel.HIGH,
         ThreatLevel.INFO,
     ]
@@ -359,7 +359,7 @@ def test_host_threat_updates_follow_the_source_and_destination_profiles() -> (
 @pytest.mark.parametrize("delayed", [False, True])
 @pytest.mark.parametrize("matching_mac", [False, True])
 @pytest.mark.parametrize("analyzer", ["conn", "dns"])
-def test_roaming_poll_gap_does_not_create_a_different_localnet_finding(
+def test_roaming_poll_gap_does_not_create_different_localnet_evidence(
     delayed: bool,
     matching_mac: bool,
     analyzer: str,
@@ -415,19 +415,19 @@ def test_roaming_poll_gap_does_not_create_a_different_localnet_finding(
     if matching_mac:
         module.db.set_evidence.assert_not_called()
     else:
-        findings = [
+        evidence_list = [
             call.args[0] for call in module.db.set_evidence.call_args_list
         ]
-        assert [item.threat_level for item in findings] == [
+        assert [item.threat_level for item in evidence_list] == [
             ThreatLevel.HIGH,
             ThreatLevel.INFO,
         ]
-        assert all("192.168.1.0/24" in item.description for item in findings)
+        assert all("192.168.1.0/24" in item.description for item in evidence_list)
     module.db.get_local_network.assert_not_called()
 
 
 def test_roaming_does_not_exempt_connections_outside_the_new_subnet() -> None:
-    """Keep a real outside-subnet finding even during a proven network change."""
+    """Keep a real outside-subnet evidence even during a proven network change."""
     factory = ModuleFactory()
     module = factory.create_conn_analyzer_obj()
     module.db.get_network_state.return_value = {
@@ -455,9 +455,9 @@ def test_roaming_does_not_exempt_connections_outside_the_new_subnet() -> None:
 
     module.check_different_localnet_usage("timewindow1", flow)
 
-    findings = [call.args[0] for call in module.db.set_evidence.call_args_list]
-    assert len(findings) == 2
+    evidence_list = [call.args[0] for call in module.db.set_evidence.call_args_list]
+    assert len(evidence_list) == 2
     assert all(
-        "private destination address" in item.description for item in findings
+        "private destination address" in item.description for item in evidence_list
     )
-    assert all("172.20.10.0/28" in item.description for item in findings)
+    assert all("172.20.10.0/28" in item.description for item in evidence_list)

@@ -43,11 +43,11 @@ def test_cn_recognizes_cached_twitter_network(ip: str, expected: bool) -> None:
     whitelist.db.is_ip_in_org_ips.side_effect = db.get_org_cidrs_by_first_octet
     ssl.whitelist = whitelist
     analyzer.is_domain_in_org = Mock(return_value=False)
-    ssl.set_evidence.tls_provider_impersonation = Mock()
+    ssl.set_evidence.set_tls_provider_impersonation_evidence = Mock()
     flow = SimpleNamespace(subject="CN=ads-twitter.com,O=Twitter", daddr=ip,
                            server_name="static.ads-twitter.com")
     ssl.detect_tls_provider_impersonation("timewindow1", flow)
-    assert ssl.set_evidence.tls_provider_impersonation.called is expected
+    assert ssl.set_evidence.set_tls_provider_impersonation_evidence.called is expected
     db.r.hget.assert_not_called()
 
 
@@ -81,13 +81,13 @@ def test_provider_claim_requires_unrelated_server(
     ssl = ModuleFactory().create_ssl_analyzer_obj()
     ssl.whitelist.org_analyzer.is_ip_in_org = Mock(return_value=known_ip)
     ssl.whitelist.org_analyzer.is_domain_in_org = Mock(return_value=False)
-    ssl.set_evidence.tls_provider_impersonation = Mock()
+    ssl.set_evidence.set_tls_provider_impersonation_evidence = Mock()
     if not have_data:
         ssl.provider_domains.clear()
     flow = SimpleNamespace(subject=subject, server_name=domain, daddr="192.0.2.77")
     result = ssl.detect_tls_provider_impersonation("timewindow1", flow)
     assert result is expected
-    assert ssl.set_evidence.tls_provider_impersonation.called is expected
+    assert ssl.set_evidence.set_tls_provider_impersonation_evidence.called is expected
 
 
 def is_present_in_calls(mock_object, search_term):
@@ -325,7 +325,7 @@ async def test_check_pastebin_download(
 def test_detect_tls_provider_impersonation(mocker, subject, expected_call_count):
     ssl = ModuleFactory().create_ssl_analyzer_obj()
     mock_set_evidence = mocker.patch(
-        "modules.flow_alerts.set_evidence.SetEvidenceHelper.tls_provider_impersonation"
+        "modules.flow_alerts.set_evidence.SetEvidenceHelper.set_tls_provider_impersonation_evidence"
     )
 
     ssl.whitelist.org_analyzer.is_ip_in_org = Mock(return_value=False)

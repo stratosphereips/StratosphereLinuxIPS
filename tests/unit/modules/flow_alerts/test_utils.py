@@ -190,7 +190,7 @@ def test_is_ip_outside_local_network(
         ("10.0.2.2", "10.0.2.15", "fd00:1::/64", "", ""),
     ],
 )
-def test_different_localnet_context(
+def test_find_flow_sides_outside_localnet(
     saddr: str, daddr: str, subnet: str, resolver: str, expected: str,
 ) -> None:
     """Compare both ends together, preserving subnet and DNS exemptions.
@@ -213,7 +213,7 @@ def test_different_localnet_context(
         sport=40000, dport=53 if resolver else 80,
     )
 
-    assert flow_alert_utils.different_localnet_context(db, flow) == (subnet, expected)
+    assert flow_alert_utils.find_flow_sides_outside_localnet(db, flow) == (subnet, expected)
     db.get_local_network.assert_called_once_with("eth0")
     if not resolver:
         db.get_network_state.assert_called_once_with("eth0")

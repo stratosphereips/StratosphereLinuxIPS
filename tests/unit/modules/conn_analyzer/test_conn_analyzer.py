@@ -772,7 +772,7 @@ def test_upload_totals_do_not_reuse_other_periods(
 
     Parameters:
         current_bytes: Bytes uploaded during the current period.
-        expected_count: Findings supported by that period alone.
+        expected_count: Evidence supported by that period alone.
     """
     conn = ModuleFactory().create_conn_analyzer_obj()
     conn.data_exfiltration_threshold = 100
@@ -2106,7 +2106,7 @@ def test_private_ip_dns_exception_matches_configured_endpoint(
         proto: DNS or unrelated connection transport.
         port: Destination service port.
         server: Configured resolver or another private host.
-        expected: Number of private-IP findings.
+        expected: Number of private-IP evidence.
     """
     conn = ModuleFactory().create_conn_analyzer_obj()
     conn.set_evidence.conn_to_private_ip = Mock()
@@ -2553,20 +2553,20 @@ def test_device_ip_change_does_not_exempt_inconsistent_network_addresses(subnet:
 
 
 def test_device_ip_change_context_is_bounded() -> None:
-    """Keep baseline, deduplication and network context bounded in the module worker."""
+    """The tracker's dicts of first IPs, checked IPs and network visits stay limited."""
     conn = ModuleFactory().create_conn_analyzer_obj()
     conn.input_type = InputType.INTERFACE
-    conn.DEVICE_IP_BASELINE_LIMIT = 2
-    conn.DEVICE_IP_SEEN_LIMIT = 3
-    conn.DEVICE_NETWORK_LIMIT = 2
+    conn.device_ip_change_tracker.MAX_FIRST_IPS = 2
+    conn.device_ip_change_tracker.MAX_CHECKED_IPS = 3
+    conn.device_ip_change_tracker.MAX_NETWORKS = 2
     conn.set_evidence.device_changing_ips = Mock()
     for index in range(10):
         conn.db.get_network_state.return_value = {"connected": True, "changed_at": 100+index, "gateway_mac": f"00:11:22:33:44:{index:02x}", "local_network": "192.168.1.0/24"}
         flow = SimpleNamespace(type_="conn", saddr="192.168.1.100", smac="50:ed:3c:39:bc:d9", interface="en0", starttime=200+index)
         conn.check_device_changing_ips("timewindow1", flow)
-    assert len(conn.device_ip_baselines) <= 2
-    assert len(conn.device_ip_seen) <= 3
-    assert len(conn.device_network_boundaries) <= 2
+    assert len(conn.device_ip_change_tracker.first_ip_of_each_mac) <= 2
+    assert len(conn.device_ip_change_tracker.checked_mac_ips) <= 3
+    assert len(conn.device_ip_change_tracker.network_visit_starts) <= 2
     conn.set_evidence.device_changing_ips.assert_not_called()
 
 
