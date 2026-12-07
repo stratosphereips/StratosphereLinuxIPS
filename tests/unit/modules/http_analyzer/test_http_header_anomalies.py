@@ -1,4 +1,4 @@
-"""Independent HTTP header findings use only positively observed Zeek metadata."""
+"""http header evidence is only set for headers zeek really saw."""
 
 from dataclasses import asdict
 
@@ -97,7 +97,7 @@ def test_literal_ip_host(host: str, expected: bool) -> None:
         ({"method": "GET"}, False),
     ],
 )
-def test_binary_post_requires_positive_metadata(
+def test_binary_post_needs_all_conditions(
     changes: dict, expected: bool
 ) -> None:
     """Unknown MIME, missing headers, normal text and encoded bodies are insufficient.
@@ -172,7 +172,7 @@ def test_binary_html_response_scores_server(
 
 
 def test_checks_are_independent_and_keep_transaction_identity() -> None:
-    """All three findings can describe one transaction without losing its ports."""
+    """One request can get all three evidence, each with its ports."""
     analyzer = ModuleFactory().create_http_analyzer_obj()
     flow = http_flow(
         host="195.219.57.34:8080",
@@ -206,7 +206,7 @@ def test_checks_are_independent_and_keep_transaction_identity() -> None:
 def test_zeek_parser_and_flow_roundtrip(enriched: bool) -> None:
     """New HTTP fields survive ingestion; older logs never imply missing headers.
 
-    :param enriched: Whether the Zeek script supplied header metadata.
+    :param enriched: Whether the Zeek script logged the header fields.
     """
     analyzer = ModuleFactory().create_http_analyzer_obj()
     parser = ZeekJSON(analyzer.db)

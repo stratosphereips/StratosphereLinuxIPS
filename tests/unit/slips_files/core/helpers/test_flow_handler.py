@@ -62,7 +62,9 @@ def test_handle_http():
         flow, flow_handler.profileid, flow_handler.twid, "benign"
     )
     assert flow_handler.db.mock_calls == [
-        call.add_altflow(flow, flow_handler.profileid, flow_handler.twid, "benign"),
+        call.add_altflow(
+            flow, flow_handler.profileid, flow_handler.twid, "benign"
+        ),
         call.add_out_http(flow_handler.profileid, flow_handler.twid, flow),
     ]
 

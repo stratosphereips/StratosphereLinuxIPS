@@ -163,15 +163,18 @@ class HTTP(BaseFlow):
     type_: str = field(default="http")
 
     def __post_init__(self) -> None:
-        """Normalize Zeek TSV's empty-string marker in captured HTTP headers."""
-        for name in (
+        """
+        zeek tab logs write "(empty)" for a header with no value, we turn it
+        back into an empty string
+        """
+        for header_field in (
             "request_content_type",
             "response_content_type",
             "request_content_encoding",
             "response_content_encoding",
         ):
-            if getattr(self, name) == "(empty)":
-                setattr(self, name, "")
+            if getattr(self, header_field) == "(empty)":
+                setattr(self, header_field, "")
 
 
 @dataclass(kw_only=True)

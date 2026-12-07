@@ -56,7 +56,10 @@ class FlowHandler:
         self.db.add_altflow(self.flow, self.profileid, self.twid, "benign")
 
     def handle_http(self) -> None:
-        """Persist HTTP before notifying detectors that may look up its UID."""
+        """
+        saves the http flow before telling the detectors about it, because
+        some of them look it up by uid right away.
+        """
         self.db.add_altflow(self.flow, self.profileid, self.twid, "benign")
         self.db.add_out_http(
             self.profileid,
