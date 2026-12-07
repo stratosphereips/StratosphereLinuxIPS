@@ -17,7 +17,7 @@ from threading import Thread, Event
 
 
 from modules.flow_alerts.utils import (
-    find_flow_sides_outside_localnet,
+    check_if_src_or_dstip_outside_localnet,
     is_dns_flow,
     is_interface_timeout_reached as has_interface_timeout_reached,
     should_check_different_localnet,
@@ -648,7 +648,7 @@ class DNS(IFlowalertsAnalyzer):
         ):
             return
 
-        local_network, sides_outside = find_flow_sides_outside_localnet(
+        local_network, sides_outside = check_if_src_or_dstip_outside_localnet(
             self.db, flow
         )
         if not sides_outside:

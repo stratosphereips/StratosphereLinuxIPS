@@ -502,7 +502,7 @@ tr:nth-child(even) {
   </tr>
   <tr>
     <td>https</td>
-    <td>Learns hourly TLS behavior and per-server flow deviations.</td>
+    <td>Learns each host's usual HTTPS traffic and reports unusual changes.</td>
     <td>⏳</td>
   </tr>
   <tr>
@@ -607,15 +607,17 @@ You can add your own YARA rule in ```modules/leak_detector/yara_rules/rules``` a
 
 ### Service anomaly detection
 
-The optional `anomaly_detection_services` module learns which computers
-normally connect to a service, at what hours, and for how long. It then reports
-newly answering local ports after a host-wide training window, unfamiliar
-clients (including failed attempts), unusual connection hours, and
-unusually short or long completed TCP connections. Slips saves what it learns
-so it can remember normal behavior after a restart, even if old flow records
-have been removed. Settings limit how much it remembers. See
-[Service anomaly detection](service_anomaly_detection.md) for every setting's
-purpose, training requirements, examples, and limits of these checks.
+The `service_anomaly_detector` module learns how services are normally used.
+It is enabled by default and reports:
+
+- new services on local computers,
+- unknown clients, even when their attempt fails,
+- connections at unusual hours,
+- unusually short or long TCP connections.
+
+What it learns is saved, so it survives restarts. See
+[Service anomaly detection](service_anomaly_detection.md) for settings, tests and
+limits.
 
 ### Blocking Module
 

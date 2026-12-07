@@ -15,7 +15,7 @@ Profiling:
   memory_profiler_enable: false
   memory_profiler_mode: live
   memory_profiler_multiprocess: true
-anomaly_detection_https:
+https_anomaly_detector:
   adaptation_score_threshold: 2.0
   adwin_clock: 1
   adwin_delta: 0.01

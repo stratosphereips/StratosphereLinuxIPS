@@ -18,7 +18,7 @@ from modules.conn_analyzer.device_ip_change_tracker import (
 from modules.conn_analyzer.set_evidence import SetEvidenceHelper
 from modules.flow_alerts.utils import (
     SPECIAL_IPV4,
-    find_flow_sides_outside_localnet,
+    check_if_src_or_dstip_outside_localnet,
     is_interface_timeout_reached as has_interface_timeout_reached,
     should_check_different_localnet,
     should_ignore_dns_or_dhcpv6_flow,
@@ -1193,7 +1193,7 @@ class ConnAnalyzer(IAsyncModule):
         if not self.should_check_diff_localnet(flow):
             return
 
-        local_network, sides_outside = find_flow_sides_outside_localnet(
+        local_network, sides_outside = check_if_src_or_dstip_outside_localnet(
             self.db, flow
         )
         if not sides_outside:

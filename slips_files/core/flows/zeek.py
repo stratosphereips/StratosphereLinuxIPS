@@ -555,3 +555,98 @@ class PacketTiming(BaseFlow):
             )
             fields_hash = hashlib.sha256(fields_as_json.encode()).hexdigest()
             self.record_id = f"{self.uid}:packet:{fields_hash[:32]}"
+
+
+@dataclass(kw_only=True)
+class BaseSMBFlow(BaseFlow):
+    """
+    One line of smb_mapping.log, smb_files.log, smb_cmd.log, ntlm.log or
+    dce_rpc.log. They share most fields, so each log fills the ones it has.
+    File contents are never included.
+    """
+
+    starttime: Any = ""
+    uid: str = ""
+    saddr: str = ""
+    daddr: str = ""
+    sport: int | str = ""
+    dport: int | str = ""
+    path: str = ""
+    service: str = ""
+    share_type: str = ""
+    action: str = ""
+    name: str = ""
+    prev_name: str = ""
+    size: int | str = 0
+    fuid: str = ""
+    file_id: str = ""
+    command: str = ""
+    sub_command: str = ""
+    status: str = ""
+    version: str = ""
+    username: str = ""
+    domainname: str = ""
+    success: bool | str = ""
+    endpoint: str = ""
+    operation: str = ""
+    named_pipe: str = ""
+    rtt: float | str = ""
+    # when the file operation happened, added by zeek-scripts/smb-logging.zeek
+    event_ts: float | str = ""
+    write_seen: bool | str = ""
+    read_seen: bool | str = ""
+    record_id: str = ""
+    type_: str = ""
+
+    def __post_init__(self) -> None:
+        """
+        Uses the time of the operation as the start time when zeek logged it,
+        and gives this line its own id. One connection has many of these
+        lines, so the connection uid alone can't tell them apart.
+        """
+        if self.event_ts not in ("", "-", None):
+            self.starttime = float(self.event_ts)
+        if not self.record_id:
+            fields_as_json = json.dumps(
+                asdict(self), sort_keys=True, default=str
+            )
+            fields_hash = hashlib.sha256(fields_as_json.encode()).hexdigest()
+            self.record_id = f"{self.uid}:smb:{fields_hash[:32]}"
+
+
+@dataclass(kw_only=True)
+class SMBShareMapping(BaseSMBFlow):
+    """A share that a client opened on a server, from smb_mapping.log."""
+
+    type_: str = "smb_mapping"
+
+
+@dataclass(kw_only=True)
+class SMBFileAction(BaseSMBFlow):
+    """Something done to a file over SMB, from smb_files.log."""
+
+    type_: str = "smb_files"
+
+
+@dataclass(kw_only=True)
+class SMBCommand(BaseSMBFlow):
+    """An SMB command and how the server replied, from smb_cmd.log."""
+
+    type_: str = "smb_cmd"
+
+
+@dataclass(kw_only=True)
+class NTLM(BaseSMBFlow):
+    """A Windows login attempt, from ntlm.log. The result may be missing."""
+
+    type_: str = "ntlm"
+
+
+@dataclass(kw_only=True)
+class DCERPC(BaseSMBFlow):
+    """
+    A request to run something on a server, from dce_rpc.log. It doesn't say
+    whether the server really ran it.
+    """
+
+    type_: str = "dce_rpc"

@@ -37,12 +37,12 @@ the models a non-stop Slips is training.
 
 The saved files are `model.bin`, `scaler.bin` and `pca.bin`.
 
-To teach Slips which computers normally connect to a service, when they connect,
-and how long their connections last, see
-[Service anomaly detection](service_anomaly_detection.md). That module learns
-from successful connections without requiring benign labels. It skips learning
-from records explicitly labeled malicious, malware or attack. Its guide explains
-`train`, `auto` and `detect`; the ML training steps below apply to different modules.
+[Service anomaly detection](service_anomaly_detection.md) is trained differently,
+and the ML steps below do not apply to it:
+
+- It learns from successful connections, without needing benign labels.
+- It skips records labeled malicious, malware or attack.
+- Its modes are `train`, `auto` and `detect`.
 
 ## Reproducible training workflow
 

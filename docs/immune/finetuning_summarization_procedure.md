@@ -62,17 +62,21 @@ Training follows the general procedure in [Fine-Tuning Approach](finetuning_proc
 | Parameter | Value |
 |---|---|
 | Max sequence length | 4096 |
+| LoRA rank (`r`) / alpha | 64 / 64 |
+| RSLoRA | enabled |
+| LoRA dropout | 0.0 |
 | Epochs | 3 |
-| Learning rate | 1e-5 |
-| LoRA dropout | 0.05 |
-| Batch size (effective) | 8 (1 × grad accum 8) |
-| Precision | FP16 |
-| Quantization (training) | 4bit |
+| Learning rate | 2e-5, cosine, 20 warmup steps |
+| Weight decay | 0.01 |
+| Batch size (effective) | 16 (1 × grad accum 16) |
+| Optimizer | adamw_8bit |
+| Precision | BF16 |
+| Quantization (training) | 4bit (QLoRA) |
 | Hardware | A100 80GB MiG 20GB slice (e-infra.cz cloud) |
 
 ```bash
-python3 train_qwen.py
-# Reads config.yaml, outputs merged 16-bit weights + GGUF (q4_k_m)
+python3 train_qwen.py --config config_summary_4096_20gb.yaml
+# Trains on train_dataset.json, outputs merged 16-bit weights + GGUF (q5_k_m)
 ```
 
 ---

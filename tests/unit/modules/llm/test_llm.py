@@ -296,6 +296,8 @@ def test_should_stop_uses_base_module_stop_conditions(
 ):
     llm = ModuleFactory().create_llm_obj()
     llm.termination_event.is_set.return_value = termination_requested
+    # no pending requests and alert_summary not running
+    llm.db.get_pid_of.return_value = None
     llm.channel_tracker = {
         "llm_request": {
             "msg_received": msg_received,
@@ -303,6 +305,45 @@ def test_should_stop_uses_base_module_stop_conditions(
     }
 
     assert llm.should_stop() is expected
+
+
+def test_should_stop_waits_for_requests_being_handled_during_shutdown():
+    """A request still being answered by the backend keeps llm_proxy up."""
+    llm = ModuleFactory().create_llm_obj()
+    llm.termination_event.is_set.return_value = True
+    llm.db.get_pid_of.return_value = None
+    llm.channel_tracker = {"llm_request": {"msg_received": False}}
+    llm.request_queue.put_nowait({"request_id": "req-1"})
+
+    assert llm.should_stop() is False
+
+    llm.request_queue.get_nowait()
+    llm.request_queue.task_done()
+
+    assert llm.should_stop() is True
+
+
+@pytest.mark.parametrize(
+    "alert_summary_pid, kill_side_effect, expected",
+    [
+        (4321, None, False),
+        (4321, ProcessLookupError(), True),
+        (None, None, True),
+    ],
+)
+def test_should_stop_waits_for_alive_alert_summary_during_shutdown(
+    alert_summary_pid, kill_side_effect, expected
+):
+    """alert_summary may still send requests while it is alive."""
+    llm = ModuleFactory().create_llm_obj()
+    llm.termination_event.is_set.return_value = True
+    llm.db.get_pid_of.return_value = alert_summary_pid
+    llm.channel_tracker = {"llm_request": {"msg_received": False}}
+
+    with patch(
+        "modules.llm_proxy.llm_proxy.os.kill", side_effect=kill_side_effect
+    ):
+        assert llm.should_stop() is expected
 
 
 def test_shutdown_gracefully_clears_available_backend_registry():

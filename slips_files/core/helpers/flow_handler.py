@@ -228,7 +228,10 @@ class FlowHandler:
         self.db.add_altflow(self.flow, self.profileid, self.twid, "benign")
 
     def handle_smb(self) -> None:
-        """Store each SMB event before publishing its connection-linked metadata."""
+        """
+        Saves a line of the SMB related zeek logs and sends it to the
+        modules. It is saved first so that evidence can point to it.
+        """
         self.db.add_altflow(self.flow, self.profileid, self.twid, "benign")
         self.db.publish(
             "new_smb",

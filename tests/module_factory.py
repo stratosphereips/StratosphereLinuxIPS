@@ -19,8 +19,8 @@ from multiprocessing import Queue
 import unittest.mock as mock
 
 if TYPE_CHECKING:
-    from modules.anomaly_detection_services.anomaly_detection_services import (
-        AnomalyDetectionServices,
+    from modules.service_anomaly_detector.service_anomaly_detector import (
+        ServiceAnomalyDetector,
     )
     from slips_files.core.helpers.whitelist.blocking_whitelist import (
         BlockingWhitelist,
@@ -62,20 +62,33 @@ class ModuleFactory:
         return ARPScanDetector(ARPScanSettings(**settings))
 
     def create_smb_analyzer_obj(self, **settings: object) -> object:
-        """Create SMB analysis with real bounded state and mocked external services.
+        """
+        Creates an SMB analyzer with a mocked database. The detection code is
+        the real one.
 
-        :param settings: SMB configuration overrides.
-        :return: Module that does not connect to Redis or create workers.
+        Parameters:
+            settings: smb_analyzer options to use instead of the defaults.
         """
         from modules.smb_analyzer.smb_analyzer import SMBAnalyzer
+
         conf = Mock()
-        conf.read_configuration.side_effect = lambda section, key, default: settings.get(key, default)
+        conf.read_configuration.side_effect = (
+            lambda section, key, default: settings.get(key, default)
+        )
         db = Mock()
-        db.get_input_type.return_value = InputType.PCAP
+        db.is_running_non_stop.return_value = False
         with patch(MODULE_DB_MANAGER, return_value=db):
-            module = SMBAnalyzer(logger=Mock(), output_dir="output/unit_smb", redis_port=6379,
-                termination_event=Mock(), slips_args=SimpleNamespace(interface=[], growing=False),
-                conf=conf, ppid=12345, bloom_filters_manager=Mock())
+            module = SMBAnalyzer(
+                logger=Mock(),
+                output_dir="output/unit_smb",
+                redis_port=6379,
+                termination_event=Mock(),
+                slips_args=SimpleNamespace(interface=[], growing=False),
+                conf=conf,
+                ppid=12345,
+                bloom_filters_manager=Mock(),
+            )
+            module._setup()
         module.print = Mock()
         return module
 
@@ -144,42 +157,54 @@ class ModuleFactory:
         module.print = Mock()
         return module
 
-    def create_service_anomaly_obj(
-        self, output_dir: str = "output/unit_service_anomaly", **settings: object
-    ) -> "AnomalyDetectionServices":
-        """Create the service detector without opening Redis or model files.
+    def create_service_anomaly_detector_obj(
+        self,
+        output_dir: str = "output/unit_service_anomaly_detector",
+        is_live_capture: bool = True,
+        **settings: object,
+    ) -> "ServiceAnomalyDetector":
+        """
+        Creates the service anomaly module with a mocked database. The
+        checking code is the real one.
 
         Parameters:
-            output_dir: Isolated test output directory.
-            settings: Overrides for the module's detector settings.
-
-        Returns:
-            Module with mocked external services and real detector objects.
+            output_dir: where this test may write.
+            is_live_capture: False to act as if slips reads an old file.
+            settings: module options to use instead of the defaults.
         """
-        from modules.anomaly_detection_services.anomaly_detection_services import (
-            AnomalyDetectionServices,
+        from modules.service_anomaly_detector.service_anomaly_detector import (
+            ServiceAnomalyDetector,
         )
 
         conf = Mock()
-        conf.read_configuration.side_effect = lambda section, key, default: settings.get(key, default)
+        conf.read_configuration.side_effect = (
+            lambda section, key, default: settings.get(key, default)
+        )
         conf.permanent_dir.return_value = os.path.join(output_dir, "permanent")
         db = Mock()
-        db.get_input_type.return_value = InputType.INTERFACE
+        db.get_input_type.return_value = (
+            InputType.INTERFACE if is_live_capture else InputType.PCAP
+        )
         db.get_network_state.return_value = {
-            "gateway_mac": "aa:bb:cc:dd:ee:ff", "local_network": "192.0.2.0/24",
+            "gateway_mac": "aa:bb:cc:dd:ee:ff",
+            "local_network": "192.0.2.0/24",
             "changed_at": 0,
         }
         db.get_mac_addr_from_profile.return_value = None
         with patch(MODULE_DB_MANAGER, return_value=db):
-            module = AnomalyDetectionServices(
-                logger=Mock(), output_dir=output_dir, redis_port=6379,
+            module = ServiceAnomalyDetector(
+                logger=Mock(),
+                output_dir=output_dir,
+                redis_port=6379,
                 termination_event=Mock(),
                 slips_args=SimpleNamespace(interface=["eth0"], growing=False),
-                conf=conf, ppid=12345, bloom_filters_manager=Mock(),
+                conf=conf,
+                ppid=12345,
+                bloom_filters_manager=Mock(),
             )
             module._setup()
         module.print = Mock()
-        module._capture_started = 0.0
+        module.capture_start_time = 0.0
         return module
 
     def __init__(self):

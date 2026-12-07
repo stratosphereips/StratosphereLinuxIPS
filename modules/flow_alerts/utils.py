@@ -130,7 +130,7 @@ def should_check_different_localnet(
     ignore_official_dns_servers: bool = False,
 ) -> bool:
     """
-    Check whether a flow is eligible for different-localnet detection.
+    Check whether a flow has an ip outside of the used local network
 
     Parameters:
     flow: Flow-like object being analyzed.
@@ -227,7 +227,7 @@ def is_ip_outside_local_network(
     return ip_obj not in own_local_network_obj
 
 
-def find_flow_sides_outside_localnet(
+def check_if_src_or_dstip_outside_localnet(
     db: DBManager, flow: Any
 ) -> tuple[str, str]:
     """
@@ -246,7 +246,7 @@ def find_flow_sides_outside_localnet(
     if not local_network:
         return "", ""
     network = ipaddress.ip_network(local_network, strict=False)
-    sides_outside = []
+    ips_outside_localnet = []
     for side in ("srcip", "dstip"):
         ip = get_ip_to_check(flow, side)
         ip_obj = ipaddress.ip_address(ip)
@@ -257,11 +257,11 @@ def find_flow_sides_outside_localnet(
             or is_official_dns_server(db, flow, side)
         ):
             continue
-        sides_outside.append(side)
+        ips_outside_localnet.append(side)
 
-    if len(sides_outside) == 2:
+    if len(ips_outside_localnet) == 2:
         return local_network, "both"
-    return local_network, next(iter(sides_outside), "")
+    return local_network, next(iter(ips_outside_localnet), "")
 
 
 def _describe_ips_outside_localnet(

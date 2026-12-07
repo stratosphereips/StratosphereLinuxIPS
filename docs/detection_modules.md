@@ -75,12 +75,12 @@ tr:nth-child(even) {
   </tr>
   <tr>
     <td>HTTPS Anomaly Detection</td>
-    <td>Learns hourly TLS behavior and per-server flow deviations.</td>
+    <td>Learns each host's usual HTTPS traffic and reports unusual changes.</td>
     <td>✅</td>
   </tr>
   <tr>
     <td>Service Anomaly Detection</td>
-    <td>Reports newly answering local ports after host training, and learns which computers normally connect to a service, at what hours, and for how long.</td>
+    <td>Reports new services on local computers, unknown clients, and connections at unusual hours or of unusual length.</td>
     <td>✅</td>
   </tr>
   <tr>
@@ -332,11 +332,16 @@ For the full state machine, formulas, DB schema, and configuration, see
 
 ## Service anomaly detection
 
-This optional module learns which computers normally connect to each service,
-when they connect, and how long completed TCP connections last. It then reports
-unusual connections, including attempts by unfamiliar clients. See
-[Service anomaly detection](service_anomaly_detection.md) for configuration,
-training, short tests, examples, and explanations of every setting.
+This module learns how services are normally used. It is enabled by default
+and reports:
+
+- new services on local computers,
+- unknown clients, even when their attempt fails,
+- connections at unusual hours,
+- unusually short or long TCP connections.
+
+See [Service anomaly detection](service_anomaly_detection.md) for settings and
+tests.
 
 ## HTTPS Anomaly Detection Module
 
@@ -344,7 +349,7 @@ For the full technical description of the HTTPS anomaly detector (features, trai
 
 - [HTTPS Anomaly Detection](https_anomaly_detection.md)
 
-The module ships with a local HTML report generator that visualizes detections, confidence levels, and top anomaly reasons from `anomaly_detection_https.log`.
+The module ships with a local HTML report generator that visualizes detections, confidence levels, and top anomaly reasons from `https_anomaly_detector.log`.
 
 
 
@@ -470,6 +475,38 @@ symbol = 77*g.g*g*g.g.g.g*x*x*x*g.g.
 model_score = 0.96772265
 ```
 In first example **9** is Stratoletter of current flow. **9*** is previous one, **z*** is before that and so on.
+
+### Fixes made to the RNN module
+
+Fixed:
+
+- It now accepts the Zeek state `SF`. It compares state names exactly, so `NotEstablished` is not taken for `Established` anymore.
+- Training and running prepare the input in the same way: padding with the number zero, and the latest 500 symbols.
+- The confidence counts the flows only, not the punctuation or the long gap symbols between them.
+- It runs the model less often and keeps a small cache, so it repeats less work.
+
+Not changed:
+
+- The `.h5` model that comes with Slips was not trained again and keeps its old letter numbers. In it, the letter `a` and the padding are both the number zero. Changing that without training again would break the model.
+
+### Training a new RNN model
+
+- The input is a tab separated file with the columns `group`, `split`, `label` and `state`.
+  - `split` is `train`, `validation` or `test`.
+  - `label` is `benign` or `c2`. The old wide `Botnet` and `Malware` labels are refused.
+  - Each split must have both labels.
+  - Give the same `group` to sessions that belong together.
+- The trainer uses a separate number for padding and saves the letter numbers in a file next to the model.
+- It refuses the same input in more than one split.
+- It tunes on the validation split and only uses the test split at the end.
+
+```bash
+python -m modules.rnn_cc_detection.training_code.train_optimization_optuna \
+  -D reviewed-labels.tsv -S output/beacon_detector/rnn_model.h5 --epochs 30 --trials 10
+```
+
+- Test the new model on other data first, then use the `.h5` and its `.h5.json` file together.
+- See the [original review](cc_detection_strategy.md) for the reasons behind these fixes, and for ideas that are not done yet.
 
 ## Leak Detection Module
 
