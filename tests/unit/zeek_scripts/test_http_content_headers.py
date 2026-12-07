@@ -14,7 +14,7 @@ from tests.module_factory import ModuleFactory
 
 
 @pytest.mark.parametrize("interim", [False, True])
-def test_http_transaction_header_metadata(interim: bool) -> None:
+def test_log_headers_of_each_http_transaction(interim: bool) -> None:
     """Keep final, top-level headers and MIME signatures separate on keep-alive.
 
     :param interim: Whether the first transaction includes a 100 Continue reply.
@@ -27,7 +27,7 @@ def test_http_transaction_header_metadata(interim: bool) -> None:
     png = bytes.fromhex(
         "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
     )
-    payloads = [
+    http_messages = [
         (
             True,
             b"POST /first HTTP/1.1\r\nHost: 195.219.57.34:8080\r\nContent-Length: "
@@ -37,13 +37,13 @@ def test_http_transaction_header_metadata(interim: bool) -> None:
         ),
     ]
     if interim:
-        payloads.append(
+        http_messages.append(
             (
                 False,
                 b"HTTP/1.1 100 Continue\r\nContent-Type: text/plain\r\n\r\n",
             )
         )
-    payloads.extend(
+    http_messages.extend(
         [
             (
                 False,
@@ -79,7 +79,7 @@ def test_http_transaction_header_metadata(interim: bool) -> None:
         + png
         + b"\r\n--boundary--\r\n"
     )
-    payloads.extend(
+    http_messages.extend(
         [
             (
                 True,
@@ -104,7 +104,7 @@ def test_http_transaction_header_metadata(interim: bool) -> None:
         / scapy.TCP(sport=49167, dport=8080, flags="A", seq=101, ack=201),
     ]
     client_seq, server_seq = 101, 201
-    for outgoing, data in payloads:
+    for outgoing, message_bytes in http_messages:
         packets.append(
             scapy.IP(
                 src=client if outgoing else server,
@@ -117,12 +117,12 @@ def test_http_transaction_header_metadata(interim: bool) -> None:
                 seq=client_seq if outgoing else server_seq,
                 ack=server_seq if outgoing else client_seq,
             )
-            / data
+            / message_bytes
         )
         if outgoing:
-            client_seq += len(data)
+            client_seq += len(message_bytes)
         else:
-            server_seq += len(data)
+            server_seq += len(message_bytes)
     packets.append(
         scapy.IP(src=client, dst=server)
         / scapy.TCP(
@@ -142,7 +142,7 @@ def test_http_transaction_header_metadata(interim: bool) -> None:
                 "-C",
                 "-r",
                 str(root / "input.pcap"),
-                "zeek-scripts/http-content-metadata.zeek",
+                "zeek-scripts/http-content-headers.zeek",
                 "LogAscii::use_json=T",
                 "-e",
                 f'redef Log::default_logdir = "{root}";',
