@@ -435,13 +435,6 @@ sudo ./slips.py -d output/<run>/databases/dump.rdb
 
 - Don't edit the default `config/whitelist.conf`. Copy it, edit your copy, and set `whitelists.local_whitelist_path` in your Slips config.
 
-The default file includes destination-specific WHOIS exceptions, for example:
-
-```text
-ip,165.160.32.149:43,dst,alerts
-ip,54.151.0.246:43,dst,alerts
-```
-
 Example:
 
 ```bash

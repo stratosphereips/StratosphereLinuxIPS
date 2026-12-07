@@ -98,7 +98,7 @@ The table below lists the evidence types currently emitted by Slips modules and 
 | `flowalerts` | `GRE_TUNNEL` | `PAMP` |
 | `flowalerts` | `HIGH_ENTROPY_DNS_ANSWER` | `DAMP` |
 | `flowalerts` | `HORIZONTAL_PORT_SCAN` | `PAMP` |
-| `flowalerts` | `TLS_PROVIDER_IMPERSONATION` (legacy alias: `INCOMPATIBLE_CN`) | `PAMP` |
+| `flowalerts` | `TLS_PROVIDER_IMPERSONATION` (old name: `INCOMPATIBLE_CN`) | `PAMP` |
 | `flowalerts` | `INVALID_DNS_RESOLUTION` | `PAMP` |
 | `flowalerts` | `LONG_CONNECTION` | `DAMP` |
 | `flowalerts` | `MALICIOUS_JA3` | `PAMP` |
@@ -162,8 +162,9 @@ DAMP overrides in
 `HTTP_TRAFFIC`, `MULTIPLE_USER_AGENT`, `NON_HTTP_PORT_80_CONNECTION`,
 and `SSH_SUCCESSFUL`.
 
-### SMB behavior findings
+### SMB behavior evidence
 
-All `SMB_*` types from [SMB behavior detection](smb_detection.md) default to `PAMP`.
-Their severity and confidence are independent: informational volume findings do
-not claim malicious intent; stronger correlated behaviors have higher severity.
+- All `SMB_*` types from [SMB behavior detection](smb_detection.md) are `PAMP` by default.
+- Severity and confidence are set separately.
+- Info evidence about traffic volume does not mean the traffic is malicious.
+- Behaviors that are seen together get a higher severity.
