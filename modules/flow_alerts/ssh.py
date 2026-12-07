@@ -72,11 +72,13 @@ class SSH(IFlowalertsAnalyzer):
 
     async def check_successful_ssh(self, twid: str, flow: SSHFlow) -> None:
         """
-        Check an SSH login using its observed result or the volume heuristic.
+        checks if an SSH session logged in. we trust zeek when it knows the
+        result, and guess from the amount of data when it doesn't.
+        sessions zeek marked as failed are skipped.
 
         Parameters:
-            twid: Time window containing the SSH session.
-            flow: SSH record with successful, failed or unknown authentication.
+            twid: the timewindow of the flow.
+            flow: the ssh.log flow.
         """
         auth_result = str(flow.auth_success).lower()
         if auth_result in ("false", "f"):

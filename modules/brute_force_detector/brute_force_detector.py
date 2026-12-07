@@ -124,13 +124,15 @@ class BruteforceDetector(IModule):
         return " ".join(parts).strip()
 
     def _parse_attempt_increment(self, flow: SSH) -> int:
-        """Count authentication attempts only in explicitly failed sessions.
+        """
+        counts password guesses only for sessions zeek marked as failed,
+        because an unknown result doesn't mean the login failed.
 
         Parameters:
-            flow: SSH record whose authentication result may be unknown.
+            flow: the ssh.log flow.
 
         Returns:
-            Zero without failure evidence; at least one for a failed session.
+            0 if the session isn't marked as failed, otherwise 1 or more.
         """
         if not self._is_failed_ssh(flow):
             return 0
