@@ -1891,6 +1891,20 @@ def test_is_well_known_org(
     assert conn.is_well_known_org(ip) == expected_result
 
 
+@pytest.mark.parametrize("org_of_the_ip", ["google", "apple", "twitter"])
+def test_is_well_known_org_checks_every_org(org_of_the_ip: str) -> None:
+    """the ip is recognized wherever its org is in the list."""
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.db.get_ip_info.return_value = None
+    conn.whitelist.org_analyzer = Mock()
+    conn.whitelist.org_analyzer.is_ip_asn_in_org_asn.return_value = False
+    conn.whitelist.org_analyzer.is_ip_in_org.side_effect = (
+        lambda ip, org: org == org_of_the_ip
+    )
+
+    assert conn.is_well_known_org("203.0.113.1") is True
+
+
 @pytest.mark.parametrize(
     "saddr, daddr, dport, proto, expected_calls",
     [

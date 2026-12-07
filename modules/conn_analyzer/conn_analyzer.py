@@ -1166,7 +1166,7 @@ class ConnAnalyzer(IAsyncModule):
                 # (fb, twitter, microsoft, etc.)
                 if self.whitelist.org_analyzer.is_ip_in_org(ip, org):
                     return True
-            return False
+        return False
 
     def should_check_diff_localnet(self, flow: Any) -> bool:
         """
