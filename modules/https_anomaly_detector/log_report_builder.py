@@ -2,12 +2,12 @@
 # SPDX-FileCopyrightText: 2026 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
 """
-Create a local HTML report from anomaly_detection_https.log.
+Create a local HTML report from https_anomaly_detector.log.
 
 Usage:
-  python3 modules/anomaly_detection_https/analyze_ad_log.py \
-    --log output/.../anomaly_detection_https.log \
-    --out output/.../anomaly_detection_https_report.html
+  python3 modules/https_anomaly_detector/log_report_builder.py \
+    --log output/.../https_anomaly_detector.log \
+    --out output/.../https_anomaly_detector_report.html
 """
 
 from __future__ import annotations
@@ -24,7 +24,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
-
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 LOG_RE = re.compile(
     r"^(?P<wall>\S+)\s+traffic_ts=(?P<traffic>\S+)\s+.*?\[(?P<event>[^\]]+)\]\s+"
@@ -33,7 +32,24 @@ LOG_RE = re.compile(
 
 
 @dataclass
-class Event:
+class DetectorLogEvent:
+    """
+    One line of https_anomaly_detector.log: when it was written, the time of
+    the traffic, the event type, the message and its metrics.
+
+    Why we need it:
+        - the log is colored text, the charts and tables need the values of
+          every line separately.
+
+    How we use it:
+        - parse_log() creates one per line and sorts them by traffic time.
+          lines without a traffic time have None in event_ts and go last.
+        - build_html() makes the report out of them. run it by hand:
+          python3 modules/https_anomaly_detector/log_report_builder.py
+          --log <the log> --out <report.html>
+        - it doesn't use any db.
+    """
+
     wall_iso: str
     traffic_ts: Optional[float]
     event_type: str
@@ -49,11 +65,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--log",
         required=True,
-        help="Path to anomaly_detection_https.log",
+        help="Path to https_anomaly_detector.log",
     )
     parser.add_argument(
         "--out",
-        default="anomaly_detection_https_report.html",
+        default="https_anomaly_detector_report.html",
         help="Output HTML path",
     )
     return parser.parse_args()
@@ -63,8 +79,8 @@ def parse_iso_to_ts(iso_str: str) -> float:
     return datetime.fromisoformat(iso_str.replace("Z", "+00:00")).timestamp()
 
 
-def parse_log(log_path: Path) -> List[Event]:
-    events: List[Event] = []
+def parse_log(log_path: Path) -> List[DetectorLogEvent]:
+    events: List[DetectorLogEvent] = []
     with log_path.open("r", encoding="utf-8", errors="replace") as f:
         for line_no, raw_line in enumerate(f, start=1):
             line = ANSI_RE.sub("", raw_line.strip())
@@ -97,7 +113,7 @@ def parse_log(log_path: Path) -> List[Event]:
 
             event_ts = traffic_ts
             events.append(
-                Event(
+                DetectorLogEvent(
                     wall_iso=wall_iso,
                     traffic_ts=traffic_ts,
                     event_type=event_type,
@@ -108,7 +124,10 @@ def parse_log(log_path: Path) -> List[Event]:
             )
     return sorted(
         events,
-        key=lambda e: (e.event_ts is None, e.event_ts if e.event_ts is not None else 0.0),
+        key=lambda e: (
+            e.event_ts is None,
+            e.event_ts if e.event_ts is not None else 0.0,
+        ),
     )
 
 
@@ -120,7 +139,9 @@ def to_human_ts(ts: float) -> str:
     )
 
 
-def bin_events(events: List[Event], n_bins: int = 40) -> Dict[str, Any]:
+def bin_events(
+    events: List[DetectorLogEvent], n_bins: int = 40
+) -> Dict[str, Any]:
     timed_events = [e for e in events if e.event_ts is not None]
     if not timed_events:
         return {"bins": [], "series": {}}
@@ -170,7 +191,7 @@ def _marker_bins_from_series(values: List[int]) -> List[int]:
 
 
 def update_transition_timestamps(
-    events: List[Event], event_types: List[str]
+    events: List[DetectorLogEvent], event_types: List[str]
 ) -> Dict[str, List[float]]:
     """
     Return hour-level timestamps for selected event types.
@@ -194,7 +215,7 @@ def update_transition_timestamps(
 
 
 def build_hourly_feature_series(
-    events: List[Event], bins: Dict[str, Any]
+    events: List[DetectorLogEvent], bins: Dict[str, Any]
 ) -> Dict[str, List[float]]:
     n_bins = int(bins.get("n_bins", 0))
     if n_bins <= 0:
@@ -234,7 +255,7 @@ def build_hourly_feature_series(
 
 
 def build_confidence_score_series(
-    events: List[Event], bins: Dict[str, Any]
+    events: List[DetectorLogEvent], bins: Dict[str, Any]
 ) -> Dict[str, List[float]]:
     n_bins = int(bins.get("n_bins", 0))
     if n_bins <= 0:
@@ -272,7 +293,7 @@ def build_confidence_score_series(
     }
 
 
-def get_config_training_hours(events: List[Event]) -> int:
+def get_config_training_hours(events: List[DetectorLogEvent]) -> int:
     for e in events:
         if e.event_type != "module_start":
             continue
@@ -284,7 +305,7 @@ def get_config_training_hours(events: List[Event]) -> int:
     return 0
 
 
-def detect_training_window(events: List[Event]) -> Dict[str, Any]:
+def detect_training_window(events: List[DetectorLogEvent]) -> Dict[str, Any]:
     training_ts = sorted(
         float(e.event_ts)
         for e in events
@@ -299,7 +320,7 @@ def detect_training_window(events: List[Event]) -> Dict[str, Any]:
         }
 
     configured_training_hours = get_config_training_hours(events)
-    # training_fit is logged on hour-close for hour buckets.
+    # training_fit is logged each time a training hour closes.
     # Plot a fixed-width training window that matches configuration, not
     # the span between first/last training_fit across different hosts.
     start_ts = training_ts[0]
@@ -504,7 +525,9 @@ def svg_polyline_chart(
 
     # series polylines + hoverable points
     for name, vals in series_map.items():
-        pts = " ".join(f"{x_at(j):.1f},{y_at(v):.1f}" for j, v in enumerate(vals))
+        pts = " ".join(
+            f"{x_at(j):.1f},{y_at(v):.1f}" for j, v in enumerate(vals)
+        )
         color = colors.get(name, "#2563eb")
         lines.append(
             f'<polyline points="{pts}" fill="none" stroke="{color}" '
@@ -571,17 +594,17 @@ def svg_polyline_chart(
         )
 
     svg = (
-        f'<h3>{escape(title)}</h3>'
+        f"<h3>{escape(title)}</h3>"
         f'<svg id="{chart_id}" class="ad-chart" width="{width}" height="{height}" viewBox="0 0 {width} {height}" '
         f'xmlns="http://www.w3.org/2000/svg" role="img">'
         + "".join(lines)
         + "</svg>"
-        + f'<div class="small chart-controls">Use mouse wheel to zoom, drag to pan, Shift+drag to zoom X, double-click to reset.</div>'
+        + '<div class="small chart-controls">Use mouse wheel to zoom, drag to pan, Shift+drag to zoom X, double-click to reset.</div>'
     )
     return svg
 
 
-def host_anomaly_rows(events: List[Event]) -> List[tuple]:
+def host_anomaly_rows(events: List[DetectorLogEvent]) -> List[tuple]:
     host_stats: Dict[str, Dict[str, Any]] = defaultdict(
         lambda: {
             "total": 0,
@@ -635,7 +658,7 @@ def host_anomaly_rows(events: List[Event]) -> List[tuple]:
     return rows
 
 
-def summarize(events: List[Event]) -> Dict[str, Any]:
+def summarize(events: List[DetectorLogEvent]) -> Dict[str, Any]:
     summary: Dict[str, Any] = {}
     summary["total_events"] = len(events)
     event_counts = Counter(e.event_type for e in events)
@@ -732,7 +755,7 @@ def table_rows(rows: List[tuple]) -> str:
     )
 
 
-def is_important_event(e: Event) -> bool:
+def is_important_event(e: DetectorLogEvent) -> bool:
     # Keep only anomaly/drift signals for the bottom event table.
     important_types = {
         "flow_detection",
@@ -758,7 +781,7 @@ def build_html(
     log_path: Path,
     summary: Dict[str, Any],
     bins: Dict[str, Any],
-    events: List[Event],
+    events: List[DetectorLogEvent],
 ) -> str:
     labels = bins["bins"]
     series = bins["series"]
@@ -808,9 +831,13 @@ def build_html(
         "Detections Over Time (by confidence)",
         labels,
         {
-            "detections_total": series.get("detections_total", [0] * len(labels)),
+            "detections_total": series.get(
+                "detections_total", [0] * len(labels)
+            ),
             "detection_high": series.get("detection_high", [0] * len(labels)),
-            "detection_medium": series.get("detection_medium", [0] * len(labels)),
+            "detection_medium": series.get(
+                "detection_medium", [0] * len(labels)
+            ),
             "detection_low": series.get("detection_low", [0] * len(labels)),
         },
         colors={
@@ -832,7 +859,9 @@ def build_html(
         "Hourly Detection Events Over Time",
         labels,
         {
-            "hourly_detection": series.get("hourly_detection", [0] * len(labels)),
+            "hourly_detection": series.get(
+                "hourly_detection", [0] * len(labels)
+            ),
             "flow_detection": series.get("flow_detection", [0] * len(labels)),
         },
         colors={"hourly_detection": "#7c3aed", "flow_detection": "#ef4444"},
@@ -858,7 +887,8 @@ def build_html(
         {
             k: v
             for k, v in feature_series.items()
-            if k in (
+            if k
+            in (
                 "ssl_flows",
                 "unique_servers",
                 "new_servers",
@@ -912,9 +942,7 @@ def build_html(
     recent_rows = []
     for e in recent:
         event_ts_str = (
-            to_human_ts(float(e.event_ts))
-            if e.event_ts is not None
-            else "n/a"
+            to_human_ts(float(e.event_ts)) if e.event_ts is not None else "n/a"
         )
         recent_rows.append(
             (

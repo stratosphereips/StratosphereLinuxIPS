@@ -525,7 +525,7 @@ The first run of this capture also had many evidence from other models that were
 |---|---|
 | `ml_linear_model` | 447 |
 | `ml_online_model` | 12 |
-| `anomaly_detection_https` | 108 |
+| `https_anomaly_detector` | 108 |
 
 - These need a review before those models are used to score this capture.
 - Lowering the alert threshold for everything would make this noise worse.

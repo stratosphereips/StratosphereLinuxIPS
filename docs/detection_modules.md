@@ -74,9 +74,14 @@ tr:nth-child(even) {
     <td>✅</td>
   </tr>
   <tr>
-    <td>HTTPS</td>
-    <td>training&test of RandomForest to detect malicious https flows</td>
-    <td>⏳</td>
+    <td>HTTPS Anomaly Detection</td>
+    <td>Learns each host's usual HTTPS traffic and reports unusual changes.</td>
+    <td>✅</td>
+  </tr>
+  <tr>
+    <td>Service Anomaly Detection</td>
+    <td>Reports new services on local computers, unknown clients, and connections at unusual hours or of unusual length.</td>
+    <td>✅</td>
   </tr>
   <tr>
     <td>Port Scan Detector</td>
@@ -251,13 +256,26 @@ context.
 For the full state machine, formulas, DB schema, and configuration, see
 [T Cell Module](t_cell_module.md).
 
+## Service anomaly detection
+
+This module learns how services are normally used. It is enabled by default
+and reports:
+
+- new services on local computers,
+- unknown clients, even when their attempt fails,
+- connections at unusual hours,
+- unusually short or long TCP connections.
+
+See [Service anomaly detection](service_anomaly_detection.md) for settings and
+tests.
+
 ## HTTPS Anomaly Detection Module
 
 For the full technical description of the HTTPS anomaly detector (features, training, adaptation, z-score logic, evidence format, and configuration), see:
 
 - [HTTPS Anomaly Detection](https_anomaly_detection.md)
 
-The module ships with a local HTML report generator that visualizes detections, confidence levels, and top anomaly reasons from `anomaly_detection_https.log`.
+The module ships with a local HTML report generator that visualizes detections, confidence levels, and top anomaly reasons from `https_anomaly_detector.log`.
 
 
 

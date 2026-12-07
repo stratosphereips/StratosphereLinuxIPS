@@ -10,7 +10,8 @@ class Modules(str, Enum):
     """Supported Slips runtime module names."""
 
     ALERT_SUMMARY = "alert_summary"
-    ANOMALY_DETECTION_HTTPS = "anomaly_detection_https"
+    HTTPS_ANOMALY_DETECTOR = "https_anomaly_detector"
+    SERVICE_ANOMALY_DETECTOR = "service_anomaly_detector"
     BEACON_DETECTOR = "beacon_detector"
     ARP = "arp"
     ARP_POISONER = "arp_poisoner"

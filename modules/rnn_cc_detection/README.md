@@ -219,6 +219,7 @@ python -m modules.rnn_cc_detection.training_code.train_optimization_optuna \
   -D reviewed-labels.tsv -S output/beacon_detector/rnn_model.h5 --epochs 30 --trials 10
 ```
 
+- `--trials` above 0 needs `optuna`, which is not in `install/requirements.txt`. Install it first with `pip install optuna`.
 - The new model uses the number zero only for padding. The letter numbers are saved in a `.h5.json` file next to the model.
 - Test the new model on other data first, then use the `.h5` and the `.h5.json` files together.
 - The `.h5` model that comes with Slips keeps its old letter numbers.
@@ -234,7 +235,7 @@ python -m modules.rnn_cc_detection.training_code.train_optimization_optuna \
 # Stratosphere Letters
 Slips detects network behaviors. The behavior is represented by how a specific user interacts with a specific service, and is more than just connections or flows. The behavior is constructed by getting together all the flows that share 4 pieces of data: `source IP`, `destination IP`, `destination port`, and `protocol`. It ignores the source port. This aggregation is called an `4-tuple`.
 
-For each `4-tuple` this module analyzes the `periodicity`, `size` and `duration` of each flow (the periodicity is a ratio computed by three consecutive flows, see the code).
+For each `4-tuple` Slips analyzes the `periodicity`, `size` and `duration` of each flow (the periodicity is a ratio computed by three consecutive flows, see [symbols_handler.py](../../slips_files/core/helpers/symbols_handler.py)). This module only reads the resulting letters.
 
 These features are then discretized in ranges of values so to avoid work with continual variables. The size can be `small`, `medium` or `large`, the duration `short`, `medium`, or `long`, the periodicity `strong periodicty`, `weak periodicity`, `weak non-periodicity`, `strong non-periodicity` or `no data` (no data for when there are not still three flows minimum to compute it). Each combination of `size`, `duration` and `frequency` is assigned an ASCII symbol that uniquely represents the combination. See Figure 1.
 

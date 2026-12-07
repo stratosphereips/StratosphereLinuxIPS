@@ -1086,56 +1086,123 @@ beacon_detector:
   c2_score_threshold: 0.5
 
 #############################
-anomaly_detection_https:
-  # Number of initial hours used to train the baseline model assuming benign traffic.
-  # If set to 0, detection starts immediately and baseline is learned online.
+service_anomaly_detector:
+  # Learns how services (a computer's TCP/UDP port) are used and reports new local services,
+  # unknown clients, unusual hours and unusual connection lengths. See docs/service_anomaly_detection.md
+  enabled: true
+  # - auto: learn first, then check.
+  # - train: only learn, e.g. to accept legitimate changes.
+  # - detect: only check for anomalies, accept no new habits.
+  mode: auto
+  # Your local timezone, e.g. Europe/Prague. Changing it clears the learned connection hours.
+  timezone: UTC
+  # Hours of learning before checking. 168 = 7 days, 0.0167 = about 1 minute.
+  training_hours: 168
+  # Report a local port that first answers after its computer's training.
+  detect_new_services: true
+  # Local computers whose answering ports are remembered. Extra computers are skipped.
+  max_hosts_kept_in_memory: 1024
+  # New service evidence allowed per computer per hour.
+  max_new_service_evidence_per_host_per_hour: 10
+  # A service also needs this many successful connections before checking clients, hours and lengths.
+  min_connections_before_checking: 30
+  # And successful connections on this many different days (UTC).
+  min_days_before_checking: 3
+  # Days with connections needed before checking for unusual hours.
+  unusual_hour_min_days: 14
+  # Weekdays needed to check a weekday connection, or weekend days to check a weekend one.
+  unusual_hour_min_weekdays_or_weekend_days: 3
+  # A half hour scoring below this is unusual. Higher reports more.
+  unusual_hour_probability_threshold: 0.01
+  # How clear the daily routine must be (0-1). 0 removes this requirement.
+  unusual_hour_min_routine_strength: 0.35
+  # Normally closed TCP connections needed before checking lengths.
+  unusual_duration_min_connections: 50
+  # Connection lengths kept per client and per service. At least unusual_duration_min_connections.
+  max_durations_kept_per_client: 128
+  # A length is unusual only if it passes all 3 checks below.
+  # How far from usual, compared with how much lengths vary. Higher reports less.
+  unusual_duration_min_score: 4.5
+  # This many times above the usual upper end, or below the usual lower end.
+  unusual_duration_min_times_longer_or_shorter: 3
+  # Seconds above the usual upper end, or below the usual lower end.
+  unusual_duration_min_difference_seconds: 30
+  # After training, keep learning from usual connections of known clients.
+  keep_learning_from_known_clients: true
+  # Days of connection times kept to learn usual hours.
+  days_of_connection_hours_kept: 56
+  # Forget computers, services, ports and clients inactive for this many days.
+  days_before_forgetting_inactive: 90
+  # Services with learned clients, and separately the ports remembered across all computers.
+  max_services_kept_in_memory: 4096
+  # Clients across all services. One computer using 2 services counts twice.
+  max_clients_kept_in_memory: 4096
+  # Clients remembered per service.
+  max_clients_kept_per_service: 64
+  # Seconds before repeating the same evidence. 0 = no wait.
+  seconds_before_repeating_evidence: 3600
+  # Connections reported for client, hour or length per service per hour.
+  max_evidence_per_service_per_hour: 10
+  # Seconds between saving what was learned to disk. Also saved on shutdown.
+  seconds_between_saves: 30
+
+#############################
+https_anomaly_detector:
+  # Hours with HTTPS traffic to learn per computer before reporting. Whole numbers only, 0 = no training.
   training_hours: 2
-  # Training fit technique: welford or ewma.
+  # - welford: all training values weigh the same.
+  # - ewma: recent training values weigh more.
   training_fit_method: welford
-  # Training adaptation strength:
-  # 1.0 = Welford benign fit (strongest, equal-weight fit),
-  # <1.0 = EWMA-style training with this alpha (used when training_fit_method=ewma).
+  # Weight of each new value with ewma (0.001-1). Higher follows changes faster. Ignored with welford.
   training_alpha: 1
 
-  # Thresholds for anomaly detection in hourly and per-flow checks.
+  # How far from usual an hourly count or byte amount must be to be reported. Higher reports less.
+  # Used when training gave no limit.
   hourly_zscore_threshold: 3.0
+  # Same, for the bytes of one connection to a known server.
   flow_zscore_threshold: 3.5
 
-  # If hourly anomaly score is lower than this, treat it as drift and adapt.
+  # Highest total difference from usual that still counts as a small change.
   adaptation_score_threshold: 2.0
 
-  # Adaptation speed for baseline updates.
+  # The next 3 weights set how fast Slips learns after training. Higher is faster.
+  # Normal weight (0.001-1). With ADWIN, used until it finds a lasting change.
   baseline_alpha: 0.5
+  # Weight for a small change (0.001-1).
   drift_alpha: 0.05
+  # Weight for a suspicious change (0-1). Keep it small. 0 = don't learn it.
   suspicious_alpha: 0.005
 
-  # Minimum baseline history required before z-score checks are applied.
+  # Earlier hours (hourly checks) or connections to a server (byte checks) needed before checking numbers.
   min_baseline_points: 6
 
-  # Max flow anomalies in an hour still considered "small drift".
+  # Most unusual connections in an hour, or reasons in one connection, for a small change.
   max_small_flow_anomalies: 1
 
-  # Optional ADWIN-based drift trigger (river).
-  # If true, drift/suspicious update is decided only after ADWIN signals drift.
-  # If false, Slips uses the previous threshold-only drift logic.
+  # Use ADWIN, which compares older and newer values to find a lasting change in behavior.
+  # If false, or the river package is missing, the weights are chosen from the scores and counts.
   use_adwin_drift: true
+  # How easily ADWIN accepts a change (0.000001-1). Higher reports changes sooner.
   adwin_delta: 0.01
+  # Look for a change every this many measurements.
   adwin_clock: 1
+  # Measurements needed before ADWIN looks for changes.
   adwin_grace_period: 5
+  # Measurements needed in both the older and the newer group ADWIN compares.
   adwin_min_window_length: 5
+  # Sets limits from the differences seen in training. 0.995 = 99.5th percentile. Higher reports less.
+  # With fewer than 10 training values, the zscore thresholds above are used.
   empirical_threshold_quantile: 0.995
 
-
-  # JA3 statistical fallback gate used only when training_hours = 0.
-  # If there is no benign training period, ja3_changes is not scored
-  # until this minimum hourly value is reached.
+  # Only with training_hours: 0. New client TLS fingerprints (JA3) a computer needs in an hour,
+  # across all servers, before this count is checked.
   ja3_min_variants_per_server: 3
 
-  # Operational logging verbosity:
-  # 0: disabled
-  # 1: important events only (detections, drift, training fit, stop/start)
-  # 2: + hourly summaries (recommended)
-  # 3: + per-flow arrivals and model update details
+  # Module log detail:
+  # - 0: none
+  # - 1: detections, learning changes, start and stop
+  # - 2: also hourly summaries
+  # - 3: also every connection and learning update
   log_verbosity: 3
 
 #############################
@@ -1399,7 +1466,9 @@ DisabledAlerts:
   # CONNECTION_TO_MULTIPLE_PORTS, HIGH_ENTROPY_DNS_ANSWER,
   # INVALID_DNS_RESOLUTION, PORT_0_CONNECTION, MALICIOUS_JA3, MALICIOUS_JA3S,
   # DATA_UPLOAD, BAD_SMTP_LOGIN, SMTP_LOGIN_BRUTEFORCE, MALICIOUS_SSL_CERT,
-  # ANOMALOUS_FLOW, MALICIOUS_FLOW, SUSPICIOUS_USER_AGENT, EMPTY_CONNECTIONS,
+  # ANOMALOUS_FLOW, ANOMALOUS_FLOW_NEW_SERVICE, ANOMALOUS_FLOW_UNKNOWN_CLIENT,
+  # ANOMALOUS_FLOW_UNUSUAL_HOUR, ANOMALOUS_FLOW_UNUSUAL_LENGTH,
+  # MALICIOUS_FLOW, SUSPICIOUS_USER_AGENT, EMPTY_CONNECTIONS,
   # INCOMPATIBLE_USER_AGENT, EXECUTABLE_MIME_TYPE, MULTIPLE_USER_AGENT,
   # SMB_SCAN, SMB_SHARE_SWEEP, SMB_SHARE_IP_MISMATCH, SMB_SHARE_PATH_MISMATCH,
   # SMB_SUSPECTED_PROPAGATION,
@@ -1439,6 +1508,10 @@ EvidenceSignals:
     PERIODIC_PACKETS: DAMP
     SUSPICIOUS_PACKET_HEARTBEAT: DAMP
     ANOMALOUS_FLOW: DAMP
+    ANOMALOUS_FLOW_NEW_SERVICE: DAMP
+    ANOMALOUS_FLOW_UNKNOWN_CLIENT: DAMP
+    ANOMALOUS_FLOW_UNUSUAL_HOUR: DAMP
+    ANOMALOUS_FLOW_UNUSUAL_LENGTH: DAMP
     MALICIOUS_FLOW: DAMP
     UNSOLICITED_ARP: DAMP
     CONNECTION_TO_MULTIPLE_PORTS: DAMP
