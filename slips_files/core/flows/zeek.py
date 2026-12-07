@@ -482,7 +482,21 @@ class Weird(BaseFlow):
     name: str
     addl: str
 
+    record_id: str = ""
     type_: str = field(default="weird")
+
+    def __post_init__(self) -> None:
+        """
+        gives this line its own id. a weird line has the uid of its
+        connection, and without this it replaces the http or other flow saved
+        with the same uid.
+        """
+        if not self.record_id:
+            fields_as_json = json.dumps(
+                asdict(self), sort_keys=True, default=str
+            )
+            fields_hash = hashlib.sha256(fields_as_json.encode()).hexdigest()
+            self.record_id = f"{self.uid}:weird:{fields_hash[:32]}"
 
 
 @dataclass(kw_only=True)

@@ -147,7 +147,8 @@ class SetEvidenceHelper:
             description=description,
             profile=ProfileID(ip=flow["saddr"]),
             timewindow=TimeWindow(number=twid_number),
-            uid=[flow["uid"]],
+            # the connection first, then the weird.log line itself
+            uid=[flow["uid"], weird_flow.record_id],
             timestamp=weird_flow.starttime,
             confidence=confidence,
         )
