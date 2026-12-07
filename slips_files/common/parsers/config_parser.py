@@ -589,11 +589,46 @@ class ConfigParser(object):
                 twid_width = 9999999999
         return twid_width
 
+    @staticmethod
+    def _simplify_detection_name(name: str) -> str:
+        """
+        Parameters:
+            name: evidence type name as written by the user or in the code.
+
+        Returns:
+            the name without case, "_" and "-" differences.
+        """
+        return str(name).replace("_", "").replace("-", "").lower()
+
     def disabled_detections(self) -> list:
-        value = self.read_configuration(
+        """
+        the evidence types the user turned off. slips compares evidence types,
+        not text, so the configured names are converted here.
+
+        Returns:
+            the matching evidence types. ConnectionWithoutDNS and
+            CONNECTION_WITHOUT_DNS are the same, unknown names are skipped.
+        """
+        # imported here because evidence.py imports this file
+        from slips_files.core.structures.evidence import EvidenceType
+
+        configured_names = self.read_configuration(
             "DisabledAlerts", "disabled_detections", []
         )
-        return value if isinstance(value, list) else []
+        if not isinstance(configured_names, list):
+            return []
+
+        # __members__ also has the old names kept as aliases
+        types_by_name = {
+            self._simplify_detection_name(name): evidence_type
+            for name, evidence_type in EvidenceType.__members__.items()
+        }
+        disabled_types = []
+        for configured_name in configured_names:
+            simple_name = self._simplify_detection_name(configured_name)
+            if simple_name in types_by_name:
+                disabled_types.append(types_by_name[simple_name])
+        return disabled_types
 
     def evidence_signal_default(self) -> str:
         value = self.read_configuration(

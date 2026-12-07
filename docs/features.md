@@ -688,26 +688,10 @@ DisabledAlerts:
   disabled_detections: [CONNECTION_WITHOUT_DNS]
 ```
 
-Use the uppercase `EvidenceType` names listed in the comments above this
-setting in `config/slips.yaml`. Legacy CamelCase names remain accepted. The
-setting is applied when a Slips run starts, so restart Slips after changing it.
-
-
-Supported detections are:
-
-
-ARPScan, ARP-outside-localnet, UnsolicitedARP, MITM-ARP-attack, SSHSuccessful,
-LongConnection, MultipleReconnectionAttempts,
-ConnectionToMultiplePorts, InvalidCertificate, UnknownPort, Port0Connection,
-ConnectionWithoutDNS, DNSWithoutConnection,
-MaliciousJA3, DataExfiltration, SelfSignedCertificate, PortScanType1,
-PortScanType2, Password_Guessing, MaliciousFlow,
-SuspiciousUserAgent, multiple_google_connections, NETWORK_gps_location_leaked,
- Command-and-Control-channels-detection,
-ThreatIntelligenceBlacklistDomain, ThreatIntelligenceBlacklistIP,
-MaliciousDownloadedFile, DGA, MaliciousSSLCert, YoungDomain, MultipleSSHVersions
-DNS-ARPA-Scan, SMTPLoginBruteforce, BadSMTPLogin,
-IncompatibleUserAgent, ICMP-Timestamp-Scan, ICMP-AddressScan, ICMP-AddressMaskScan
+- Use the names listed in the comments above this setting in `config/slips.yaml`.
+- Capital letters, `_` and `-` don't matter: `ConnectionWithoutDNS` also works.
+- Names that don't match any evidence type are ignored.
+- Restart Slips after changing the setting.
 
 
 ### Threat Intelligence Module

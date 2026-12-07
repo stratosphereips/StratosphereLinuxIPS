@@ -7,6 +7,7 @@ import pytest
 from modules.supported_module_names import Modules
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.input_type import InputType
+from slips_files.core.structures.evidence import EvidenceType
 from tests.module_factory import ModuleFactory
 
 
@@ -389,3 +390,28 @@ def test_is_beacon_detector_enabled_reads_the_old_beaconing_section(
     parser = object.__new__(ConfigParser)
     parser.config = config
     assert parser.is_beacon_detector_enabled() is expected
+
+
+@pytest.mark.parametrize(
+    "configured_names,expected_types",
+    [
+        (["HTTP_IP_HOST"], [EvidenceType.HTTP_IP_HOST]),
+        # old spelling used in older configs
+        (["ConnectionWithoutDNS"], [EvidenceType.CONNECTION_WITHOUT_DNS]),
+        # old name of an evidence type
+        (["INCOMPATIBLE_CN"], [EvidenceType.TLS_PROVIDER_IMPERSONATION]),
+        (["NOT_AN_EVIDENCE_TYPE"], []),
+        ("[]", []),
+    ],
+)
+def test_disabled_detections_returns_evidence_types(
+    configured_names: object, expected_types: list
+) -> None:
+    """slips compares evidence types, so names from the config must match."""
+    _factory = ModuleFactory()
+    parser = ConfigParser.__new__(ConfigParser)
+    parser.config = {
+        "DisabledAlerts": {"disabled_detections": configured_names}
+    }
+
+    assert parser.disabled_detections() == expected_types
