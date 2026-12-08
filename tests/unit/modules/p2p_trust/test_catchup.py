@@ -8,7 +8,9 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from modules.p2p_trust.catchup import Catchup, CatchupSettings, CatchupStore
+from modules.p2p_trust.catchup_exchanger import CatchupExchanger
+from modules.p2p_trust.catchup_incidents_keeper import CatchupIncidentsKeeper
+from modules.p2p_trust.catchup_settings import CatchupSettings
 from tests.module_factory import ModuleFactory
 
 
@@ -35,16 +37,16 @@ def incident(author: str = "origin", **changes: object) -> dict:
 def test_web_counts_local_storage_separately_and_prioritizes_imports(tmp_path: Path) -> None:
     """Local summaries remain shareable but cannot displace imported rows from a bounded web page."""
     _factory = ModuleFactory()
-    store = CatchupStore(tmp_path / "catchup.sqlite", CatchupSettings())
+    store = CatchupIncidentsKeeper(tmp_path / "catchup.sqlite", CatchupSettings())
     for index in range(4):
-        assert store.save(incident("me", incident=f"own-{index}", threat=4))
-    assert store.save(incident("other", incident="remote", threat=1), "signed", "relay")
-    view = CatchupStore.view(store.path, "gateway:aa", limit=1)
+        assert store.store_incident(incident("me", incident=f"own-{index}", threat=4))
+    assert store.store_incident(incident("other", incident="remote", threat=1), "signed", "relay")
+    view = CatchupIncidentsKeeper.read_incidents_for_web(store.path, "gateway:aa", limit=1)
     assert view["local_total"] == 4
     assert view["imported_total"] == 1
     assert view["incidents"][0]["incident"] == "remote"
     assert not view["transfers"]
-    page = store.page({"network": "gateway:aa", "nonce": "a" * 32, "lane": "fresh", "since": time.time() - 3600}, "me", "requester")
+    page = store.get_page_of_incidents({"network": "gateway:aa", "nonce": "a" * 32, "lane": "fresh", "since": time.time() - 3600}, "me", "requester")
     assert sum(item["record"]["author"] == "me" for item in page["items"]) == 4
 
 
@@ -52,12 +54,12 @@ def test_web_counts_local_storage_separately_and_prioritizes_imports(tmp_path: P
 def test_request_reply_summary_retains_contents_without_signature_envelopes(reply: bool) -> None:
     """Keep bounded exchange details for the UI without logging sealed payloads."""
     _factory = ModuleFactory()
-    from modules.p2p_trust.catchup import message_summary
+    from modules.p2p_trust.catchup_exchanger import summarize_catchup_message
 
     message = {"message_type": "catchup_page" if reply else "catchup_request", "network": "gateway:aa", "lane": "history", "nonce": "a" * 32, "since": 123}
     if reply:
         message["items"] = [{"record": incident(description="private packet body"), "seal": "signature-envelope"} for _ in range(60)]
-    summary = message_summary(message)
+    summary = summarize_catchup_message(message)
     assert summary["nonce"] == "a" * 32
     assert summary["since"] == 123
     assert len(summary["incidents"]) == (50 if reply else 0)
@@ -84,9 +86,9 @@ def test_request_reply_summary_retains_contents_without_signature_envelopes(repl
 def test_reject_invalid_incidents(tmp_path: Path, changes: dict) -> None:
     """Reject malformed or stale authority; tmp_path isolates history and changes inject invalid fields."""
     _factory = ModuleFactory()
-    store = CatchupStore(tmp_path / "catchup.sqlite", CatchupSettings())
-    assert not store.save(incident(**changes))
-    assert CatchupStore.view(store.path, "gateway:aa")["total"] == 0
+    store = CatchupIncidentsKeeper(tmp_path / "catchup.sqlite", CatchupSettings())
+    assert not store.store_incident(incident(**changes))
+    assert CatchupIncidentsKeeper.read_incidents_for_web(store.path, "gateway:aa")["total"] == 0
 
 
 @pytest.mark.parametrize("proto", ["icmp", "icmp6", "ICMPv6", 1, 58])
@@ -100,29 +102,29 @@ def test_icmp_duration_is_not_imported_or_observed(
         proto: Explicit ICMP transport in the evidence or signed record.
     """
     _factory = ModuleFactory()
-    store = CatchupStore(tmp_path / "catchup.sqlite", CatchupSettings())
-    assert not store.save(incident(evidence_type="LONG_CONNECTION", proto=proto), "signed", "peer")
-    store.observe({
+    store = CatchupIncidentsKeeper(tmp_path / "catchup.sqlite", CatchupSettings())
+    assert not store.store_incident(incident(evidence_type="LONG_CONNECTION", proto=proto), "signed", "peer")
+    store.store_own_evidence_as_incident({
         "evidence_type": "LONG_CONNECTION", "proto": proto,
         "threat_level": "low", "confidence": 0.02, "timestamp": time.time(),
         "attacker": {"value": "192.0.2.50"}, "id": "icmp-duration",
     }, "gateway:aa", "me")
-    assert CatchupStore.view(store.path, "gateway:aa")["total"] == 0
-    assert store.save(incident(evidence_type="ICMP_SWEEP", proto=proto), "signed", "peer")
+    assert CatchupIncidentsKeeper.read_incidents_for_web(store.path, "gateway:aa")["total"] == 0
+    assert store.store_incident(incident(evidence_type="ICMP_SWEEP", proto=proto), "signed", "peer")
 
 
 def test_revisions_withdrawal_and_replay(tmp_path: Path) -> None:
     """Keep the latest signed revision across restarts; tmp_path isolates the journal."""
     _factory = ModuleFactory()
-    store = CatchupStore(tmp_path / "catchup.sqlite", CatchupSettings())
+    store = CatchupIncidentsKeeper(tmp_path / "catchup.sqlite", CatchupSettings())
     original = incident()
-    assert store.save(original, "signed", "relay-a")
-    assert not store.save(original, "signed", "relay-b")
+    assert store.store_incident(original, "signed", "relay-a")
+    assert not store.store_incident(original, "signed", "relay-b")
     withdrawn = {**original, "state": "withdrawn", "revision": 2}
-    assert store.save(withdrawn, "withdrawal", "relay-b")
-    store = CatchupStore(store.path, store.settings)
-    assert not store.save(original, "signed", "relay-a")
-    view = CatchupStore.view(store.path, "gateway:aa")
+    assert store.store_incident(withdrawn, "withdrawal", "relay-b")
+    store = CatchupIncidentsKeeper(store.path, store.settings)
+    assert not store.store_incident(original, "signed", "relay-a")
+    view = CatchupIncidentsKeeper.read_incidents_for_web(store.path, "gateway:aa")
     assert view["total"] == 1
     assert view["incidents"][0]["state"] == "withdrawn"
     assert view["incidents"][0]["author"] == "origin"
@@ -132,22 +134,22 @@ def test_revisions_withdrawal_and_replay(tmp_path: Path) -> None:
 def test_priority_pages_and_immutable_snapshot(tmp_path: Path) -> None:
     """Send severe warnings first and keep pagination stable while new incidents arrive."""
     _factory = ModuleFactory()
-    store = CatchupStore(
+    store = CatchupIncidentsKeeper(
         tmp_path / "catchup.sqlite", replace(CatchupSettings(), page_records=1)
     )
-    assert store.save(incident(incident="low", threat=1))
-    assert store.save(incident(incident="critical", threat=4))
+    assert store.store_incident(incident(incident="low", threat=1))
+    assert store.store_incident(incident(incident="critical", threat=4))
     request = {
         "network": "gateway:aa",
         "nonce": "a" * 32,
         "lane": "fresh",
         "since": time.time() - 3600,
     }
-    page = store.page(request, "origin", "receiver")
+    page = store.get_page_of_incidents(request, "origin", "receiver")
     assert page["items"][0]["record"]["incident"] == "critical"
     assert page["more"]
-    assert store.save(incident(incident="new", threat=4))
-    second = store.page(
+    assert store.store_incident(incident(incident="new", threat=4))
+    second = store.get_page_of_incidents(
         {**request, "after": page["cursor"]}, "origin", "receiver"
     )
     assert second["items"][0]["record"]["incident"] == "low"
@@ -159,23 +161,23 @@ def test_old_records_only_enter_history_and_do_not_gain_freshness(
 ) -> None:
     """Retain last-week observations without granting them current warning validity."""
     _factory = ModuleFactory()
-    store = CatchupStore(tmp_path / "catchup.sqlite", CatchupSettings())
+    store = CatchupIncidentsKeeper(tmp_path / "catchup.sqlite", CatchupSettings())
     old = incident(
         first_seen=time.time() - 3 * 86400,
         last_seen=time.time() - 2 * 86400,
         expires=time.time() - 2 * 86400 + 900,
     )
-    assert store.save(old, "signature", "peer")
+    assert store.store_incident(old, "signature", "peer")
     request = {
         "network": "gateway:aa",
         "nonce": "b" * 32,
         "since": time.time() - 7 * 86400,
         "lane": "fresh",
     }
-    assert store.page(request, "peer")["items"] == []
-    history = store.page({**request, "lane": "history"}, "peer")
+    assert store.get_page_of_incidents(request, "peer")["items"] == []
+    history = store.get_page_of_incidents({**request, "lane": "history"}, "peer")
     assert history["items"][0]["record"]["last_seen"] == old["last_seen"]
-    assert CatchupStore.view(store.path, "gateway:aa")["incidents"][0][
+    assert CatchupIncidentsKeeper.read_incidents_for_web(store.path, "gateway:aa")["incidents"][0][
         "expired"
     ]
 
@@ -183,14 +185,14 @@ def test_old_records_only_enter_history_and_do_not_gain_freshness(
 def test_store_capacity_preserves_replay_protection(tmp_path: Path) -> None:
     """Reject overflow without evicting accepted records or withdrawals."""
     _factory = ModuleFactory()
-    store = CatchupStore(
+    store = CatchupIncidentsKeeper(
         tmp_path / "catchup.sqlite", replace(CatchupSettings(), max_records=1)
     )
     first = incident()
-    assert store.save(first)
-    assert not store.save(incident(incident="another"))
-    assert store.save({**first, "state": "withdrawn", "revision": 2})
-    assert not store.save(first)
+    assert store.store_incident(first)
+    assert not store.store_incident(incident(incident="another"))
+    assert store.store_incident({**first, "state": "withdrawn", "revision": 2})
+    assert not store.store_incident(first)
 
 
 def test_foreign_network_and_unverified_reply_do_not_import(
@@ -198,11 +200,11 @@ def test_foreign_network_and_unverified_reply_do_not_import(
 ) -> None:
     """Only the requested authenticated reply can update catch-up storage."""
     _factory = ModuleFactory()
-    store = CatchupStore(tmp_path / "catchup.sqlite", CatchupSettings())
+    store = CatchupIncidentsKeeper(tmp_path / "catchup.sqlite", CatchupSettings())
     sender = Mock()
-    controller = Catchup(store, lambda: "gateway:aa", lambda: "me", sender)
-    controller.peer("other", True, True)
-    controller.tick()
+    controller = CatchupExchanger(store, lambda: "gateway:aa", lambda: "me", sender)
+    controller.update_peer_connection("other", True, True)
+    controller.run_one_transfer_step()
     request = sender.call_args.args[1]
     page = {
         **request,
@@ -219,23 +221,23 @@ def test_foreign_network_and_unverified_reply_do_not_import(
         "more": False,
         "generation": "source",
     }
-    controller.handle("other", page)
-    controller.handle(
+    controller.handle_catchup_message("other", page)
+    controller.handle_catchup_message(
         "other", {**page, "verified": True, "network": "gateway:bb"}
     )
-    controller.handle("attacker", {**page, "verified": True})
-    assert CatchupStore.view(store.path, "gateway:aa")["total"] == 0
-    controller.handle("other", {**page, "verified": True})
-    assert CatchupStore.view(store.path, "gateway:aa")["total"] == 1
-    assert store.transfer("gateway:aa", "other")["lane"] == "history"
+    controller.handle_catchup_message("attacker", {**page, "verified": True})
+    assert CatchupIncidentsKeeper.read_incidents_for_web(store.path, "gateway:aa")["total"] == 0
+    controller.handle_catchup_message("other", {**page, "verified": True})
+    assert CatchupIncidentsKeeper.read_incidents_for_web(store.path, "gateway:aa")["total"] == 1
+    assert store.get_transfer_state("gateway:aa", "other")["lane"] == "history"
     # No callback exists for scoring, trust credit, or enforcement.
     assert sender.call_count == 1
 
 
-def test_local_summaries_ignore_peer_findings(tmp_path: Path) -> None:
+def test_local_summaries_ignore_peer_evidence(tmp_path: Path) -> None:
     """Summaries contain first-hand local observations and coalesce repeated behavior."""
     _factory = ModuleFactory()
-    store = CatchupStore(tmp_path / "catchup.sqlite", CatchupSettings())
+    store = CatchupIncidentsKeeper(tmp_path / "catchup.sqlite", CatchupSettings())
     evidence = {
         "id": "e1",
         "timestamp": time.time() - 10,
@@ -244,27 +246,27 @@ def test_local_summaries_ignore_peer_findings(tmp_path: Path) -> None:
         "threat_level": "high",
         "confidence": 1,
     }
-    store.observe(
+    store.store_own_evidence_as_incident(
         {**evidence, "peer_report": {"peer_id": "other"}}, "gateway:aa", "me"
     )
-    assert CatchupStore.view(store.path, "gateway:aa")["total"] == 0
-    store.observe(evidence, "gateway:aa", "me")
-    store.observe(
+    assert CatchupIncidentsKeeper.read_incidents_for_web(store.path, "gateway:aa")["total"] == 0
+    store.store_own_evidence_as_incident(evidence, "gateway:aa", "me")
+    store.store_own_evidence_as_incident(
         {**evidence, "id": "e2", "timestamp": time.time() - 5},
         "gateway:aa",
         "me",
     )
-    view = CatchupStore.view(store.path, "gateway:aa")
+    view = CatchupIncidentsKeeper.read_incidents_for_web(store.path, "gateway:aa")
     assert view["total"] == 1
     assert view["incidents"][0]["count"] == 2
-    store.withdraw("other", {"e2"})
+    store.withdraw_own_incidents("other", {"e2"})
     assert (
-        CatchupStore.view(store.path, "gateway:aa")["incidents"][0]["state"]
+        CatchupIncidentsKeeper.read_incidents_for_web(store.path, "gateway:aa")["incidents"][0]["state"]
         == "observed"
     )
-    store.withdraw("me", {"e2"})
+    store.withdraw_own_incidents("me", {"e2"})
     assert (
-        CatchupStore.view(store.path, "gateway:aa")["incidents"][0]["state"]
+        CatchupIncidentsKeeper.read_incidents_for_web(store.path, "gateway:aa")["incidents"][0]["state"]
         == "withdrawn"
     )
 
@@ -293,19 +295,19 @@ def test_network_scope_distinguishes_subnets_and_ignores_unknown_router() -> (
 ):
     """Use both normalized gateway MAC and subnet; unknown connectivity grants no network scope."""
     _factory = ModuleFactory()
-    from modules.p2p_trust.catchup import network_scope
+    from modules.p2p_trust.catchup_exchanger import build_network_id_from_gateway
 
     state = {
         "connected": True,
         "gateway_mac": "a2:b:c:d:e:f",
         "local_network": "192.168.1.1/24",
     }
-    assert network_scope(state) == "gateway:a2:0b:0c:0d:0e:0f|192.168.1.0/24"
-    assert network_scope(
+    assert build_network_id_from_gateway(state) == "gateway:a2:0b:0c:0d:0e:0f|192.168.1.0/24"
+    assert build_network_id_from_gateway(
         {**state, "local_network": "192.168.2.0/24"}
-    ) != network_scope(state)
-    assert network_scope({**state, "connected": False}) == ""
-    assert network_scope({**state, "gateway_mac": ""}) == ""
+    ) != build_network_id_from_gateway(state)
+    assert build_network_id_from_gateway({**state, "connected": False}) == ""
+    assert build_network_id_from_gateway({**state, "gateway_mac": ""}) == ""
 
 
 @pytest.mark.parametrize(
@@ -339,12 +341,12 @@ def test_fresh_protection_requires_local_confirmation_or_enrolled_independent_au
     trust.catchup_protection = {"enabled": True, "peer_ids": authors}
     trust.db.get_pid_of.return_value = 1
     trust.db.get_network_state.return_value = {}
-    trust.report_validation = Mock()
-    trust.report_validation.local_report.return_value = (
+    trust.report_validator = Mock()
+    trust.report_validator.get_local_opinion_of_target.return_value = (
         (0.9, 0.95, [{"method": "SIGNATURE"}]) if local else (None, None, [])
     )
-    store = CatchupStore(tmp_path / "catchup.sqlite", CatchupSettings())
-    trust.catchup = Catchup(store, lambda: "gateway:aa", lambda: "me", Mock())
+    store = CatchupIncidentsKeeper(tmp_path / "catchup.sqlite", CatchupSettings())
+    trust.catchup = CatchupExchanger(store, lambda: "gateway:aa", lambda: "me", Mock())
     for author, module in [
         ("one", "http_analyzer"),
         ("two", "smb_analyzer" if independent else "http_analyzer"),
@@ -359,7 +361,7 @@ def test_fresh_protection_requires_local_confirmation_or_enrolled_independent_au
             first_seen=observed - 1,
             expires=observed + 900,
         )
-        assert store.save(record, "signed", author)
+        assert store.store_incident(record, "signed", author)
     with patch(
         "modules.p2p_trust.p2p_trust.utils.get_own_ips", return_value=[]
     ):
@@ -380,20 +382,20 @@ def test_network_departure_revokes_only_the_departed_scope(
     _factory = ModuleFactory()
     current = ["gateway:aa"]
     leave = Mock()
-    controller = Catchup(
-        CatchupStore(tmp_path / "catchup.sqlite", CatchupSettings()),
+    controller = CatchupExchanger(
+        CatchupIncidentsKeeper(tmp_path / "catchup.sqlite", CatchupSettings()),
         lambda: current[0],
         lambda: "me",
         Mock(),
-        on_leave=leave,
+        on_network_left=leave,
     )
-    controller.tick()
-    controller.peer("old-peer", True, True)
+    controller.run_one_transfer_step()
+    controller.update_peer_connection("old-peer", True, True)
     current[0] = "gateway:bb"
-    controller.next_tick = 0
-    controller.tick()
+    controller.next_step_time = 0
+    controller.run_one_transfer_step()
     leave.assert_called_once_with("gateway:aa")
-    assert controller.peers == {}
+    assert controller.connected_peers == {}
 
 
 def test_reconnect_cooldown_expires_instead_of_disabling_future_catchup(
@@ -401,9 +403,9 @@ def test_reconnect_cooldown_expires_instead_of_disabling_future_catchup(
 ) -> None:
     """A brief reconnect waits, then requests new state after the cooldown."""
     _factory = ModuleFactory()
-    store = CatchupStore(tmp_path / "catchup.sqlite", CatchupSettings())
+    store = CatchupIncidentsKeeper(tmp_path / "catchup.sqlite", CatchupSettings())
     now = time.time()
-    store.transfer(
+    store.store_transfer_state(
         "gateway:aa",
         "peer",
         {
@@ -414,13 +416,13 @@ def test_reconnect_cooldown_expires_instead_of_disabling_future_catchup(
         },
     )
     send = Mock()
-    controller = Catchup(store, lambda: "gateway:aa", lambda: "me", send)
-    controller.peer("peer", True, True)
-    controller.tick()
+    controller = CatchupExchanger(store, lambda: "gateway:aa", lambda: "me", send)
+    controller.update_peer_connection("peer", True, True)
+    controller.run_one_transfer_step()
     send.assert_not_called()
-    with patch("modules.p2p_trust.catchup.time.time", return_value=now + 61):
-        controller.next_tick = 0
-        controller.tick()
+    with patch("modules.p2p_trust.catchup_exchanger.time.time", return_value=now + 61):
+        controller.next_step_time = 0
+        controller.run_one_transfer_step()
     assert send.call_args.args[1]["message_type"] == "catchup_request"
     assert send.call_args.args[1]["lane"] == "fresh"
     assert send.call_args.args[1]["since_seq"] == 17

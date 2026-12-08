@@ -8,6 +8,9 @@ from slips_files.common.abstracts.isqlite import ISQLite
 from slips_files.common.printer import Printer
 from slips_files.core.output import Output
 
+# compact_reports() doesn't touch reports that are newer than this
+SECONDS_TO_KEEP_NEW_REPORTS = 30
+
 
 class TrustDB(ISQLite):
     name = "p2p_trust_db"
@@ -107,14 +110,22 @@ class TrustDB(ISQLite):
         for table, schema in table_schema.items():
             self.create_table(table, schema)
 
-        self._migrate_score_model()
+        self._migrate_old_scores_to_db_version_2()
 
-        self._ensure_unique_peer_addresses()
+        self._keep_one_address_per_peer()
         self._compact_slips_reputation_history()
+        self._create_indexes()
+        self.execute(
+            "INSERT OR IGNORE INTO report_compaction_state "
+            "(id, last_report_id, database_vacuumed) VALUES (1, 0, 0)"
+        )
 
-        # These tables are persistent and their row counts grow over time.
-        # Opinion calculation looks up reports and peer metadata for every
-        # previously unseen IP, so keep those lookups indexed.
+    def _create_indexes(self):
+        """
+        This db is kept between slips runs, so its tables keep growing.
+        To compute an opinion on an ip we look up its reports and the
+        info of each reporter, these indexes keep that fast.
+        """
         indexes = (
             "CREATE INDEX IF NOT EXISTS go_reliability_peer_time_idx "
             "ON go_reliability(peerid, update_time DESC, reliability)",
@@ -139,35 +150,35 @@ class TrustDB(ISQLite):
             "CREATE INDEX IF NOT EXISTS report_aggregates_key_idx "
             "ON report_aggregates(reported_key, key_type)"
         )
-        self.execute(
-            "INSERT OR IGNORE INTO report_compaction_state "
-            "(id, last_report_id, database_vacuumed) VALUES (1, 0, 0)"
-        )
 
-    def _migrate_score_model(self) -> None:
-        """Isolate old ambiguous scores and invalidate old opinions atomically."""
+    def _migrate_old_scores_to_db_version_2(self) -> None:
+        """
+        Updates a db made by an older slips version, all in one
+        transaction:
+        - adds the "source" column to slips_reputation if it's not there.
+          rows saved before this column existed get the source "legacy".
+        - a score of 0 in the old rows doesn't tell if slips saw the ip
+          as benign or just knew nothing about it. so these rows are
+          marked "informational" and are not used as slips' opinion.
+        - deletes the cached opinions because they were computed from
+          the old scores.
+        The db version (PRAGMA user_version) is set to 2 after that, so
+        this is done once only.
+        """
         with self.conn_lock:
             with self._acquire_flock():
                 cursor = self.conn.cursor()
                 try:
                     cursor.execute("BEGIN IMMEDIATE")
-                    rows = cursor.execute(
+                    columns = cursor.execute(
                         "PRAGMA table_info(slips_reputation)"
                     ).fetchall()
-                    if isinstance(rows, (list, tuple)) and rows:
-                        if "source" not in {row[1] for row in rows}:
-                            cursor.execute(
-                                "ALTER TABLE slips_reputation ADD COLUMN "
-                                "source TEXT NOT NULL DEFAULT 'legacy'"
-                            )
-                        version = cursor.execute(
+                    if isinstance(columns, (list, tuple)) and columns:
+                        self._add_source_column_if_missing(cursor, columns)
+                        db_version = cursor.execute(
                             "PRAGMA user_version"
                         ).fetchone()
-                        if (
-                            version
-                            and isinstance(version[0], int)
-                            and version[0] < 2
-                        ):
+                        if self._is_older_than_db_version_2(db_version):
                             cursor.execute(
                                 "UPDATE slips_reputation SET "
                                 "source = 'informational' "
@@ -182,26 +193,65 @@ class TrustDB(ISQLite):
                 finally:
                     cursor.close()
 
-    def _ensure_unique_peer_addresses(self) -> None:
-        """Keep the newest legacy address per peer and enable address upserts."""
+    @staticmethod
+    def _add_source_column_if_missing(cursor, columns: list) -> None:
+        """
+        :param columns: rows returned by PRAGMA table_info(slips_reputation)
+         the name of the column is the second value of each row
+        """
+        if "source" not in {column[1] for column in columns}:
+            cursor.execute(
+                "ALTER TABLE slips_reputation ADD COLUMN "
+                "source TEXT NOT NULL DEFAULT 'legacy'"
+            )
+
+    @staticmethod
+    def _is_older_than_db_version_2(db_version) -> bool:
+        """
+        :param db_version: the row returned by PRAGMA user_version
+        """
+        return bool(
+            db_version and isinstance(db_version[0], int) and db_version[0] < 2
+        )
+
+    @staticmethod
+    def _has_unique_index_on_peerid(cursor) -> bool:
+        """
+        True when peer_addresses already has a unique index on the
+        peerid column only, that covers all rows.
+        """
+        indexes = cursor.execute(
+            "PRAGMA index_list(peer_addresses)"
+        ).fetchall()
+        for index in indexes:
+            index_name, is_unique, is_partial = index[1], index[2], index[4]
+            if not is_unique or is_partial:
+                continue
+            columns = cursor.execute(
+                "SELECT name FROM pragma_index_info(?)",
+                (index_name,),
+            ).fetchall()
+            if columns == [("peerid",)]:
+                return True
+        return False
+
+    def _keep_one_address_per_peer(self) -> None:
+        """
+        Older dbs can have many rows for the same peer in peer_addresses.
+        This deletes all of them except the newest one of each peer, then
+        adds a unique index on peerid. insert_go_peer_address() needs
+        that index to update the row of a peer instead of adding a new
+        one.
+        Does nothing when the index is already there.
+        """
         with self.conn_lock:
             with self._acquire_flock():
                 cursor = self.conn.cursor()
                 try:
                     cursor.execute("BEGIN IMMEDIATE")
-                    indexes = cursor.execute(
-                        "PRAGMA index_list(peer_addresses)"
-                    ).fetchall()
-                    for index in indexes:
-                        if not index[2] or index[4]:
-                            continue
-                        columns = cursor.execute(
-                            "SELECT name FROM pragma_index_info(?)",
-                            (index[1],),
-                        ).fetchall()
-                        if columns == [("peerid",)]:
-                            self.conn.commit()
-                            return
+                    if self._has_unique_index_on_peerid(cursor):
+                        self.conn.commit()
+                        return
 
                     cursor.execute(
                         "DELETE FROM peer_addresses WHERE EXISTS ("
@@ -221,7 +271,13 @@ class TrustDB(ISQLite):
                     raise
 
     def _compact_slips_reputation_history(self):
-        """Keep only each IP's latest reputation, which is the value used."""
+        """
+        Older slips versions added a new row to slips_reputation every
+        time the score of an ip changed, but only the latest row of each
+        ip is ever used. This deletes the older rows and adds a unique
+        index on the ip, so from now on there is 1 row per ip.
+        Does nothing when the index is already there.
+        """
         index = self.select(
             "sqlite_master",
             columns="name",
@@ -234,43 +290,17 @@ class TrustDB(ISQLite):
 
         deleted_rows = 0
         self.print(
-            "Compacting old P2P reputation snapshots; keeping the latest "
-            "score for each IP."
+            "Deleting old P2P reputation rows, keeping the latest "
+            "score of each IP."
         )
         with self.conn_lock:
             with self._acquire_flock():
                 cursor = self.conn.cursor()
                 cursor.execute("BEGIN")
                 try:
-                    cursor.execute(
-                        "CREATE TEMP TABLE latest_slips_reputation ("
-                        "ipaddress TEXT PRIMARY KEY, update_time REAL NOT NULL)"
+                    deleted_rows += self._delete_old_slips_reputation_rows(
+                        cursor
                     )
-                    cursor.execute(
-                        "INSERT INTO latest_slips_reputation "
-                        "SELECT ipaddress, MAX(update_time) "
-                        "FROM slips_reputation GROUP BY ipaddress"
-                    )
-                    cursor.execute(
-                        "CREATE TEMP TABLE keep_slips_reputation ("
-                        "id INTEGER PRIMARY KEY)"
-                    )
-                    cursor.execute(
-                        "INSERT INTO keep_slips_reputation "
-                        "SELECT MAX(reputation.id) "
-                        "FROM slips_reputation AS reputation "
-                        "JOIN latest_slips_reputation AS latest "
-                        "ON reputation.ipaddress = latest.ipaddress "
-                        "AND reputation.update_time = latest.update_time "
-                        "GROUP BY reputation.ipaddress"
-                    )
-                    cursor.execute(
-                        "DELETE FROM slips_reputation WHERE id NOT IN "
-                        "(SELECT id FROM keep_slips_reputation)"
-                    )
-                    deleted_rows += cursor.rowcount
-                    cursor.execute("DROP TABLE keep_slips_reputation")
-                    cursor.execute("DROP TABLE latest_slips_reputation")
                     cursor.execute(
                         "CREATE UNIQUE INDEX slips_reputation_ip_idx "
                         "ON slips_reputation(ipaddress)"
@@ -283,9 +313,48 @@ class TrustDB(ISQLite):
         if deleted_rows:
             self.shrink_compacted_database(mark_reports_compacted=False)
         self.print(
-            "Finished compacting P2P reputation history; removed "
-            f"{deleted_rows} obsolete snapshots."
+            "Done deleting old P2P reputation rows, removed "
+            f"{deleted_rows} rows."
         )
+
+    @staticmethod
+    def _delete_old_slips_reputation_rows(cursor) -> int:
+        """
+        Deletes all rows of slips_reputation except the latest row of
+        each ip. If an ip has several rows with the same latest time, the
+        one with the highest id is kept.
+        Returns the number of deleted rows.
+        """
+        cursor.execute(
+            "CREATE TEMP TABLE latest_slips_reputation ("
+            "ipaddress TEXT PRIMARY KEY, update_time REAL NOT NULL)"
+        )
+        cursor.execute(
+            "INSERT INTO latest_slips_reputation "
+            "SELECT ipaddress, MAX(update_time) "
+            "FROM slips_reputation GROUP BY ipaddress"
+        )
+        cursor.execute(
+            "CREATE TEMP TABLE keep_slips_reputation ("
+            "id INTEGER PRIMARY KEY)"
+        )
+        cursor.execute(
+            "INSERT INTO keep_slips_reputation "
+            "SELECT MAX(reputation.id) "
+            "FROM slips_reputation AS reputation "
+            "JOIN latest_slips_reputation AS latest "
+            "ON reputation.ipaddress = latest.ipaddress "
+            "AND reputation.update_time = latest.update_time "
+            "GROUP BY reputation.ipaddress"
+        )
+        cursor.execute(
+            "DELETE FROM slips_reputation WHERE id NOT IN "
+            "(SELECT id FROM keep_slips_reputation)"
+        )
+        deleted_rows = cursor.rowcount
+        cursor.execute("DROP TABLE keep_slips_reputation")
+        cursor.execute("DROP TABLE latest_slips_reputation")
+        return deleted_rows
 
     def delete_tables(self):
         tables = [
@@ -327,12 +396,14 @@ class TrustDB(ISQLite):
         timestamp: float,
         retention_days: int = 90,
     ) -> None:
-        """Persist measured trust and expire a bounded batch of old samples.
+        """
+        Saves the trust we currently have in each peer, to keep a history
+        of it. Also deletes samples older than retention_days, at most
+        1000 of them per call so the db is not locked for long.
 
-        Parameters:
-            samples: Peer ID, IP, network ID, trust and reliability tuples.
-            timestamp: Time these inputs were measured.
-            retention_days: Maximum retained age in days.
+        :param samples: tuples of (peer id, ip, network id, trust,
+         reliability)
+        :param timestamp: when the trust was measured, unix seconds
         """
         with self.conn_lock, self._acquire_flock(), self.conn:
             self.conn.executemany(
@@ -371,13 +442,12 @@ class TrustDB(ISQLite):
     def insert_go_peer_address(
         self, peerid: str, ip: str, port: int, timestamp: float = None
     ) -> None:
-        """Store the endpoint of an authenticated peer connection.
+        """
+        Saves the ip and the p2p port a peer connected to us from. There
+        is 1 row per peer, an older timestamp never replaces a newer one.
 
-        Parameters:
-            peerid: Authenticated remote peer ID.
-            ip: Remote IP address observed by the TCP connection.
-            port: Remote P2P listening port.
-            timestamp: Observation time in Unix seconds.
+        :param timestamp: when we saw this address, unix seconds.
+         defaults to now
         """
         if timestamp is None:
             timestamp = time.time()
@@ -392,13 +462,11 @@ class TrustDB(ISQLite):
         )
 
     def get_recent_peer_addresses(self, limit: int = 100) -> list[tuple]:
-        """Return each known peer's most recently observed TCP endpoint.
+        """
+        Returns the latest known address of each peer, newest first, as
+        tuples of (peer id, ip, port, time we saw it).
 
-        Parameters:
-            limit: Maximum number of peer endpoints to return.
-
-        Returns:
-            Rows containing peer ID, IP, port, and observation time.
+        :param limit: max number of peers to return
         """
         condition = (
             "NOT EXISTS (SELECT 1 FROM peer_addresses AS newer "
@@ -419,13 +487,13 @@ class TrustDB(ISQLite):
         )
 
     def get_recent_peer_ips(self, limit: int = 100) -> list[tuple]:
-        """Return each peer's latest IP pairing for older database records.
+        """
+        Returns the latest known ip of each peer, newest first, as tuples
+        of (peer id, ip, time we saw it).
+        Used for peers that were saved by an older slips version, they
+        have a row in peer_ips but no port in peer_addresses.
 
-        Parameters:
-            limit: Maximum number of peer IP mappings to return.
-
-        Returns:
-            Rows containing peer ID, IP, and observation time.
+        :param limit: max number of peers to return
         """
         condition = (
             "NOT EXISTS (SELECT 1 FROM peer_ips AS newer "
@@ -469,6 +537,9 @@ class TrustDB(ISQLite):
             confidence,
             timestamp,
         )
+        # compact_reports() deletes rows of this table, so we can't let
+        # sqlite pick the id, it may reuse the id of a deleted report.
+        # the new id is always higher than every id used before.
         self.execute(
             "INSERT INTO reports (id, reporter_peerid, key_type, "
             "reported_key, score, confidence, update_time) "
@@ -524,10 +595,10 @@ class TrustDB(ISQLite):
         return res if res else (False, False)
 
     def get_latest_report_id(self) -> int:
-        """Return the report cursor before a new peer lookup.
-
-        Returns:
-            Highest stored report ID, or zero for an empty database.
+        """
+        Returns the highest report id used so far, 0 if we never got a
+        report. Call it before asking the peers about an ip, every report
+        with a higher id is then a reply to that request.
         """
         cursor = self.execute(
             "SELECT MAX(COALESCE((SELECT MAX(id) FROM reports), 0), "
@@ -540,14 +611,11 @@ class TrustDB(ISQLite):
         self, ipaddress: str, after_id: int | None = None
     ) -> list[tuple]:
         """
-        Return reports for an IP, optionally after a lookup cursor.
+        Returns the reports about the given ip that are still in the
+        reports table (the ones compact_reports() didn't sum up yet).
 
-        Parameters:
-            ipaddress: Reported IP address.
-            after_id: Exclude reports received before or at this ID.
-
-        Returns:
-            Matching raw report rows.
+        :param after_id: when given, only reports with a higher id than
+         this are returned
         """
         condition = "reported_key = ? AND key_type = ?"
         params: tuple = (ipaddress, "ip")
@@ -564,14 +632,12 @@ class TrustDB(ISQLite):
     def get_reporter_peerids_for_ip(
         self, ipaddress: str, after_id: int | None = None
     ) -> set[str]:
-        """Return the peer IDs represented by raw or compacted IP reports.
+        """
+        Returns the ids of the peers that reported the given ip.
 
-        Parameters:
-            ipaddress: The reported IP address.
-            after_id: Restrict to replies received after this lookup cursor.
-
-        Returns:
-            The peer IDs whose reports contributed to this IP.
+        :param after_id: when given, only peers that sent a report with
+         a higher id than this are returned. the reports summed up by
+         compact_reports() are older than that, so they are not checked.
         """
         condition = "reported_key = ? AND key_type = ?"
         params: tuple = (ipaddress, "ip")
@@ -601,28 +667,32 @@ class TrustDB(ISQLite):
         return {row[0] for row in raw_reporters + compact_reporters if row[0]}
 
     def compact_reports(self, batch_size: int = 500) -> bool:
-        """Fold mapped raw IP reports into per-peer totals in a small batch.
+        """
+        Sums up old reports so the reports table doesn't grow forever.
+        Each report about an ip is added to the totals of its reporter in
+        report_aggregates (number of reports, sum of the scores, sum of
+        the confidences) and then deleted from reports.
 
-        Reports without a peer IP mapping at the report timestamp stay raw,
-        preserving their ability to contribute if the mapping arrives later.
+        Checks at most batch_size reports per call, and remembers the
+        last checked report id in report_compaction_state.
+        A report stays in the reports table when we don't know which ip
+        its reporter had at that time, so it can still be used if we
+        learn the ip later.
+        When there is nothing left to check, the db file is shrunk once.
 
-        Parameters:
-            batch_size: Maximum raw report rows to inspect per call.
-
-        Returns:
-            True when no more raw report rows remain after the saved cursor.
+        :return: True when there are no more reports to check
         """
         if batch_size <= 0:
             raise ValueError("batch_size must be positive")
 
-        compaction_complete = False
+        is_compaction_done = False
         should_vacuum = False
         with self.conn_lock:
             with self._acquire_flock():
                 cursor = self.conn.cursor()
                 cursor.execute("BEGIN")
                 try:
-                    last_id, database_vacuumed = cursor.execute(
+                    last_checked_id, database_vacuumed = cursor.execute(
                         "SELECT last_report_id, database_vacuumed "
                         "FROM report_compaction_state WHERE id = 1"
                     ).fetchone()
@@ -630,88 +700,126 @@ class TrustDB(ISQLite):
                         "SELECT id, reporter_peerid, key_type, reported_key, "
                         "score, confidence, update_time FROM reports "
                         "WHERE id > ? ORDER BY id LIMIT ?",
-                        (last_id, batch_size),
+                        (last_checked_id, batch_size),
                     ).fetchall()
                     if not reports:
-                        self.conn.commit()
-                        compaction_complete = True
+                        is_compaction_done = True
                         should_vacuum = database_vacuumed == 0
                     else:
-                        processed_last_id = last_id
-                        recent_cutoff = time.time() - 30
-                        for (
-                            report_id,
-                            reporter_peerid,
-                            key_type,
-                            reported_key,
-                            score,
-                            confidence,
-                            report_time,
-                        ) in reports:
-                            if report_time >= recent_cutoff:
-                                break
-                            processed_last_id = report_id
-                            if key_type != "ip":
-                                continue
-                            mapping = cursor.execute(
-                                "SELECT MAX(update_time), ipaddress "
-                                "FROM peer_ips WHERE update_time <= ? "
-                                "AND peerid = ?",
-                                (report_time, reporter_peerid),
-                            ).fetchone()
-                            if not mapping or not mapping[1]:
-                                continue
-
-                            cursor.execute(
-                                "INSERT INTO report_aggregates "
-                                "(key_type, reported_key, reporter_peerid, "
-                                "reporter_ip, report_count, score_sum, "
-                                "confidence_sum) VALUES (?, ?, ?, ?, 1, ?, ?) "
-                                "ON CONFLICT (key_type, reported_key, "
-                                "reporter_peerid, reporter_ip) DO UPDATE SET "
-                                "report_count = report_count + 1, "
-                                "score_sum = score_sum + excluded.score_sum, "
-                                "confidence_sum = confidence_sum + "
-                                "excluded.confidence_sum",
-                                (
-                                    key_type,
-                                    reported_key,
-                                    reporter_peerid,
-                                    mapping[1],
-                                    score,
-                                    confidence,
-                                ),
-                            )
-                            cursor.execute(
-                                "DELETE FROM reports WHERE id = ?",
-                                (report_id,),
-                            )
-
-                        if processed_last_id != last_id:
-                            cursor.execute(
-                                "UPDATE report_compaction_state "
-                                "SET last_report_id = ? WHERE id = 1",
-                                (processed_last_id,),
-                            )
-                        self.conn.commit()
+                        self._compact_batch_of_reports(
+                            cursor, reports, last_checked_id
+                        )
+                    self.conn.commit()
                 except Exception:
                     self.conn.rollback()
                     raise
         if should_vacuum:
             self.shrink_compacted_database()
-        return compaction_complete
+        return is_compaction_done
+
+    def _compact_batch_of_reports(
+        self, cursor, reports: list[tuple], last_checked_id: int
+    ) -> None:
+        """
+        Moves the given reports to report_aggregates, and saves the id of
+        the last report we checked.
+        Stops at the first report that is newer than
+        SECONDS_TO_KEEP_NEW_REPORTS, a request to the peers that is still
+        running may need it.
+
+        :param reports: rows of the reports table, sorted by id
+        """
+        new_last_checked_id = last_checked_id
+        newest_time_to_compact = time.time() - SECONDS_TO_KEEP_NEW_REPORTS
+        for report in reports:
+            (
+                report_id,
+                reporter_peerid,
+                key_type,
+                _reported_key,
+                _score,
+                _confidence,
+                report_time,
+            ) = report
+            if report_time >= newest_time_to_compact:
+                break
+            new_last_checked_id = report_id
+            if key_type != "ip":
+                continue
+            # the ip the reporter had when it sent this report
+            reporter_ip_row = cursor.execute(
+                "SELECT MAX(update_time), ipaddress "
+                "FROM peer_ips WHERE update_time <= ? "
+                "AND peerid = ?",
+                (report_time, reporter_peerid),
+            ).fetchone()
+            if not reporter_ip_row or not reporter_ip_row[1]:
+                continue
+            self._move_report_to_aggregates(cursor, report, reporter_ip_row[1])
+
+        if new_last_checked_id != last_checked_id:
+            cursor.execute(
+                "UPDATE report_compaction_state "
+                "SET last_report_id = ? WHERE id = 1",
+                (new_last_checked_id,),
+            )
+
+    @staticmethod
+    def _move_report_to_aggregates(
+        cursor, report: tuple, reporter_ip: str
+    ) -> None:
+        """
+        Adds the score and the confidence of the report to the totals of
+        (reported ip, reporter peer, reporter ip) in report_aggregates,
+        then deletes the report from the reports table.
+
+        :param report: a row of the reports table
+        """
+        (
+            report_id,
+            reporter_peerid,
+            key_type,
+            reported_key,
+            score,
+            confidence,
+            _report_time,
+        ) = report
+        cursor.execute(
+            "INSERT INTO report_aggregates "
+            "(key_type, reported_key, reporter_peerid, "
+            "reporter_ip, report_count, score_sum, "
+            "confidence_sum) VALUES (?, ?, ?, ?, 1, ?, ?) "
+            "ON CONFLICT (key_type, reported_key, "
+            "reporter_peerid, reporter_ip) DO UPDATE SET "
+            "report_count = report_count + 1, "
+            "score_sum = score_sum + excluded.score_sum, "
+            "confidence_sum = confidence_sum + "
+            "excluded.confidence_sum",
+            (
+                key_type,
+                reported_key,
+                reporter_peerid,
+                reporter_ip,
+                score,
+                confidence,
+            ),
+        )
+        cursor.execute(
+            "DELETE FROM reports WHERE id = ?",
+            (report_id,),
+        )
 
     def shrink_compacted_database(
         self, mark_reports_compacted: bool = True
     ) -> bool:
-        """Reclaim SQLite pages freed by report compaction.
+        """
+        Deleting rows doesn't make the sqlite file smaller, this runs
+        VACUUM to give the free space back to the disk.
 
-        Parameters:
-            mark_reports_compacted: Record that raw report compaction has
-                completed after the database is reclaimed.
-
-        Returns:
-            True if VACUUM completed successfully, otherwise False.
+        :param mark_reports_compacted: saves the result in
+         report_compaction_state.database_vacuumed (1 = done, 2 = failed)
+         so compact_reports() doesn't try to shrink the db again.
+        :return: True if the db was shrunk
         """
         try:
             with self.conn_lock:
@@ -730,7 +838,7 @@ class TrustDB(ISQLite):
             return True
         except sqlite3.Error as error:
             self.print(
-                f"Could not reclaim compacted P2P database space: {error}",
+                f"Could not shrink the P2P database file: {error}",
                 0,
                 1,
             )
@@ -758,13 +866,9 @@ class TrustDB(ISQLite):
         return None
 
     def get_reporter_reliability(self, reporter_peerid: str) -> float | None:
-        """Read the latest measured reliability without assuming a row exists.
-
-        Parameters:
-            reporter_peerid: Authenticated peer identifier.
-
-        Returns:
-            Latest reliability, or None before its first measurement arrives.
+        """
+        Returns the latest reliability of the given peer, or None when
+        the go pigeon didn't send us a reliability for it yet.
         """
         res = self.select(
             table_name="go_reliability",
@@ -799,41 +903,97 @@ class TrustDB(ISQLite):
         Returns a list of tuples, where each tuple contains the report score, report confidence,
         reporter reliability, reporter score, and reporter confidence for a given IP address.
 
-        Parameters:
-            ipaddress: Reported IP address.
-            after_id: Restrict the opinion to replies to the current lookup.
-
-        Returns:
-            Report and reporter reputation tuples.
+        :param after_id: when given, only the reports with a higher id
+         than this are used, aka the replies to the request we just sent.
+        :return: one tuple for each (reporter peer, reporter ip):
+         (sum of report scores, sum of report confidences,
+         reporter reliability, reporter score, reporter confidence,
+         reporter ip, number of reports)
         """
-        grouped_reports = {}
-        compact_reports = []
+        report_totals = {}
         if after_id is None:
-            compact_reports = (
-                self.select(
-                    table_name="report_aggregates",
-                    columns=(
-                        "reporter_peerid, reporter_ip, report_count, score_sum, "
-                        "confidence_sum"
-                    ),
-                    condition="reported_key = ? AND key_type = ?",
-                    params=(ipaddress, "ip"),
-                )
-                or []
+            report_totals = self._get_compacted_report_totals(ipaddress)
+        self._add_raw_reports_to_totals(report_totals, ipaddress, after_id)
+
+        reporters_scores = []
+        for (reporter_peerid, reporter_ip), (
+            report_count,
+            report_score_sum,
+            report_confidence_sum,
+        ) in report_totals.items():
+            if reporter_ip == ipaddress:
+                continue
+            reporter_reliability = self.get_reporter_reliability(
+                reporter_peerid
             )
+            if reporter_reliability is None:
+                continue
+            reporter_score, reporter_confidence = self.get_reporter_reputation(
+                reporter_ip
+            )
+            if reporter_score is None or reporter_confidence is None:
+                # slips never saw the ip of this reporter. a confidence
+                # of 0 makes the score add nothing to the trust, the
+                # reliability of the peer still counts.
+                reporter_score, reporter_confidence = 0.5, 0.0
+            reporters_scores.append(
+                (
+                    report_score_sum,
+                    report_confidence_sum,
+                    reporter_reliability,
+                    reporter_score,
+                    reporter_confidence,
+                    reporter_ip,
+                    report_count,
+                )
+            )
+        return reporters_scores
+
+    def _get_compacted_report_totals(self, ipaddress: str) -> dict:
+        """
+        Returns the totals of the reports about the given ip that
+        compact_reports() already summed up, as
+        {(reporter peer id, reporter ip):
+        [number of reports, sum of scores, sum of confidences]}
+        """
+        report_totals = {}
+        compacted_reports = (
+            self.select(
+                table_name="report_aggregates",
+                columns=(
+                    "reporter_peerid, reporter_ip, report_count, score_sum, "
+                    "confidence_sum"
+                ),
+                condition="reported_key = ? AND key_type = ?",
+                params=(ipaddress, "ip"),
+            )
+            or []
+        )
         for (
             reporter_peerid,
             reporter_ip,
-            count,
+            report_count,
             score_sum,
             confidence_sum,
-        ) in compact_reports:
-            grouped_reports[(reporter_peerid, reporter_ip)] = [
-                count,
+        ) in compacted_reports:
+            report_totals[(reporter_peerid, reporter_ip)] = [
+                report_count,
                 score_sum,
                 confidence_sum,
             ]
+        return report_totals
 
+    def _add_raw_reports_to_totals(
+        self, report_totals: dict, ipaddress: str, after_id: int | None
+    ) -> None:
+        """
+        Adds the reports that are still in the reports table to the
+        given totals. Reports from a reporter with an unknown ip, or from
+        the reported ip itself, are skipped.
+
+        :param report_totals: the dict returned by
+         _get_compacted_report_totals(), changed in place
+        """
         for (
             reporter_peerid,
             report_timestamp,
@@ -848,44 +1008,12 @@ class TrustDB(ISQLite):
             )
             if not reporter_ip or reporter_ip == ipaddress:
                 continue
-            key = (reporter_peerid, reporter_ip)
-            totals = grouped_reports.setdefault(key, [0, 0.0, 0.0])
-            totals[0] += 1
-            totals[1] += report_score
-            totals[2] += report_confidence
-
-        reporters_scores = []
-        for (reporter_peerid, reporter_ip), (
-            report_count,
-            report_score_sum,
-            report_confidence_sum,
-        ) in grouped_reports.items():
-            if reporter_ip == ipaddress:
-                continue
-            reporter_reliability = self.get_reporter_reliability(
-                reporter_peerid
+            totals_of_reporter = report_totals.setdefault(
+                (reporter_peerid, reporter_ip), [0, 0.0, 0.0]
             )
-            if reporter_reliability is None:
-                continue
-            reporter_score, reporter_confidence = self.get_reporter_reputation(
-                reporter_ip
-            )
-            if reporter_score is None or reporter_confidence is None:
-                # No first-hand observation: reliability still contributes to
-                # trust, while the unknown local score contributes nothing.
-                reporter_score, reporter_confidence = 0.5, 0.0
-            reporters_scores.append(
-                (
-                    report_score_sum,
-                    report_confidence_sum,
-                    reporter_reliability,
-                    reporter_score,
-                    reporter_confidence,
-                    reporter_ip,
-                    report_count,
-                )
-            )
-        return reporters_scores
+            totals_of_reporter[0] += 1
+            totals_of_reporter[1] += report_score
+            totals_of_reporter[2] += report_confidence
 
 
 if __name__ == "__main__":

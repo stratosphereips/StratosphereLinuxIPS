@@ -3,7 +3,7 @@
 import pytest
 from unittest.mock import Mock
 from tests.module_factory import ModuleFactory
-from modules.p2p_trust.trust.base_model import peer_trust_details
+from modules.p2p_trust.trust.base_model import compute_peer_trust_details
 
 
 @pytest.mark.parametrize(
@@ -35,7 +35,7 @@ def test_peer_trust_details_match_worker(
         expected: Expected total trust.
     """
     model = ModuleFactory().create_base_model_obj()
-    details = peer_trust_details(reliability, score, confidence)
+    details = compute_peer_trust_details(reliability, score, confidence)
     assert details["trust"] == pytest.approx(expected)
     assert details["communication"] == pytest.approx(communication)
     assert details["local_behavior"] == pytest.approx(local)

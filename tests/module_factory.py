@@ -861,7 +861,7 @@ class ModuleFactory:
                 "slips_files.common.abstracts.isqlite.ISQLite._acquire_flock"
             ),
             patch(
-                "modules.p2p_trust.trust.trustdb.TrustDB._ensure_unique_peer_addresses"
+                "modules.p2p_trust.trust.trustdb.TrustDB._keep_one_address_per_peer"
             ),
         ):
             trust_db = TrustDB(
@@ -1864,6 +1864,7 @@ class ModuleFactory:
             Iris adapter ready for isolated protocol tests.
         """
         from modules.iris.iris import Iris
+        from slips_files.common.slips_utils import utils
 
         iris = Iris(
             logger=self.logger,
@@ -1877,6 +1878,8 @@ class ModuleFactory:
         )
         iris.db = mock_db
         iris.print = Mock()
+        # normally set by _setup(), which doesn't run here
+        iris.slips_version = utils.get_slips_version()
         return iris
 
     @patch(MODULE_DB_MANAGER, name="mock_db")

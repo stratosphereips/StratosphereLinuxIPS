@@ -466,7 +466,7 @@ def test_get_ip_of_peer(peerid, fetchone_result, expected_result):
 def test_create_tables():
     trust_db = ModuleFactory().create_trust_db_obj()
     trust_db.create_table = Mock()
-    trust_db._ensure_unique_peer_addresses = Mock()
+    trust_db._keep_one_address_per_peer = Mock()
 
     trust_db.create_tables()
 
@@ -519,7 +519,7 @@ def test_create_tables_adds_indexes_for_opinion_lookups():
     trust_db = ModuleFactory().create_trust_db_obj()
     trust_db.create_table = Mock()
     trust_db.execute = Mock()
-    trust_db._ensure_unique_peer_addresses = Mock()
+    trust_db._keep_one_address_per_peer = Mock()
 
     trust_db.create_tables()
 

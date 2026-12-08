@@ -449,7 +449,7 @@ def test_received_message_marks_peer_recently_active() -> None:
     )
 
     with patch("modules.p2p_trust.utils.go_director.time.time", return_value=1234):
-        go_director._record_peer_activity("peer-a")
+        go_director._mark_peer_as_active("peer-a")
 
     stored = json.loads(go_director.db.store_peer_trust_data.call_args.args[1])
     assert stored == {

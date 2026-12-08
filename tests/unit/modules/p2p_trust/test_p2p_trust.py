@@ -1177,11 +1177,11 @@ def test_trust_samples_use_current_network_and_skip_offline_peers(
     trust.trust_db = Mock()
     trust.trust_db.get_reporter_reliability.side_effect = [1.0, None]
     trust.trust_db.get_reporter_reputation.return_value = (0.5, 0)
-    from modules.p2p_trust.trust.report_validation import ReportValidator
+    from modules.p2p_trust.trust.report_validator import ReportValidator
     from modules.p2p_trust.trust.base_model import BaseModel
-    trust.report_validation = Mock(spec=ReportValidator)
-    trust.report_validation.local_report.return_value = (score, confidence, [])
-    trust.report_validation.peer_agreement.return_value = {"adjustment": agreement, "targets": 4}
+    trust.report_validator = Mock(spec=ReportValidator)
+    trust.report_validator.get_local_opinion_of_target.return_value = (score, confidence, [])
+    trust.report_validator.get_agreement_trust_adjustment_of_peer.return_value = {"adjustment": agreement, "targets": 4}
     trust.reputation_model = BaseModel.__new__(BaseModel)
     trust.reputation_model.reliability_weight = 0.7
     Trust._sample_peer_trust(trust, 100)
@@ -1191,6 +1191,6 @@ def test_trust_samples_use_current_network_and_skip_offline_peers(
     assert samples == [("peer-a", "192.0.2.1", "network-a", pytest.approx(effective), 1.0)]
     assert timestamp == 100 and days == 90
     trust.trust_db.store_peer_trust_samples.assert_called_once()
-    trust.report_validation.local_report.assert_called_once_with(
+    trust.report_validator.get_local_opinion_of_target.assert_called_once_with(
         "network-a|192.0.2.1", max_age=None, decay_half_life=86400
     )

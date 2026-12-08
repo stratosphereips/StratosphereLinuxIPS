@@ -17,13 +17,13 @@ import json
 import base64
 import hashlib
 
-from modules.p2p_trust.catchup import (
-    Catchup,
-    CatchupSettings,
-    CatchupStore,
-    message_summary,
-    network_scope,
+from modules.p2p_trust.catchup_exchanger import (
+    CatchupExchanger,
+    build_network_id_from_gateway,
+    summarize_catchup_message,
 )
+from modules.p2p_trust.catchup_incidents_keeper import CatchupIncidentsKeeper
+from modules.p2p_trust.catchup_settings import CatchupSettings
 
 from slips_files.common.ips import IPV4_LOCALHOST, LOCALHOST_HOSTNAME
 from slips_files.common.style import green
@@ -36,10 +36,10 @@ from slips_files.core.database.redis_db.redis_auth import (
 )
 import modules.p2p_trust.trust.base_model as reputation_model
 import modules.p2p_trust.utils.utils as p2p_utils
-from modules.p2p_trust.trust.report_validation import (
+from modules.p2p_trust.trust.report_validator import (
     ReportValidator,
-    observation_record,
-    local_reputation_half_life,
+    build_observation_record,
+    get_local_reputation_half_life_seconds,
 )
 from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
 from modules.supported_module_names import Modules
@@ -212,9 +212,11 @@ class Trust(IModule):
         conf = ConfigParser()
         self.create_p2p_logfile: bool = conf.create_p2p_logfile()
         self.p2p_listen_port: int = conf.p2p_listen_port()
-        self.local_reputation_half_life = local_reputation_half_life(
-            conf.read_configuration(
-                "local_p2p", "local_reputation_half_life_hours", 24
+        self.local_reputation_half_life = (
+            get_local_reputation_half_life_seconds(
+                conf.read_configuration(
+                    "local_p2p", "local_reputation_half_life_hours", 24
+                )
             )
         )
         self.rendezvous: str = conf.read_configuration(
@@ -257,8 +259,8 @@ class Trust(IModule):
             else {}
         )
         self.catchup = (
-            Catchup(
-                CatchupStore(
+            CatchupExchanger(
+                CatchupIncidentsKeeper(
                     Path(self.db.get_p2p_trust_dir()) / "catchup.sqlite",
                     settings,
                 ),
@@ -271,7 +273,7 @@ class Trust(IModule):
             if settings.enabled
             else None
         )
-        self.report_validation = ReportValidator(
+        self.report_validator = ReportValidator(
             Path(self.db.get_p2p_trust_dir()) / "report_validation.sqlite",
             ConfigParser().read_configuration(
                 "local_p2p", "report_agreement", {}
@@ -282,7 +284,7 @@ class Trust(IModule):
             self.logger,
             self.trust_db,
             self.db,
-            self.report_validation,
+            self.report_validator,
             self._network_identity,
             self.local_reputation_half_life,
         )
@@ -302,7 +304,7 @@ class Trust(IModule):
             is_slips_started_by_an_update=getattr(
                 self.args, "is_slips_started_by_an_update", False
             ),
-            report_validation=self.report_validation,
+            report_validator=self.report_validator,
             network_identity=self._network_identity,
             catchup=self.catchup,
         )
@@ -319,7 +321,11 @@ class Trust(IModule):
     def _catchup_network_identity(self) -> str:
         """Return the monitored router and subnet identity, or empty while disconnected."""
         state = self.db.get_network_state(getattr(self.args, "interface", ""))
-        return network_scope(state) if isinstance(state, dict) else ""
+        return (
+            build_network_id_from_gateway(state)
+            if isinstance(state, dict)
+            else ""
+        )
 
     def _send_catchup(self, peer: str, message: dict) -> None:
         """Send a bounded directed catch-up message to peer; retain compact telemetry."""
@@ -333,7 +339,7 @@ class Trust(IModule):
         self.db.record_p2p_message(
             "sent",
             {
-                **message_summary(message),
+                **summarize_catchup_message(message),
                 "peer": peer,
             },
         )
@@ -364,7 +370,11 @@ class Trust(IModule):
 
     def _catchup_left_network(self, network: str) -> None:
         """Release only catch-up-owned protection from the departed network."""
-        for action in self.catchup.store.active_actions(network):
+        for (
+            action
+        ) in self.catchup.incidents_keeper.get_active_protection_requests(
+            network
+        ):
             self.db.publish(
                 "new_blocking",
                 json.dumps(
@@ -375,7 +385,7 @@ class Trust(IModule):
                     }
                 ),
             )
-            self.catchup.store.action(
+            self.catchup.incidents_keeper.store_protection_request(
                 network,
                 action["target"],
                 action["owner"],
@@ -385,12 +395,14 @@ class Trust(IModule):
 
     def _consider_catchup_protection(self, record: dict) -> None:
         """Request an owned short firewall block for independently supported fresh record."""
-        from modules.p2p_trust.trust.report_validation import dependency_family
+        from modules.p2p_trust.trust.report_validator import (
+            get_detector_family,
+        )
 
         catchup = getattr(self, "catchup", None)
         policy = getattr(self, "catchup_protection", {})
         if (
-            not isinstance(catchup, Catchup)
+            not isinstance(catchup, CatchupExchanger)
             or not isinstance(policy, dict)
             or policy.get("enabled", True) is not True
         ):
@@ -406,8 +418,10 @@ class Trust(IModule):
         )
         if target == state.get("gateway_ip"):
             return
-        score, confidence, provenance = self.report_validation.local_report(
-            f"{self._network_identity()}|{target}", max_age=300
+        score, confidence, provenance = (
+            self.report_validator.get_local_opinion_of_target(
+                f"{self._network_identity()}|{target}", max_age=300
+            )
         )
         local = bool(
             score is not None
@@ -420,7 +434,7 @@ class Trust(IModule):
         )
         pinned = policy.get("peer_ids", [])
         pinned = set(pinned[:64]) if isinstance(pinned, list) else set()
-        support = catchup.store.fresh_support(
+        support = catchup.incidents_keeper.get_fresh_incidents_of_target(
             network, target, None if local else sorted(pinned)
         )
         if ipaddress.ip_address(target).is_private:
@@ -438,7 +452,7 @@ class Trust(IModule):
             item["author"] for item in support if item["author"] in pinned
         }
         families = {
-            dependency_family(
+            get_detector_family(
                 item.get("evidence_type", ""), item.get("module", "")
             )
             for item in support
@@ -447,7 +461,9 @@ class Trust(IModule):
         qualified = bool(
             support and (local or (len(peers) >= 2 and len(families) >= 2))
         )
-        prior = catchup.store.action(network, target)
+        prior = catchup.incidents_keeper.get_protection_request(
+            network, target
+        )
         owner = (
             "p2p-catchup:"
             + hashlib.sha256(f"{network}|{target}".encode()).hexdigest()
@@ -463,14 +479,16 @@ class Trust(IModule):
                         {"ip": target, "block": False, "lease_owner": owner}
                     ),
                 )
-                catchup.store.action(
+                catchup.incidents_keeper.store_protection_request(
                     network, target, owner, time.time(), "release requested"
                 )
             return
         if (
             prior.get("state") != "requested"
             or prior.get("expires", 0) <= time.time()
-        ) and len(catchup.store.active_actions(network)) >= 32:
+        ) and len(
+            catchup.incidents_keeper.get_active_protection_requests(network)
+        ) >= 32:
             return
         until = min(
             time.time() + 300, max(item["last_seen"] for item in support) + 300
@@ -491,7 +509,9 @@ class Trust(IModule):
                 }
             ),
         )
-        catchup.store.action(network, target, owner, until, "requested")
+        catchup.incidents_keeper.store_protection_request(
+            network, target, owner, until, "requested"
+        )
 
     def _network_identity(self) -> str:
         """Identify the current network without reusing private IPs across networks.
@@ -515,7 +535,7 @@ class Trust(IModule):
         Returns:
             Validation snapshot with saved or historically resolved network.
         """
-        record = observation_record(
+        record = build_observation_record(
             raw, f"run:{self.parent_output_dir}:{self.db.main_pid}"
         )
         if (
@@ -524,7 +544,7 @@ class Trust(IModule):
             and not raw.get("peer_report")
         ):
             path = (
-                self.report_validation.path.parent.parent
+                self.report_validator.path.parent.parent
                 / "host_profiles"
                 / "hosts.sqlite"
             )
@@ -538,7 +558,7 @@ class Trust(IModule):
 
     def _drain_review_feedback(self) -> None:
         """Apply durable web verdicts and invalidate stale network opinions."""
-        validator = getattr(self, "report_validation", None)
+        validator = getattr(self, "report_validator", None)
         now = time.monotonic()
         if (
             not isinstance(validator, ReportValidator)
@@ -547,21 +567,21 @@ class Trust(IModule):
             return
         self.last_feedback_check = now
         try:
-            validator.drain_reviews(self.db.sqlite.get_db_path())
-            validator.import_reviews(
+            validator.apply_queued_web_reviews(self.db.sqlite.get_db_path())
+            validator.import_saved_web_reviews(
                 self.db.sqlite.get_db_path(), self._review_observation
             )
-            revision = validator.feedback_revision()
+            revision = validator.get_feedback_revision()
             network = self._network_identity()
             if (revision, network) != getattr(
                 self, "last_feedback_context", None
             ):
                 self.trust_db.execute("DELETE FROM opinion_cache")
                 catchup = getattr(self, "catchup", None)
-                if isinstance(catchup, Catchup):
+                if isinstance(catchup, CatchupExchanger):
                     catchup.apply_reviews(validator)
                 self.last_feedback_context = (revision, network)
-            validator.prune()
+            validator.delete_old_unreviewed_observations()
         except (sqlite3.Error, OSError) as error:
             self.print(f"P2P feedback will be retried: {error}", 0, 1)
 
@@ -716,7 +736,7 @@ class Trust(IModule):
             return
         evidence: Evidence = dict_to_evidence(evidence)
         catchup = getattr(self, "catchup", None)
-        if isinstance(catchup, Catchup):
+        if isinstance(catchup, CatchupExchanger):
             raw = utils.to_dict(evidence)
             state = (
                 self.db.get_network_state(getattr(self.args, "interface", ""))
@@ -734,21 +754,21 @@ class Trust(IModule):
             except ValueError:
                 pass
             try:
-                catchup.store.observe(
+                catchup.incidents_keeper.store_own_evidence_as_incident(
                     raw,
                     self._catchup_network_identity(),
                     self._catchup_own_id(),
                 )
             except (sqlite3.Error, OSError, ValueError) as error:
                 self.print(f"P2P catch-up observation deferred: {error}", 0, 1)
-        validator = getattr(self, "report_validation", None)
+        validator = getattr(self, "report_validator", None)
         provenance = []
         if isinstance(validator, ReportValidator):
-            record = observation_record(
+            record = build_observation_record(
                 utils.to_dict(evidence), self._network_identity()
             )
             if record and not record.get("peer_id"):
-                validator.observe_local(record)
+                validator.store_local_observation(record)
                 if record["provenance"].get("module") in {
                     item.value for item in Modules
                 }:
@@ -785,7 +805,7 @@ class Trust(IModule):
             cache.pop(next(iter(cache)))
         confidence = evidence.confidence
         if provenance:
-            confidence *= validator.detector_weight(
+            confidence *= validator.get_detector_weight(
                 provenance[0]["evidence_type"],
                 provenance[0]["rule_version"],
                 record["network_id"] + "|",
@@ -827,15 +847,19 @@ class Trust(IModule):
         if score is None or confidence is None or score <= 0:
             return
         provenance = []
-        validator = getattr(self, "report_validation", None)
+        validator = getattr(self, "report_validator", None)
         if isinstance(validator, ReportValidator):
-            rows = self.db.alert_evidence_records(str(alert.get("id", "")))
+            rows = self.db.get_evidence_of_alert(str(alert.get("id", "")))
             for raw in rows:
-                record = observation_record(raw, self._network_identity())
+                record = build_observation_record(
+                    raw, self._network_identity()
+                )
                 if record and not record.get("peer_id"):
-                    validator.observe_local(record)
-            score, confidence, provenance = validator.local_report(
-                f"{self._network_identity()}|{ip}"
+                    validator.store_local_observation(record)
+            score, confidence, provenance = (
+                validator.get_local_opinion_of_target(
+                    f"{self._network_identity()}|{ip}"
+                )
             )
             if score is None or confidence is None:
                 return
@@ -1186,7 +1210,9 @@ class Trust(IModule):
             utils.sanitize(item) for pair in params.items() for item in pair
         ]
         if self._pigeon_supports_flag("-catchup-enabled"):
-            enabled = isinstance(getattr(self, "catchup", None), Catchup)
+            enabled = isinstance(
+                getattr(self, "catchup", None), CatchupExchanger
+            )
             command.append(f"-catchup-enabled={str(enabled).lower()}")
         return command
 
@@ -1345,10 +1371,12 @@ class Trust(IModule):
         local_opinion = (
             0 if local_score is None else local_score * local_confidence
         )
-        validator = getattr(self, "report_validation", None)
+        validator = getattr(self, "report_validator", None)
         if isinstance(validator, ReportValidator):
-            local_score, local_confidence, provenance = validator.local_report(
-                f"{self._network_identity()}|{key}"
+            local_score, local_confidence, provenance = (
+                validator.get_local_opinion_of_target(
+                    f"{self._network_identity()}|{key}"
+                )
             )
             local_opinion = (
                 0 if local_score is None else local_score * local_confidence
@@ -1450,7 +1478,7 @@ class Trust(IModule):
                 return
 
         if isinstance(
-            getattr(self, "catchup", None), Catchup
+            getattr(self, "catchup", None), CatchupExchanger
         ) and not self._pigeon_supports_flag("-catchup-version"):
             if not self._build_pigeon_binary(
                 "for authenticated network catch-up"
@@ -1735,7 +1763,7 @@ class Trust(IModule):
         network = self._network_identity()
         samples = []
         seen = set()
-        validator = getattr(self, "report_validation", None)
+        validator = getattr(self, "report_validator", None)
         connections = sorted(
             self.db.get_authenticated_p2p_connections(),
             key=lambda row: str(row.get("remote_ip") or ""),
@@ -1757,12 +1785,16 @@ class Trust(IModule):
             score, confidence = self.trust_db.get_reporter_reputation(ip)
             agreement_credit = 0.0
             if isinstance(validator, ReportValidator):
-                score, confidence, _ = validator.local_report(
+                score, confidence, _ = validator.get_local_opinion_of_target(
                     f"{network}|{ip}",
                     max_age=None,
                     decay_half_life=self.local_reputation_half_life,
                 )
-                agreement_credit = validator.peer_agreement(peer)["adjustment"]
+                agreement_credit = (
+                    validator.get_agreement_trust_adjustment_of_peer(peer)[
+                        "adjustment"
+                    ]
+                )
             score = 0.5 if score is None else score
             confidence = 0.0 if confidence is None else confidence
             trust = self.reputation_model.compute_peer_trust(
@@ -1810,16 +1842,16 @@ class Trust(IModule):
         self._refresh_pigeon_address()
         self._record_pigeon_connections()
         catchup = getattr(self, "catchup", None)
-        if isinstance(catchup, Catchup):
+        if isinstance(catchup, CatchupExchanger):
             try:
                 if (
                     time.monotonic()
                     - getattr(self, "last_catchup_bootstrap", 0)
                     >= 1
                 ):
-                    catchup.bootstrap(self.report_validation)
+                    catchup.import_own_past_observations(self.report_validator)
                     self.last_catchup_bootstrap = time.monotonic()
-                catchup.tick()
+                catchup.run_one_transfer_step()
             except (sqlite3.Error, OSError, ValueError) as error:
                 self.print(f"P2P catch-up deferred: {error}", 0, 1)
 

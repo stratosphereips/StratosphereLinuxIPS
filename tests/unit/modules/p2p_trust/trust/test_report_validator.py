@@ -12,15 +12,15 @@ import pytest
 
 from modules.p2p_trust.trust.base_model import BaseModel
 from modules.p2p_trust.p2p_trust import Trust
-from modules.p2p_trust.trust.report_validation import (
-    HALF_LIFE,
+from modules.p2p_trust.trust.report_validator import (
+    TRUST_CREDIT_HALF_LIFE_SECONDS,
     ReportValidator,
-    dependency_family,
-    observation_record,
-    provenance_for_evidence,
+    get_detector_family,
+    build_observation_record,
+    build_detector_info,
     queue_review_event,
-    validate_provenance,
-    local_reputation_half_life,
+    validate_detector_info_from_peer,
+    get_local_reputation_half_life_seconds,
     is_unsupported_long_connection,
 )
 from modules.supported_module_names import Modules
@@ -98,12 +98,12 @@ def test_unsupported_local_observations_are_not_resent(
     validator = ReportValidator(tmp_path / "validation.sqlite")
     old = observation(kind="LONG_CONNECTION", module=Modules.CONN_ANALYZER)
     old["provenance"].update(src_ip=old["target"], dst_ip=destination, proto=proto)
-    validator.observe_local(old)
+    validator.store_local_observation(old)
     if include_unicast:
         valid = observation(identifier="valid")
         valid["score"] = 0.2
-        validator.observe_local(valid)
-    result = validator.local_report(old["target_key"])
+        validator.store_local_observation(valid)
+    result = validator.get_local_opinion_of_target(old["target_key"])
     if include_unicast:
         assert result[:2] == (0.2, 1)
         assert [item["evidence_type"] for item in result[2]] == ["ARP_SCAN"]
@@ -113,12 +113,16 @@ def test_unsupported_local_observations_are_not_resent(
         assert connection.execute(
             "SELECT COUNT(*) FROM observations"
         ).fetchone()[0] == 1 + int(include_unicast)
-    from modules.p2p_trust.catchup import Catchup, CatchupSettings, CatchupStore
+    from modules.p2p_trust.catchup_exchanger import CatchupExchanger
+    from modules.p2p_trust.catchup_incidents_keeper import (
+        CatchupIncidentsKeeper,
+    )
+    from modules.p2p_trust.catchup_settings import CatchupSettings
 
-    store = CatchupStore(tmp_path / "catchup.sqlite", CatchupSettings())
-    controller = Catchup(store, lambda: "gateway:home", lambda: "me", Mock())
-    controller.bootstrap(validator)
-    assert CatchupStore.view(store.path, "gateway:home")["total"] == int(include_unicast)
+    store = CatchupIncidentsKeeper(tmp_path / "catchup.sqlite", CatchupSettings())
+    controller = CatchupExchanger(store, lambda: "gateway:home", lambda: "me", Mock())
+    controller.import_own_past_observations(validator)
+    assert CatchupIncidentsKeeper.read_incidents_for_web(store.path, "gateway:home")["total"] == int(include_unicast)
 
 
 def observation(
@@ -158,7 +162,7 @@ def observation(
             "evidence_type": kind,
             "module": module.value if isinstance(module, Modules) else module,
             "rule_version": version,
-            "family": dependency_family(kind, module),
+            "family": get_detector_family(kind, module),
             "method": method,
             "observed_at": now,
             "evidence_id": identifier,
@@ -228,7 +232,7 @@ def test_local_reputation_half_life(hours: object, expected: float) -> None:
         expected: Half-life in seconds, including the fallback for invalid input.
     """
     _factory = ModuleFactory()
-    assert local_reputation_half_life(hours) == expected
+    assert get_local_reputation_half_life_seconds(hours) == expected
 
 
 @pytest.mark.parametrize("age_hours,half_life_hours,expected", [
@@ -252,15 +256,15 @@ def test_local_peer_penalty_fades_without_becoming_benign(
     now = record["observed_at"]
     record["observed_at"] -= age_hours * 3600
     record["provenance"]["observed_at"] = record["observed_at"]
-    validator.observe_local(record)
-    with patch("modules.p2p_trust.trust.report_validation.time.time", return_value=now):
-        score, confidence, _ = validator.local_report(
+    validator.store_local_observation(record)
+    with patch("modules.p2p_trust.trust.report_validator.time.time", return_value=now):
+        score, confidence, _ = validator.get_local_opinion_of_target(
             record["target_key"], max_age=None,
             decay_half_life=half_life_hours * 3600,
         )
         assert score == 1
         assert confidence == pytest.approx(expected)
-        assert validator.local_report(record["target_key"], max_age=None)[:2] == (1, 1)
+        assert validator.get_local_opinion_of_target(record["target_key"], max_age=None)[:2] == (1, 1)
         model = BaseModel.__new__(BaseModel)
         model.reliability_weight = 0.7
         trust = model.compute_peer_trust(1, score, confidence)
@@ -271,9 +275,9 @@ def test_local_peer_penalty_fades_without_becoming_benign(
     if age_hours > 1:
         fresh = observation(identifier="fresh")
         fresh["observed_at"] = now
-        validator.observe_local(fresh)
-        with patch("modules.p2p_trust.trust.report_validation.time.time", return_value=now):
-            assert validator.local_report(
+        validator.store_local_observation(fresh)
+        with patch("modules.p2p_trust.trust.report_validator.time.time", return_value=now):
+            assert validator.get_local_opinion_of_target(
                 record["target_key"], max_age=None, decay_half_life=86400
             )[:2] == (1, 1)
 
@@ -294,14 +298,14 @@ def test_report_weight_uses_aged_peer_assessment(
     local = observation()
     now = local["observed_at"]
     local["observed_at"] -= age_hours * 3600
-    validator.observe_local(local)
+    validator.store_local_observation(local)
     target = "198.51.100.10"
-    validator.observe_report(report(target=target))
+    validator.store_peer_report(report(target=target))
     trustdb = Mock()
     trustdb.get_ip_of_peer.return_value = (now, local["target"])
     trustdb.get_reporter_reliability.return_value = 1
     model = BaseModel(Mock(), trustdb, Mock(), validator, lambda: "gateway:home")
-    with patch("modules.p2p_trust.trust.report_validation.time.time", return_value=now):
+    with patch("modules.p2p_trust.trust.report_validator.time.time", return_value=now):
         score, confidence = model.get_opinion_on_ip(target)
     assert score == 1
     assert confidence == pytest.approx(expected_confidence)
@@ -315,8 +319,8 @@ def test_same_detector_agreement_does_not_certify_true_positives(
     validator = ReportValidator(tmp_path / "validation.sqlite")
     local = observation()
     for index in range(peers):
-        validator.observe_report(report(f"peer-record-{index}", peer=f"peer-{index}"))
-    validator.observe_local(local)
+        validator.store_peer_report(report(f"peer-record-{index}", peer=f"peer-{index}"))
+    validator.store_local_observation(local)
     assert factory is not None
     with validator.connect() as connection:
         assert (
@@ -343,14 +347,14 @@ def test_only_explicit_verdicts_train(
 ) -> None:
     factory = ModuleFactory()
     validator = ReportValidator(tmp_path / "validation.sqlite")
-    validator.observe_report(report())
+    validator.store_peer_report(report())
     validator.apply_review(review(observation(), verdict))
-    result = validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")
+    result = validator.get_detector_trust_adjustment_of_peer("peer-A", "ARP_SCAN", "rule-v1")
     assert (result["confirmed"], result["false_positive"]) == (
         positive,
         negative,
     )
-    assert validator.detector_weight(
+    assert validator.get_detector_weight(
         "ARP_SCAN", "rule-v1", "gateway:home|"
     ) == (0.5 if negative else 1)
     assert factory is not None
@@ -363,7 +367,7 @@ def test_review_changes_conflicts_withdrawals_and_restarts(
     path = tmp_path / "validation.sqlite"
     validator = ReportValidator(path)
     peer_report, local = report(), observation()
-    validator.observe_report(peer_report)
+    validator.store_peer_report(peer_report)
     validator.apply_review(review(local, "true_positive"))
     with validator.connect() as connection:
         earned = connection.execute(
@@ -372,27 +376,27 @@ def test_review_changes_conflicts_withdrawals_and_restarts(
     validator = ReportValidator(path)
     validator.apply_review(review(local, "false_positive", 2, "alert:case"))
     assert (
-        validator.report_verdict(
+        validator.get_report_verdict(
             {**peer_report, "detector": peer_report["provenance"][0]}
         )
         == "conflict"
     )
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
+        validator.get_detector_trust_adjustment_of_peer("peer-A", "ARP_SCAN", "rule-v1")[
             "adjustment"
         ]
         == 0
     )
     validator.apply_review(review(local, "inconclusive", 3, "alert:case"))
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
+        validator.get_detector_trust_adjustment_of_peer("peer-A", "ARP_SCAN", "rule-v1")[
             "confirmed"
         ]
         == 1
     )
     validator.apply_review(review(local, "false_positive", 4))
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
+        validator.get_detector_trust_adjustment_of_peer("peer-A", "ARP_SCAN", "rule-v1")[
             "false_positive"
         ]
         == 1
@@ -402,7 +406,7 @@ def test_review_changes_conflicts_withdrawals_and_restarts(
     )  # replay is ignored
     validator.apply_review(review(local, "unreviewed", 5))
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
+        validator.get_detector_trust_adjustment_of_peer("peer-A", "ARP_SCAN", "rule-v1")[
             "adjustment"
         ]
         == 0
@@ -412,7 +416,7 @@ def test_review_changes_conflicts_withdrawals_and_restarts(
             connection.execute("SELECT earned_at FROM credits").fetchone()[0]
             == earned
         )
-    assert validator.feedback_revision() == 5
+    assert validator.get_feedback_revision() == 5
     assert factory is not None
 
 
@@ -421,11 +425,11 @@ def test_credit_once_per_host_across_versions_and_types(
 ) -> None:
     factory = ModuleFactory()
     validator = ReportValidator(tmp_path / "validation.sqlite")
-    validator.observe_report(report())
+    validator.store_peer_report(report())
     validator.apply_review(review(observation(), "true_positive"))
     for index in range(8):
         record = report(f"repeat-{index}", version=f"new-{index}")
-        validator.observe_report(record)
+        validator.store_peer_report(record)
         validator.apply_review(
             review(record, "true_positive", index + 2, f"evidence:{index}")
         )
@@ -435,19 +439,19 @@ def test_credit_once_per_host_across_versions_and_types(
             == 1
         )
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
+        validator.get_detector_trust_adjustment_of_peer("peer-A", "ARP_SCAN", "rule-v1")[
             "confirmed"
         ]
         == 1
     )
     assert (
-        validator.report_adjustment("peer-A", "UNKNOWN_PORT", "rule-v1")[
+        validator.get_detector_trust_adjustment_of_peer("peer-A", "UNKNOWN_PORT", "rule-v1")[
             "adjustment"
         ]
         == 0
     )
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "new-1")[
+        validator.get_detector_trust_adjustment_of_peer("peer-A", "ARP_SCAN", "new-1")[
             "adjustment"
         ]
         == 0
@@ -474,12 +478,12 @@ def test_independent_local_verification_is_conservative(
     local = observation(method=method)
     local["provenance"]["family"] = family
     if peer_first:
-        validator.observe_report(report())
-    validator.observe_local(local)
+        validator.store_peer_report(report())
+    validator.store_local_observation(local)
     if not peer_first:
-        validator.observe_report(report())
+        validator.store_peer_report(report())
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
+        validator.get_detector_trust_adjustment_of_peer("peer-A", "ARP_SCAN", "rule-v1")[
             "confirmed"
         ]
         == (expected if peer_first else 0)
@@ -491,16 +495,16 @@ def test_peer_evidence_cannot_validate_peer_evidence(tmp_path: Path) -> None:
     factory = ModuleFactory()
     validator = ReportValidator(tmp_path / "validation.sqlite")
     first, second = report(), report("other", peer="peer-B")
-    validator.observe_report(first)
+    validator.store_peer_report(first)
     validator.apply_review(review(second, "true_positive"))
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
+        validator.get_detector_trust_adjustment_of_peer("peer-A", "ARP_SCAN", "rule-v1")[
             "confirmed"
         ]
         == 0
     )
     assert (
-        validator.report_adjustment("peer-B", "ARP_SCAN", "rule-v1")[
+        validator.get_detector_trust_adjustment_of_peer("peer-B", "ARP_SCAN", "rule-v1")[
             "confirmed"
         ]
         == 1
@@ -522,11 +526,11 @@ def test_detector_weight_counts_distinct_hosts_and_keeps_context(
                 f"evidence:{index}",
             )
         )
-    assert validator.detector_weight("ARP_SCAN", "rule-v1") == 0.5
-    assert validator.detector_weight("ARP_SCAN", "other") == 1
-    assert validator.detector_weight("UNKNOWN_PORT", "rule-v1") == 1
+    assert validator.get_detector_weight("ARP_SCAN", "rule-v1") == 0.5
+    assert validator.get_detector_weight("ARP_SCAN", "other") == 1
+    assert validator.get_detector_weight("UNKNOWN_PORT", "rule-v1") == 1
     assert (
-        validator.detector_weight("ARP_SCAN", "rule-v1", "gateway:away|") == 1
+        validator.get_detector_weight("ARP_SCAN", "rule-v1", "gateway:away|") == 1
     )
     assert factory is not None
 
@@ -538,21 +542,21 @@ def test_adjustment_is_bounded_decays_and_never_renews_on_repeat(
     validator = ReportValidator(tmp_path / "validation.sqlite")
     for index in range(10):
         item = report(str(index), target=f"192.168.1.{index + 10}")
-        validator.observe_report(item)
+        validator.store_peer_report(item)
         validator.apply_review(
             review(item, "true_positive", index + 1, f"evidence:{index}")
         )
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
+        validator.get_detector_trust_adjustment_of_peer("peer-A", "ARP_SCAN", "rule-v1")[
             "adjustment"
         ]
         == 0.2
     )
     with validator.connect() as connection:
         connection.execute(
-            "UPDATE credits SET earned_at=?", (time.time() - 4 * HALF_LIFE,)
+            "UPDATE credits SET earned_at=?", (time.time() - 4 * TRUST_CREDIT_HALF_LIFE_SECONDS,)
         )
-    assert validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
+    assert validator.get_detector_trust_adjustment_of_peer("peer-A", "ARP_SCAN", "rule-v1")[
         "adjustment"
     ] == pytest.approx(0.03125, abs=0.0001)
     for index in range(10):
@@ -563,7 +567,7 @@ def test_adjustment_is_bounded_decays_and_never_renews_on_repeat(
     with validator.connect() as connection:
         connection.execute("UPDATE credits SET earned_at=?", (time.time(),))
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
+        validator.get_detector_trust_adjustment_of_peer("peer-A", "ARP_SCAN", "rule-v1")[
             "adjustment"
         ]
         == -0.3
@@ -585,7 +589,7 @@ def test_outbox_retry_is_transactional_and_idempotent(tmp_path: Path) -> None:
         side_effect=sqlite3.OperationalError("locked"),
     ):
         with pytest.raises(sqlite3.OperationalError):
-            validator.drain_reviews(path)
+            validator.apply_queued_web_reviews(path)
     with sqlite3.connect(path) as connection:
         assert (
             connection.execute(
@@ -593,9 +597,9 @@ def test_outbox_retry_is_transactional_and_idempotent(tmp_path: Path) -> None:
             ).fetchone()[0]
             == 1
         )
-    assert validator.drain_reviews(path) == 1
-    assert validator.drain_reviews(path) == 0
-    assert validator.detector_weight("ARP_SCAN", "rule-v1") == 0.5
+    assert validator.apply_queued_web_reviews(path) == 1
+    assert validator.apply_queued_web_reviews(path) == 0
+    assert validator.get_detector_weight("ARP_SCAN", "rule-v1") == 0.5
     assert factory is not None
 
 
@@ -634,14 +638,14 @@ def test_import_existing_web_reviews_in_pages(tmp_path: Path) -> None:
         Returns:
             Canonical validation observation.
         """
-        return observation_record(raw, "gateway:home")
+        return build_observation_record(raw, "gateway:home")
 
-    assert validator.import_reviews(path, builder, limit=2) == 2
+    assert validator.import_saved_web_reviews(path, builder, limit=2) == 2
     validator = ReportValidator(validator.path)
-    assert validator.import_reviews(path, builder, limit=2) == 1
-    assert validator.import_reviews(path, builder, limit=2) == 0
+    assert validator.import_saved_web_reviews(path, builder, limit=2) == 1
+    assert validator.import_saved_web_reviews(path, builder, limit=2) == 0
     assert (
-        validator.detector_weight("ARP_SCAN", "rule-v1", "gateway:home|")
+        validator.get_detector_weight("ARP_SCAN", "rule-v1", "gateway:home|")
         == 0.25
     )
     assert factory is not None
@@ -663,7 +667,7 @@ def test_peer_provenance_is_bounded_and_validated(
     item = report()["provenance"][0]
     item[field] = value
     with pytest.raises(ValueError):
-        validate_provenance([item])
+        validate_detector_info_from_peer([item])
     assert factory is not None
 
 
@@ -681,21 +685,21 @@ def test_peer_icmp_reports_preserve_type_and_zero_code(proto: str, legacy: bool)
               "threat_level": "high", "id": "local-icmp", "observed_at": time.time(),
               "proto": proto, "src_port": 11, "dst_port": 0,
               "description": f"A connection on port 0/{proto} outside the network"}
-    wire = provenance_for_evidence(record, "version")
+    wire = build_detector_info(record, "version")
     assert "src_port" not in wire and "dst_port" not in wire
     assert wire["icmp_type"] == 11 and wire["icmp_code"] == 0
     if legacy:
         wire.pop("icmp_type")
         wire.pop("icmp_code")
         wire["src_port"] = 11
-    received = validate_provenance([wire])[0]
+    received = validate_detector_info_from_peer([wire])[0]
     assert received["icmp_type"] == 11
     assert received["icmp_code"] == (None if legacy else 0)
     assert not received["src_port"] and not received["dst_port"]
     assert "port" not in received["description"]
     invalid = {**wire, "icmp_code": 256}
     with pytest.raises(ValueError, match="ICMP type/code"):
-        validate_provenance([invalid])
+        validate_detector_info_from_peer([invalid])
 
 
 @pytest.mark.parametrize("direction", ["SRC", "DST"])
@@ -715,9 +719,9 @@ def test_peer_reports_keep_connection_roles(direction: str, addresses: tuple[str
               "proto": "tcp", "src_port": 6668, "dst_port": 6668,
               "attacker": {"direction": direction, "ioc_type": "IP", "value": attacker_ip},
               "victim": {"direction": "DST" if direction == "SRC" else "SRC", "ioc_type": "IP", "value": victim_ip}}
-    wire = provenance_for_evidence(record, "version")
+    wire = build_detector_info(record, "version")
     assert wire["src_ip"] == source and wire["dst_ip"] == destination
-    received = validate_provenance([wire])[0]
+    received = validate_detector_info_from_peer([wire])[0]
     assert received["src_ip"] == source and received["dst_ip"] == destination
     assert received["proto"] == "tcp"
     assert factory is not None
@@ -734,9 +738,9 @@ def test_peer_endpoint_metadata_rejects_invalid_addresses(field: str, value: obj
     """
     factory = ModuleFactory()
     item = report()["provenance"][0]
-    assert validate_provenance([item])
+    assert validate_detector_info_from_peer([item])
     with pytest.raises(ValueError, match="address"):
-        validate_provenance([{**item, field: value}])
+        validate_detector_info_from_peer([{**item, field: value}])
     assert factory is not None
 
 
@@ -744,15 +748,15 @@ def test_shared_dependency_is_derived_locally_and_info_ignored() -> None:
     factory = ModuleFactory()
     item = report()["provenance"][0]
     item["family"] = "forged-independent-family"
-    assert validate_provenance([item])[0]["family"] == "network_discovery"
+    assert validate_detector_info_from_peer([item])[0]["family"] == "network_discovery"
     assert (
-        provenance_for_evidence(
+        build_detector_info(
             {"evidence_type": "ARP_SCAN", "threat_level": "info"}, "version"
         )
         == {}
     )
     assert (
-        observation_record(
+        build_observation_record(
             {
                 "id": "info",
                 "timestamp": time.time(),
@@ -788,7 +792,7 @@ def test_correlated_reports_do_not_multiply_block_support(
     for index, family in enumerate(families):
         item = report(str(index), peer=f"peer-{index}")
         item["provenance"][0]["family"] = family
-        validator.observe_report(item)
+        validator.store_peer_report(item)
     trustdb = Mock()
     trustdb.get_ip_of_peer.side_effect = lambda peer: (
         time.time(),
@@ -819,28 +823,28 @@ def test_later_false_reports_are_penalized_after_positive_credit(
     factory = ModuleFactory()
     validator = ReportValidator(tmp_path / "validation.sqlite")
     correct = report()
-    validator.observe_report(correct)
+    validator.store_peer_report(correct)
     validator.apply_review(review(correct, "true_positive"))
     wrong = report("wrong", kind="UNKNOWN_PORT", module=Modules.CONN_ANALYZER)
-    validator.observe_report(wrong)
+    validator.store_peer_report(wrong)
     validator.apply_review(
         review(wrong, "false_positive", 2, "evidence:wrong")
     )
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
+        validator.get_detector_trust_adjustment_of_peer("peer-A", "ARP_SCAN", "rule-v1")[
             "confirmed"
         ]
         == 1
     )
     assert (
-        validator.report_adjustment("peer-A", "UNKNOWN_PORT", "rule-v1")[
+        validator.get_detector_trust_adjustment_of_peer("peer-A", "UNKNOWN_PORT", "rule-v1")[
             "false_positive"
         ]
         == 1
     )
     validator.apply_review(review(wrong, "true_positive", 3, "evidence:wrong"))
     assert (
-        validator.report_adjustment("peer-A", "UNKNOWN_PORT", "rule-v1")[
+        validator.get_detector_trust_adjustment_of_peer("peer-A", "UNKNOWN_PORT", "rule-v1")[
             "adjustment"
         ]
         == 0
@@ -865,26 +869,26 @@ def test_review_clock_and_cache_revision_survive_clock_rollback(
     validator = ReportValidator(tmp_path / "validation.sqlite")
     run = tmp_path / "flows.sqlite"
     with patch(
-        "modules.p2p_trust.trust.report_validation.time.time_ns",
+        "modules.p2p_trust.trust.report_validator.time.time_ns",
         return_value=100,
     ):
         with sqlite3.connect(run) as connection:
             queue_review_event(
                 connection, "evidence:local", "false_positive", [observation()]
             )
-    validator.drain_reviews(run)
-    revision = validator.feedback_revision()
+    validator.apply_queued_web_reviews(run)
+    revision = validator.get_feedback_revision()
     with patch(
-        "modules.p2p_trust.trust.report_validation.time.time_ns",
+        "modules.p2p_trust.trust.report_validator.time.time_ns",
         return_value=10,
     ):
         with sqlite3.connect(run) as connection:
             queue_review_event(
                 connection, "evidence:local", "true_positive", [observation()]
             )
-    validator.drain_reviews(run)
-    assert validator.feedback_revision() > revision
-    assert validator.detector_weight("ARP_SCAN", "rule-v1") == 1
+    validator.apply_queued_web_reviews(run)
+    assert validator.get_feedback_revision() > revision
+    assert validator.get_detector_weight("ARP_SCAN", "rule-v1") == 1
     assert factory is not None
 
 
@@ -898,10 +902,10 @@ def test_validated_wire_message_and_request_reply_use_provenance(
     """
     director = ModuleFactory().create_go_director_obj()
     validator = ReportValidator(tmp_path / "validation.sqlite")
-    director.report_validation = validator
+    director.report_validator = validator
     director.network_identity = lambda: "gateway:home"
     local = observation()
-    validator.observe_local(local)
+    validator.store_local_observation(local)
     with patch(
         "modules.p2p_trust.utils.go_director.utils.get_own_ips",
         return_value=[],
@@ -910,7 +914,7 @@ def test_validated_wire_message_and_request_reply_use_provenance(
     envelope = json.loads(director.db.publish.call_args.args[1])
     message = json.loads(base64.b64decode(envelope["message"]))
     assert (
-        validate_provenance(message["evaluation"]["provenance"])[0]["module"]
+        validate_detector_info_from_peer(message["evaluation"]["provenance"])[0]["module"]
         == Modules.ARP.value
     )
     assert message["evaluation"]["score"] == 1
@@ -922,7 +926,7 @@ def test_validated_wire_message_and_request_reply_use_provenance(
     director.trustdb.get_latest_report_id.return_value = 20
     director.db.get_tw_of_ts.return_value = ["timewindow1"]
     director.process_message_report("remote", int(time.time()), message)
-    received = validator.reports_for_target("gateway:home|192.168.1.185")
+    received = validator.get_recent_reports_about_target("gateway:home|192.168.1.185")
     assert received[0]["detector"]["evidence_type"] == "ARP_SCAN"
     assert received[0]["raw_report_id"] == 20
     assert (
@@ -954,11 +958,11 @@ def test_unrelated_accepted_detection_cannot_reuse_rejected_score(
     )
     accepted = observation("other")
     accepted["score"] = 0.2
-    validator.observe_local(rejected)
-    validator.observe_local(accepted)
+    validator.store_local_observation(rejected)
+    validator.store_local_observation(accepted)
     validator.apply_review(review(rejected, "false_positive"))
-    assert validator.local_report(accepted["target_key"])[:2] == (0.2, 1)
-    assert validator.local_report("gateway:another|192.168.1.185") == (
+    assert validator.get_local_opinion_of_target(accepted["target_key"])[:2] == (0.2, 1)
+    assert validator.get_local_opinion_of_target("gateway:another|192.168.1.185") == (
         None,
         None,
         [],
@@ -983,9 +987,9 @@ def test_local_and_remote_shared_error_does_not_supply_two_confirmations(
     validator = ReportValidator(tmp_path / "validation.sqlite")
     local = observation()
     local["score"] = 0.8
-    validator.observe_local(local)
+    validator.store_local_observation(local)
     trust = Trust.__new__(Trust)
-    trust.report_validation = validator
+    trust.report_validator = validator
     trust._network_identity = lambda: "gateway:home"
     trust.db = Mock()
     trust.print = Mock()
@@ -1033,7 +1037,7 @@ def test_independent_blames_block_without_stale_target_support(
     """
     factory = ModuleFactory()
     trust = Trust.__new__(Trust)
-    trust.report_validation = ReportValidator(tmp_path / "validation.sqlite")
+    trust.report_validator = ReportValidator(tmp_path / "validation.sqlite")
     trust._network_identity = lambda: "gateway:home"
     trust.db = Mock()
     trust.print = Mock()
@@ -1067,15 +1071,15 @@ def test_routine_report_retains_recent_blame_without_renewing_it(
     factory = ModuleFactory()
     validator = ReportValidator(tmp_path / "validation.sqlite")
     blame = report()
-    validator.observe_report(blame)
+    validator.store_peer_report(blame)
     routine = report("later")
     routine["message_type"] = "report"
-    validator.observe_report(routine)
-    saved = validator.reports_for_target(blame["target_key"])[0]
+    validator.store_peer_report(routine)
+    saved = validator.get_recent_reports_about_target(blame["target_key"])[0]
     assert saved["blame_at"] == blame["provenance"][0]["observed_at"]
     routine["confidence"] = 0
-    validator.observe_report(routine)
-    assert not validator.reports_for_target(blame["target_key"])[0].get(
+    validator.store_peer_report(routine)
+    assert not validator.get_recent_reports_about_target(blame["target_key"])[0].get(
         "blame_at"
     )
     assert factory is not None
@@ -1093,13 +1097,13 @@ def test_positive_feedback_cannot_compensate_malicious_reporter(
     validator = ReportValidator(tmp_path / "validation.sqlite")
     for index in range(5):
         item = report(str(index), target=f"192.168.1.{index + 20}")
-        validator.observe_report(item)
+        validator.store_peer_report(item)
         validator.apply_review(
             review(item, "true_positive", index + 1, f"evidence:{index}")
         )
-    validator.observe_report(report())
+    validator.store_peer_report(report())
     reporter_evidence = observation("compromised", target="192.168.1.10")
-    validator.observe_local(reporter_evidence)
+    validator.store_local_observation(reporter_evidence)
     trustdb = Mock()
     trustdb.get_ip_of_peer.return_value = (time.time(), "192.168.1.10")
     trustdb.get_reporter_reliability.return_value = 1
@@ -1127,7 +1131,7 @@ def test_feedback_consumed_by_web_still_invalidates_p2p_cache(
     """
     factory = ModuleFactory()
     trust = Trust.__new__(Trust)
-    trust.report_validation = ReportValidator(tmp_path / "validation.sqlite")
+    trust.report_validator = ReportValidator(tmp_path / "validation.sqlite")
     trust.parent_output_dir = "output/test"
     trust.args = SimpleNamespace(interface="en0")
     trust.db = Mock()
@@ -1148,7 +1152,7 @@ def test_feedback_consumed_by_web_still_invalidates_p2p_cache(
         queue_review_event(
             connection, "evidence:local", "true_positive", [observation()]
         )
-    trust.report_validation.drain_reviews(run)  # Web consumes the event first.
+    trust.report_validator.apply_queued_web_reviews(run)  # Web consumes the event first.
     trust.last_feedback_check = 0
     trust._drain_review_feedback()
     trust.trust_db.execute.assert_called_once_with("DELETE FROM opinion_cache")
