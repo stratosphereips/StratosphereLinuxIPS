@@ -836,15 +836,16 @@ class SQLiteDB(ISQLite):
         return table
 
     def add_altflow(self, flow, profileid: str, twid: str, label="benign"):
+        # some logs write many lines for one connection. those flows have
+        # their own record_id, so they don't overwrite each other
+        row_uid = flow.uid
+        record_id = getattr(flow, "record_id", None)
+        if isinstance(record_id, str) and record_id:
+            row_uid = record_id
         parameters = (
             profileid,
             twid,
-            (
-                flow.record_id
-                if isinstance(getattr(flow, "record_id", None), str)
-                and flow.record_id
-                else flow.uid
-            ),
+            row_uid,
             json.dumps(asdict(flow)),
             label,
             flow.type_,

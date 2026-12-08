@@ -23,7 +23,7 @@ The detection techniques are:
 - SMTP login bruteforce
 - DNS ARPA Scans
 - SSH version changing
-- Incompatible CN
+- TLS provider impersonation
 - CN URL Mismatch
 - Weird HTTP methods
 - Non-SSL connections on port 443
@@ -39,37 +39,44 @@ The details of each detection follows.
 
 ## TCP direction when capture starts during an existing connection
 
-Zeek can first see packets after a TCP connection has already started. Its
-recorded source then does not necessarily identify the computer that opened
-the connection. A state such as `SF` alone does not prove who connected.
+If the capture starts in the middle of a TCP connection, the source Zeek records may not be the computer that opened it. A state such as `SF` does not prove who connected.
 
-For example, a client may already be connected to Matterhorn on TCP port 902.
-If capture first sees a reply, Zeek may record Matterhorn:902 as the source and
-the client's temporary port 59148 as the destination. History `AdDTafF` contains
-no handshake. Slips must not report that as Matterhorn connecting to an unknown
-service on port 59148.
+Example:
 
-When Zeek packet history is present, checks that assign client/server roles
-require a source SYN (`S`) or a destination SYN-ACK (`h`). This applies to
-unknown ports, reconnection attempts, connections without DNS, private-network
-connection checks, connections to multiple ports, and non-HTTPS on port 443.
-Ongoing traffic is still stored, and byte-volume and connection-length checks
-still run. Slips does not guess direction from which port number is smaller.
-Inputs without a Zeek history field keep their existing behavior; an empty
-Zeek history cannot confirm an initiator.
+- A client is already connected to a server on TCP port 902.
+- The capture first sees a reply, so Zeek records the server as the source and the client's temporary port 59148 as the destination.
+- The Zeek history `AdDTafF` has no handshake.
+- Slips must not report the server as connecting to an unknown port 59148.
 
-The `^` marker means Zeek already flipped its recorded endpoints. Slips keeps
-those endpoints, ports, counters, UID and raw history unchanged. Flags before
-each marker are interpreted in the roles used at that moment, then related to
-the final endpoints. For example, `H^S` supports the final source as client;
-`S^` does not. A marker alone is not a reason to reverse or discard a flow.
-See Zeek's [connection direction documentation](https://docs.zeek.org/en/master/advanced/devel/conn.html#flipping-connections).
+When a flow has a Zeek history, some checks need to see the source's SYN (`S`) or the destination's SYN-ACK (`h`):
+
+- Unknown ports.
+- Reconnection attempts.
+- Connections without DNS.
+- Both private IP checks.
+- Connections to multiple ports.
+- Non-SSL connections on port 443.
+
+Other rules:
+
+- The traffic is still stored, and the data upload and long connection checks still run.
+- Slips does not guess the direction from the port numbers.
+- An empty Zeek history means Slips does not know who started the connection.
+- Flows without a Zeek history field are checked as usual.
+
+The `^` letter in the history:
+
+- It means Zeek already swapped the source and destination.
+- Slips keeps the flow and its history as Zeek wrote them.
+- Letters written before the `^` are read from the other side. For example, with `H^S` the final source is the client, and with `S^` it is not.
+- See Zeek's [connection direction documentation](https://docs.zeek.org/en/master/advanced/devel/conn.html#flipping-connections).
 
 
 ## Long Connections
-Detect long unicast connections, excluding ICMP, ICMPv6, broadcast and multicast traffic.
-Zeek may aggregate many ICMP packets into a long-duration record; that duration
-does not represent a persistent connection.
+Detects long connections between two hosts.
+
+- ICMP, ICMPv6, broadcast and multicast traffic are skipped.
+- Zeek can group many ICMP packets into one record with a long duration, which does not mean there was a long connection.
 
 By default, a connection is considered long if it exceeds 1500 seconds (25 minutes).
 
@@ -89,18 +96,14 @@ This detection will ignore certain IP addresses for which a connection without D
 - Multicast IPs
 - Broadcast IPs only if they are private
 - Well known organizations
-- DNS service connections over UDP or TCP port 53 to configured DNS servers,
-  or to servers observed returning `NOERROR` or `NXDOMAIN` DNS replies. A resolver
-  is normally contacted directly by IP, so it does not need a preceding lookup
-  of its own address. This also applies when Zeek leaves the connection's
-  application protocol blank. The detector rechecks after its existing
-  15-second processing grace period so a reply processed later can establish
-  the resolver. Observed responders are kept separately per interface in a
-  bounded 4,096-entry cache and qualify within 24 hours of the connection's
-  capture time. Queries without replies and `SERVFAIL`/`REFUSED` responses do
-  not establish a working resolver. A decoded reply can establish the responder
-  even when Zeek could not retain its question. This exception only affects
-  `CONNECTION_WITHOUT_DNS`; DNS anomaly and threat-intelligence checks still run.
+- DNS connections on UDP or TCP port 53 to a working DNS server. A DNS server is contacted directly by IP, so there is no earlier lookup for it.
+  - A working server is one set on your system, or one seen answering with `NOERROR` or `NXDOMAIN`.
+  - This also works when Zeek did not label the connection as DNS.
+  - Slips waits 15 seconds and checks again, in case the answer is processed late.
+  - An answering server counts only within 24 hours of the connection, on the same interface.
+  - Slips remembers up to 4096 answering servers.
+  - Queries without an answer, and `SERVFAIL` or `REFUSED` answers, do not count.
+  - This only affects `CONNECTION_WITHOUT_DNS`. Other DNS and threat intelligence checks still run.
 
 
 DNS resolutions of well known orgs might be done using DoH, in this case, slips
@@ -126,10 +129,11 @@ of the docs for info on how slips detects DoH.
 
 Slips detects successful SSH connections in two ways:
 
-1. An explicit successful result in Zeek's `ssh.log`, including JSON booleans and TSV `T` values.
-2. When Zeek's result is unknown, the existing volume heuristic checks whether the connection exceeds the configured successful-SSH byte threshold (4290 bytes by default).
+1. Zeek's `ssh.log` says the login succeeded (`true` or `T`).
+2. Zeek does not know the result, and the connection moved more bytes than `ssh_succesful_detection_threshold` (4290 by default).
 
-An explicit failed result always prevents a successful-login finding, regardless of connection size. Unknown authentication results do not count as failed logins in the [brute-force detector](brute_force_detector.md).
+- If Zeek says the login failed, no successful login evidence is created, whatever the size.
+- Unknown results are not counted as failed logins by the [brute force detector](brute_force_detector.md).
 
 ## DNS resolutions without a connection
 
@@ -184,35 +188,28 @@ Slips considers an IP belongs to an org if:
 
 Otherwise, Slips triggers and "unknown port" evidence.
 
-After a host is detected scanning, Slips suppresses repeated Unknown Port
-findings for its failed connection attempts. Established connections still
-receive the normal known-service checks, even while the scanner flag is
-active. For example, a host scanning TCP 445 and then establishing a TLS
-connection to an unknown TCP 9001 produces separate scan and Unknown Port
-evidence. A scan must not hide other services used by the same host.
+After a host is detected scanning:
 
+- Its failed connections no longer create unknown port evidence.
+- Its established connections are still checked, so a scan does not hide other services.
+- Example: a host that scans TCP 445 and then opens a TLS connection to an unknown TCP port 9001 gets both scan evidence and unknown port evidence.
 
-Unknown-port and connection-to-private-IP evidence are skipped when either
-endpoint is multicast, the IPv4 limited-broadcast address, or the monitored
-interface's subnet-directed broadcast address at capture time. A recorded
-broadcast or multicast destination MAC also excludes the flow, even when the
-subnet is unknown or has since changed.
+Unknown port and private IP evidence are not created for broadcast or multicast traffic:
 
-Apple services follow [Apple's documented TCP/UDP ports](https://support.apple.com/en-hk/103229).
-Fixed services include APNs on TCP 5223 and 2197, Remote Desktop and
-Classroom, AirPlay, Bonjour, printing, and device pairing on TCP 62078.
-TCP and UDP are separate entries; knowing TCP 5223 does not exempt UDP 5223.
+- The source or destination IP is multicast, `255.255.255.255`, or the broadcast address of the subnet that was active at capture time.
+- Or the destination MAC is a broadcast or multicast address, even if the subnet is not known.
 
-Broad application ranges (TCP 8000–8999 and 42000–42999, UDP 3478–3497 and
-16384–16472, and TCP/UDP 49152–65535) remain in the organization-specific
-file. They count as known only when the existing Apple identity checks
-match. This keeps arbitrary high ports on other hosts eligible for
-Unknown Port detection. These entries do not whitelist traffic; other
-behavioral and threat-intelligence detections still run.
+Apple ports follow [Apple's list of TCP and UDP ports](https://support.apple.com/en-hk/103229):
 
-The feed updater imports changed port files into the shared cache at
-startup. Restart Slips after updating the files to load the new entries.
-Existing evidence is retained.
+- Known for any host: fixed services such as APNs (TCP 5223 and 2197), Remote Desktop, Classroom, AirPlay, Bonjour, printing and device pairing (TCP 62078).
+- Known only when the traffic matches Apple (see the checks above):
+  - TCP 8000–8999 and 42000–42999.
+  - UDP 3478–3497 and 16384–16472.
+  - TCP and UDP 49152–65535.
+- TCP and UDP are listed separately. Knowing TCP 5223 does not make UDP 5223 known.
+- High ports on other hosts are still reported.
+- These lists are not a whitelist. All other detections still run.
+- Slips loads changed port files when it starts, so restart it after updating them.
 
 The threat level of this evidence depends on the state of hte flow. established connections have higher threat levels.
 
@@ -230,11 +227,10 @@ The number of MBs can be modified by changing the value of ```data_exfiltration_
 
 Slips also detects data upload when an IP uploads >=100MBs to any IP in 1 connections.
 
-The aggregate check reads only flows belonging to the period being closed,
-using the indexed host-and-period lookup. Earlier periods are not added again
-to a new upload total or its triggering-flow list. This prevents repeated
-findings and growing evidence records during a continuous capture. The work
-runs in `conn_analyzer`, without adding processing to the capture or profiler.
+For the total per time window:
+
+- Only the flows of the time window that just closed are added up.
+- Earlier time windows are not counted again, so the same upload is not reported again and again.
 
 ## Tor Exit Nodes
 
@@ -290,17 +286,27 @@ The `flow_alerts` module still detects successful SSH sessions, but SSH password
 
 When the DNS server fails to resolve a domain, it responds back with NXDOMAIN code.
 
-Slips counts distinct failed DNS names per source IP and time window. Retries,
-case changes, trailing dots, and a `.lan` search-suffix variant of the same
-public name count once. Local service-discovery names, reverse lookups,
-`.local`, and reserved `.invalid` names do not contribute to this DGA signal.
+Slips counts the different domain names that failed to resolve, for each source IP in each time window.
 
-Evidence starts at 10 distinct failed names and recurs for every five new
-distinct names (15, 20, and so on). Existing evidence remains in run history;
-the corrected counting applies to new DNS traffic after restarting Slips.
-DNS resolvers that block domains by returning NXDOMAIN can still contribute
-distinct names to this signal. Review the linked DNS flows and local resolver
-policy before treating a DGA evidence record as an infection.
+These count as one name:
+
+- The same name asked again.
+- The same name with different capital letters or a dot at the end.
+- The same name with a `.lan` ending added by the local network.
+
+These are not counted:
+
+- Local service discovery names and reverse lookups.
+- `.local` and `.invalid` names, names without a dot, and whitelisted domains.
+
+When evidence is created:
+
+- At 10 different names, and again every 5 new names (15, 20, and so on).
+- A name that was already counted or reported is not counted again in the same time window.
+- Slips forgets the names when the time window closes. A new time window starts from zero.
+- Some DNS servers block domains by answering NXDOMAIN. This DNS filtering can also cause the evidence.
+- Check the linked DNS flows and your DNS server's rules before you decide the host is infected.
+- Slips does not change evidence saved earlier. Restart Slips to count new DNS traffic this way.
 
 ## Connection to multiple ports
 
@@ -317,57 +323,43 @@ And you can add other SSL feeds in ```ssl_feeds``` in ```slips.yaml```.
 
 ### Certificate organization and capture dates
 
-`TLS_PROVIDER_IMPERSONATION` (**Suspected TLS provider impersonation**) is
-**high threat**. It checks whether the certificate's organization fields name
-a supported provider while both the server name and destination IP are
-outside that provider's known domains and networks. A provider name appearing
-only inside an unrelated hostname is not enough. A missing certificate
-subject, server name, or bundled provider-domain list skips this check.
+`TLS_PROVIDER_IMPERSONATION` (**Suspected TLS provider impersonation**) is **high threat** evidence.
 
-The description names the server, its claimed provider, and the client that
-connected. The server presenting the certificate is the suspected attacker;
-the client is the potential victim. The high-threat evidence belongs to the
-server's profile. The triggering connection retains its original direction.
-Provider lists can be incomplete, so the finding describes suspected
-impersonation rather than claiming it has proved who owns the domain.
+It is created when both are true:
 
-Domains bundled with Slips are loaded once when the detector starts, so a
-missing or older shared cache does not by itself flag those legitimate
-domains. A provider domain hosted on a CDN is accepted even if that CDN's IP
-is outside the provider's networks. For example, `mem.gfx.ms` is used by
-[Microsoft Support](https://support.microsoft.com/en-us/); the bundled
-Microsoft domains include `gfx.ms` and `assets.onestore.ms`, both listed in
-[Microsoft's service endpoints](https://learn.microsoft.com/microsoft-365/enterprise/urls-and-ip-address-ranges).
-Exact domains and their subdomains match;
-names such as `gfx.ms.attacker.example` do not.
+- The organization fields of the certificate name a provider Slips knows.
+- The server name and the destination IP are both outside that provider's known domains and networks.
 
-The network lookup reads decoded
-IP ranges from the shared organization cache; it does not require those
-ranges to exist in each analysis database. For example,
-`104.244.43.176` belongs to the bundled Twitter range `104.244.40.0/21` and
-must not trigger this finding just because a separate file analysis has an
-empty run database.
+It is only a suspicion:
 
-This check is independent of certificate dates. Zeek's certificate validation
-uses the captured network time by default, not the date when the webpage is
-opened ([Zeek x509_verify documentation](https://docs.zeek.org/en/current/scripts/base/bif/plugins/Zeek_X509.functions.bif.zeek.html#id-x509_verify)).
-Imported logs may already contain a date error. If their timestamps are only
-relative seconds, Slips cannot reconstruct the original calendar date or
-decide whether the certificate was valid then. The web details show
-**Certificate dates unknown**, explain the missing date, and preserve the
-original validation text. An old capture with real calendar timestamps keeps
-its recorded result; it is not revalidated against today. Non-date errors
-such as self-signed certificates are not hidden.
+- The provider domain and network lists can be incomplete.
+- The evidence does not prove who owns the domain.
 
-The organization lookup fix applies to new analysis runs using the updated
-code, or after restarting a running capture. Existing saved
-evidence and alert scores remain historical records; viewing a saved output
-does not run the detectors again or delete earlier findings. The old name,
-`INCOMPATIBLE_CN`, remains an accepted alias for stored evidence, P2P input
-and evidence-specific whitelist rules. New detections use the new name.
-Saved findings retain their original threat and profile; the web labels
-the old type **TLS provider mismatch**. Reanalyze into a new output
-folder to apply the corrected detector and scores to an old capture.
+Who is reported:
+
+- The server is the suspected attacker, and the evidence is saved in its profile.
+- The client that connected is the possible victim.
+- The description names the server, the provider it claims to be, and the client.
+
+How names are matched:
+
+- The check is skipped if there is no certificate subject, no server name, or no domain list for that provider.
+- A provider name inside a hostname is not enough to count as a claim.
+- Domains in Slips' lists and their subdomains are accepted, even when hosted on another network such as a CDN. For example, `mem.gfx.ms` matches `gfx.ms`, which is in [Microsoft's list of service addresses](https://learn.microsoft.com/microsoft-365/enterprise/urls-and-ip-address-ranges).
+- `gfx.ms.attacker.example` does not match.
+
+Certificate dates:
+
+- This check does not look at certificate dates.
+- Zeek checks dates against the time of the capture, not today ([Zeek x509_verify documentation](https://docs.zeek.org/en/current/scripts/base/bif/plugins/Zeek_X509.functions.bif.zeek.html#id-x509_verify)).
+- Slips keeps Zeek's result and does not check old captures again against today's date.
+- Imported logs with only relative timestamps may already contain a wrong date error.
+- Self-signed certificate evidence is still created.
+
+Old name and old runs:
+
+- The old name was `INCOMPATIBLE_CN`. Evidence saved with it still loads, and whitelist rules with either name still match. New evidence uses the new name.
+- Slips does not change saved evidence or scores. Analyze the capture again into a new output folder to get new results.
 
 ## Pastebin downloads
 
@@ -449,14 +441,9 @@ Then whenever slips sees the same IP using another SSH version, it compares the 
 
 If they are different, slips generates an alert
 
-## Incompatible CN
+## TLS provider impersonation
 
-Zeek logs each Certificate CN in ssl.log
-
-When slips encounters a cn that claims to belong to any of Slips supported orgs (Google, Microsoft, Apple or Twitter)
-Slips checks if the destination address or the destination server name belongs to these org.
-
-If not, slips generates an evidence.
+The old "Incompatible CN" detection is now `TLS_PROVIDER_IMPERSONATION`. See [Certificate organization and capture dates](#certificate-organization-and-capture-dates) for how it works.
 
 
 ## CN URL Mismatch
@@ -492,106 +479,91 @@ Here's how it works
 
 ## Connection to private IPs
 
-Slips detects when a private IP is connected to another private IP with threat level info. ICMP traffic does not produce `CONNECTION_TO_PRIVATE_IP` evidence.
-Broadcast and multicast traffic is excluded, as is UDP mDNS on source or
-destination port 5353, including unicast mDNS replies.
-Slips checks the recorded destination MAC as well as the IP addresses: an
-Ethernet broadcast (`ff:ff:ff:ff:ff:ff`) or multicast destination does not
-produce this evidence, even if the interface subnet is unknown. For IP-only
-flows, subnet-directed broadcasts are checked against the subnet active at
-the flow's capture time, including delayed flows processed after a network
-change. Without a known subnet or group destination MAC, an address ending
-in `.255` is not assumed to be broadcast; it can be a valid host address on
-other subnet sizes. These exclusions also apply to unknown-port evidence.
+Slips detects connections from a private IP to another private IP, with threat level info.
 
-DNS service traffic to the operating system's configured resolver is excluded
-on **UDP and TCP port 53**, including flows without a DNS application label.
-The reply direction matches the resolver's source IP and source port. IPv4
-and equivalent IPv6 address spellings are supported. Other ports on that host
-remain subject to private-IP detection.
+This traffic does not create `CONNECTION_TO_PRIVATE_IP` evidence:
 
-This automatic exception uses the monitored interface's resolver settings
-at the flow's capture time. Network changes update the exception; an old
-resolver or one configured on another interface cannot override the active
-settings. The exception does not add a permanent IP-wide whitelist rule.
-For captures without operating-system network settings, Slips can use DNS
-servers discovered from the analyzed traffic. Connections explicitly
-identified as DNS on port 53 are also excluded; merely using UDP/53 is
-insufficient. Other DNS detectors still analyze the DNS transactions.
+- ICMP.
+- mDNS (UDP port 5353 as source or destination), also when sent to one host.
+- Broadcast and multicast, based on the IP addresses and the destination MAC.
+- DHCP on UDP ports 67 or 68 to the gateway, and DHCPv6 on UDP ports 546 and 547.
+- DNS traffic, as explained below.
 
-For a manually configured resolver on another port, the existing whitelist
-supports a narrow exception for this evidence type. For example, to exclude
-private-IP evidence for DNS at `192.168.1.53:5354`, retain the flows and use:
+About broadcast addresses:
+
+- The subnet used is the one that was active at capture time, also for flows processed after a network change.
+- If the subnet is unknown and the destination MAC is not broadcast or multicast, an address ending in `.255` is not assumed to be broadcast. It can be a normal host.
+- Broadcast and multicast traffic is also skipped by the unknown port check.
+
+About DNS traffic:
+
+- Requests to, and replies from, your system's DNS server on **UDP or TCP port 53** are skipped, even if Zeek did not label them as DNS.
+- Slips uses the DNS servers set on the monitored interface at capture time, so an old server, or one on another interface, is not skipped.
+- If there are no system settings, for example with a capture file, Slips uses the DNS servers it found in the traffic.
+- Connections that Zeek identifies as DNS on port 53 are also skipped. Using port 53 alone is not enough.
+- Other ports on the DNS server are still checked, and the other DNS detections still run.
+- This does not whitelist the server's IP.
+
+If your DNS server uses another port, you can add a whitelist rule. For a DNS server at `192.168.1.53:5354`:
 
 ```text
 ip,192.168.1.53:5354,both,alerts,CONNECTION_TO_PRIVATE_IP
 ```
 
-This explicit rule matches the server-side IP and port in either direction
-and applies to TCP and UDP; it persists until removed. Prefer the automatic
-network-scoped exception for the current system resolver.
-
-DHCP traffic on UDP ports 67 or 68 to the gateway and DHCPv6 traffic on UDP
-ports 546 and 547 are also excluded.
+- The rule only hides this evidence type. The flows are kept.
+- It matches this IP and port in both directions, for TCP and UDP, until you remove it.
+- For your system's current DNS server you do not need a rule.
 
 ## Connection to private IPs outside the current local network
 
-Slips detects the currently used local network and alerts if it find a
-connection to/from a private IP that doesn't belong to it.
+Slips detects connections that use a private IP outside the current local network (`DIFFERENT_LOCALNET`).
 
-For example if the currently used local network is: 192.168.1.0/24
+For example, if the local network is `192.168.1.0/24`, a packet from `192.168.1.2` to `10.0.0.1` is reported.
 
-and slips sees a forged packet going from 192.168.1.2 to 10.0.0.1, it will alert
+Slips creates two linked evidence, one for each host:
 
-Slips detects the current local network by using the local network of the private
-ips specified in ```client_ips``` parameter in ```slips.yaml```
+| Host | Threat level |
+| --- | --- |
+| Source, which started the connection | High |
+| Destination, which received it | Info |
 
-If no IPs are specified, slips uses the local network of the first private source ip
-found in the traffic.
+The threat level does not depend on which of the two addresses is outside the local network.
 
-This threat level of this detection is low if the source ip is the one outside of local network
-because it's unlikely.
-and high if the destination ip is the one outside of local network.
+Which local network is used:
 
-Slips ignores evidence of this type when the destination IP is a private IP outside of local network and is
-communicating on port 53/UDP. Slips marks that destination address as the DNS server as soon as it sees a private
-DNS flow in `dns.log` and prints `Detected DNS server by traffic heuristic: <ip>` to the display and `slips.log`.
-The same heuristic applies to private IPv4 and IPv6 DNS servers. this is likely a DNS misconfiguration hence a FP.
+- In live capture, the subnet of the interface at the time the flow was captured.
+- With a PCAP or Zeek logs, the private range in the `client_ips` parameter in `slips.yaml`.
+- If it is not set, the range of the first private source IP in the traffic.
 
-Slips also ignores this evidence when the checked IP is one of the DNS
-servers detected from the analyzed DNS traffic and the matching DNS server
-port is 53. This applies to both IPv4 and IPv6 resolver addresses and
-covers requests sent to the resolver and replies coming back from it.
+DNS servers are not reported:
 
-For `CONNECTION_TO_PRIVATE_IP`, Slips suppresses DHCPv6 traffic on ports 546
-and 547. This avoids false positives when the same local network device
-provides both DNS and DHCPv6 services but answers with a different IPv6
-address, such as a link-local address.
+- Traffic to or from a known DNS server on port 53 is skipped, for IPv4 and IPv6.
+- When Slips sees a DNS query on UDP port 53 to a private IP, it marks that IP as a DNS server and prints `Detected DNS server by traffic heuristic: <ip>` to the screen and `slips.log`.
+- A DNS server outside the local network is usually a wrong network setup, not an attack.
+
+See [Connections outside the local subnet](detection_modules.md#connections-outside-the-local-subnet) for more details.
 
 ## High entropy DNS TXT answers
 
-Slips checks DNS TXT answers for high entropy. Reverse DNS `.arpa` TXT
-answers use a higher Shannon entropy threshold of 5.8 because ordinary
-device and service metadata often contains long encoded values.
-strings.
-Encoded or encrypted strings with entropy higher than or equal 5 will then be detected using shannon entropy
-and alerted by slips.
+Slips checks DNS TXT answers for high entropy, meaning text that looks random, such as encoded or encrypted strings.
 
-the entropy threshold can be changed in slips.yaml by changing the value of ```entropy_threshold```
+- Entropy is measured with the Shannon method.
+- Answers with an entropy of 5 or more are reported.
+- The threshold can be changed in `slips.yaml` with `entropy_threshold`.
+- Reverse DNS (`.arpa`) answers need at least 5.8, because normal device and service information often has long encoded text.
 
 ## Devices changing IPs
 
-For a private IPv4 source first seen in conn.log, Slips checks whether its
-unicast MAC was previously associated with a different private IPv4 address.
-If so, it reports "Device changing IPs". Link-local and special addresses are
-excluded.
+When Slips first sees a private IPv4 source in `conn.log`, it checks if the same MAC was used before by another private IPv4 address. If so, it reports "Device changing IPs".
 
-Public IPs and the capture interface's gateway are excluded from this check.
-For routed traffic, the Ethernet MAC belongs to the local router, not the
-remote IP. Public IPs are not stored as device MAC owners, and this detector
-ignores any public IP entries left by older versions. Gateway information
-learned by another worker is used immediately, without requiring each worker
-to infer the gateway again.
+These are skipped:
+
+- Link-local and special addresses.
+- Broadcast and multicast MAC addresses.
+- The gateway of the interface.
+- Public IPs. Traffic from outside your network carries your router's MAC, so Slips does not save a MAC for public IPs.
+
+Live interface capture compares addresses for each network separately. See [Device IP changes across networks](detection_modules.md#device-ip-changes-across-networks).
 
 
 ## GRE tunnels

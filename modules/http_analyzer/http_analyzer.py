@@ -21,7 +21,7 @@ from slips_files.core.structures.evidence import EvidenceType, ThreatLevel
 
 ESTAB = "Established"
 
-# File signatures identified by Zeek, rather than MIME types claimed in headers.
+# file types zeek reads from the bytes themselves, not from the headers
 BINARY_MIME_TYPES = frozenset(
     {
         "application/octet-stream",
@@ -50,6 +50,10 @@ BINARY_MIME_TYPES = frozenset(
         "video/mp4",
     }
 )
+# json logs give a bool, tab logs give "T"
+ZEEK_TRUE_VALUES = (True, "T")
+# Content-Encoding values that mean the body wasn't compressed
+UNCOMPRESSED_CONTENT_ENCODINGS = ("", "identity")
 
 
 class HTTPAnalyzer(IAsyncModule):
@@ -59,108 +63,180 @@ class HTTPAnalyzer(IAsyncModule):
     authors = ["Alya Gomaa"]
 
     @staticmethod
-    def binary_mime_types(value: list[str] | str) -> list[str]:
-        """Return recognized binary file types from Zeek's MIME signature list.
-
-        :param value: A JSON vector or comma-separated TSV MIME field.
-        :return: Recognized binary types; unknown or text types are omitted.
+    def get_binary_mime_types(mime_types: list[str] | str) -> list[str]:
         """
-        values = (
-            value if isinstance(value, list) else str(value or "").split(",")
-        )
+        keeps only the binary file types zeek found in a body
+
+        Parameters:
+            mime_types: a list (json logs) or a comma separated string
+                (tab logs).
+
+        Return:
+            sorted binary types, text and unknown types are dropped.
+        """
+        if not isinstance(mime_types, list):
+            mime_types = str(mime_types or "").split(",")
         return sorted(
             {
-                mime.strip().lower()
-                for mime in values
-                if isinstance(mime, str)
-                and mime.strip().lower() in BINARY_MIME_TYPES
+                mime_type.strip().lower()
+                for mime_type in mime_types
+                if isinstance(mime_type, str)
+                and mime_type.strip().lower() in BINARY_MIME_TYPES
             }
         )
 
-    def check_http_header_anomalies(self, twid: str, flow: HTTP) -> None:
-        """Check each HTTP transaction using only its Zeek metadata.
-
-        :param twid: Time window containing the transaction.
-        :param flow: HTTP record with optional captured-header metadata.
+    @staticmethod
+    def get_ip_from_host_header(
+        host_header: str,
+    ) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
         """
-        host = str(flow.host or "").strip()
-        try:
-            authority = urllib.parse.urlsplit(f"//{host}")
-            if (
-                authority.netloc != host
-                or authority.path
-                or authority.query
-                or authority.fragment
-                or authority.username is not None
-            ):
-                raise ValueError("Not a Host header authority")
-            address = ipaddress.ip_address(authority.hostname or "")
-            # Accessing port also rejects invalid or out-of-range ports.
-            authority.port
-        except ValueError:
-            pass
-        else:
-            self.set_evidence.http_header_anomaly(
-                twid,
-                flow,
-                EvidenceType.HTTP_IP_HOST,
-                ThreatLevel.INFO,
-                f"{flow.saddr} sent an HTTP {flow.method} request to "
-                f"{flow.daddr} with IP-based Host header {host}, "
-                f"rather than a domain name ({address}).",
-            )
+        reads the ip of a Host header that has an ip instead of a domain
 
-        request_types = self.binary_mime_types(
+        Parameters:
+            host_header: the Host header, may include a port.
+
+        Return:
+            the ip, or None if it's a domain or not a valid Host header.
+        """
+        try:
+            parsed_host = urllib.parse.urlsplit(f"//{host_header}")
+            if (
+                parsed_host.netloc != host_header
+                or parsed_host.path
+                or parsed_host.query
+                or parsed_host.fragment
+                or parsed_host.username is not None
+            ):
+                return None
+            host_ip = ipaddress.ip_address(parsed_host.hostname or "")
+            # reading the port raises ValueError if it's invalid
+            parsed_host.port
+        except ValueError:
+            return None
+        return host_ip
+
+    def check_for_ip_in_host_header(
+        self, twid: str, flow: HTTP, host_header: str
+    ) -> None:
+        """
+        sets an info evidence when the Host header is an ip, not a domain
+
+        Parameters:
+            twid: time window of the request.
+            flow: the http request.
+            host_header: Host header of the request.
+        """
+        host_ip = self.get_ip_from_host_header(host_header)
+        if host_ip is None:
+            return
+
+        self.set_evidence.set_evidence_http_header_anomaly(
+            twid,
+            flow,
+            EvidenceType.HTTP_IP_HOST,
+            ThreatLevel.INFO,
+            f"{flow.saddr} sent an HTTP {flow.method} request to "
+            f"{flow.daddr} with IP-based Host header {host_header}, "
+            f"rather than a domain name ({host_ip}).",
+        )
+
+    def check_for_binary_post_without_content_type(
+        self, twid: str, flow: HTTP, host_header: str
+    ) -> None:
+        """
+        sets evidence when a POST uploads a binary file and doesn't say what
+        it is. we only alert when zeek saw all the request headers.
+
+        Parameters:
+            twid: time window of the request.
+            flow: the http request.
+            host_header: Host header of the request.
+        """
+        request_mime_types = self.get_binary_mime_types(
             getattr(flow, "orig_mime_types", "")
         )
-        request_headers = getattr(flow, "request_headers_complete", False)
-        if (
+        saw_all_headers = getattr(flow, "request_headers_complete", False)
+        if not (
             str(flow.method).upper() == "POST"
-            and request_headers in (True, "T")
+            and saw_all_headers in ZEEK_TRUE_VALUES
             and not getattr(flow, "request_content_type", "").strip()
             and getattr(flow, "request_content_encoding", "").strip().lower()
-            in ("", "identity")
+            in UNCOMPRESSED_CONTENT_ENCODINGS
             and float(flow.request_body_len or 0) > 0
-            and request_types
+            and request_mime_types
         ):
-            self.set_evidence.http_header_anomaly(
-                twid,
-                flow,
-                EvidenceType.HTTP_BINARY_POST_WITHOUT_CONTENT_TYPE,
-                ThreatLevel.MEDIUM,
-                f"{flow.saddr} sent an HTTP POST to {flow.daddr} "
-                f"({host}{flow.uri}) without a Content-Type value. "
-                f"Zeek identified binary request content: {', '.join(request_types)}.",
-                observed_mime_types=request_types,
-            )
+            return
 
-        response_types = self.binary_mime_types(flow.resp_mime_types)
-        response_headers = getattr(flow, "response_headers_complete", False)
-        response_type = (
+        self.set_evidence.set_evidence_http_header_anomaly(
+            twid,
+            flow,
+            EvidenceType.HTTP_BINARY_POST_WITHOUT_CONTENT_TYPE,
+            ThreatLevel.MEDIUM,
+            f"{flow.saddr} sent an HTTP POST to {flow.daddr} "
+            f"({host_header}{flow.uri}) without a Content-Type value. "
+            "Zeek identified binary request content: "
+            f"{', '.join(request_mime_types)}.",
+            observed_mime_types=request_mime_types,
+        )
+
+    def check_for_binary_response_sent_as_html(
+        self, twid: str, flow: HTTP, host_header: str
+    ) -> None:
+        """
+        sets evidence against the server when it says it's sending a html page
+        but the body is a binary file
+
+        Parameters:
+            twid: time window of the response.
+            flow: the http request and its response.
+            host_header: Host header of the request.
+        """
+        response_mime_types = self.get_binary_mime_types(flow.resp_mime_types)
+        saw_all_headers = getattr(flow, "response_headers_complete", False)
+        # drop parameters like "; charset=utf-8"
+        declared_content_type = (
             getattr(flow, "response_content_type", "")
             .split(";", 1)[0]
             .strip()
             .lower()
         )
-        if (
-            response_headers in (True, "T")
-            and response_type == "text/html"
+        if not (
+            saw_all_headers in ZEEK_TRUE_VALUES
+            and declared_content_type == "text/html"
             and getattr(flow, "response_content_encoding", "").strip().lower()
-            in ("", "identity")
+            in UNCOMPRESSED_CONTENT_ENCODINGS
             and float(flow.response_body_len or 0) > 0
-            and response_types
+            and response_mime_types
         ):
-            self.set_evidence.http_header_anomaly(
-                twid,
-                flow,
-                EvidenceType.HTTP_BINARY_RESPONSE_AS_HTML,
-                ThreatLevel.MEDIUM,
-                f"HTTP server {flow.daddr} sent binary content to {flow.saddr} "
-                f"({host}{flow.uri}) while declaring Content-Type text/html. "
-                f"Zeek identified: {', '.join(response_types)}.",
-                server=True,
-                observed_mime_types=response_types,
-            )
+            return
+
+        self.set_evidence.set_evidence_http_header_anomaly(
+            twid,
+            flow,
+            EvidenceType.HTTP_BINARY_RESPONSE_AS_HTML,
+            ThreatLevel.MEDIUM,
+            f"HTTP server {flow.daddr} sent binary content to {flow.saddr} "
+            f"({host_header}{flow.uri}) while declaring Content-Type "
+            f"text/html. Zeek identified: {', '.join(response_mime_types)}.",
+            is_server_responsible=True,
+            observed_mime_types=response_mime_types,
+        )
+
+    def check_http_header_anomalies(self, twid: str, flow: HTTP) -> None:
+        """
+        runs the header checks on one http request, they don't depend on
+        each other
+
+        Parameters:
+            twid: time window of the request.
+            flow: the http flow, older zeek logs don't have the header fields.
+        """
+        host_header = str(flow.host or "").strip()
+        self.check_for_ip_in_host_header(twid, flow, host_header)
+        self.check_for_binary_post_without_content_type(
+            twid, flow, host_header
+        )
+        self.check_for_binary_response_sent_as_html(twid, flow, host_header)
 
     def init(self):
         self.set_evidence = SetEvidenceHelper(self.db)
@@ -300,15 +376,17 @@ class HTTPAnalyzer(IAsyncModule):
     def check_incompatible_user_agent(
         self, profileid: str, twid: str, flow: HTTP
     ) -> Optional[bool]:
-        """Compare parsed user-agent information with the profile's MAC vendor.
+        """
+        checks if the user agent of this profile makes sense for its MAC
+        vendor, e.g. an apple device shouldn't send a windows user agent
 
         Parameters:
-            profileid: Source Slips profile.
-            twid: Detection time window.
-            flow: HTTP connection being inspected.
+            profileid: profile of the source ip.
+            twid: time window of the request.
+            flow: the http request.
 
-        Returns:
-            True for an incompatibility, otherwise False or None.
+        Return:
+            True if they don't match, otherwise False or None.
         """
         vendor: Union[str, None] = self.db.get_mac_vendor_from_profile(
             profileid
@@ -585,34 +663,39 @@ class HTTPAnalyzer(IAsyncModule):
         self.http_recognized_flows_lock.release()
 
     def is_http_proto_recognized_by_zeek(self, flow: Any) -> bool:
-        """Check HTTP membership in Zeek's comma-separated service labels.
+        """
+        checks if zeek saw http in this connection. the service field can
+        list more than one protocol, e.g. "ssl,http"
 
         Parameters:
-            flow: Connection with an optional application protocol label.
+            flow: a conn.log flow.
 
-        Returns:
-            True when HTTP is one of the recognized services.
+        Return:
+            True if http is one of the services.
         """
         services = str(getattr(flow, "appproto", "") or "").lower().split(",")
         return any(service.strip() == "http" for service in services)
 
     def connection_has_http_record(self, flow: Any) -> bool:
-        """Check the stored HTTP record for this exact connection.
+        """
+        checks if we have an http.log flow with the same uid as this
+        connection. zeek sometimes leaves the service field empty even though
+        it logged the http request.
 
         Parameters:
-            flow: Connection whose Zeek UID identifies its protocol records.
+            flow: a conn.log flow.
 
-        Returns:
-            True when that UID has a parsed HTTP record, even for unusual methods.
+        Return:
+            True if there is one, even if its method is unusual.
         """
         uid = getattr(flow, "uid", "")
         if not isinstance(uid, str) or not uid:
             return False
-        record = self.db.get_altflow_from_uid(uid)
+        stored_altflow = self.db.get_altflow_from_uid(uid)
         return (
-            isinstance(record, dict)
-            and record.get("uid") == uid
-            and record.get("type_") == "http"
+            isinstance(stored_altflow, dict)
+            and stored_altflow.get("uid") == uid
+            and stored_altflow.get("type_") == "http"
         )
 
     def is_tcp_established_port_80_non_empty_flow(self, flow) -> bool:
@@ -660,8 +743,8 @@ class HTTPAnalyzer(IAsyncModule):
     ):
         """
         alerts on established connections on port 80 that are not http
-        A stored HTTP record with the same connection UID prevents evidence,
-        including when it arrives during the wait and service is missing.
+        no evidence is set if there's an http.log flow with the same uid, even
+        if it only shows up while we're waiting.
         This is how we do the detection.
         for every detected non http flow, we check 5 mins back for
         matching flows that were detected as http by zeek. if found,

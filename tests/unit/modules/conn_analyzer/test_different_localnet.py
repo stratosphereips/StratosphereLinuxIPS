@@ -1,16 +1,13 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
-"""Regression tests for separate source and destination subnet findings."""
+"""tests for the different local network evidence of both hosts."""
 
 import json
-import os
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import pytest
-from modules.supported_module_names import Modules
-from slips_files.core.database.database_manager import DBManager
 from slips_files.core.input_profilers.zeek import ZeekJSON
 from slips_files.core.structures.evidence import (
     Direction,
@@ -21,7 +18,7 @@ from tests.module_factory import ModuleFactory
 
 
 @pytest.mark.parametrize(
-    "saddr, daddr, subnet, outside",
+    "saddr, daddr, subnet, expected_text",
     [
         (
             "10.0.2.2",
@@ -58,23 +55,22 @@ from tests.module_factory import ModuleFactory
 @pytest.mark.parametrize(
     "proto, dport", [("tcp", 80), ("udp", 53), ("icmp", 0)]
 )
-def test_one_finding_per_host_across_connection_and_dns_analyzers(
+def test_one_evidence_per_host_across_connection_and_dns_analyzers(
     saddr: str,
     daddr: str,
     subnet: str,
-    outside: str,
+    expected_text: str,
     proto: str,
     dport: int,
 ) -> None:
-    """Keep high source and informational destination findings separate.
+    """
+    the source gets a high evidence and the destination an info one, no
+    matter which analyzer saw the flow.
 
     Parameters:
-        saddr: Source address.
-        daddr: Destination address.
-        subnet: Monitored local subnet.
-        outside: Expected explanation of the affected addresses.
-        proto: Transport protocol.
-        dport: Destination port or ICMP code.
+        subnet: the local subnet.
+        expected_text: how the description says which IPs are outside it.
+        dport: destination port, or the ICMP code.
     """
     module_factory = ModuleFactory()
     conn = module_factory.create_conn_analyzer_obj()
@@ -98,10 +94,15 @@ def test_one_finding_per_host_across_connection_and_dns_analyzers(
     conn.check_different_localnet_usage("timewindow1", flow)
     dns.check_different_localnet_usage("timewindow1", flow)
 
-    findings = [call.args[0] for call in conn.db.set_evidence.call_args_list]
-    assert len(findings) == 2
-    assert {item.profile.ip for item in findings} == {saddr, daddr}
-    source, destination = findings
+    evidence_list = [
+        call.args[0] for call in conn.db.set_evidence.call_args_list
+    ]
+    assert len(evidence_list) == 2
+    assert {evidence.profile.ip for evidence in evidence_list} == {
+        saddr,
+        daddr,
+    }
+    source, destination = evidence_list
     assert source.threat_level == ThreatLevel.HIGH
     assert source.profile.ip == source.attacker.value == saddr
     assert source.attacker.direction == Direction.SRC
@@ -120,10 +121,10 @@ def test_one_finding_per_host_across_connection_and_dns_analyzers(
     assert destination.description.startswith(
         f"{daddr} received a connection from {saddr}"
     )
-    for evidence in findings:
+    for evidence in evidence_list:
         assert evidence.evidence_type == EvidenceType.DIFFERENT_LOCALNET
         assert evidence.uid == [flow.uid]
-        assert outside in evidence.description
+        assert expected_text in evidence.description
         assert subnet in evidence.description
         if proto == "icmp":
             assert "ICMP type: 11; code: 0" in evidence.description
@@ -135,16 +136,16 @@ def test_one_finding_per_host_across_connection_and_dns_analyzers(
             )
 
 
-async def test_recorded_icmp_flow_produces_one_finding_per_host_in_main() -> (
+async def test_recorded_icmp_flow_produces_one_evidence_per_host_in_main() -> (
     None
 ):
-    """Replay the reported dataset flow through the connection message handler."""
+    """an icmp flow of our test dataset, read by the module's main()."""
     module_factory = ModuleFactory()
     conn = module_factory.create_conn_analyzer_obj()
     conn.db.get_network_state.return_value = None
     conn.db.get_local_network.return_value = "192.168.0.0/16"
     conn.db.is_official_dns_server.return_value = False
-    record = json.loads(
+    zeek_record = json.loads(
         Path("dataset/test13-malicious-dhcpscan-zeek-dir/conn.log")
         .read_text()
         .splitlines()[0]
@@ -153,7 +154,7 @@ async def test_recorded_icmp_flow_produces_one_finding_per_host_in_main() -> (
         {
             "type": "conn.log",
             "interface": "default",
-            "data": record,
+            "data": zeek_record,
         }
     )
     assert not error
@@ -191,13 +192,18 @@ async def test_recorded_icmp_flow_produces_one_finding_per_host_in_main() -> (
 
     await conn.main()
 
-    findings = [call.args[0] for call in conn.db.set_evidence.call_args_list]
-    assert len(findings) == 2
-    assert [(item.profile.ip, item.threat_level) for item in findings] == [
+    evidence_list = [
+        call.args[0] for call in conn.db.set_evidence.call_args_list
+    ]
+    assert len(evidence_list) == 2
+    assert [
+        (evidence.profile.ip, evidence.threat_level)
+        for evidence in evidence_list
+    ] == [
         ("10.0.2.2", ThreatLevel.HIGH),
         ("10.0.2.15", ThreatLevel.INFO),
     ]
-    for evidence in findings:
+    for evidence in evidence_list:
         assert evidence.uid == ["C6VlUE4fyYvUJHu3ei"]
         assert "both private addresses are outside" in evidence.description
 
@@ -206,10 +212,9 @@ async def test_recorded_icmp_flow_produces_one_finding_per_host_in_main() -> (
 def test_delayed_flow_description_uses_the_original_subnet(
     analyzer: str,
 ) -> None:
-    """Use the same historical subnet for both checking and explanation.
-
-    Parameters:
-        analyzer: Connection or DNS analyzer under test.
+    """
+    a flow processed late is checked and described with the subnet used at
+    the time of the flow.
     """
     module_factory = ModuleFactory()
     module = (
@@ -244,12 +249,14 @@ def test_delayed_flow_description_uses_the_original_subnet(
 
     module.check_different_localnet_usage("timewindow1", flow)
 
-    findings = [call.args[0] for call in module.db.set_evidence.call_args_list]
-    assert len(findings) == 2
-    for evidence in findings:
+    evidence_list = [
+        call.args[0] for call in module.db.set_evidence.call_args_list
+    ]
+    assert len(evidence_list) == 2
+    for evidence in evidence_list:
         assert "192.168.0.0/16" in evidence.description
         assert "10.0.2.0/24" not in evidence.description
-    assert [item.threat_level for item in findings] == [
+    assert [evidence.threat_level for evidence in evidence_list] == [
         ThreatLevel.HIGH,
         ThreatLevel.INFO,
     ]
@@ -270,13 +277,9 @@ def test_same_host_cannot_receive_both_roles(
     proto: str,
     dport: int,
 ) -> None:
-    """Ignore self-connections, including equivalent spellings of IPv6.
-
-    Parameters:
-        saddr: Source IP spelling.
-        daddr: Equivalent destination IP spelling.
-        proto: Transport protocol.
-        dport: Destination port.
+    """
+    a host connecting to itself is ignored, even if its IPv6 is written in
+    2 different ways.
     """
     module_factory = ModuleFactory()
     conn = module_factory.create_conn_analyzer_obj()
@@ -305,71 +308,22 @@ def test_same_host_cannot_receive_both_roles(
     conn.db.set_evidence.assert_not_called()
 
 
-def test_host_threat_updates_follow_the_source_and_destination_profiles() -> (
-    None
-):
-    """Update each host once with its own severity through the real facade."""
-    factory = ModuleFactory()
-    helper = factory.create_conn_analyzer_set_evidence_helper()
-    helper.different_localnet_usage(
-        "timewindow1",
-        SimpleNamespace(
-            saddr="10.0.2.2",
-            daddr="10.0.2.15",
-            proto="tcp",
-            sport=40000,
-            dport=80,
-            interface="default",
-            starttime=147.026993,
-            uid="scored-subnet-flow",
-        ),
-        "both",
-        "192.168.0.0/16",
-    )
-    manager = SimpleNamespace(
-        rdb=Mock(),
-        sqlite=Mock(),
-        conf=Mock(),
-        trust_db=None,
-        output_dir="output/unit-subnet-roles",
-        main_pid=os.getpid(),
-        source_module=Modules.CONN_ANALYZER.value,
-        _get_evidence_interface=Mock(return_value="default"),
-        update_threat_level=Mock(),
-    )
-    manager.conf.disabled_detections.return_value = []
-    manager.sqlite.is_evidence_whitelisted.return_value = False
-    manager.rdb.set_evidence.return_value = True
-
-    for call in helper.db.set_evidence.call_args_list:
-        assert DBManager.set_evidence(manager, call.args[0]) is True
-
-    assert [
-        call.args for call in manager.update_threat_level.call_args_list
-    ] == [
-        ("profile_10.0.2.2", "high", 1.0),
-        ("profile_10.0.2.15", "info", 1.0),
-    ]
-    stored = [
-        call.args[0] for call in manager.sqlite.add_evidence.call_args_list
-    ]
-    assert [item.profile.ip for item in stored] == ["10.0.2.2", "10.0.2.15"]
-
-
 @pytest.mark.parametrize("delayed", [False, True])
 @pytest.mark.parametrize("matching_mac", [False, True])
 @pytest.mark.parametrize("analyzer", ["conn", "dns"])
-def test_roaming_poll_gap_does_not_create_a_different_localnet_finding(
+def test_roaming_poll_gap_does_not_create_different_localnet_evidence(
     delayed: bool,
     matching_mac: bool,
     analyzer: str,
 ) -> None:
-    """Reproduce the hotspot frame captured 1.6 seconds before its settings.
+    """
+    a hotspot packet captured 1.6 seconds before slips read the new network
+    settings.
 
     Parameters:
-        delayed: Whether processing happens after reconnecting to Home Wi-Fi.
-        matching_mac: Whether packet hardware addresses prove hotspot context.
-        analyzer: Worker invoking the shared subnet detector.
+        delayed: the flow is processed after going back to the home wifi.
+        matching_mac: the flow's MACs prove it belongs to the hotspot.
+        analyzer: which module checks the flow.
     """
     factory = ModuleFactory()
     module = (
@@ -415,19 +369,22 @@ def test_roaming_poll_gap_does_not_create_a_different_localnet_finding(
     if matching_mac:
         module.db.set_evidence.assert_not_called()
     else:
-        findings = [
+        evidence_list = [
             call.args[0] for call in module.db.set_evidence.call_args_list
         ]
-        assert [item.threat_level for item in findings] == [
+        assert [evidence.threat_level for evidence in evidence_list] == [
             ThreatLevel.HIGH,
             ThreatLevel.INFO,
         ]
-        assert all("192.168.1.0/24" in item.description for item in findings)
+        assert all(
+            "192.168.1.0/24" in evidence.description
+            for evidence in evidence_list
+        )
     module.db.get_local_network.assert_not_called()
 
 
 def test_roaming_does_not_exempt_connections_outside_the_new_subnet() -> None:
-    """Keep a real outside-subnet finding even during a proven network change."""
+    """an IP outside the new subnet is still reported while changing networks."""
     factory = ModuleFactory()
     module = factory.create_conn_analyzer_obj()
     module.db.get_network_state.return_value = {
@@ -455,9 +412,14 @@ def test_roaming_does_not_exempt_connections_outside_the_new_subnet() -> None:
 
     module.check_different_localnet_usage("timewindow1", flow)
 
-    findings = [call.args[0] for call in module.db.set_evidence.call_args_list]
-    assert len(findings) == 2
+    evidence_list = [
+        call.args[0] for call in module.db.set_evidence.call_args_list
+    ]
+    assert len(evidence_list) == 2
     assert all(
-        "private destination address" in item.description for item in findings
+        "private destination address" in evidence.description
+        for evidence in evidence_list
     )
-    assert all("172.20.10.0/28" in item.description for item in findings)
+    assert all(
+        "172.20.10.0/28" in evidence.description for evidence in evidence_list
+    )

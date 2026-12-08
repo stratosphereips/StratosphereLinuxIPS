@@ -24,7 +24,8 @@ PCA is mandatory for this model family (not optional): runtime always uses scale
 The shipped model was trained using the [SLIPS ML Training Pipeline](https://github.com/stratosphereips/Slips-ML-Training-Pipeline) and selected for best performance on real-world and unseen data. The details of the pipeline are abstracted for simplicity—users do not need to run or understand the pipeline to use this module.
 
 - **Classifier:** scikit-learn linear model (see pipeline repo for details)
-- **Preprocessing:** `StandardScaler` and `IncrementalPCA` (from scikit-learn)
+- **Preprocessing:** `MinMaxScaler` and `IncrementalPCA` (from scikit-learn)
+  - With `train_from_scratch: true`, a new model uses `StandardScaler` instead of `MinMaxScaler`.
 - **Training datasets:**
   - Train: `001, 008, 009, 010, 012, 014, 015, 016, 017, 020, 025, 026, 031, 035, 037` (from [security-datasets-for-testing](https://github.com/stratosphereips/security-datasets-for-testing))
   - Test (`test_all`): all datasets above plus `011, 012, 013, 014, 015, 016, 017, 018, 020, 021, 025, 026, 030, 031, 035, 036, 037`

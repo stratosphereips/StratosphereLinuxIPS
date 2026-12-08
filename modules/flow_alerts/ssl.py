@@ -19,7 +19,10 @@ from slips_files.core.flows.zeek import SSL
 
 class SSL(IFlowalertsAnalyzer):
     def init(self) -> None:
-        """Load provider domains once for certificate identity checks."""
+        """
+        reads the domains of each known company once, to check certificates
+        against them later.
+        """
         self.classifier = FlowClassifier()
         self.provider_domains: dict[str, tuple[str, ...]] = {}
         for org in utils.supported_orgs:
@@ -103,40 +106,72 @@ class SSL(IFlowalertsAnalyzer):
         if flow.ja3s in malicious_ja3_dict:
             self.set_evidence.malicious_ja3s(twid, flow, malicious_ja3_dict)
 
-    def detect_tls_provider_impersonation(self, twid: str, flow: SSL) -> bool:
-        """Flag a provider claim outside its known domains and networks.
+    @staticmethod
+    def _get_organization_names_in_subject(subject: str) -> str:
+        """
+        only the O and OU fields say who owns the certificate.
 
         Parameters:
-            twid: Detection time window.
-            flow: TLS record containing the server name and certificate subject.
+            subject: the certificate subject.
 
         Returns:
-            Whether a suspected provider impersonation was recorded.
+            the lowercase values of those fields, separated by spaces.
+        """
+        return " ".join(
+            re.findall(
+                r"(?:^|(?<!\\),)\s*(?:O|OU)\s*=\s*([^,]+)", subject, re.I
+            )
+        ).lower()
+
+    def _is_server_of_org(self, server_name: str, ip: str, org: str) -> bool:
+        """
+        Parameters:
+            server_name: lowercase server name without the trailing dot.
+            ip: IP of the server.
+            org: one of the supported organizations.
+
+        Returns:
+            True if the name or the IP is known to belong to the org.
+        """
+        if any(
+            server_name == provider_domain
+            or server_name.endswith(f".{provider_domain}")
+            for provider_domain in self.provider_domains.get(org, ())
+        ):
+            return True
+        if self.whitelist.org_analyzer.is_ip_in_org(ip, org):
+            return True
+        return bool(
+            self.whitelist.org_analyzer.is_domain_in_org(server_name, org)
+        )
+
+    def detect_tls_provider_impersonation(self, twid: str, flow: SSL) -> bool:
+        """
+        alerts when a certificate names a known company, but neither the
+        server name nor the IP belong to it.
+
+        Parameters:
+            twid: the timewindow of the flow.
+            flow: the TLS flow with the server name and certificate subject.
+
+        Returns:
+            True if an evidence was set.
         """
         if not (flow.subject and flow.server_name):
             return False
-        claims = " ".join(
-            re.findall(
-                r"(?:^|(?<!\\),)\s*(?:O|OU)\s*=\s*([^,]+)", flow.subject, re.I
-            )
-        ).lower()
-        domain = flow.server_name.lower().rstrip(".")
+        claimed_names = self._get_organization_names_in_subject(flow.subject)
+        server_name = flow.server_name.lower().rstrip(".")
         for org in utils.supported_orgs:
-            if not re.search(rf"\b{re.escape(org)}\b", claims):
+            if not re.search(rf"\b{re.escape(org)}\b", claimed_names):
                 continue
-            domains = self.provider_domains.get(org, ())
-            if not domains:
+            if not self.provider_domains.get(org):
+                # we have no domains to compare with
                 continue
-            if any(
-                domain == known or domain.endswith(f".{known}")
-                for known in domains
-            ):
+            if self._is_server_of_org(server_name, flow.daddr, org):
                 return False
-            if self.whitelist.org_analyzer.is_ip_in_org(flow.daddr, org):
-                return False
-            if self.whitelist.org_analyzer.is_domain_in_org(domain, org):
-                return False
-            self.set_evidence.tls_provider_impersonation(twid, flow, org)
+            self.set_evidence.set_tls_provider_impersonation_evidence(
+                twid, flow, org
+            )
             return True
         return False
 

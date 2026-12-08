@@ -246,6 +246,8 @@ login_fields_to_slips_fields_map = {
 }
 
 
+# one map for smb_mapping.log, smb_files.log, smb_cmd.log, ntlm.log and
+# dce_rpc.log. the slips_* fields are added by zeek-scripts/smb-logging.zeek
 smb_fields_to_slips_fields_map = {
     "ts": "starttime",
     "uid": "uid",

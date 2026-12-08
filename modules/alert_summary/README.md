@@ -4,8 +4,8 @@ The `AlertSummary` module creates one analyst-facing summary paragraph for each
 Slips alert.
 
 It listens for `new_alert`, loads the correlated evidence that triggered the
-alert, uses the shared `LLM` module to build an analyst summary, and writes the
-result to `output/alerts/alerts_summary.log`.
+alert, uses the shared `llm_proxy` module to build an analyst summary, and
+writes the result to `output/alerts/alerts_summary.log`.
 
 ## What it does
 
@@ -21,9 +21,9 @@ For each alert, the module:
 7. Waits for the matching `llm_response`.
 8. Writes one plain-text paragraph per alert to `output/alerts/alerts_summary.log`.
 
-If the LLM pipeline fails, the module writes a one-line error entry to
-`output/alerts/alerts_summary.log` instead of generating a local fallback
-summary.
+If the LLM pipeline fails, the module writes an error entry (an alert header
+line followed by the reason) to `output/alerts/alerts_summary.log` instead of
+generating a local fallback summary.
 
 The module can also keep a bounded recent-history memory per source/profile.
 When enabled, that history is added to the final analyst-summary prompt as
@@ -57,22 +57,29 @@ Example section in `config/slips.yaml`:
 ```yaml
 alert_summary:
   enabled: false
-  log_verbosity: 2
-  allowed_backends: []
+  log_verbosity: 3
+  allowed_backends: [slips-goldilock]
   llm_temperature: 0.2
   llm_max_tokens: 220
-  llm_response_timeout_seconds: 120
-  history_enabled: false
+  llm_response_timeout_seconds: 300
+  history_enabled: true
   history_max_alerts: 3
   history_max_tokens: 700
   history_patterns_per_alert: 2
 ```
 
+If a key is missing, the config parser uses these defaults instead:
+
+- `log_verbosity: 2`
+- `allowed_backends: []`
+- `llm_response_timeout_seconds: 120`
+- `history_enabled: false`
+
 Configuration reference:
 
 - `enabled`: enables or disables the module.
 - `log_verbosity`: controls how much operational detail is written to
-  `<output-dir>/llm-summary/alert_summary.log`. Use `0` for an empty file,
+  `<output-dir>/alert_summary/alert_summary.log`. Use `0` for an empty file,
   `1` for startup, shutdown, and failures, `2` for per-alert request flow,
   and `3` for prompt-budget and reduction-layer details.
 - `allowed_backends`: preferred runtime-ready LLM backend aliases for this
@@ -82,7 +89,7 @@ Configuration reference:
 - `llm_max_tokens`: output budget for the final analyst paragraph.
 - `llm_response_timeout_seconds`: hard timeout for one in-flight shared-LLM
   request. If set to `0`, the module waits indefinitely. On timeout, the
-  module writes a one-line failure entry to `alerts_summary.log`.
+  module writes a failure entry to `alerts_summary.log`.
 - `history_enabled`: keeps recent prior alert summaries in memory and adds
   them to the final prompt for the same source/profile.
 - `history_max_alerts`: maximum number of prior summarized alerts kept per
@@ -153,6 +160,7 @@ Each request contains:
 - `metadata.timewindow`
 - `metadata.evidence_count`
 - `metadata.grouped_item_count`
+- `metadata.digest_item_count`
 - `metadata.reduction_layer`
 - `metadata.prompt_version`
 
@@ -170,7 +178,7 @@ Analyst summaries are written to:
 Alert-summary operational logs are written to:
 
 ```text
-<output-dir>/llm-summary/alert_summary.log
+<output-dir>/alert_summary/alert_summary.log
 ```
 
 Shared LLM runtime logs are written to:
@@ -184,6 +192,8 @@ layers, request publication, replies, failures, and shutdown handling.
 
 ## Shutdown behavior
 
-The module keeps waiting during shutdown while a shared LLM request is still
-in flight. This prevents the old race where the shared `LLM` module finished
-later and published a reply after `alert_summary` had already exited.
+- The module uses the default module stop rule: during shutdown, it stops once
+  its last loop received no message on `new_alert` or `llm_response`, even if
+  a shared LLM request is still in flight.
+- The unfinished alert and any queued alerts get an error entry in
+  `alerts_summary.log`.
