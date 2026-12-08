@@ -5,6 +5,7 @@ import asyncio
 import json
 from typing import Union, Optional, List
 import re
+from pathlib import Path
 import tldextract
 from slips_files.common.abstracts.iflowalerts_analyzer import (
     IFlowalertsAnalyzer,
@@ -17,8 +18,21 @@ from slips_files.core.flows.zeek import SSL
 
 
 class SSL(IFlowalertsAnalyzer):
-    def init(self):
+    def init(self) -> None:
+        """
+        reads the domains of each known company once, to check certificates
+        against them later.
+        """
         self.classifier = FlowClassifier()
+        self.provider_domains: dict[str, tuple[str, ...]] = {}
+        for org in utils.supported_orgs:
+            path = Path("slips_files/organizations_info") / f"{org}_domains"
+            if path.is_file():
+                self.provider_domains[org] = tuple(
+                    line.strip().lower().rstrip(".")
+                    for line in path.read_text().splitlines()
+                    if line.strip() and not line.lstrip().startswith("#")
+                )
 
     def name(self) -> str:
         return "ssl_analyzer"
@@ -92,45 +106,74 @@ class SSL(IFlowalertsAnalyzer):
         if flow.ja3s in malicious_ja3_dict:
             self.set_evidence.malicious_ja3s(twid, flow, malicious_ja3_dict)
 
-    def detect_incompatible_cn(self, twid, flow):
+    @staticmethod
+    def _get_organization_names_in_subject(subject: str) -> str:
         """
-        Detects if a certificate claims that it's CN (common name) belongs
-        to an org that the domain doesn't belong to
-        """
-        if not flow.subject:
-            return False
+        only the O and OU fields say who owns the certificate.
 
-        org_found_in_cn = ""
+        Parameters:
+            subject: the certificate subject.
+
+        Returns:
+            the lowercase values of those fields, separated by spaces.
+        """
+        return " ".join(
+            re.findall(
+                r"(?:^|(?<!\\),)\s*(?:O|OU)\s*=\s*([^,]+)", subject, re.I
+            )
+        ).lower()
+
+    def _is_server_of_org(self, server_name: str, ip: str, org: str) -> bool:
+        """
+        Parameters:
+            server_name: lowercase server name without the trailing dot.
+            ip: IP of the server.
+            org: one of the supported organizations.
+
+        Returns:
+            True if the name or the IP is known to belong to the org.
+        """
+        if any(
+            server_name == provider_domain
+            or server_name.endswith(f".{provider_domain}")
+            for provider_domain in self.provider_domains.get(org, ())
+        ):
+            return True
+        if self.whitelist.org_analyzer.is_ip_in_org(ip, org):
+            return True
+        return bool(
+            self.whitelist.org_analyzer.is_domain_in_org(server_name, org)
+        )
+
+    def detect_tls_provider_impersonation(self, twid: str, flow: SSL) -> bool:
+        """
+        alerts when a certificate names a known company, but neither the
+        server name nor the IP belong to it.
+
+        Parameters:
+            twid: the timewindow of the flow.
+            flow: the TLS flow with the server name and certificate subject.
+
+        Returns:
+            True if an evidence was set.
+        """
+        if not (flow.subject and flow.server_name):
+            return False
+        claimed_names = self._get_organization_names_in_subject(flow.subject)
+        server_name = flow.server_name.lower().rstrip(".")
         for org in utils.supported_orgs:
-            if org not in flow.subject.lower():
+            if not re.search(rf"\b{re.escape(org)}\b", claimed_names):
                 continue
-
-            # save the org this domain/ip is claiming to belong to,
-            # to use it to set evidence later
-            org_found_in_cn = org
-
-            # check that the ip belongs to that same org
-            if self.whitelist.org_analyzer.is_ip_in_org(flow.daddr, org):
+            if not self.provider_domains.get(org):
+                # we have no domains to compare with
+                continue
+            if self._is_server_of_org(server_name, flow.daddr, org):
                 return False
-
-            # check that the domain belongs to that same org
-            if (
-                flow.server_name
-                and self.whitelist.org_analyzer.is_domain_in_org(
-                    flow.server_name, org
-                )
-            ):
-                return False
-
-        if not org_found_in_cn:
-            # the certificate doesn't claim to belong to any of slips known
-            # orgs
-            return False
-
-        # found one of our supported orgs in the cn but
-        # it doesn't belong to any of this org's
-        # domains or ips
-        self.set_evidence.incompatible_cn(twid, flow, org_found_in_cn)
+            self.set_evidence.set_tls_provider_impersonation_evidence(
+                twid, flow, org
+            )
+            return True
+        return False
 
     async def wait_for_new_flows_or_timeout(self, timeout: float):
         """
@@ -269,6 +312,6 @@ class SSL(IFlowalertsAnalyzer):
             )
             self.check_self_signed_certs(twid, flow)
             self.detect_malicious_ja3(twid, flow)
-            self.detect_incompatible_cn(twid, flow)
+            self.detect_tls_provider_impersonation(twid, flow)
             self.detect_doh(twid, flow)
             self.detect_cn_url_mismatch(twid, flow)

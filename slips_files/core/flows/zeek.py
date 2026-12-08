@@ -145,13 +145,36 @@ class HTTP(BaseFlow):
     resp_mime_types: str
     resp_fuids: str
 
+    sport: int | str = ""
+    dport: int | str = ""
+    trans_depth: int | str = ""
+    orig_mime_types: list[str] | str = ""
+    orig_fuids: list[str] | str = ""
+    request_content_type: str = ""
+    response_content_type: str = ""
+    request_content_encoding: str = ""
+    response_content_encoding: str = ""
+    request_headers_complete: bool | str = False
+    response_headers_complete: bool | str = False
+
     ground_truth_label: str = ""
     detailed_ground_truth_label: str = ""
 
     type_: str = field(default="http")
 
     def __post_init__(self) -> None:
-        pass
+        """
+        zeek tab logs write "(empty)" for a header with no value, we turn it
+        back into an empty string
+        """
+        for header_field in (
+            "request_content_type",
+            "response_content_type",
+            "request_content_encoding",
+            "response_content_encoding",
+        ):
+            if getattr(self, header_field) == "(empty)":
+                setattr(self, header_field, "")
 
 
 @dataclass(kw_only=True)
@@ -459,7 +482,21 @@ class Weird(BaseFlow):
     name: str
     addl: str
 
+    record_id: str = ""
     type_: str = field(default="weird")
+
+    def __post_init__(self) -> None:
+        """
+        gives this line its own id. a weird line has the uid of its
+        connection, and without this it replaces the http or other flow saved
+        with the same uid.
+        """
+        if not self.record_id:
+            fields_as_json = json.dumps(
+                asdict(self), sort_keys=True, default=str
+            )
+            fields_hash = hashlib.sha256(fields_as_json.encode()).hexdigest()
+            self.record_id = f"{self.uid}:weird:{fields_hash[:32]}"
 
 
 @dataclass(kw_only=True)

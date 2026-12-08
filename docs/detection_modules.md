@@ -168,6 +168,49 @@ tr:nth-child(even) {
 
 </table>
 
+## Connections outside the local subnet
+
+`conn_analyzer` checks for connections that use private IP addresses outside the monitored subnet.
+
+What is checked:
+
+- DNS queries on UDP port 53 are checked by `flow_alerts` instead, so one connection is not reported twice.
+- Known DNS servers on port 53, and special addresses such as multicast, loopback and link-local, are skipped.
+- TCP connections are skipped if Slips did not see [who started them](flow_alerts.md#tcp-direction-when-capture-starts-during-an-existing-connection).
+- Connections from an IP to itself are skipped.
+
+For a connection from A to B, Slips creates two linked `DIFFERENT_LOCALNET` evidence:
+
+| Host | Severity | Why |
+| --- | --- | --- |
+| A, the source | High | A started the connection. |
+| B, the destination | Info | B only received it, so this adds no points to B's score. |
+
+- Each evidence is saved in its own host's profile, and both point to the same flow.
+- The severity depends on who started the connection, not on which address is outside the subnet.
+- Example: with local subnet `192.168.0.0/16`, an ICMP flow from `10.0.2.2` to `10.0.2.15` gives high evidence for `10.0.2.2` and info evidence for `10.0.2.15`.
+- The description says which host started or received the connection, and which addresses are outside the subnet.
+- For ICMP, the description shows the type and code, not ports.
+
+Which subnet is used in live capture:
+
+- Slips uses the subnet that was active when the flow was captured, even if the flow is processed later.
+- Slips reads the network settings every few seconds, so the first packets after a network change can be older than the new settings.
+- Slips uses the new settings for such a packet only if all of these are true:
+  - The new settings were saved at most 10 seconds after the packet.
+  - The packet does not match the previous settings.
+  - The packet's IP and MAC match the interface's own address, or the new gateway with the other side inside the new subnet.
+- Having the same private address range is not enough to switch to the new settings.
+- Slips remembers up to 10 recent network changes.
+- Device IP changes and saved host information use the same rule.
+
+Which subnet is used for PCAPs and Zeek logs:
+
+- A private range from `parameters.client_ips`, if you set one.
+- Otherwise, the range of the first private source address Slips sees.
+- A recording can contain more than one private network, so this evidence alone does not prove an attack.
+- Slips does not change evidence saved by older runs. Analyze the capture again into a new output directory to get new results.
+
 ## Long connections
 
 `conn_analyzer` checks non-ICMP unicast flows against `long_connection_threshold`.
@@ -185,6 +228,37 @@ outgoing reputation reports. Subnet-specific broadcast classification stays
 with the capturing peer, which knows the original subnet and Ethernet data.
 Catch-up storage and bootstrap also exclude explicit ICMP duration findings.
 These checks run in module workers and add no core capture/profiling work.
+
+## Device IP changes across networks
+
+This part applies to live interface capture:
+
+- For each network you join, `conn_analyzer` remembers the first private IPv4 address of each MAC.
+- A network is recognized by its router and IPv4 subnets.
+- If you move from home Wi-Fi to a hotspot, or come back to home Wi-Fi, Slips starts learning again.
+- Addresses learned on other networks or in earlier runs are not compared.
+- A DNS server change alone does not make Slips start again.
+- Flows processed late are compared with the network that was active when they were captured.
+
+When evidence is created:
+
+- The same MAC uses a different IPv4 address on the same network: `DEVICE_CHANGING_IP`, medium threat, 80% confidence.
+- No evidence if both addresses are assigned by your system to the monitored interface itself.
+- The gateway is never reported.
+
+When the older check is used instead (see [Devices changing IPs](flow_alerts.md#devices-changing-ips)):
+
+- Slips analyzes a PCAP or Zeek logs.
+- The address is outside the current subnets.
+- Slips has no usable network settings for the flow.
+
+Memory limits (the least recently used entries are removed first):
+
+- 4096 remembered devices.
+- 8192 seen MAC and IP pairs.
+- 64 networks.
+
+Slips does not remove evidence it already saved.
 
 ## Bruteforcing Module
 
@@ -491,26 +565,10 @@ DisabledAlerts:
   disabled_detections: [CONNECTION_WITHOUT_DNS]
 ```
 
-Use the uppercase `EvidenceType` names listed in the comments above this
-setting in `config/slips.yaml`. Legacy CamelCase names remain accepted. The
-setting is applied when a Slips run starts, so restart Slips after changing it.
-
-
-Supported detections are:
-
-
-ARPScan, ARP-outside-localnet, UnsolicitedARP, MITM-ARP-attack, SSHSuccessful,
-LongConnection, MultipleReconnectionAttempts,
-ConnectionToMultiplePorts, InvalidCertificate, UnknownPort, Port0Connection,
-ConnectionWithoutDNS, DNSWithoutConnection,
-MaliciousJA3, DataExfiltration, SelfSignedCertificate, VerticalPortscan,
-HorizontalPortscan, Password_Guessing, MaliciousFlow,
-SuspiciousUserAgent, multiple_google_connections, NETWORK_gps_location_leaked,
- Command-and-Control-channels-detection,
-ThreatIntelligenceBlacklistDomain, ThreatIntelligenceBlacklistIP,
-MaliciousDownloadedFile, DGA, MaliciousSSLCert, YoungDomain, MultipleSSHVersions
-DNS-ARPA-Scan, SMTPLoginBruteforce, BadSMTPLogin,
-IncompatibleUserAgent, ICMP-Timestamp-Scan, ICMP-AddressScan, ICMP-AddressMaskScan
+- Use the names listed in the comments above this setting in `config/slips.yaml`.
+- Capital letters, `_` and `-` don't matter: `ConnectionWithoutDNS` also works.
+- Names that don't match any evidence type are ignored.
+- Restart Slips after changing the setting.
 
 
 ## Threat Intelligence Module
@@ -916,6 +974,10 @@ Available keywords for Microsoft: ('microsoft', 'windows', 'nt')
 
 Available keywords for Android: ('android', 'google')
 
+- OS keywords only match whole words, so the `nt` inside `Macintosh` is not read as Windows NT.
+- The evidence description shows the OS and browser names as written, for example `OS X`.
+- Chrome and HeadlessChrome on macOS are not reported just because the OS type is `Macintosh`.
+
 ### Multiple user agents
 
 Slips stores the MAC address and vendor of every IP it sees
@@ -949,14 +1011,91 @@ an evidence with threat_level low
 
 ### Non-HTTP connections on port 80
 
-Slips detects established connections on port 80 that are not using HTTP
-using zeek's conn.log flows
+Slips checks established TCP connections to destination port 80 that exchanged data.
 
-if slips finds a flow using destination port 80 and the 'service' field
-in conn.log isn't set to 'http', if means zeek didnt recognize that flow as http.
-Slips makes sure no matching flows were detected as HTTP by zeek
-within 5 mins before or after the given flow. if not, slips sets an evidence saying
-"non http established conn on port 80"
+No `NON_HTTP_PORT_80_CONNECTION` evidence is created if any of these is true:
+
+- The `service` field in `conn.log` contains `http`, also combined, for example `http,ssl`.
+- Zeek has an HTTP record with the **same connection UID**. An empty `service` field does not mean the traffic is not HTTP.
+- Zeek saw HTTP between the same source and destination within 5 minutes before or after the connection.
+
+How the waiting works:
+
+- Slips waits up to 5 minutes for more flows, or until all input is processed, and then checks again.
+- Slips does not search through all stored flows for this.
+
+Example: Zeek can log an HTTP request with the unusual method `Get` and leave `service` empty. This is still HTTP, so it can create `WEIRD_HTTP_METHOD` but not `NON_HTTP_PORT_80_CONNECTION`.
+
+Slips does not change evidence saved by older runs. Analyze the capture again to get new results.
+
+
+### Executable HTTP downloads
+
+`EXECUTABLE_MIME_TYPE` is created when Zeek sees an executable file type in an HTTP response.
+
+- Threat level **medium**, confidence **100%**.
+- One evidence for the downloading host and one for the server, each adding 0.5 to that host's score.
+- Matched types include `application/x-dosexec`, `application/x-msdownload` and `application/octet-stream`.
+- Older versions used low threat. Saved evidence keeps its old level until you analyze the capture again.
+
+### HTTP Host and binary content checks
+
+Slips checks every HTTP request and response pair. One pair can create more than one of these evidence:
+
+| Evidence type | Created when | Threat | Reported host |
+| --- | --- | --- | --- |
+| `HTTP_IP_HOST` | The `Host` header is an IPv4 or `[IPv6]` address, with or without a port, instead of a domain. | Info | Client |
+| `HTTP_BINARY_POST_WITHOUT_CONTENT_TYPE` | A POST has a body that Zeek identifies as binary, and no `Content-Type` value. | Medium | Client |
+| `HTTP_BINARY_RESPONSE_AS_HTML` | The server says `text/html`, but Zeek identifies the response body as binary. | Medium | HTTP server |
+
+Why these matter, and when they can be normal:
+
+- `HTTP_IP_HOST` helps to find direct communication with an IP. Routers, monitoring tools and other normal programs also do this, so it does not mean there is an attack.
+- A binary upload without a `Content-Type` hides what is being sent.
+- A binary file sent as a web page can be a hidden download.
+- For `HTTP_BINARY_RESPONSE_AS_HTML`, the client is listed as the other host, and is not blamed for the server's header.
+
+What counts as binary:
+
+- Only the file types Zeek detects (`orig_mime_types` and `resp_mime_types`). Slips does not read the file or the packet content.
+- Executables, `application/octet-stream`, common archives, PDF, common image formats, MP3 and MP4.
+- Unknown types, plain text, SVG and other types are not treated as binary.
+
+Slips loads `zeek-scripts/http-content-headers.zeek` when it starts Zeek. The script adds these fields to `http.log`:
+
+| Zeek field | Meaning |
+| --- | --- |
+| `slips_request_content_type` / `slips_response_content_type` | The `Content-Type` that was really sent. Empty means no type was sent. |
+| `slips_request_headers_complete` / `slips_response_headers_complete` | Zeek saw the end of the headers. Slips reports a missing `Content-Type` only when this is true. |
+| `slips_request_content_encoding` / `slips_response_content_encoding` | The `Content-Encoding` that was sent. The two binary checks are skipped unless it is empty or `identity`, so compressed pages are not reported. |
+
+- Only the main headers of the request and of the final response are kept. Headers of attached parts and replies like `100 Continue` are ignored.
+- Each header value is cut at 256 bytes.
+- The evidence saves the request number, because many HTTP requests can share one connection UID.
+
+Limits:
+
+- Normal Zeek logs do not have these new fields. Analyze the capture again with Slips' Zeek scripts to get them. Opening an old output folder cannot add them.
+- If Zeek cannot tell the type of a binary body, the two binary checks cannot see it.
+- A missing file type or file hash in a log does not prove the body was binary or that the header was missing.
+
+All three checks are on by default.
+
+
+## SMB Analyzer Module
+
+`smb_analyzer` uses Zeek's records to detect:
+
+- Scanning, and access to many shares.
+- Share paths that repeatedly name a different server.
+- Possible spreading between computers.
+- SMB connections to external servers.
+- Large sessions and files, and suspicious transfers.
+- An executable written to a share, followed by a service request.
+- Failed logins.
+- Many file changes in a short time.
+
+See [SMB behavior detection](smb_detection.md) for the rules, confidence, settings, memory limits and what this module cannot see.
 
 
 ## Leak Detector Module
@@ -998,13 +1137,12 @@ never invents a flow UID. When profiling has not stored the connection yet, the
 web resolves the saved packet metadata after that flow becomes available;
 ambiguous matches remain unlinked.
 
-A validated JSON reply to an `ip-api.com/json` or `pro.ip-api.com/json` lookup is
-recorded as **IP Geolocation Response**, with informational severity. This records
-IP-derived coordinates returned by the service. Latitude and longitude matches
-in the same response produce one observation. Coordinate uploads, unrelated HTTP
-responses and unverified payloads retain the normal coordinate-pattern detection.
-Matching and enrichment run in the leak detector and web workers; the capture and
-profiler paths perform no packet lookup for this feature.
+`IP_GEOLOCATION_RESPONSE` (**IP Geolocation Response**) is info evidence for a location lookup:
+
+- It is created when a packet with coordinates is a successful JSON reply from `ip-api.com/json` or `pro.ip-api.com/json`.
+- The coordinates are the service's estimate for the queried IP, not a GPS position sent by a device.
+- It is saved on the host that asked, with the queried IP, latitude and longitude. One reply creates one evidence.
+- All other packets with coordinates, including uploads, still create `NETWORK_GPS_LOCATION_LEAKED`.
 
 
 

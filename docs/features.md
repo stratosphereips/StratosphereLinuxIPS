@@ -30,7 +30,7 @@ The detection techniques are:
 - SMTP login bruteforce
 - DNS ARPA Scans
 - Multiple SSH versions
-- Incompatible CN
+- TLS provider impersonation
 - Weird HTTP methods
 - Non-SSL connections on port 443
 - Connection to private IPs
@@ -46,20 +46,15 @@ The details of each detection follows.
 
 
 ### Long Connections
-Detect connections that are long, except the multicast connections.
+Detects long connections. ICMP, ICMPv6, broadcast and multicast traffic are skipped.
 
 By defualt, A connection in considered long if it exceeds 1500 seconds (25 Minutes).
 
 This threshold can be changed ```config/slips.yaml``` by changing the value of  ```long_connection_threshold```
 
-### Incompatible CN
+### TLS provider impersonation
 
-Zeek logs each Certificate CN in ssl.log
-
-When slips enccounters a cn that claims to belong to any of Slips supported orgs (Google, Microsoft, Apple or Twitter)
-Slips checks if the destination address or the destination server name belongs to these org.
-
-If not, slips generates an alert.
+The old "Incompatible CN" detection is now `TLS_PROVIDER_IMPERSONATION`. See [how it works](flow_alerts.md#certificate-organization-and-capture-dates).
 
 
 ### CN URL Mismatch
@@ -117,51 +112,20 @@ Slips alerts when 3+ invalid SMTP login attempts occurs within 10s
 ### Connection to private IPs
 
 
-Slips detects when a private IP is connected to another private IP with threat level info.
+Slips detects connections from a private IP to another private IP, with threat level info.
 
-But it skips this alert when it's a DNS or a DHCP connection on port
-53, 67 or 68 UDP to the gateway IP.
-
-Slips also skips this alert for DNS traffic on port 53 and for DHCPv6 traffic
-on ports 546 and 547. When Slips sees a private DNS flow in the analyzed
-traffic, it records that destination address as a DNS server and prints it to
-the display and to slips.log.
+- ICMP, mDNS, broadcast, multicast and DHCP traffic are skipped.
+- DNS traffic is skipped when it goes to or from your DNS server on port 53, or Zeek identifies it as DNS. Using port 53 alone is not enough.
+- See [Connection to private IPs](flow_alerts.md#connection-to-private-ips) for the details.
 
 
 ### Connection to private IPs outside the current local network
 
-Slips detects the currently used local network and alerts if it find a
-connection to/from a private IP that doesn't belong to it.
+Slips detects connections that use a private IP outside the current local network.
 
-For example if the currently used local network is: 192.168.1.0/24
-
-and slips sees a forged packet going from 192.168.1.2 to 10.0.0.1, it will alert
-
-Slips detects the current local network by using the local network of the private
-ips specified in ```client_ips``` parameter in ```slips.yaml```
-
-If no IPs are specified, slips uses the local network of the first private source ip
-found in the traffic.
-
-This threat level of this detection is low if the source ip is the one outside of local network
-because it's unlikely.
-and high if the destination ip is the one outside of local network.
-
-
-Slips ignores evidence of this type when the destination IP is a private IP outside of local network and is
-communicating on port 53/UDP. Slips marks that destination address as the DNS server as soon as it sees a private
-DNS flow in `dns.log` and prints `Detected DNS server by traffic heuristic: <ip>` to the display and `slips.log`.
-The same heuristic applies to private IPv4 and IPv6 DNS servers. this is likely a DNS misconfiguration hence a FP.
-
-Slips also ignores this evidence when the checked IP is one of the DNS
-servers detected from the analyzed DNS traffic and the matching DNS server
-port is 53. This applies to both IPv4 and IPv6 resolver addresses and
-covers requests sent to the resolver and replies coming back from it.
-
-For `CONNECTION_TO_PRIVATE_IP`, Slips suppresses DHCPv6 traffic on ports 546
-and 547. This avoids false positives when the same local network device
-provides both DNS and DHCPv6 services but answers with a different IPv6
-address, such as a link-local address.
+- The source host gets high threat evidence, and the destination host gets info evidence.
+- Known DNS servers on port 53 are skipped.
+- See [Connection to private IPs outside the current local network](flow_alerts.md#connection-to-private-ips-outside-the-current-local-network) for the details.
 
 
 ### Weird HTTP methods
@@ -188,15 +152,15 @@ Here's how it works
 
 ## Non-HTTP connections on port 80.
 
-Slips detects established connections on port 80 that are not using SSL
-using zeek's conn.log flows.
+Slips checks established TCP connections to destination port 80 that exchanged data.
 
-if slips finds a flow using destination port 80 and the 'service' field
-in conn.log isn't set to 'http', it sets and evidence.
+No evidence is created if any of these is true:
 
-If a flow without http as a service is found, slips first checks past and future flows from the
-same src ip + dst ip + port to see if there's a flow with http as a service, if there is, slips ignores the alert.
-This is done to avoid FPs coming from zeek.
+- Zeek recognized the connection as HTTP.
+- Zeek has an HTTP record with the same connection UID, even if `conn.log` shows no service.
+- Zeek saw HTTP between the same source and destination within 5 minutes.
+
+Unusual HTTP methods can still create their own evidence. See [Non-HTTP connections on port 80](detection_modules.md#non-http-connections-on-port-80) for how Slips waits and checks again.
 
 
 ### Connections without DNS resolution
@@ -213,6 +177,10 @@ This detection will ignore certain IP addresses for which a connection without D
 - Multicast IPs
 - Broadcast IPs only if they are private
 - Well known organizations
+- Working DNS servers on UDP or TCP port 53, even if Zeek did not label the connection as DNS:
+  - DNS servers set on your system, and servers seen answering with `NOERROR` or `NXDOMAIN`.
+  - Other services on the same IP are still checked.
+  - See [Connections without DNS resolution](flow_alerts.md#connections-without-dns-resolution) for the time and memory limits.
 
 
 DNS resolutions of well known orgs might be done using DoH, in this case, slips
@@ -231,10 +199,12 @@ of the docs for info on how slips detects DoH.
 
 ### Successful SSH connections
 
-Slips detects successful SSH connections using 2 ways
+Slips detects successful SSH connections in two ways:
 
-1. Using Zeek. Zeek logs successful SSH connection to ssh.log by default
-2. if all bytes sent in a SSH connection is more than 4290 bytes
+1. Zeek's `ssh.log` says the login succeeded.
+2. Zeek does not know the result, and the connection moved more than 4290 bytes (`ssh_succesful_detection_threshold`).
+
+If Zeek says the login failed, no successful login evidence is created, whatever the size.
 
 ### DNS resolutions without a connection
 
@@ -287,7 +257,35 @@ Slips considers an IP belongs to an org if:
 
 Otherwise, Slips triggers and "unknown port" evidence.
 
-For example, even though 5223/TCP isn't a well known port, Apple uses it in Apple Push Notification Service (APNS).
+After a host is detected scanning:
+
+- Its failed connections no longer create unknown port evidence.
+- Its established connections are still checked, so a scan does not hide other services.
+- Example: a host that scans TCP 445 and then opens a TLS connection to an unknown TCP port 9001 gets both scan evidence and unknown port evidence.
+
+In live capture, Slips also skips high UDP ports (49152–65535) between your computer and another Apple device when all of these are true:
+
+- The other device is in your current subnet.
+- Zeek recorded two different MAC addresses, and the destination MAC is not the gateway.
+- Both MAC addresses belong to Apple, based on Slips' offline MAC list.
+
+Notes about MAC vendors:
+
+- If the MAC vendor is the only sign that a port belongs to an organization, both sides must match it.
+- This does not mean both devices belong to the same person.
+- Private Wi-Fi addresses can hide the vendor. In that case Slips still reports the port.
+
+Apple ports follow [Apple's list of TCP and UDP ports](https://support.apple.com/en-hk/103229):
+
+- Known for any host: fixed services such as APNs (TCP 5223 and 2197), Remote Desktop, Classroom, AirPlay, Bonjour, printing and device pairing (TCP 62078).
+- Known only when the traffic matches Apple (see the checks above):
+  - TCP 8000–8999 and 42000–42999.
+  - UDP 3478–3497 and 16384–16472.
+  - TCP and UDP 49152–65535.
+- TCP and UDP are listed separately. Knowing TCP 5223 does not make UDP 5223 known.
+- High ports on other hosts are still reported.
+- These lists are not a whitelist. All other detections still run.
+- Slips loads changed port files when it starts, so restart it after updating them.
 
 The threat level of this evidence depends on the state of hte flow. established connections have higher threat levels.
 
@@ -335,11 +333,13 @@ Check  []() section for more info #todo
 
 When the DNS server fails to resolve a domain, it responds back with NXDOMAIN code.
 
-To detect DGA, Slips will count the amount of NXDOMAINs met in the DNS traffic of each source IP.
+Slips counts the different domain names that failed to resolve, for each source IP in each time window.
 
-Then we alert when there is 10 or more NXDOMAINs.
-
-Every 10,15,20 ..etc slips generates an evidence.
+- The same name asked again, or with a `.lan` ending added, counts once.
+- Local service discovery names, reverse lookups, `.local` and `.invalid` names are not counted.
+- Evidence is created at 10 different names, and again at 15, 20 and every 5 more.
+- A reported name is not counted again in the same time window. Slips forgets the names when the window closes.
+- DNS filtering that answers NXDOMAIN for blocked domains can also cause this evidence.
 
 ### Connection to multiple ports
 
@@ -689,26 +689,10 @@ DisabledAlerts:
   disabled_detections: [CONNECTION_WITHOUT_DNS]
 ```
 
-Use the uppercase `EvidenceType` names listed in the comments above this
-setting in `config/slips.yaml`. Legacy CamelCase names remain accepted. The
-setting is applied when a Slips run starts, so restart Slips after changing it.
-
-
-Supported detections are:
-
-
-ARPScan, ARP-outside-localnet, UnsolicitedARP, MITM-ARP-attack, SSHSuccessful,
-LongConnection, MultipleReconnectionAttempts,
-ConnectionToMultiplePorts, InvalidCertificate, UnknownPort, Port0Connection,
-ConnectionWithoutDNS, DNSWithoutConnection,
-MaliciousJA3, DataExfiltration, SelfSignedCertificate, PortScanType1,
-PortScanType2, Password_Guessing, MaliciousFlow,
-SuspiciousUserAgent, multiple_google_connections, NETWORK_gps_location_leaked,
- Command-and-Control-channels-detection,
-ThreatIntelligenceBlacklistDomain, ThreatIntelligenceBlacklistIP,
-MaliciousDownloadedFile, DGA, MaliciousSSLCert, YoungDomain, MultipleSSHVersions
-DNS-ARPA-Scan, SMTPLoginBruteforce, BadSMTPLogin,
-IncompatibleUserAgent, ICMP-Timestamp-Scan, ICMP-AddressScan, ICMP-AddressMaskScan
+- Use the names listed in the comments above this setting in `config/slips.yaml`.
+- Capital letters, `_` and `-` don't matter: `ConnectionWithoutDNS` also works.
+- Names that don't match any evidence type are ignored.
+- Restart Slips after changing the setting.
 
 
 ### Threat Intelligence Module

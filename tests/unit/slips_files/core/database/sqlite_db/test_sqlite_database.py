@@ -17,6 +17,7 @@ from tests.module_factory import ModuleFactory
 from slips_files.core.flows.zeek import (
     Conn,
     HTTP,
+    Weird,
 )
 
 
@@ -1073,3 +1074,37 @@ def test_find_packet_flow_rejects_invalid_packet_or_missing_schema(
             )
             is None
         )
+
+
+def test_weird_flow_does_not_replace_the_http_flow(db: SQLiteDB) -> None:
+    """zeek logs a weird line with the same uid as the http request."""
+    _factory = ModuleFactory()
+    connection = {
+        "starttime": "1.0",
+        "uid": "Cabc",
+        "saddr": "192.0.2.1",
+        "daddr": "198.51.100.1",
+    }
+    http_flow = HTTP(
+        **connection,
+        method="Get",
+        host="example.com",
+        uri="/",
+        version=1,
+        user_agent="agent",
+        request_body_len=0,
+        response_body_len=0,
+        status_code="200",
+        status_msg="OK",
+        resp_mime_types="",
+        resp_fuids="",
+    )
+    weird_flow = Weird(**connection, name="unknown_HTTP_method", addl="Get")
+
+    db.add_altflow(http_flow, "profile_192.0.2.1", "timewindow1")
+    db.add_altflow(weird_flow, "profile_192.0.2.1", "timewindow1")
+
+    assert db.get_altflow_from_uid("Cabc")["type_"] == "http"
+    saved_weird_flow = db.get_altflow_from_uid(weird_flow.record_id)
+    assert saved_weird_flow["type_"] == "weird"
+    assert saved_weird_flow["uid"] == "Cabc"

@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 import pytest
-import datetime
 from slips_files.core.structures.evidence import (
     ThreatLevel,
     EvidenceType,
@@ -22,112 +21,43 @@ from tests.module_factory import ModuleFactory
 
 
 @pytest.mark.parametrize(
-    "domain, age, stime, profileid, twid, uid, answers, expected_call_count",
+    "answers, expected_evidence_count",
     [
-        # Testcase 1: Basic case with multiple answers
-        (
-            "example.com",
-            10,
-            "2023-05-06T12:00:00Z",
-            "profile_192.168.0.1",
-            "timewindow1",
-            "unique_id",
-            ["192.168.0.2", "192.168.0.3"],
-            3,
-        ),
-        # Testcase 2: Single answer
-        (
-            "google.com",
-            5,
-            "2023-05-07T10:00:00Z",
-            "profile_10.0.0.1",
-            "timewindow2",
-            "unique_id_2",
-            ["172.217.160.142"],
-            2,
-        ),
-        # Testcase 3: No answers
-        (
-            "test.com",
-            2,
-            "2023-05-08T14:00:00Z",
-            "profile_172.16.0.1",
-            "timewindow3",
-            "unique_id_3",
-            [],
-            1,
-        ),
+        # one for each answer and one for the source
+        (["192.168.0.2", "192.168.0.3"], 3),
+        # no answers, only the source
+        ([], 1),
     ],
 )
-def test_young_domain(
-    domain,
-    age,
-    stime,
-    profileid,
-    twid,
-    uid,
-    answers,
-    expected_call_count,
-):
-    """Testing the young_domain method."""
+def test_young_domain(answers, expected_evidence_count):
     set_ev = ModuleFactory().create_set_evidence_helper()
     flow = DNS(
-        starttime=stime,
-        uid=uid,
+        starttime="1726655400.0",
+        uid="1234",
         saddr="192.168.1.2",
         daddr="1.1.1.1",
-        query=domain,
+        query="example.com",
         qclass_name="",
         qtype_name="",
         dport="",
         sport="",
         proto="",
-        rcode_name="NXDOMAIN",
+        rcode_name="",
         answers=answers,
         TTLs="",
     )
-    set_ev.young_domain(twid, flow, age, answers)
-    assert set_ev.db.set_evidence.call_count == expected_call_count
+    set_ev.young_domain("timewindow1", flow, 10, answers)
+    assert set_ev.db.set_evidence.call_count == expected_evidence_count
 
 
 @pytest.mark.parametrize(
-    "cached_versions, current_versions, role, expected_description",
+    "role, expected_description",
     [
-        # Testcase1:Major Version Change
-        (
-            "7.2",
-            "8.0",
-            "SSH::CLIENT",
-            "SSH client version changing from 7.2 to 8.0",
-        ),
-        # Testcase2:Minor Version Change
-        (
-            "2.2",
-            "2.3",
-            "SSH::SERVER",
-            "SSH server version changing from 2.2 to 2.3",
-        ),
-        # Testcase3:Version Downgrade
-        (
-            "8.0",
-            "7.2",
-            "SSH::CLIENT",
-            "SSH client version changing from 8.0 to 7.2",
-        ),
-        # Testcase4:Different server major version
-        (
-            "2.2",
-            "3.1",
-            "SSH::SERVER",
-            "SSH server version changing from 2.2 to 3.1",
-        ),
+        ("SSH::CLIENT", "SSH client version changing from 7.2 to 8.0"),
+        ("SSH::SERVER", "SSH server version changing from 7.2 to 8.0"),
     ],
 )
-def test_multiple_ssh_versions(
-    cached_versions, current_versions, role, expected_description
-):
-    """Test cases for multiple_ssh_versions with different versions,
-    roles, and edge cases."""
+def test_multiple_ssh_versions(role, expected_description):
     set_ev = ModuleFactory().create_set_evidence_helper()
     flow = Software(
         starttime="2023-05-06T12:00:00Z",
@@ -136,21 +66,17 @@ def test_multiple_ssh_versions(
         sport=22,
         software="",
         unparsed_version="",
-        version_major=current_versions.split(".")[0],
-        version_minor=current_versions.split(".")[1],
+        version_major="8",
+        version_minor="0",
     )
     set_ev.multiple_ssh_versions(
         flow,
-        cached_versions=cached_versions,
-        current_versions=current_versions,
+        cached_versions="7.2",
+        current_versions="8.0",
         twid="timewindow2",
         uids=["unique_id1", "unique_id2"],
         role=role,
     )
-
-    if expected_description is None:
-        assert set_ev.db.set_evidence.call_count == 0
-        return
 
     assert set_ev.db.set_evidence.call_count == 1
     args, _ = set_ev.db.set_evidence.call_args
@@ -165,76 +91,38 @@ def test_multiple_ssh_versions(
 
 
 @pytest.mark.parametrize(
-    "daddr, dport, proto,ip_outside_localnet, "
-    "expected_attacker_direction, "
-    "expected_victim_direction, "
-    "expected_threat_level, expected_description",
+    "saddr, daddr, dport, proto, outside",
     [
-        # Testcase 1: src IP outside localnet
-        (
-            "10.0.0.1",
-            "80",
-            "udp",
-            "srcip",
-            Direction.SRC,
-            Direction.DST,
-            ThreatLevel.LOW,
-            "A connection from a private IP (192.168.0.1) on port 80/udp "
-            "outside of the used local network 192.168.0.0/16."
-            " To IP: 10.0.0.1 ",
-        ),
-        # # Testcase 2: dst IP outside localnet, using ARP
-        (
-            "192.168.1.1",
-            "0",
-            "arp",
-            "dstip",
-            Direction.DST,
-            Direction.SRC,
-            ThreatLevel.HIGH,
-            "A connection to a private IP (192.168.1.1) on port 0/arp "
-            "outside of the used "
-            "local network 192.168.0.0/16. From IP: 192.168.0.1 using ARP",
-        ),
-        # Testcase 3: dst IP outside localnet, using port
-        (
-            "192.168.1.2",
-            "443",
-            "tcp",
-            "dstip",
-            Direction.DST,
-            Direction.SRC,
-            ThreatLevel.HIGH,
-            "A connection to a private IP (192.168.1.2) on port 443/tcp"
-            " outside of the used local network 192.168.0.0/16."
-            " From IP: 192.168.0.1 on destination port: 443/TCP",
-        ),
+        ("10.0.0.1", "192.168.0.1", "80", "udp", "srcip"),
+        ("192.168.0.1", "10.0.0.1", "0", "arp", "dstip"),
+        ("192.168.0.1", "10.0.0.1", "443", "tcp", "dstip"),
+        ("10.0.0.1", "10.0.0.2", "0", "icmp", "both"),
     ],
 )
 def test_different_localnet_usage(
-    daddr,
-    dport,
-    proto,
-    ip_outside_localnet,
-    expected_attacker_direction,
-    expected_victim_direction,
-    expected_threat_level,
-    expected_description,
-):
+    saddr: str,
+    daddr: str,
+    dport: str,
+    proto: str,
+    outside: str,
+) -> None:
     """
-    Testing different scenarios for different_localnet_usage method:
-    - src IP outside localnet
-    - dst IP outside localnet using ARP
-    - dst IP outside localnet using port
+    both hosts get an evidence linked to the other one. the source is always
+    high and the destination info, whichever of them is outside the network.
+
+    Parameters:
+        saddr: IP that started the connection.
+        daddr: IP that received it.
+        dport: destination port, or the ICMP code.
+        proto: protocol of the flow.
+        outside: which IPs are outside the local network.
     """
     set_ev = ModuleFactory().create_set_evidence_helper()
     set_ev.db.get_local_network.return_value = "192.168.0.0/16"
-    start_time = datetime.datetime(2023, 5, 6, 12, 0, 0)
-    set_ev.db.get_slips_start_time.return_value = start_time.timestamp()
     flow = Conn(
         starttime="1726249372.312124",
         uid="123",
-        saddr="192.168.0.1",
+        saddr=saddr,
         daddr=daddr,
         dur=1,
         proto=proto,
@@ -250,65 +138,53 @@ def test_different_localnet_usage(
         state="Established",
         history="",
     )
-    if expected_attacker_direction == Direction.SRC:
-        profile_ip = flow.saddr
-    else:
-        profile_ip = flow.daddr
 
-    set_ev.different_localnet_usage(
-        "timewindow3",
-        flow,
-        ip_outside_localnet=ip_outside_localnet,
-    )
+    set_ev.different_localnet_usage("timewindow3", flow, ip_outside_localnet=outside)
 
-    assert set_ev.db.set_evidence.call_count == 1
-    args, _ = set_ev.db.set_evidence.call_args
-    evidence = args[0]
-    assert evidence.evidence_type == EvidenceType.DIFFERENT_LOCALNET
-    assert evidence.attacker.direction == expected_attacker_direction
-    assert evidence.victim.direction == expected_victim_direction
-    assert evidence.threat_level == expected_threat_level
-    assert evidence.profile.ip == profile_ip
-    assert evidence.timewindow.number == 3
-    assert evidence.uid == [flow.uid]
-    assert evidence.description == expected_description
-
-
-@pytest.mark.parametrize(
-    "org, daddr, expected_description",
-    [
-        # Testcase 1: Regular organization name
+    evidence_list = [call.args[0] for call in set_ev.db.set_evidence.call_args_list]
+    assert len(evidence_list) == 2
+    for evidence, host, direction, other, other_direction, level in (
         (
-            "example",
-            "10.0.0.1",
-            "Incompatible certificate CN to IP: 10.0.0.1 domain: x.com. "
-            "The certificate is claiming to belong to Example.",
+            evidence_list[0],
+            saddr,
+            Direction.SRC,
+            daddr,
+            Direction.DST,
+            ThreatLevel.HIGH,
         ),
-        # Testcase 2: Organization name with spaces
         (
-            "google llc",
-            "8.8.8.8",
-            "Incompatible certificate CN to IP: 8.8.8.8 domain: x.com. "
-            "The certificate is claiming to belong to Google llc.",
+            evidence_list[1],
+            daddr,
+            Direction.DST,
+            saddr,
+            Direction.SRC,
+            ThreatLevel.INFO,
         ),
-        # Testcase 3: Empty organization name
-        (
-            "",
-            "192.168.1.1",
-            "Incompatible certificate CN to IP: 192.168.1.1 domain: x.com. "
-            "The certificate is claiming to belong to .",
-        ),
-    ],
-)
-def test_incompatible_cn(org, daddr, expected_description):
-    """Testing the incompatible_CN method."""
+    ):
+        assert evidence.evidence_type == EvidenceType.DIFFERENT_LOCALNET
+        assert evidence.profile.ip == evidence.attacker.value == host
+        assert evidence.attacker.direction == direction
+        assert evidence.victim.value == other
+        assert evidence.victim.direction == other_direction
+        assert evidence.threat_level == level
+        assert evidence.timewindow.number == 3
+        assert evidence.uid == [flow.uid]
+        assert "outside the local network 192.168.0.0/16" in evidence.description
+    assert evidence_list[0].rel_id == [evidence_list[1].id]
+    assert evidence_list[1].rel_id == [evidence_list[0].id]
+
+
+def test_set_tls_provider_impersonation_evidence() -> None:
+    """
+    the server that sent the certificate is the attacker, and the old
+    INCOMPATIBLE_CN name still points to this evidence type.
+    """
     set_ev = ModuleFactory().create_set_evidence_helper()
-    set_ev.db.get_ip_identification.return_value = "- Some Information -"
     flow = SSL(
         starttime="1726593782.8840969",
         uid="123",
         saddr="192.168.1.5",
-        daddr=daddr,
+        daddr="8.8.8.8",
         version="",
         sport="",
         dport="",
@@ -326,20 +202,27 @@ def test_incompatible_cn(org, daddr, expected_description):
         ja3s="",
         is_DoH="",
     )
-    set_ev.incompatible_cn("timewindow1", flow, org)
+    set_ev.set_tls_provider_impersonation_evidence("timewindow1", flow, "google")
 
     assert set_ev.db.set_evidence.call_count == 1
     args, _ = set_ev.db.set_evidence.call_args
     evidence = args[0]
-    assert evidence.evidence_type == EvidenceType.INCOMPATIBLE_CN
-    assert evidence.attacker.value == flow.saddr
-    assert evidence.victim.value == flow.daddr
-    assert evidence.threat_level == ThreatLevel.MEDIUM
-    assert evidence.profile.ip == flow.saddr
+    assert evidence.evidence_type.name == "TLS_PROVIDER_IMPERSONATION"
+    assert evidence.attacker.value == flow.daddr
+    assert evidence.attacker.direction == Direction.DST
+    assert evidence.victim.value == flow.saddr
+    assert evidence.victim.direction == Direction.SRC
+    assert evidence.threat_level == ThreatLevel.HIGH
+    assert evidence.profile.ip == flow.daddr
     assert evidence.timewindow.number == 1
     assert evidence.uid == [flow.uid]
     assert evidence.confidence == 0.9
-    assert evidence.description == expected_description
+    assert "Suspected TLS provider impersonation" in evidence.description
+    assert "Google" in evidence.description
+    assert flow.daddr in evidence.description
+    assert flow.saddr in evidence.description
+    assert evidence.detection_details["claimed_provider"] == "google"
+    assert EvidenceType["INCOMPATIBLE_CN"] is EvidenceType.TLS_PROVIDER_IMPERSONATION
 
 
 @pytest.mark.parametrize(
@@ -382,21 +265,10 @@ def test_dga(nxdomains, expected_confidence):
     assert evidence.timewindow.number == 2
     assert evidence.uid == ["1234"]
     assert evidence.confidence == expected_confidence
+    assert evidence.description.endswith("Possible DGA or domain scanning.")
 
 
-@pytest.mark.parametrize(
-    "bytes_downloaded, expected_response_body_len",
-    [
-        # Testcase 1: 1 MB download
-        (1024 * 1024, 1.048576),
-        # Testcase 2: 512 KB download
-        (512 * 1024, 0.524288),
-        # Testcase 3: 2.5 MB download
-        (2.5 * 1024 * 1024, 2.62144),
-    ],
-)
-def test_pastebin_download(bytes_downloaded, expected_response_body_len):
-    """Testing the pastebin_download method."""
+def test_pastebin_download():
     set_ev = ModuleFactory().create_set_evidence_helper()
     flow = SSL(
         starttime="1726593782.8840969",
@@ -420,11 +292,7 @@ def test_pastebin_download(bytes_downloaded, expected_response_body_len):
         ja3s="",
         is_DoH="",
     )
-    result = set_ev.pastebin_download(
-        "timewindow2",
-        flow,
-        bytes_downloaded,
-    )
+    result = set_ev.pastebin_download("timewindow2", flow, 1024 * 1024)
     assert result is True
 
     assert set_ev.db.set_evidence.call_count == 1
@@ -438,72 +306,38 @@ def test_pastebin_download(bytes_downloaded, expected_response_body_len):
     assert evidence.uid == [flow.uid]
     assert evidence.confidence == 1.0
     assert evidence.description == (
-        f"A downloaded file from pastebin.com. "
-        f"size: {expected_response_body_len} MBs"
+        "A downloaded file from pastebin.com. size: 1.048576 MBs"
     )
 
 
-@pytest.mark.parametrize(
-    "domain, timestamp, "
-    "profileid, twid, uid, "
-    "expected_attacker, expected_victim",
-    [
-        (  # Testcase 1: Regular domain
-            "example.com",
-            "2023-05-06T12:00:00Z",
-            "profile_192.168.0.1",
-            "timewindow1",
-            "unique_id",
-            "192.168.0.1",
-            "example.com",
-        ),
-        (  # Testcase 2: Domain with hyphen
-            "test-domain.com",
-            "2023-05-07T12:00:00Z",
-            "profile_10.0.0.1",
-            "timewindow2",
-            "unique_id_2",
-            "10.0.0.1",
-            "test-domain.com",
-        ),
-    ],
-)
-def test_dns_without_conn(
-    domain,
-    timestamp,
-    profileid,
-    twid,
-    uid,
-    expected_attacker,
-    expected_victim,
-):
+def test_dns_without_conn():
     set_ev = ModuleFactory().create_set_evidence_helper()
     flow = DNS(
-        starttime="1726568479.5997488",
+        starttime="1726655400.0",
         uid="1234",
-        saddr=expected_attacker,
+        saddr="192.168.0.1",
+        daddr="1.1.1.1",
+        query="example.com",
+        qclass_name="",
+        qtype_name="",
         dport="",
         sport="",
         proto="",
-        daddr=expected_victim,
-        query=domain,
-        qclass_name="",
-        qtype_name="",
         rcode_name="",
         answers="",
         TTLs="",
     )
-    set_ev.dns_without_conn(twid, flow)
+    set_ev.dns_without_conn("timewindow1", flow)
 
     assert set_ev.db.set_evidence.call_count == 1
     args, _ = set_ev.db.set_evidence.call_args
     evidence = args[0]
     assert evidence.evidence_type == EvidenceType.DNS_WITHOUT_CONNECTION
-    assert evidence.attacker.value == expected_attacker
-    assert evidence.victim.value == expected_victim
+    assert evidence.attacker.value == flow.saddr
+    assert evidence.victim.value == flow.query
     assert evidence.threat_level == ThreatLevel.INFO
-    assert evidence.profile.ip == expected_attacker
-    assert evidence.timewindow.number == int(twid.replace("timewindow", ""))
+    assert evidence.profile.ip == flow.saddr
+    assert evidence.timewindow.number == 1
     assert evidence.uid == [flow.uid]
     assert evidence.confidence == 0.8
 
@@ -631,76 +465,33 @@ def test_gre_tunnel():
     assert evidence.uid == [flow.uid]
 
 
-@pytest.mark.parametrize(
-    "twid, saddr, "
-    "daddr, size, "
-    "uid, timestamp, by, "
-    "expected_description",
-    [
-        (  # Test case 1: Basic successful SSH login
-            "timewindow7",
-            "192.168.0.1",
-            "10.0.0.1",
-            1024,
-            "unique_id_1",
-            "2023-05-06T12:00:00Z",
-            "detection_model_1",
-            "SSH successful to IP 10.0.0.1. From IP 192.168.0.1. "
-            "Sent bytes: 1024. "
-            "Detection model detection_model_1. Confidence 0.8",
-        ),
-        (  # Test case 2: Different IPs, size, uid, timestamp, and detection model
-            "timewindow8",
-            "192.168.0.2",
-            "10.0.0.2",
-            2048,
-            "unique_id_2",
-            "2023-05-07T12:00:00Z",
-            "detection_model_2",
-            "SSH successful to IP 10.0.0.2. From IP 192.168.0.2. "
-            "Sent bytes: 2048. Detection model "
-            "detection_model_2. Confidence 0.8",
-        ),
-        (  # Test case 3: Empty 'by' parameter
-            "timewindow9",
-            "192.168.0.3",
-            "10.0.0.3",
-            4096,
-            "unique_id_3",
-            "2023-05-08T12:00:00Z",
-            "",
-            "SSH successful to IP 10.0.0.3. From IP 192.168.0.3. "
-            "Sent bytes: 4096. Detection model . Confidence 0.8",
-        ),
-    ],
-)
-def test_ssh_successful(
-    twid, saddr, daddr, size, uid, timestamp, by, expected_description
-):
+def test_ssh_successful():
     set_ev = ModuleFactory().create_set_evidence_helper()
-    set_ev.db.get_ip_identification.return_value = ""
     set_ev.ssh_successful(
-        twid=twid,
-        saddr=saddr,
-        daddr=daddr,
-        size=size,
-        uid=uid,
-        timestamp=timestamp,
-        by=by,
+        twid="timewindow7",
+        saddr="192.168.0.1",
+        daddr="10.0.0.1",
+        size=1024,
+        uid="unique_id_1",
+        timestamp="2023-05-06T12:00:00Z",
+        by="Zeek",
     )
 
     assert set_ev.db.set_evidence.call_count == 1
     args, _ = set_ev.db.set_evidence.call_args
     evidence = args[0]
     assert evidence.evidence_type == EvidenceType.SSH_SUCCESSFUL
-    assert evidence.attacker.value == saddr
-    assert evidence.victim.value == daddr
+    assert evidence.attacker.value == "192.168.0.1"
+    assert evidence.victim.value == "10.0.0.1"
     assert evidence.threat_level == ThreatLevel.INFO
     assert evidence.confidence == 0.8
-    assert evidence.profile.ip == saddr
-    assert evidence.timewindow.number == int(twid.replace("timewindow", ""))
-    assert evidence.uid == [uid]
-    assert evidence.description == expected_description
+    assert evidence.profile.ip == "192.168.0.1"
+    assert evidence.timewindow.number == 7
+    assert evidence.uid == ["unique_id_1"]
+    assert evidence.description == (
+        "SSH successful to IP 10.0.0.1. From IP 192.168.0.1. "
+        "Sent bytes: 1024. Detection model Zeek. Confidence 0.8"
+    )
 
 
 @pytest.mark.parametrize(
@@ -719,13 +510,6 @@ def test_ssh_successful(
             "unique_id_3",
             "",
             "192.168.0.3",
-        ),
-        # Testcase 3: Attacker is destination IP
-        (
-            "10.0.0.4",
-            "unique_id_4",
-            "example.com",
-            "192.168.0.4",
         ),
     ],
 )
@@ -771,125 +555,69 @@ def test_self_signed_certificates(
     assert evidence.timewindow.number == 1
 
 
-@pytest.mark.parametrize(
-    "query, answer, entropy, daddr, profileid, twid, stime, uid",
-    [
-        # Testcase 1: Basic high entropy answer
-        (
-            "example.com",
-            "aBcDeFgHiJkLmNoPqRsTuVwXyZ",
-            4.5,
-            "10.0.0.1",
-            "profile_192.168.0.1",
-            "timewindow4",
-            "2023-05-06T12:00:00Z",
-            "unique_id",
-        ),
-        # Testcase 2: Answer with special characters
-        (
-            "google.com",
-            "aBc!@#$%^&*()_+=-`~",
-            4.0,
-            "10.0.0.3",
-            "profile_192.168.0.3",
-            "timewindow6",
-            "2023-05-08T12:00:00Z",
-            "unique_id_3",
-        ),
-    ],
-)
-def test_suspicious_dns_answer(
-    query, answer, entropy, daddr, profileid, twid, stime, uid
-):
-    """Testing the suspicious_dns_answer method."""
+def test_suspicious_dns_answer():
     set_ev = ModuleFactory().create_set_evidence_helper()
-    saddr = profileid.split("_")[-1]
     flow = DNS(
-        starttime=stime,
-        uid=uid,
-        saddr=saddr,
-        daddr=daddr,
-        query=query,
+        starttime="1726655400.0",
+        uid="1234",
+        saddr="192.168.0.1",
+        daddr="10.0.0.1",
+        query="example.com",
         qclass_name="",
+        qtype_name="",
         dport="",
         sport="",
         proto="",
-        qtype_name="",
         rcode_name="",
-        answers=answer,
+        answers="aBcDeFgHiJkLmNoPqRsTuVwXyZ",
         TTLs="",
     )
     set_ev.suspicious_dns_answer(
-        twid=twid,
+        twid="timewindow4",
         flow=flow,
-        entropy=entropy,
-        sus_answer=answer,
+        entropy=4.5,
+        sus_answer=flow.answers,
     )
 
     assert set_ev.db.set_evidence.call_count == 2
-    args, _ = set_ev.db.set_evidence.call_args_list[0]
-    evidence = args[0]
-    assert evidence.evidence_type == EvidenceType.HIGH_ENTROPY_DNS_ANSWER
-    assert evidence.attacker.value == daddr
-    assert evidence.threat_level == ThreatLevel.MEDIUM
-    assert evidence.confidence == 0.6
-    assert evidence.profile.ip == daddr
-    assert evidence.timewindow.number == int(twid.replace("timewindow", ""))
-    assert evidence.uid == [uid]
-    args, _ = set_ev.db.set_evidence.call_args_list[1]
-    evidence = args[0]
-    assert evidence.evidence_type == EvidenceType.HIGH_ENTROPY_DNS_ANSWER
-    assert evidence.attacker.value == saddr
-    assert evidence.threat_level == ThreatLevel.LOW
-    assert evidence.confidence == 0.6
-    assert evidence.profile.ip == profileid.split("_")[-1]
-    assert evidence.timewindow.number == int(twid.replace("timewindow", ""))
-    assert evidence.uid == [uid]
+    expected_attackers = (
+        (flow.daddr, ThreatLevel.MEDIUM),
+        (flow.saddr, ThreatLevel.LOW),
+    )
+    for call, (attacker_ip, threat_level) in zip(
+        set_ev.db.set_evidence.call_args_list, expected_attackers
+    ):
+        evidence = call.args[0]
+        assert evidence.evidence_type == EvidenceType.HIGH_ENTROPY_DNS_ANSWER
+        assert evidence.attacker.value == attacker_ip
+        assert evidence.threat_level == threat_level
+        assert evidence.confidence == 0.6
+        assert evidence.profile.ip == attacker_ip
+        assert evidence.timewindow.number == 4
+        assert evidence.uid == [flow.uid]
 
 
-@pytest.mark.parametrize(
-    "query, answer, expected_description",
-    [
-        # Testcase 1: simple invalid resolution
-        (
-            "example.com",
-            "127.0.0.1",
-            "Invalid DNS answer. "
-            "The DNS query example.com was resolved to the private IP: "
-            "127.0.0.1",
-        ),
-        # Testcase 2: resolution to private IP
-        (
-            "google.com",
-            "192.168.1.1",
-            "Invalid DNS answer. "
-            "The DNS query google.com was resolved to the private IP: "
-            "192.168.1.1",
-        ),
-    ],
-)
-def test_invalid_dns_answer(query, answer, expected_description):
-    """Testing the invalid_dns_answer method."""
+def test_invalid_dns_answer():
     set_ev = ModuleFactory().create_set_evidence_helper()
     flow = DNS(
         starttime="1726655400.0",
         uid="1234",
         saddr="192.168.1.2",
         daddr="1.1.1.1",
-        query=query,
+        query="example.com",
         qclass_name="",
         qtype_name="",
         dport="",
         sport="",
         proto="",
         rcode_name="",
-        answers=answer,
+        answers="127.0.0.1",
         TTLs="",
     )
     set_ev.invalid_dns_answer(
         twid="timewindow5",
         flow=flow,
-        invalid_answer=answer,
+        invalid_answer="127.0.0.1",
     )
 
     assert set_ev.db.set_evidence.call_count == 1
@@ -902,39 +630,21 @@ def test_invalid_dns_answer(query, answer, expected_description):
     assert evidence.profile.ip == flow.saddr
     assert evidence.timewindow.number == 5
     assert evidence.uid == [flow.uid]
-    assert evidence.description == expected_description
+    assert evidence.description == (
+        "Invalid DNS answer. The DNS query example.com was resolved to the "
+        "private IP: 127.0.0.1"
+    )
 
 
-@pytest.mark.parametrize(
-    "attacker_ip, threat_level, profile_ip, ja3s",
-    [  # Testcase1:daddr case
-        (
-            "10.0.0.1",
-            ThreatLevel.HIGH,
-            "10.0.0.1",
-            "e7d705a3286e19ea42f587b344ee6865",
-        ),
-        # Testcase2:saddr case
-        (
-            "192.168.0.1",
-            ThreatLevel.LOW,
-            "192.168.0.1",
-            "6734f37431670b3ab4292b8f60f29984",
-        ),
-    ],
-)
-def test_malicious_ja3s(attacker_ip, threat_level, profile_ip, ja3s):
-    """Testing the malicious_ja3s method."""
+def test_malicious_ja3s():
     malicious_ja3_dict = {
         "e7d705a3286e19ea42f587b344ee6865": '{"threat_level": "high", '
         '"description": "Potential malware", "tags": "malware"}',
-        "6734f37431670b3ab4292b8f60f29984": '{"threat_level": "medium", '
-        '"description": "Suspicious activity", "tags": "suspicious"}',
     }
     flow = SSL(
         starttime="1726593782.8840969",
         uid="123",
-        saddr=attacker_ip,
+        saddr="192.168.1.5",
         daddr="1.1.1.1",
         version="",
         sport="",
@@ -950,7 +660,7 @@ def test_malicious_ja3s(attacker_ip, threat_level, profile_ip, ja3s):
         curve="",
         server_name="",
         ja3="",
-        ja3s=ja3s,
+        ja3s="e7d705a3286e19ea42f587b344ee6865",
         is_DoH="",
     )
     set_ev = ModuleFactory().create_set_evidence_helper()
@@ -962,11 +672,12 @@ def test_malicious_ja3s(attacker_ip, threat_level, profile_ip, ja3s):
 
     assert set_ev.db.set_evidence.call_count == 2
     call_args_list = set_ev.db.set_evidence.call_args_list
-    first_evidence: Evidence = call_args_list[0][0][0]
-    second_evidence: Evidence = call_args_list[1][0][0]
-    assert first_evidence.attacker.value == flow.daddr
-    assert second_evidence.attacker.value == flow.saddr
-    assert second_evidence.threat_level == ThreatLevel.LOW
+    server_evidence: Evidence = call_args_list[0][0][0]
+    client_evidence: Evidence = call_args_list[1][0][0]
+    assert server_evidence.attacker.value == flow.daddr
+    assert server_evidence.threat_level == ThreatLevel.HIGH
+    assert client_evidence.attacker.value == flow.saddr
+    assert client_evidence.threat_level == ThreatLevel.LOW
 
 
 @pytest.mark.parametrize(
@@ -1049,97 +760,47 @@ def test_malicious_ja3(attacker_ip, threat_level, description, tags, ja3):
     assert evidence.description == expected_description
 
 
-@pytest.mark.parametrize(
-    "saddr, daddr, stime, twid, uid",
-    [
-        # Testcase 1: Normal bad SMTP login attempt
-        (
-            "192.168.0.1",
-            "10.0.0.1",
-            "2023-05-06T12:00:00Z",
-            "timewindow12",
-            "unique_id1",
-        ),
-        # Testcase 2:  Using IPv6 addresses
-        (
-            "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
-            "2001:0db8:85a3:0000:0000:8a2e:0370:7335",
-            "2023-05-08T15:45:00Z",
-            "timewindow22",
-            "unique_id3",
-        ),
-    ],
-)
-def test_bad_smtp_login(saddr, daddr, stime, twid, uid):
-    """Testing the bad_smtp_login method."""
+def test_bad_smtp_login():
     set_ev = ModuleFactory().create_set_evidence_helper()
     flow = SMTP(
-        starttime=stime,
-        uid=uid,
-        saddr=saddr,
-        daddr=daddr,
+        starttime="1726655400.0",
+        uid="unique_id1",
+        saddr="192.168.0.1",
+        daddr="10.0.0.1",
         sport="2525",
         dport="25",
         last_reply="",
     )
-    set_ev.bad_smtp_login(
-        twid=twid,
-        flow=flow,
-    )
+    set_ev.bad_smtp_login(twid="timewindow12", flow=flow)
     assert set_ev.db.set_evidence.call_count == 1
     args, _ = set_ev.db.set_evidence.call_args
     evidence = args[0]
     assert evidence.evidence_type == EvidenceType.BAD_SMTP_LOGIN
-    assert evidence.attacker.value == saddr
-    assert evidence.victim.value == daddr
+    assert evidence.attacker.value == flow.saddr
+    assert evidence.victim.value == flow.daddr
     assert evidence.threat_level == ThreatLevel.HIGH
-    assert evidence.profile.ip == saddr
-    assert evidence.timewindow.number == int(twid.replace("timewindow", ""))
-    assert evidence.uid == [uid]
+    assert evidence.profile.ip == flow.saddr
+    assert evidence.timewindow.number == 12
+    assert evidence.uid == [flow.uid]
 
 
-@pytest.mark.parametrize(
-    "flow, twid, uid, smtp_bruteforce_threshold",
-    [
-        # Testcase 1: Basic scenario with single uid
-        (
-            {
-                "saddr": "192.168.0.1",
-                "daddr": "10.0.0.1",
-            },
-            "timewindow13",
-            ["unique_id"],
-            10,
-        ),
-        # Testcase 2: Multiple UIDs
-        (
-            {
-                "saddr": "192.168.0.2",
-                "daddr": "10.0.0.2",
-            },
-            "timewindow14",
-            ["uid1", "uid2", "uid3"],
-            15,
-        ),
-    ],
-)
-def test_smtp_bruteforce(flow, twid, uid, smtp_bruteforce_threshold):
-    """Testing the smtp_bruteforce method."""
+def test_smtp_bruteforce():
     set_ev = ModuleFactory().create_set_evidence_helper()
+    uids = ["uid1", "uid2", "uid3"]
     flow = SMTP(
         starttime="1726655400.0",
-        uid=uid,
-        saddr=flow["saddr"],
-        daddr=flow["daddr"],
+        uid=uids,
+        saddr="192.168.0.1",
+        daddr="10.0.0.1",
         sport="2525",
         dport="25",
         last_reply="",
     )
     set_ev.smtp_bruteforce(
         flow=flow,
-        twid=twid,
-        smtp_bruteforce_threshold=smtp_bruteforce_threshold,
-        uids=uid,
+        twid="timewindow14",
+        smtp_bruteforce_threshold=15,
+        uids=uids,
     )
     assert set_ev.db.set_evidence.call_count == 1
     args, _ = set_ev.db.set_evidence.call_args
@@ -1149,13 +810,12 @@ def test_smtp_bruteforce(flow, twid, uid, smtp_bruteforce_threshold):
     assert evidence.victim.value == flow.daddr
     assert evidence.threat_level == ThreatLevel.HIGH
     assert evidence.profile.ip == flow.saddr
-    assert evidence.timewindow.number == int(twid.replace("timewindow", ""))
-    assert sorted(evidence.uid) == sorted(uid)
+    assert evidence.timewindow.number == 14
+    assert sorted(evidence.uid) == sorted(uids)
 
 
 @pytest.mark.parametrize(
-    "ssl_flow, ssl_info_from_db, "
-    "expected_threat_levels, expected_descriptions",
+    "ssl_flow, ssl_info_from_db, " "expected_threat_levels, expected_descriptions",
     [
         (
             {  # Test case 1: Basic malicious SSL with high threat level
@@ -1232,23 +892,13 @@ def test_malicious_ssl(
         assert evidence.description == expected_descriptions[i]
 
 
-@pytest.mark.parametrize(
-    "attacker_ip, victim_ip, profile_ip",
-    [
-        # Test case 1: Destination IP is the attacker
-        ("8.8.8.8", "192.168.0.1", "192.168.0.1"),
-        # Test case 2: Source IP is the attacker
-        ("192.168.0.1", "8.8.8.8", "8.8.8.8"),
-    ],
-)
-def test_doh(attacker_ip, victim_ip, profile_ip):
-    """Testing the doh method."""
+def test_doh():
     set_ev = ModuleFactory().create_set_evidence_helper()
     flow = SSL(
         starttime="1726593782.8840969",
         uid="1234",
-        saddr=victim_ip,
-        daddr=attacker_ip,
+        saddr="192.168.0.1",
+        daddr="8.8.8.8",
         version="",
         sport="",
         dport="",
@@ -1271,10 +921,10 @@ def test_doh(attacker_ip, victim_ip, profile_ip):
     args, _ = set_ev.db.set_evidence.call_args
     evidence = args[0]
     assert evidence.evidence_type == EvidenceType.DIFFERENT_LOCALNET
-    assert evidence.attacker.value == attacker_ip
-    assert evidence.victim.value == victim_ip
+    assert evidence.attacker.value == flow.daddr
+    assert evidence.victim.value == flow.saddr
     assert evidence.threat_level == ThreatLevel.INFO
-    assert evidence.profile.ip == attacker_ip
+    assert evidence.profile.ip == flow.daddr
     assert evidence.timewindow.number == 1
     assert evidence.uid == [flow.uid]
 

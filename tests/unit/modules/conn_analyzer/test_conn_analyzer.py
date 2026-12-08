@@ -3,7 +3,15 @@
 """Unit test for modules/conn_analyzer/conn_analyzer.py"""
 
 from dataclasses import asdict
+from typing import Any
+from types import SimpleNamespace
+from modules.conn_analyzer.set_evidence import SetEvidenceHelper
+from slips_files.core.database.redis_db.scan_detections_db import (
+    ScanDetectionsHandler,
+)
 from slips_files.core.flows.zeek import Conn
+from slips_files.core.input_profilers.zeek import ZeekJSON
+from slips_files.core.structures.evidence import EvidenceType, ThreatLevel
 from tests.module_factory import ModuleFactory
 import json
 from unittest.mock import (
@@ -23,6 +31,77 @@ timestamp = 1635765895.037696
 saddr = "192.168.1.1"
 daddr = "192.168.1.2"
 dst_profileid = f"profile_{daddr}"
+
+
+@pytest.mark.parametrize(
+    "history,expected",
+    [
+        ("AdDTafF", False),
+        ("^AdDTafF", False),
+        ("S^", False),
+        ("ShA^Dd", False),
+        ("ShADadFf", True),
+        ("^ShADadFf", True),
+        ("H^SADadFf", True),
+        ("Hs^ADdFf", True),
+    ],
+)
+def test_unknown_port_requires_supported_initiator(
+    history: str, expected: bool
+) -> None:
+    """
+    an ssh reply seen from the middle must not look like a new incoming
+    connection to an unknown port.
+
+    Parameters:
+        history: zeek packet flags, "^" means zeek swapped the 2 sides.
+        expected: whether we know the source started the connection.
+    """
+    factory = ModuleFactory()
+    conn = factory.create_conn_analyzer_obj()
+    zeek_record = {
+        "ts": 1792947092.783236,
+        "uid": "midstream-ssh",
+        "id.orig_h": "147.32.80.37",
+        "id.orig_p": 902,
+        "id.resp_h": "192.168.1.163",
+        "id.resp_p": 59148,
+        "proto": "tcp",
+        "duration": 1.781255,
+        "orig_bytes": 5824,
+        "resp_bytes": 10295264,
+        "conn_state": "SF",
+        "history": history,
+        "orig_pkts": 1638,
+        "resp_pkts": 7418,
+    }
+    flow, error = ZeekJSON(factory.logger).process_line(
+        {"type": "conn.log", "interface": "en0", "data": zeek_record}
+    )
+    assert error == ""
+    conn.db.is_a_port_scanner.return_value = False
+    conn.db.get_port_info.return_value = None
+    conn.db.is_ftp_port.return_value = False
+    conn.db.is_p2p_related_flow.return_value = False
+    conn.port_belongs_to_an_org = Mock(return_value=False)
+    conn.is_local_apple_peer_flow = Mock(return_value=False)
+    conn.set_evidence.unknown_port = Mock()
+    assert (
+        conn.check_unknown_port(f"profile_{flow.saddr}", twid, flow)
+        is expected
+    )
+    assert conn.set_evidence.unknown_port.call_count == int(expected)
+    assert (flow.saddr, flow.sport, flow.daddr, flow.dport) == (
+        zeek_record["id.orig_h"],
+        zeek_record["id.orig_p"],
+        zeek_record["id.resp_h"],
+        zeek_record["id.resp_p"],
+    )
+    assert (flow.history, flow.sbytes, flow.dbytes) == (
+        history,
+        5824,
+        10295264,
+    )
 
 
 @pytest.mark.parametrize(
@@ -110,103 +189,365 @@ def test_is_p2p(
 
 
 @pytest.mark.parametrize(
-    (
-        "dport",
-        "proto",
-        "mock_port_info",
-        "mock_is_ftp_port",
-        "mock_port_belongs_to_an_org",
-        "mock_is_a_port_scanner",
-        "expected_result",
-    ),
+    "saddr, daddr",
     [
-        # Case 1: attacker already classified as port scanner → False
-        ("1337", "udp", None, False, False, True, False),
-        # Case 2: unknown port, not scanner, not org-owned → True
-        ("1337", "udp", None, False, False, False, True),
+        ("192.168.1.20", "224.0.0.251"),
+        ("224.0.0.251", "192.168.1.20"),
+        ("192.168.1.20", "ff02::1"),
+        ("192.168.1.20", "255.255.255.255"),
+        ("192.168.1.20", "192.168.1.255"),
     ],
 )
-def test_check_unknown_port(
-    mocker,
-    dport,
-    proto,
-    mock_port_info,
-    mock_is_ftp_port,
-    mock_port_belongs_to_an_org,
-    mock_is_a_port_scanner,
-    expected_result,
-):
-    conn = ModuleFactory().create_conn_analyzer_obj()
-
+def test_broadcast_and_multicast_flows_do_not_create_evidence(
+    saddr: str, daddr: str
+) -> None:
+    """
+    traffic sent to a group of devices gets no unknown port, private IP or
+    long connection evidence.
+    """
+    factory = ModuleFactory()
+    conn = factory.create_conn_analyzer_obj()
+    conn.db.get_local_network.return_value = "192.168.1.0/24"
+    conn.set_evidence.unknown_port = Mock()
+    conn.set_evidence.conn_to_private_ip = Mock()
+    conn.set_evidence.long_connection = Mock()
+    conn.long_connection_threshold = 1500
     flow = Conn(
         starttime="1726249372.312124",
-        uid="123",
-        saddr="192.168.1.1",
-        daddr="1.1.1.1",
-        dur=1,
-        proto=proto,
+        uid="broadcast-flow",
+        saddr=saddr,
+        daddr=daddr,
+        dur=2000,
+        proto="udp",
         appproto="",
         sport="12345",
-        dport=str(dport),
-        spkts=2,
+        dport="12345",
+        spkts=1,
         dpkts=1,
-        sbytes=120,
-        dbytes=60,
+        sbytes=10,
+        dbytes=10,
         smac="",
         dmac="",
         state="Established",
         history="S",
     )
 
-    flow.interpreted_state = "Established"
+    assert conn.check_unknown_port(f"profile_{saddr}", twid, flow) is None
+    conn.check_connection_to_local_ip(twid, flow)
+    conn.check_long_connection(twid, flow)
 
-    conn.db.is_a_port_scanner = Mock(return_value=mock_is_a_port_scanner)
-    conn.db.get_port_info.return_value = mock_port_info
-    conn.db.is_ftp_port.return_value = mock_is_ftp_port
-    conn.db.is_p2p_related_flow.return_value = False
-
-    port_belongs_mock = mocker.patch(
-        "modules.conn_analyzer.conn_analyzer.ConnAnalyzer.port_belongs_to_an_org"
-    )
-    port_belongs_mock.return_value = mock_port_belongs_to_an_org
-
-    profileid = f"profile_{flow.saddr}"
-
-    assert conn.check_unknown_port(profileid, twid, flow) is expected_result
+    conn.set_evidence.unknown_port.assert_not_called()
+    conn.set_evidence.conn_to_private_ip.assert_not_called()
+    conn.set_evidence.long_connection.assert_not_called()
 
 
-def test_check_unknown_port_true_case(mocker):
+@pytest.mark.parametrize(
+    "dmac,interface",
+    [
+        ("ff:ff:ff:ff:ff:ff", "en0"),
+        ("FF-FF-FF-FF-FF-FF", "default"),
+        ("01:00:5e:00:00:fb", "en0"),
+        ("33:33:00:00:00:01", ""),
+    ],
+)
+def test_group_destination_mac_suppresses_private_and_unknown_port_evidence(
+    dmac: str,
+    interface: str,
+) -> None:
+    """
+    a broadcast or multicast destination MAC is enough, even if we are on a
+    different subnet now.
+    """
     conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.db.get_local_network.return_value = "192.168.160.0/24"
+    conn.set_evidence.conn_to_private_ip = Mock()
+    conn.set_evidence.unknown_port = Mock()
+    conn.set_evidence.long_connection = Mock()
+    conn.long_connection_threshold = 1500
+    flow = SimpleNamespace(
+        saddr="192.168.1.116",
+        daddr="192.168.1.255",
+        sport=137,
+        dport=137,
+        proto="udp",
+        history="D",
+        dmac=dmac,
+        interface=interface,
+        starttime=1792502017.916054,
+        dur=2000,
+    )
+    conn.check_connection_to_local_ip(twid, flow)
+    conn.check_unknown_port(f"profile_{flow.saddr}", twid, flow)
+    conn.check_long_connection(twid, flow)
+    conn.set_evidence.conn_to_private_ip.assert_not_called()
+    conn.set_evidence.unknown_port.assert_not_called()
+    conn.set_evidence.long_connection.assert_not_called()
+    conn.db.get_network_state.assert_not_called()
+    conn.db.get_local_network.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "timestamp,destination,expected",
+    [
+        (150, "192.168.1.255", True),
+        (150, "192.168.160.255", False),
+        (250, "192.168.160.255", True),
+        (250, "192.168.1.255", False),
+        (50, "192.168.1.255", False),
+    ],
+)
+def test_broadcast_uses_subnet_at_flow_time(
+    timestamp: int,
+    destination: str,
+    expected: bool,
+) -> None:
+    """
+    flows can be processed after the computer changed networks, so the
+    subnet used at the time of the flow decides what is a broadcast.
+
+    Parameters:
+        timestamp: time of the flow, the network changed at 100 and 200.
+        destination: the IP that may be a broadcast address.
+        expected: whether it was a broadcast at that time.
+    """
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.db.get_network_state.return_value = {
+        "changed_at": 200,
+        "local_network": "192.168.160.0/24",
+        "history": [{"changed_at": 100, "local_network": "192.168.1.0/24"}],
+    }
+    conn.db.get_local_network.return_value = "192.168.160.0/24"
+    flow = SimpleNamespace(
+        saddr="192.168.1.116",
+        daddr=destination,
+        interface="en0",
+        starttime=timestamp,
+        dmac="",
+    )
+    assert conn.is_broadcast_or_multicast_flow(flow) is expected
+    flow.starttime = 250 if timestamp < 200 else 150
+    assert conn.is_broadcast_or_multicast_flow(flow) is (
+        not expected if timestamp >= 100 else False
+    )
+    conn.db.get_network_state.assert_called_once_with("en0")
+    conn.db.get_local_network.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "subnet,destination,expected",
+    [
+        ("192.168.1.0/24", "192.168.1.255", True),
+        ("192.168.0.0/23", "192.168.0.255", False),
+        ("192.168.0.0/23", "192.168.1.255", True),
+        ("192.168.1.254/31", "192.168.1.255", False),
+        ("192.168.1.255/32", "192.168.1.255", False),
+        ("", "192.168.1.255", False),
+        ("192.168.1.0/24", "192.168.1.116", False),
+    ],
+)
+def test_broadcast_does_not_guess_from_last_octet(
+    subnet: str,
+    destination: str,
+    expected: bool,
+) -> None:
+    """
+    an IP ending in .255 is only a broadcast if the subnet says so. with no
+    known subnet it's a normal IP.
+    """
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.db.get_network_state.return_value = None
+    conn.db.get_local_network.return_value = subnet
+    conn.set_evidence.conn_to_private_ip = Mock()
+    flow = SimpleNamespace(
+        saddr="192.168.1.20",
+        daddr=destination,
+        interface="default",
+        starttime=150,
+        dmac="02:00:00:00:00:01",
+        proto="udp",
+        sport=137,
+        dport=137,
+        history="D",
+    )
+    assert conn.is_broadcast_or_multicast_flow(flow) is expected
+    conn.check_connection_to_local_ip(twid, flow)
+    assert conn.set_evidence.conn_to_private_ip.call_count == int(not expected)
+
+
+@pytest.mark.parametrize(
+    "daddr,dport,proto,dmac,dst_vendor,host_ip,gateway_mac,expected",
+    [
+        (
+            "192.168.1.163",
+            "57558",
+            "udp",
+            "aa:bb:cc:00:00:02",
+            "Apple, Inc.",
+            "192.168.1.247",
+            "00:11:22:33:44:55",
+            True,
+        ),
+        (
+            "192.168.1.163",
+            "57558",
+            "udp",
+            "aa:bb:cc:00:00:02",
+            "Other",
+            "192.168.1.247",
+            "00:11:22:33:44:55",
+            False,
+        ),
+        (
+            "192.168.1.163",
+            "57558",
+            "udp",
+            "",
+            "Apple, Inc.",
+            "192.168.1.247",
+            "00:11:22:33:44:55",
+            False,
+        ),
+        (
+            "192.168.1.163",
+            "57558",
+            "udp",
+            "00:11:22:33:44:55",
+            "Apple, Inc.",
+            "192.168.1.247",
+            "00:11:22:33:44:55",
+            False,
+        ),
+        (
+            "192.168.2.163",
+            "57558",
+            "udp",
+            "aa:bb:cc:00:00:02",
+            "Apple, Inc.",
+            "192.168.1.247",
+            "00:11:22:33:44:55",
+            False,
+        ),
+        (
+            "192.168.1.163",
+            "57558",
+            "udp",
+            "aa:bb:cc:00:00:02",
+            "Apple, Inc.",
+            "192.168.1.100",
+            "00:11:22:33:44:55",
+            False,
+        ),
+        (
+            "192.168.1.163",
+            "57558",
+            "tcp",
+            "aa:bb:cc:00:00:02",
+            "Apple, Inc.",
+            "192.168.1.247",
+            "00:11:22:33:44:55",
+            False,
+        ),
+        (
+            "192.168.1.163",
+            "5353",
+            "udp",
+            "aa:bb:cc:00:00:02",
+            "Apple, Inc.",
+            "192.168.1.247",
+            "00:11:22:33:44:55",
+            False,
+        ),
+    ],
+)
+def test_local_apple_peer_requires_direct_pair(
+    mocker: Any,
+    daddr: str,
+    dport: str,
+    proto: str,
+    dmac: str,
+    dst_vendor: str,
+    host_ip: str,
+    gateway_mac: str,
+    expected: bool,
+) -> None:
+    """
+    only high port udp between this computer and another apple device on the
+    local network, not through the router, is skipped.
+    """
+    factory = ModuleFactory()
+    conn = factory.create_conn_analyzer_obj()
+    conn.db.get_network_state.return_value = {
+        "host_ip": host_ip,
+        "local_network": "192.168.1.0/24",
+        "gateway_mac": gateway_mac,
+        "changed_at": 0,
+    }
+    src_mac = "aa:bb:cc:00:00:01"
+    mocker.patch(
+        "modules.conn_analyzer.conn_analyzer.utils.get_mac_vendor_from_mac_addr",
+        side_effect=lambda mac: (
+            "Apple, Inc." if mac == src_mac else dst_vendor
+        ),
+    )
     flow = Conn(
         starttime="1726249372.312124",
-        uid="123",
-        saddr="192.168.1.1",
-        daddr="1.1.1.1",
+        uid="apple-peer",
+        saddr="192.168.1.247",
+        daddr=daddr,
         dur=1,
-        proto="tcp",
+        proto=proto,
         appproto="",
-        sport="0",
-        dport="12345",
-        spkts=0,
-        dpkts=0,
-        sbytes=0,
-        dbytes=0,
-        smac="",
-        dmac="",
+        sport="50000",
+        dport=dport,
+        spkts=1,
+        dpkts=1,
+        sbytes=10,
+        dbytes=10,
+        smac=src_mac,
+        dmac=dmac,
         state="Established",
-        history="",
+        history="Dd",
+        interface="en0",
     )
-    conn.db.is_a_port_scanner = Mock(return_value=False)
-    flow.interpreted_state = "Established"
-    conn.db.get_port_info.return_value = None
-    conn.db.is_ftp_port.return_value = False
-    conn.db.is_p2p_related_flow.return_value = False
-    mocker.patch.object(conn, "port_belongs_to_an_org", return_value=False)
-    mocker.patch.object(conn, "is_p2p", return_value=False)
-    mock_set_evidence = mocker.patch.object(conn.set_evidence, "unknown_port")
 
-    assert conn.check_unknown_port(profileid, twid, flow)
-    mock_set_evidence.assert_called_once_with(twid, flow)
+    assert conn.is_local_apple_peer_flow(flow) is expected
+
+
+def test_unknown_port_skips_identified_local_apple_peer(mocker: Any) -> None:
+    """apple devices talking to each other get no evidence."""
+    factory = ModuleFactory()
+    conn = factory.create_conn_analyzer_obj()
+    flow = Conn(
+        starttime="1726249372.312124",
+        uid="apple-peer",
+        saddr="192.168.1.247",
+        daddr="192.168.1.163",
+        dur=1,
+        proto="udp",
+        appproto="",
+        sport="50000",
+        dport="57558",
+        spkts=1,
+        dpkts=1,
+        sbytes=10,
+        dbytes=10,
+        smac="aa:bb:cc:00:00:01",
+        dmac="aa:bb:cc:00:00:02",
+        state="Established",
+        history="Dd",
+    )
+    conn.db.is_a_port_scanner.return_value = False
+    conn.db.get_port_info.return_value = None
+    mocker.patch.object(conn, "port_belongs_to_an_org", return_value=False)
+    mocker.patch.object(conn, "is_local_apple_peer_flow", return_value=True)
+    set_unknown_port_evidence = mocker.patch.object(
+        conn.set_evidence, "unknown_port"
+    )
+
+    assert (
+        conn.check_unknown_port("profile_192.168.1.247", twid, flow) is False
+    )
+    set_unknown_port_evidence.assert_not_called()
 
 
 def test_check_unknown_port_uses_lowercase_protocol_for_known_ports(mocker):
@@ -307,7 +648,7 @@ def test_check_multiple_telnet_reconnection_attempts(
             smac="",
             dmac="",
             state=origstate,
-            history="",
+            history="Sr",
         )
         flow.interpreted_state = interpreted_state
         conn.check_multiple_telnet_reconnection_attempts(profileid, twid, flow)
@@ -379,7 +720,7 @@ def test_check_multiple_reconnection_attempts(
             smac="",
             dmac="",
             state=origstate,
-            history="",
+            history="Sr",
         )
         flow.interpreted_state = "Established"
         conn.check_multiple_reconnection_attempts(profileid, twid, flow)
@@ -448,6 +789,56 @@ def test_get_sent_bytes(all_flows, expected_bytes_sent):
     conn = ModuleFactory().create_conn_analyzer_obj()
     bytes_sent = conn.get_sent_bytes(all_flows)
     assert bytes_sent == expected_bytes_sent
+
+
+@pytest.mark.parametrize(
+    "current_bytes,expected_count", [(0, 0), (150 * 1024 * 1024, 1)]
+)
+def test_upload_totals_do_not_reuse_other_periods(
+    current_bytes: int,
+    expected_count: int,
+) -> None:
+    """
+    when a timewindow closes, uploads of older timewindows are not counted
+    again.
+
+    Parameters:
+        current_bytes: bytes uploaded in the closed timewindow.
+        expected_count: number of evidence for that timewindow.
+    """
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.data_exfiltration_threshold = 100
+    conn.is_ignored_ip_data_upload = Mock(return_value=False)
+    older_flows = {
+        "old-uid": {
+            "daddr": "8.8.8.8",
+            "sbytes": 200 * 1024 * 1024,
+            "starttime": 1000,
+        }
+    }
+    closed_tw_flows = {
+        "new-uid": {
+            "daddr": "8.8.8.8",
+            "sbytes": current_bytes,
+            "starttime": 2000,
+        }
+    }
+    conn.db.get_all_flows_in_profileid.return_value = {
+        **older_flows,
+        **closed_tw_flows,
+    }
+    conn.db.get_all_flows_in_profileid_twid.return_value = closed_tw_flows
+    conn.set_evidence.data_exfiltration = Mock()
+    conn.detect_data_upload_in_twid(profileid, "timewindow2")
+    conn.db.get_all_flows_in_profileid_twid.assert_called_once_with(
+        profileid, "timewindow2"
+    )
+    conn.db.get_all_flows_in_profileid.assert_not_called()
+    assert conn.set_evidence.data_exfiltration.call_count == expected_count
+    if expected_count:
+        evidence_args = conn.set_evidence.data_exfiltration.call_args.args
+        assert evidence_args[4] == ["new-uid"]
+        assert evidence_args[5] == 2000
 
 
 @pytest.mark.parametrize(
@@ -607,9 +998,9 @@ def test_check_tor_exit_node(
         (
             "conn",
             "dhcp",
-            "192.168.1.1",
+            "93.184.216.34",
             InputType.PCAP,
-            True,
+            False,
             False,
             True,
             [],
@@ -662,7 +1053,7 @@ def test_should_ignore_conn_without_dns(
         smac="",
         dmac="",
         state="",
-        history="",
+        history="ShADadFf",
         type_=flow_type,
     )
 
@@ -677,6 +1068,265 @@ def test_should_ignore_conn_without_dns(
     )
 
     assert conn.should_ignore_conn_without_dns(flow) is expected_result
+
+
+@pytest.mark.parametrize(
+    "rcode, port, proto, query, server, timestamp, expected",
+    [
+        ("NOERROR", 53, "udp", "example.org", "95.211.15.53", 100, True),
+        (
+            "NXDOMAIN",
+            "53",
+            "TCP",
+            "absent.example.org",
+            "95.211.15.53",
+            100,
+            True,
+        ),
+        (
+            "NOERROR",
+            53,
+            "tcp",
+            "example.org",
+            "2606:4700:4700::1111",
+            100,
+            True,
+        ),
+        ("-", 53, "udp", "example.org", "95.211.15.53", 100, False),
+        ("SERVFAIL", 53, "udp", "example.org", "95.211.15.53", 100, False),
+        ("REFUSED", 53, "udp", "example.org", "95.211.15.53", 100, False),
+        ("NOERROR", 5353, "udp", "example.org", "95.211.15.53", 100, False),
+        ("NOERROR", 53, "icmp", "example.org", "95.211.15.53", 100, False),
+        ("NOERROR", 53, "udp", "-", "95.211.15.53", 100, True),
+        ("NXDOMAIN", 53, "tcp", "", "95.211.15.53", 100, True),
+        ("NOERROR", 53, "udp", "example.org", "224.0.0.251", 100, False),
+        ("NOERROR", 53, "udp", "example.org", "invalid", 100, False),
+        (
+            "NOERROR",
+            53,
+            "udp",
+            "example.org",
+            "95.211.15.53",
+            float("nan"),
+            False,
+        ),
+    ],
+)
+def test_remember_working_dns_server(
+    rcode: str,
+    port: int | str,
+    proto: str,
+    query: str,
+    server: str,
+    timestamp: float,
+    expected: bool,
+) -> None:
+    """
+    a server is remembered only if it really answered a dns query, using
+    port 53 alone isn't enough.
+    """
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    flow = SimpleNamespace(
+        type_="dns",
+        daddr=server,
+        dport=port,
+        proto=proto,
+        query=query,
+        rcode_name=rcode,
+        starttime=timestamp,
+        interface="eth0",
+        answers=[],
+    )
+    assert conn.remember_working_dns_server(flow) is expected
+    assert len(conn.working_dns_servers) == int(expected)
+
+
+@pytest.mark.parametrize(
+    "port, proto, configured, learned, interface, age, expected",
+    [
+        (53, "udp", True, False, "eth0", 0, True),
+        ("53", "TCP", True, False, "eth0", 0, True),
+        (53, "udp", False, True, "eth0", 100, True),
+        (53, "tcp", False, True, "eth0", -1, True),
+        (53, "udp", False, True, "eth0", 86401, False),
+        (53, "udp", False, True, "other-interface", 0, False),
+        (53, "udp", False, False, "eth0", 0, False),
+        (443, "tcp", True, True, "eth0", 0, False),
+        (53, "icmp", True, True, "eth0", 0, False),
+    ],
+)
+def test_working_dns_exemption_is_scoped(
+    port: int | str,
+    proto: str,
+    configured: bool,
+    learned: bool,
+    interface: str,
+    age: float,
+    expected: bool,
+) -> None:
+    """
+    only port 53 connections to a configured dns server, or to one that
+    answered recently on the same interface, are skipped.
+
+    Parameters:
+        configured: the server is in the system dns settings.
+        learned: we saw the server answer a query.
+        age: seconds between the dns reply and the connection.
+    """
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.db.is_official_dns_server.return_value = configured
+    conn.db.get_network_state.return_value = None
+    conn.db.is_doh_server.return_value = False
+    conn.db.is_dhcp_server.return_value = False
+    conn.is_running_non_stop = False
+    conn.client_ips = []
+    reply = SimpleNamespace(
+        type_="dns",
+        daddr="95.211.15.53",
+        dport=53,
+        proto="udp",
+        query="example.org",
+        rcode_name="NOERROR",
+        starttime=100000,
+        interface="eth0",
+    )
+    if learned:
+        assert conn.remember_working_dns_server(reply)
+    flow = SimpleNamespace(
+        type_="conn",
+        saddr="10.0.2.111",
+        daddr=reply.daddr,
+        sport=49284,
+        dport=port,
+        proto=proto.lower(),
+        appproto="",
+        history="ShADadFf",
+        starttime=100000 + age,
+        interface=interface,
+    )
+    assert conn.is_working_dns_connection(flow) is expected
+    if proto != "icmp":
+        assert conn.should_ignore_conn_without_dns(flow) is expected
+
+
+def test_working_dns_cache_is_bounded() -> None:
+    """
+    the remembered dns servers have a size limit, and an older reply read
+    late doesn't replace a newer one.
+    """
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    flow = SimpleNamespace(
+        type_="dns",
+        daddr="95.211.15.53",
+        dport=53,
+        proto="udp",
+        query="example.org",
+        rcode_name="NOERROR",
+        starttime=100,
+        interface="eth0",
+    )
+    for server_index in range(4097):
+        flow.daddr = str(
+            ip_address(int(ip_address("100.64.0.1")) + server_index)
+        )
+        assert conn.remember_working_dns_server(flow)
+    assert len(conn.working_dns_servers) == 4096
+    assert ("eth0", "100.64.0.1") not in conn.working_dns_servers
+    flow.starttime = 99
+    assert conn.remember_working_dns_server(flow)
+    assert conn.working_dns_servers[("eth0", flow.daddr)] == 100
+
+
+@pytest.mark.parametrize("reply_arrives", [True, False])
+async def test_without_dns_rechecks_responder_after_grace(
+    mocker: Any,
+    reply_arrives: bool,
+) -> None:
+    """
+    the dns reply may be read after the connection, so we check again after
+    waiting.
+    """
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.db.is_official_dns_server.return_value = False
+    conn.db.get_network_state.return_value = None
+    conn.db.is_doh_server.return_value = False
+    conn.db.is_dhcp_server.return_value = False
+    conn.db.is_ip_resolved.return_value = False
+    conn.is_running_non_stop = False
+    conn.client_ips = []
+    conn.input_type = InputType.PCAP
+    conn.check_if_resolution_was_made_by_different_version = Mock(
+        return_value=False
+    )
+    conn.is_well_known_org = Mock(return_value=False)
+    conn.set_evidence.conn_without_dns = Mock()
+    flow = SimpleNamespace(
+        type_="conn",
+        saddr="10.0.2.111",
+        daddr="95.211.15.53",
+        sport=49284,
+        dport=53,
+        proto="udp",
+        appproto="",
+        history="Dd",
+        starttime=100000,
+        interface="eth0",
+    )
+
+    async def read_dns_reply_while_waiting(delay: float) -> None:
+        """the dns reply is read while the module is waiting."""
+        assert delay == 15
+        if reply_arrives:
+            dns_reply = SimpleNamespace(
+                **{
+                    **vars(flow),
+                    "type_": "dns",
+                    "query": "example.org",
+                    "rcode_name": "NOERROR",
+                }
+            )
+            assert conn.remember_working_dns_server(dns_reply)
+
+    mocker.patch(
+        "modules.conn_analyzer.conn_analyzer.asyncio.sleep",
+        side_effect=read_dns_reply_while_waiting,
+    )
+    assert await conn.check_connection_without_dns_resolution(
+        profileid, twid, flow
+    ) is (not reply_arrives)
+    assert conn.set_evidence.conn_without_dns.call_count == int(
+        not reply_arrives
+    )
+
+
+async def test_conn_analyzer_consumes_dns_responder_messages(
+    mocker: Any,
+) -> None:
+    """dns flows received by the module are used to learn dns servers."""
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    flow = SimpleNamespace(
+        type_="dns",
+        daddr="95.211.15.53",
+        dport=53,
+        proto="udp",
+        query="example.org",
+        rcode_name="NOERROR",
+        starttime=100,
+        interface="eth0",
+    )
+    dns_message = {"data": json.dumps({"flow": vars(flow)})}
+    conn.classifier.convert_to_flow_obj = Mock(return_value=flow)
+    mocker.patch.object(
+        conn,
+        "get_msg",
+        side_effect=lambda channel: (
+            dns_message if channel == "new_dns" else None
+        ),
+    )
+    await conn.main()
+    assert conn.working_dns_servers[("eth0", "95.211.15.53")] == 100
+    conn.subscribe_to_channels()
+    assert "new_dns" in conn.channels
 
 
 @pytest.mark.parametrize(
@@ -829,27 +1479,6 @@ def test_check_conn_to_port_0(
             True,
             1,
         ),
-        (  # Test case 4: Multicast daddr
-            2000,
-            "224.0.0.1",
-            "192.168.1.1",
-            None,
-            0,
-        ),
-        (  # Test case 5: Multicast saddr
-            2000,
-            "192.168.1.2",
-            "224.0.0.1",
-            None,
-            0,
-        ),
-        (  # Test case 6: Both multicast
-            2000,
-            "224.0.0.2",
-            "224.0.0.1",
-            None,
-            0,
-        ),
     ],
 )
 def test_check_long_connection(
@@ -884,6 +1513,28 @@ def test_check_long_connection(
 
 
 @pytest.mark.parametrize(
+    "proto", ["icmp", "ICMP", "icmp6", "ICMPv6", 1, 58, "1", "58"]
+)
+def test_long_icmp_flows_are_not_long_connections(proto: str | int) -> None:
+    """
+    zeek groups many icmp packets in one long flow, that's not a long
+    connection. e.g. ipv6 neighbour discovery.
+    """
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.set_evidence.long_connection = Mock()
+    flow = SimpleNamespace(
+        proto=proto,
+        dur=86400,
+        saddr="fe80::cb3:f31f:f5d6:209a",
+        daddr="fe80::44f:cfe7:e270:b19d",
+        sport=135,
+        dport=136,
+    )
+    assert conn.check_long_connection(twid, flow) is None
+    conn.set_evidence.long_connection.assert_not_called()
+
+
+@pytest.mark.parametrize(
     "daddr, portproto, org_info, mac_vendor, "
     "ip_identification, is_ip_in_org, expected_result",
     [
@@ -897,17 +1548,7 @@ def test_check_long_connection(
             False,
             True,
         ),
-        # Test case 2: MAC vendor matches organization
-        (
-            "10.0.0.1",
-            "443/tcp",
-            json.dumps({"ip": [], "org_name": ["AppleInc"]}),
-            "Apple, Inc.",
-            {},
-            True,
-            True,
-        ),
-        # Test case 3: IP identification matches organization
+        # Test case 2: IP identification matches organization
         (
             "172.16.0.1",
             "8080/tcp",
@@ -917,7 +1558,7 @@ def test_check_long_connection(
             False,
             True,
         ),
-        # Test case 4: IP belongs to organization
+        # Test case 3: IP belongs to organization
         (
             "157.240.3.35",
             "443/tcp",
@@ -927,7 +1568,7 @@ def test_check_long_connection(
             True,
             True,
         ),
-        # Test case 5: IP doesn't belong to any organization
+        # Test case 4: IP doesn't belong to any organization
         (
             "203.0.113.1",
             "22/tcp",
@@ -964,6 +1605,41 @@ def test_port_belongs_to_an_org(
 
 
 @pytest.mark.parametrize(
+    "src_vendor,dst_vendor,expected",
+    [
+        ("Apple, Inc.", "Apple, Inc.", True),
+        ("Apple, Inc.", "", False),
+        ("", "Apple, Inc.", False),
+        ("Apple, Inc.", "Other vendor", False),
+    ],
+)
+def test_org_port_requires_both_mac_vendors(
+    mocker: Any, src_vendor: str, dst_vendor: str, expected: bool
+) -> None:
+    """when matching by MAC vendor, both sides must be from the same org."""
+    factory = ModuleFactory()
+    conn = factory.create_conn_analyzer_obj()
+    conn.db.get_organization_of_port.return_value = json.dumps(
+        {"ip": [], "org_name": ["Apple"]}
+    )
+    conn.db.get_mac_vendor_from_profile.side_effect = [
+        src_vendor,
+        dst_vendor,
+    ]
+    conn.db.get_ip_identification.return_value = {}
+    mocker.patch.object(
+        conn.whitelist.org_analyzer, "is_ip_in_org", return_value=False
+    )
+
+    assert (
+        conn.port_belongs_to_an_org(
+            "192.168.1.163", "57558/tcp", "profile_192.168.1.247"
+        )
+        is expected
+    )
+
+
+@pytest.mark.parametrize(
     "flow_type, smac, old_ip_list, saddr, expected_calls",
     [
         # Test case 1: New IP for existing MAC
@@ -974,15 +1650,7 @@ def test_port_belongs_to_an_org(
             "192.168.1.3",
             1,
         ),
-        # Test case 2: Same IP for existing MAC
-        (
-            "conn",
-            "00:11:22:33:44:55",
-            json.dumps(["192.168.1.2"]),
-            "192.168.1.2",
-            0,
-        ),
-        # Test case 3: Non-conn flow type
+        # Test case 2: Non-conn flow type
         (
             "dns",
             "00:11:22:33:44:55",
@@ -990,7 +1658,7 @@ def test_port_belongs_to_an_org(
             "192.168.1.3",
             0,
         ),
-        # Test case 4: Public IP (should be ignored)
+        # Test case 3: Public IP (should be ignored)
         (
             "conn",
             "00:11:22:33:44:55",
@@ -998,7 +1666,7 @@ def test_port_belongs_to_an_org(
             "8.8.8.8",
             0,
         ),
-        # Test case 5: IP already seen in connlog
+        # Test case 4: IP already seen in connlog
         (
             "conn",
             "00:11:22:33:44:55",
@@ -1040,10 +1708,118 @@ def test_check_device_changing_ips(
 
 
 @pytest.mark.parametrize(
+    "source,mac,old_ips,gateway_ip,gateway_mac,expected_old",
+    [
+        (
+            "172.18.0.1",
+            "b6:49:9f:96:b2:d4",
+            ["147.32.82.228"],
+            None,
+            None,
+            None,
+        ),
+        (
+            "172.18.0.1",
+            "b6:49:9f:96:b2:d4",
+            ["172.18.0.9"],
+            "172.18.0.1",
+            "b6:49:9f:96:b2:d4",
+            None,
+        ),
+        (
+            "172.18.0.8",
+            "b6:49:9f:96:b2:d4",
+            ["172.18.0.9"],
+            "172.18.0.1",
+            "b6:49:9f:96:b2:d4",
+            None,
+        ),
+        (
+            "172.18.0.8",
+            "ca:ef:de:b4:f3:fc",
+            ["147.32.82.228", "172.18.0.9"],
+            "172.18.0.1",
+            "b6:49:9f:96:b2:d4",
+            "172.18.0.9",
+        ),
+        ("172.18.0.8", "ca:ef:de:b4:f3:fc", ["172.18.0.8"], None, None, None),
+        ("172.18.0.8", "ff:ff:ff:ff:ff:ff", ["172.18.0.9"], None, None, None),
+    ],
+)
+def test_device_ip_change_rejects_routed_mac_ownership(
+    source: str,
+    mac: str,
+    old_ips: list[str],
+    gateway_ip: str | None,
+    gateway_mac: str | None,
+    expected_old: str | None,
+) -> None:
+    """
+    the router's MAC carries many IPs, and old public IPs don't count. a
+    real local IP change is still reported.
+    """
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.db.was_ip_seen_in_connlog_before.return_value = False
+    conn.db.get_ip_of_mac.return_value = json.dumps(old_ips)
+    conn.db.get_network_state.return_value = None
+    conn.db.get_gateway_ip.return_value = gateway_ip
+    conn.db.get_gateway_mac.return_value = gateway_mac
+    conn.set_evidence.device_changing_ips = Mock()
+    flow = SimpleNamespace(
+        type_="conn",
+        saddr=source,
+        smac=mac,
+        interface="eth0",
+        starttime=1793026866.0,
+    )
+
+    conn.check_device_changing_ips("timewindow2", flow)
+
+    if expected_old:
+        conn.set_evidence.device_changing_ips.assert_called_once_with(
+            "timewindow2", flow, expected_old
+        )
+    else:
+        conn.set_evidence.device_changing_ips.assert_not_called()
+
+
+def test_device_ip_change_uses_gateway_at_flow_time() -> None:
+    """a flow processed late is compared with the router used back then."""
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.db.was_ip_seen_in_connlog_before.return_value = False
+    conn.db.get_ip_of_mac.return_value = json.dumps(["172.18.0.9"])
+    conn.db.get_network_state.return_value = {
+        "changed_at": 200.0,
+        "gateway_mac": "00:11:22:33:44:55",
+        "gateway_ip": "192.168.1.1",
+        "history": [
+            {
+                "changed_at": 100.0,
+                "gateway_mac": "b6:49:9f:96:b2:d4",
+                "gateway_ip": "172.18.0.1",
+            }
+        ],
+    }
+    conn.set_evidence.device_changing_ips = Mock()
+    flow = SimpleNamespace(
+        type_="conn",
+        saddr="172.18.0.8",
+        smac="b6:49:9f:96:b2:d4",
+        interface="eth0",
+        starttime=150.0,
+    )
+
+    conn.check_device_changing_ips("timewindow2", flow)
+
+    conn.set_evidence.device_changing_ips.assert_not_called()
+    conn.db.get_gateway_mac.assert_not_called()
+
+
+@pytest.mark.parametrize(
     "ip, ip_info, is_ip_asn_in_org_asn, "
     "is_domain_in_org, is_ip_in_org, expected_result",
     [
-        # Test case 1: Well-known org by SNI
+        # Test case 1: Well-known org by domain (SNI or reverse DNS)
         (
             "8.8.8.8",
             {
@@ -1055,19 +1831,7 @@ def test_check_device_changing_ips(
             False,
             True,
         ),
-        # Test case 2: Well-known org by reverse DNS
-        (
-            "157.240.3.35",
-            {
-                "SNI": None,
-                "reverse_dns": "edge-star-mini-shv-01-amt2.facebook.com",
-            },
-            False,
-            True,
-            False,
-            True,
-        ),
-        # Test case 3: Well-known org by ASN
+        # Test case 2: Well-known org by ASN
         (
             "13.107.42.14",
             {"SNI": None, "reverse_dns": None},
@@ -1076,7 +1840,7 @@ def test_check_device_changing_ips(
             False,
             True,
         ),
-        # Test case 4: Well-known org by IP range
+        # Test case 3: Well-known org by IP range
         (
             "204.79.197.200",
             {"SNI": None, "reverse_dns": None},
@@ -1085,7 +1849,7 @@ def test_check_device_changing_ips(
             True,
             True,
         ),
-        # Test case 5: Not a well-known org
+        # Test case 4: Not a well-known org
         (
             "203.0.113.1",
             {"SNI": None, "reverse_dns": None},
@@ -1127,8 +1891,22 @@ def test_is_well_known_org(
     assert conn.is_well_known_org(ip) == expected_result
 
 
+@pytest.mark.parametrize("org_of_the_ip", ["google", "apple", "twitter"])
+def test_is_well_known_org_checks_every_org(org_of_the_ip: str) -> None:
+    """the ip is recognized wherever its org is in the list."""
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.db.get_ip_info.return_value = None
+    conn.whitelist.org_analyzer = Mock()
+    conn.whitelist.org_analyzer.is_ip_asn_in_org_asn.return_value = False
+    conn.whitelist.org_analyzer.is_ip_in_org.side_effect = (
+        lambda ip, org: org == org_of_the_ip
+    )
+
+    assert conn.is_well_known_org("203.0.113.1") is True
+
+
 @pytest.mark.parametrize(
-    "saddr, daddr, dport, proto, what_to_check, expected_calls",
+    "saddr, daddr, dport, proto, expected_calls",
     [
         (  # Test case 1: Different local network usage (dstip),
             # evidence should be set
@@ -1136,7 +1914,6 @@ def test_is_well_known_org(
             "10.0.0.1",
             80,
             "tcp",
-            "dstip",
             1,
         ),
         (  # Test case 2: Same local network usage, no evidence
@@ -1144,7 +1921,6 @@ def test_is_well_known_org(
             "192.168.1.2",
             80,
             "tcp",
-            "dstip",
             0,
         ),
         (  # Test case 3: Different local network usage (srcip),
@@ -1153,7 +1929,6 @@ def test_is_well_known_org(
             "192.168.1.2",
             80,
             "tcp",
-            "srcip",
             1,
         ),
         (  # Test case 4:  Public IP used, no evidence
@@ -1161,7 +1936,6 @@ def test_is_well_known_org(
             "192.168.1.2",
             80,
             "tcp",
-            "srcip",
             0,
         ),
         (  # Test case 5: Different IPv6 local network usage (dstip)
@@ -1169,7 +1943,6 @@ def test_is_well_known_org(
             "fd00:2::20",
             80,
             "tcp",
-            "dstip",
             1,
         ),
         (  # Test case 6: Same IPv6 local network usage, no evidence
@@ -1177,13 +1950,12 @@ def test_is_well_known_org(
             "fd00:1::20",
             80,
             "tcp",
-            "dstip",
             0,
         ),
     ],
 )
 def test_check_different_localnet_usage(
-    saddr, daddr, dport, proto, what_to_check, expected_calls
+    saddr, daddr, dport, proto, expected_calls
 ):
     """
     Tests the check_different_localnet_usage function
@@ -1211,26 +1983,39 @@ def test_check_different_localnet_usage(
         smac="",
         dmac="",
         state="Established",
-        history="",
+        history="ShADadFf",
     )
     conn.check_different_localnet_usage(
         twid,
         flow,
-        what_to_check=what_to_check,
     )
     call_count = conn.set_evidence.different_localnet_usage.call_count
     assert call_count == expected_calls
 
 
+def test_different_localnet_usage_skips_unknown_tcp_starter() -> None:
+    """if we didn't see who started the tcp connection, nothing is set."""
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.set_evidence.different_localnet_usage = Mock()
+    conn.db.get_local_network.return_value = "192.168.1.0/24"
+    flow = SimpleNamespace(
+        saddr="192.168.1.1", daddr="10.0.0.1", proto="tcp", history="Dd"
+    )
+
+    conn.check_different_localnet_usage(twid, flow)
+
+    conn.set_evidence.different_localnet_usage.assert_not_called()
+
+
 @pytest.mark.parametrize(
-    "what_to_check, sport, dport",
+    "saddr, daddr, sport, dport",
     [
-        ("dstip", "40000", "53"),
-        ("srcip", "53", "40000"),
+        ("fd00:1::10", "fd00:2::53", "40000", "53"),
+        ("fd00:2::53", "fd00:1::10", "53", "40000"),
     ],
 )
 def test_check_different_localnet_usage_ignores_official_dns_server(
-    what_to_check, sport, dport
+    saddr, daddr, sport, dport
 ):
     conn = ModuleFactory().create_conn_analyzer_obj()
     conn.set_evidence.different_localnet_usage = Mock()
@@ -1239,8 +2024,8 @@ def test_check_different_localnet_usage_ignores_official_dns_server(
     flow = Conn(
         starttime="1726249372.312124",
         uid="123",
-        saddr="fd00:2::53",
-        daddr="fd00:3::53",
+        saddr=saddr,
+        daddr=daddr,
         dur=1,
         proto="tcp",
         appproto="",
@@ -1253,13 +2038,12 @@ def test_check_different_localnet_usage_ignores_official_dns_server(
         smac="",
         dmac="",
         state="Established",
-        history="",
+        history="ShADadFf",
     )
 
     conn.check_different_localnet_usage(
         twid,
         flow,
-        what_to_check=what_to_check,
     )
 
     conn.set_evidence.different_localnet_usage.assert_not_called()
@@ -1291,6 +2075,11 @@ def test_check_different_localnet_usage_ignores_official_dns_server(
             "192.168.1.1",
             0,
         ),
+        ("192.168.1.1", 53, "tcp", "192.168.1.2", 0),
+        ("192.168.1.2", 0, "icmp", "192.168.1.1", 0),
+        ("fd00::2", 0, "icmp6", "fd00::1", 0),
+        ("192.168.1.158", 5353, "udp", "192.168.1.163", 0),
+        ("224.0.0.251", 5353, "udp", "192.168.1.163", 0),
     ],
 )
 def test_check_connection_to_local_ip(
@@ -1319,27 +2108,32 @@ def test_check_connection_to_local_ip(
         smac="",
         dmac="",
         state="Established",
-        history="",
+        history="ShADadFf",
     )
     conn.check_connection_to_local_ip(twid, flow)
     assert conn.set_evidence.conn_to_private_ip.call_count == expected_calls
 
 
 @pytest.mark.parametrize(
-    "saddr, daddr, sport, dport",
+    "saddr, daddr, sport, dport, official_dns_ip",
     [
-        ("192.168.1.20", "192.168.1.53", "40000", "53"),
-        ("fd00::10", "fd00::53", "40000", "53"),
-        ("fd00::53", "fd00::10", "547", "546"),
-        ("fd00::10", "fd00::53", "546", "547"),
+        ("192.168.1.20", "192.168.1.53", "40000", "53", "192.168.1.53"),
+        ("fd00::10", "fd00::53", "40000", "53", "fd00::53"),
+        ("fd00::53", "fd00::10", "547", "546", ""),
+        ("fd00::10", "fd00::53", "546", "547", ""),
     ],
 )
-def test_check_connection_to_local_ip_ignores_dns_and_dhcpv6_service_ports(
-    saddr, daddr, sport, dport
+def test_check_connection_to_local_ip_ignores_official_dns_server(
+    saddr, daddr, sport, dport, official_dns_ip
 ):
+    """traffic with our dns server or with dhcpv6 is not reported."""
     conn = ModuleFactory().create_conn_analyzer_obj()
     conn.set_evidence.conn_to_private_ip = Mock()
     conn.db.get_gateway_ip.return_value = "192.168.1.1"
+    conn.db.is_official_dns_server.side_effect = (
+        lambda ip: ip == official_dns_ip
+    )
+    conn.db.get_network_state.return_value = None
     flow = Conn(
         starttime="1726249372.312124",
         uid="123",
@@ -1363,6 +2157,58 @@ def test_check_connection_to_local_ip_ignores_dns_and_dhcpv6_service_ports(
     conn.check_connection_to_local_ip(twid, flow)
 
     conn.set_evidence.conn_to_private_ip.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "proto,port,server,expected",
+    [
+        ("udp", 53, "192.168.1.1", 0),
+        ("tcp", 53, "192.168.1.1", 0),
+        ("tcp", 443, "192.168.1.1", 1),
+        ("udp", 5354, "192.168.1.1", 1),
+        ("udp", 53, "192.168.1.99", 1),
+        ("tcp", 53, "192.168.1.99", 1),
+    ],
+)
+def test_private_ip_dns_exception_matches_configured_endpoint(
+    proto: str,
+    port: int,
+    server: str,
+    expected: int,
+) -> None:
+    """
+    dns traffic to our configured server gets no private IP evidence, other
+    ports and other hosts still do.
+    """
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.set_evidence.conn_to_private_ip = Mock()
+    conn.db.get_gateway_ip.return_value = "192.168.1.1"
+    conn.db.get_network_state.return_value = {
+        "local_network": "192.168.1.0/24",
+        "dns_servers": ["192.168.1.1"],
+    }
+    conn.db.is_official_dns_server.return_value = True
+    flow = Conn(
+        starttime="1726249372.312124",
+        uid="dns-endpoint",
+        saddr="192.168.1.247",
+        daddr=server,
+        dur=1,
+        proto=proto,
+        appproto="",
+        sport="62254",
+        dport=str(port),
+        spkts=1,
+        dpkts=1,
+        sbytes=30,
+        dbytes=60,
+        smac="",
+        dmac="",
+        state="Established",
+        history="ShADadFf",
+    )
+    conn.check_connection_to_local_ip(twid, flow)
+    assert conn.set_evidence.conn_to_private_ip.call_count == expected
 
 
 @pytest.mark.parametrize(
@@ -1413,13 +2259,14 @@ def test_parse_closed_tw_message(msg, expected_result):
     assert conn._parse_closed_tw_message(msg) == expected_result
 
 
-async def test_check_non_ssl_port_443_conns_not_interested():
-    """mock a flow that we're not interested in in that function, like a
-    dns flow or something"""
+async def test_check_non_ssl_port_443_conns_ignores_empty_flow():
     conn = ModuleFactory().create_conn_analyzer_obj()
-    conn.is_tcp_established_443_non_empty_flow = Mock(return_value=False)
-    result = await conn.check_non_ssl_port_443_conns(None, None)
-    assert result is False
+    conn.db.get_final_state_from_flags.return_value = "Established"
+    conn.set_evidence.non_ssl_port_443_conn = Mock()
+    flow = Mock(dport="443", proto="tcp", sbytes=0, dbytes=0)
+
+    assert await conn.check_non_ssl_port_443_conns(twid, flow) is False
+    conn.set_evidence.non_ssl_port_443_conn.assert_not_called()
 
 
 async def test_check_non_ssl_port_443_conns_is_ssl():
@@ -1476,37 +2323,6 @@ async def test_check_non_ssl_port_443_conns_no_matching_ssl_no_timeout():
     assert result is False
     conn.wait_for_new_flows_or_timeout.assert_called_once()
     conn.set_evidence.non_ssl_port_443_conn.assert_called_once()
-
-
-@pytest.mark.parametrize(
-    "dport, proto, sbytes, dbytes, final_state, expected",
-    [
-        ("443", "tcp", 0, 0, "Established", False),
-    ],
-)
-def test_is_tcp_established_443_non_empty_flow(
-    dport,
-    proto,
-    sbytes,
-    dbytes,
-    final_state,
-    expected,
-):
-    conn = ModuleFactory().create_conn_analyzer_obj()
-    flow = Mock(
-        dport=dport,
-        cert_chain_fuids="",
-        client_cert_chain_fuids="",
-        pkts=80,
-        proto=proto,
-        sbytes=sbytes,
-        dbytes=dbytes,
-    )
-
-    conn.db.get_final_state_from_flags.return_value = final_state
-
-    result = conn.is_tcp_established_443_non_empty_flow(flow)
-    assert result == expected
 
 
 @pytest.mark.parametrize(
@@ -1633,3 +2449,369 @@ def test_unknown_port_ignores_known_p2p_flow(mocker) -> None:
 
     assert conn.check_unknown_port(profileid, twid, flow) is None
     evidence.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "proto,state,history,known_service,expected",
+    [
+        ("tcp", "S1", "ShADadt", None, True),
+        ("tcp", "SF", "ShADadfF", None, True),
+        ("tcp", "S1", "ShADadt", "known-service", False),
+        ("tcp", "S0", "S", None, False),
+        ("tcp", "REJ", "Sr", None, False),
+        ("udp", "SF", "Dd", None, True),
+        ("udp", "S0", "D", None, False),
+    ],
+)
+def test_scanner_keeps_established_unknown_service(
+    proto: str,
+    state: str,
+    history: str,
+    known_service: str | None,
+    expected: bool,
+) -> None:
+    """
+    a port scanner's failed probes are skipped, but the connections that
+    worked are still reported.
+
+    Parameters:
+        known_service: the name of the port's service, if we know it.
+        expected: whether unknown port evidence is set.
+    """
+    factory = ModuleFactory()
+    conn = factory.create_conn_analyzer_obj()
+    zeek_record = {
+        "ts": 321.97754,
+        "uid": "scanner-established-9001",
+        "id.orig_h": "192.168.1.120",
+        "id.orig_p": 49722,
+        "id.resp_h": "212.129.49.59",
+        "id.resp_p": 9001,
+        "proto": proto,
+        "service": "ssl" if proto == "tcp" and state == "S1" else "-",
+        "duration": 10,
+        "conn_state": state,
+        "history": history,
+        "orig_pkts": 357,
+        "resp_pkts": 756,
+        "orig_bytes": 207599,
+        "resp_bytes": 902535,
+    }
+    flow, error = ZeekJSON(factory.logger).process_line(
+        {"type": "conn.log", "interface": "default", "data": zeek_record}
+    )
+    assert error == ""
+    flow.interpreted_state = ScanDetectionsHandler.get_final_state_from_flags(
+        conn.db, flow.state, flow.pkts
+    )
+    conn.db.is_a_port_scanner.return_value = True
+    conn.db.get_port_info.return_value = known_service
+    conn.db.is_ftp_port.return_value = False
+    conn.db.is_p2p_related_flow.return_value = False
+    conn.port_belongs_to_an_org = Mock(return_value=False)
+    conn.is_local_apple_peer_flow = Mock(return_value=False)
+    conn.is_broadcast_or_multicast_flow = Mock(return_value=False)
+    conn.set_evidence = SetEvidenceHelper(conn.db)
+
+    assert (
+        conn.check_unknown_port(f"profile_{flow.saddr}", "timewindow1", flow)
+        is expected
+    )
+    assert conn.db.set_evidence.call_count == int(expected)
+    if expected:
+        evidence = conn.db.set_evidence.call_args.args[0]
+        assert evidence.evidence_type == EvidenceType.UNKNOWN_PORT
+        assert evidence.threat_level == ThreatLevel.HIGH
+        assert evidence.profile.ip == "192.168.1.120"
+        assert evidence.attacker.value == "192.168.1.120"
+        assert evidence.victim.value == "212.129.49.59"
+        assert str(evidence.dst_port) == "9001"
+        assert evidence.uid == [flow.uid]
+
+
+@pytest.mark.parametrize(
+    "guest_subnet,guest_ip,guest_router",
+    [
+        ("172.20.10.0/28", "172.20.10.2", "00:11:22:33:44:66"),
+        ("192.168.1.0/24", "192.168.1.24", "00:11:22:33:44:66"),
+        ("10.0.0.0/24", "10.0.0.7", "00:11:22:33:44:55"),
+    ],
+)
+def test_device_ip_change_separates_network_visits(
+    guest_subnet: str,
+    guest_ip: str,
+    guest_router: str,
+) -> None:
+    """
+    moving to another network and coming back is not an IP change, 2 IPs in
+    the same visit are.
+
+    Parameters:
+        guest_subnet: subnet of the second network, may be the same range.
+        guest_ip: the device IP on that network.
+        guest_router: router MAC of that network.
+    """
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.input_type = InputType.INTERFACE
+    conn.set_evidence.device_changing_ips = Mock()
+    conn.db.was_ip_seen_in_connlog_before.return_value = True
+    conn.db.get_ip_of_mac.return_value = json.dumps(["192.168.1.131"])
+    home = {
+        "changed_at": 100,
+        "connected": True,
+        "gateway_mac": "00:11:22:33:44:55",
+        "local_network": "192.168.1.0/24",
+    }
+    guest = {
+        "changed_at": 200,
+        "connected": True,
+        "gateway_mac": guest_router,
+        "local_network": guest_subnet,
+    }
+    back = {**home, "changed_at": 300}
+    for network_settings, older_settings, source in [
+        (home, [], "192.168.1.131"),
+        (guest, [home], guest_ip),
+        (back, [home, guest], "192.168.1.100"),
+    ]:
+        conn.db.get_network_state.return_value = {
+            **network_settings,
+            "history": older_settings,
+        }
+        flow = SimpleNamespace(
+            type_="conn",
+            saddr=source,
+            smac="50:ed:3c:39:bc:d9",
+            interface="en0",
+            starttime=network_settings["changed_at"] + 1,
+        )
+        conn.check_device_changing_ips("timewindow1", flow)
+    conn.set_evidence.device_changing_ips.assert_not_called()
+    # the db history is short, losing it must not bring back the old visit
+    conn.db.get_network_state.return_value = {
+        **back,
+        "changed_at": 400,
+        "history": [],
+    }
+    second_ip_flow = SimpleNamespace(
+        type_="conn",
+        saddr="192.168.1.101",
+        smac=flow.smac,
+        interface="en0",
+        starttime=401,
+    )
+    conn.check_device_changing_ips("timewindow1", second_ip_flow)
+    conn.check_device_changing_ips("timewindow1", second_ip_flow)
+    conn.set_evidence.device_changing_ips.assert_called_once_with(
+        "timewindow1", second_ip_flow, "192.168.1.100"
+    )
+    conn.db.get_ip_of_mac.assert_not_called()
+    conn.db.was_ip_seen_in_connlog_before.assert_not_called()
+
+
+def test_device_ip_change_uses_old_visit_for_delayed_flows() -> None:
+    """
+    a flow of an old visit, processed late, doesn't change what we know
+    about the current visit.
+    """
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.input_type = InputType.INTERFACE
+    conn.set_evidence.device_changing_ips = Mock()
+    home = {
+        "changed_at": 100,
+        "connected": True,
+        "gateway_mac": "00:11:22:33:44:55",
+        "local_network": "192.168.1.0/24",
+    }
+    guest = {
+        "changed_at": 200,
+        "connected": True,
+        "gateway_mac": "00:11:22:33:44:66",
+        "local_network": "10.0.0.0/24",
+    }
+    conn.db.get_network_state.return_value = {
+        **home,
+        "changed_at": 300,
+        "history": [home, guest],
+    }
+    old_visit_flow = SimpleNamespace(
+        type_="conn",
+        saddr="192.168.1.10",
+        smac="50:ed:3c:39:bc:d9",
+        interface="en0",
+        starttime=110,
+    )
+    current_visit_flow = SimpleNamespace(
+        **{**vars(old_visit_flow), "saddr": "192.168.1.100", "starttime": 310}
+    )
+    conn.check_device_changing_ips("timewindow1", old_visit_flow)
+    conn.check_device_changing_ips("timewindow1", current_visit_flow)
+    conn.check_device_changing_ips("timewindow1", old_visit_flow)
+    second_ip_flow = SimpleNamespace(
+        **{**vars(old_visit_flow), "saddr": "192.168.1.101", "starttime": 320}
+    )
+    conn.check_device_changing_ips("timewindow1", second_ip_flow)
+    conn.set_evidence.device_changing_ips.assert_called_once_with(
+        "timewindow1", second_ip_flow, "192.168.1.100"
+    )
+
+
+@pytest.mark.parametrize(
+    "change", ["dns", "disconnect", "assigned_alias", "other_interface"]
+)
+def test_device_ip_change_distinguishes_network_and_address_updates(
+    change: str,
+) -> None:
+    """
+    a dns settings change keeps the same visit. reconnecting, another
+    interface or our own extra IP are not an IP change.
+
+    Parameters:
+        change: what happens between the 2 source IPs.
+    """
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.input_type = InputType.INTERFACE
+    conn.set_evidence.device_changing_ips = Mock()
+    network_settings = {
+        "changed_at": 100,
+        "connected": True,
+        "gateway_mac": "00:11:22:33:44:55",
+        "local_network": "192.168.1.0/24",
+        "mac": "50:ed:3c:39:bc:d9",
+    }
+    conn.db.get_network_state.return_value = network_settings
+    first = SimpleNamespace(
+        type_="conn",
+        saddr="192.168.1.100",
+        smac=network_settings["mac"],
+        interface="en0",
+        starttime=110,
+    )
+    conn.check_device_changing_ips("timewindow1", first)
+    new_settings = {
+        **network_settings,
+        "changed_at": 200,
+        "history": [network_settings],
+    }
+    if change == "dns":
+        new_settings["dns_servers"] = ["192.168.1.1"]
+    elif change == "disconnect":
+        new_settings["history"].append({"connected": False, "changed_at": 150})
+    elif change == "assigned_alias":
+        new_settings["addresses"] = [
+            {"ip": ip, "network": "192.168.1.0/24"}
+            for ip in ["192.168.1.100", "192.168.1.101"]
+        ]
+    conn.db.get_network_state.return_value = new_settings
+    second = SimpleNamespace(
+        **{
+            **vars(first),
+            "saddr": "192.168.1.101",
+            "starttime": 210,
+            "interface": "en1" if change == "other_interface" else "en0",
+        }
+    )
+    conn.check_device_changing_ips("timewindow1", second)
+    if change == "dns":
+        conn.set_evidence.device_changing_ips.assert_called_once_with(
+            "timewindow1", second, first.saddr
+        )
+    else:
+        conn.set_evidence.device_changing_ips.assert_not_called()
+
+
+@pytest.mark.parametrize("subnet", ["10.0.0.0/24", "invalid"])
+def test_device_ip_change_does_not_exempt_inconsistent_network_addresses(
+    subnet: str,
+) -> None:
+    """
+    if the subnet is unreadable, or the IP isn't part of it, we can't say
+    the device moved, so the usual check still applies.
+    """
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.input_type = InputType.INTERFACE
+    conn.set_evidence.device_changing_ips = Mock()
+    conn.db.get_network_state.return_value = {
+        "connected": True,
+        "changed_at": 100,
+        "gateway_mac": "00:11:22:33:44:55",
+        "local_network": subnet,
+    }
+    conn.db.was_ip_seen_in_connlog_before.return_value = False
+    conn.db.get_ip_of_mac.return_value = json.dumps(["192.168.1.131"])
+    flow = SimpleNamespace(
+        type_="conn",
+        saddr="192.168.1.100",
+        smac="50:ed:3c:39:bc:d9",
+        interface="en0",
+        starttime=110,
+    )
+    conn.check_device_changing_ips("timewindow1", flow)
+    conn.set_evidence.device_changing_ips.assert_called_once_with(
+        "timewindow1", flow, "192.168.1.131"
+    )
+
+
+def test_device_ip_change_tracker_memory_is_bounded() -> None:
+    """everything the tracker keeps in memory has a size limit."""
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.input_type = InputType.INTERFACE
+    conn.device_ip_change_tracker.MAX_FIRST_IPS = 2
+    conn.device_ip_change_tracker.MAX_CHECKED_IPS = 3
+    conn.device_ip_change_tracker.MAX_NETWORKS = 2
+    conn.set_evidence.device_changing_ips = Mock()
+    for index in range(10):
+        conn.db.get_network_state.return_value = {
+            "connected": True,
+            "changed_at": 100 + index,
+            "gateway_mac": f"00:11:22:33:44:{index:02x}",
+            "local_network": "192.168.1.0/24",
+        }
+        flow = SimpleNamespace(
+            type_="conn",
+            saddr="192.168.1.100",
+            smac="50:ed:3c:39:bc:d9",
+            interface="en0",
+            starttime=200 + index,
+        )
+        conn.check_device_changing_ips("timewindow1", flow)
+    assert len(conn.device_ip_change_tracker.first_ip_of_each_mac) <= 2
+    assert len(conn.device_ip_change_tracker.checked_mac_ips) <= 3
+    assert len(conn.device_ip_change_tracker.network_visit_starts) <= 2
+    conn.set_evidence.device_changing_ips.assert_not_called()
+
+
+def test_device_ip_change_does_not_accuse_older_completed_session() -> None:
+    """
+    a long connection is logged when it ends, its older IP must not be
+    reported as a new one.
+    """
+    conn = ModuleFactory().create_conn_analyzer_obj()
+    conn.input_type = InputType.INTERFACE
+    conn.set_evidence.device_changing_ips = Mock()
+    conn.db.get_network_state.return_value = {
+        "connected": True,
+        "changed_at": 100,
+        "gateway_mac": "00:11:22:33:44:55",
+        "local_network": "192.168.1.0/24",
+    }
+    newer_flow = SimpleNamespace(
+        type_="conn",
+        saddr="192.168.1.100",
+        smac="50:ed:3c:39:bc:d9",
+        interface="en0",
+        starttime=150,
+    )
+    older_flow = SimpleNamespace(
+        **{**vars(newer_flow), "saddr": "192.168.1.99", "starttime": 110}
+    )
+    conn.check_device_changing_ips("timewindow1", newer_flow)
+    conn.check_device_changing_ips("timewindow1", older_flow)
+    conn.set_evidence.device_changing_ips.assert_not_called()
+    third_ip_flow = SimpleNamespace(
+        **{**vars(newer_flow), "saddr": "192.168.1.101", "starttime": 160}
+    )
+    conn.check_device_changing_ips("timewindow1", third_ip_flow)
+    conn.set_evidence.device_changing_ips.assert_called_once_with(
+        "timewindow1", third_ip_flow, "192.168.1.99"
+    )

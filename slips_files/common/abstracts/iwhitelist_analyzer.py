@@ -32,6 +32,26 @@ class IWhitelistAnalyzer(ABC):
         self._known_rules: set[str] | None = None
         self.init(**kwargs)
 
+    @staticmethod
+    def get_evidence_types_to_match(evidence_type: str) -> tuple[str, ...]:
+        """
+        INCOMPATIBLE_CN is the old name of TLS_PROVIDER_IMPERSONATION, so
+        a rule written for one of them has to match the other too.
+
+        Parameters:
+            evidence_type: the type of the evidence being checked.
+
+        Returns:
+            The evidence types whose rules apply to this evidence.
+        """
+        tls_impersonation_names = (
+            "TLS_PROVIDER_IMPERSONATION",
+            "INCOMPATIBLE_CN",
+        )
+        if evidence_type in tls_impersonation_names:
+            return tls_impersonation_names
+        return (evidence_type,)
+
     def pickup_newly_added_whitelist_rules(
         self, kind: str, filter_name: str = ""
     ) -> dict | None:
