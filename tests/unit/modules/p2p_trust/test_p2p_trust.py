@@ -47,7 +47,6 @@ def create_trust():
     trust.pigeon_binary = "p2p4slips/p2p4slips"
     trust._store_peer_trust_samples = Mock()
     trust.slips_version = "1.2.3"
-    trust.rendezvous = "slips"
     trust._does_pigeon_support_flag = Mock(return_value=True)
     return trust
 
@@ -460,7 +459,7 @@ def test_start_pigeon_passes_runtime_arguments_to_go():
     assert "--redis-db" in executable
     assert f"localhost:{trust.redis_port}" in executable
     rendezvous_index = executable.index("-rendezvous")
-    assert executable[rendezvous_index + 1] == trust.rendezvous
+    assert executable[rendezvous_index + 1] == "slips"
     version_index = executable.index("-slips-version")
     assert executable[version_index + 1] == trust.slips_version
     host_index = executable.index("-host")
@@ -1139,7 +1138,6 @@ def test_trust_samples_are_stored_once_a_minute_for_online_peers_only(
     _module_factory = ModuleFactory()
     trust = create_trust()
     trust._get_network_id = Mock(return_value="network-a")
-    trust.local_reputation_half_life = 86400
     trust.db.get_authenticated_p2p_connections.return_value = [
         {"peer_id": "peer-a", "remote_ip": "192.0.2.1"},
         {"peer_id": "peer-a", "remote_ip": "192.0.2.9"},

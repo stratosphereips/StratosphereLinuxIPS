@@ -226,16 +226,12 @@ local assessments of a reporting peer:
 - This is the fading idea from section 8.1.5 of Dita's thesis. It is an
   addition to the original equation.
 
-Setting:
+Half-life:
 
-- `local_p2p.local_reputation_half_life_hours` in `config/slips.yaml` sets
-  how many hours it takes to halve the remaining confidence. The default is
-  24.
+- It takes 24 hours to halve the remaining confidence. This value is fixed and
+  can't be changed in the config file.
 - Example: an assessment with confidence 1 has confidence 0.5 after 25 hours
   and 0.25 after 49 hours.
-- Larger values make past detections count for longer.
-- The value must be positive. Invalid values use 24 hours.
-- Restart Slips to apply a change.
 
 What the fading does and does not do:
 
@@ -518,9 +514,9 @@ What must match:
 - The target IP, the evidence type and the network must match.
 - The protocol and destination port must match too, when both records have
   them.
-- All the detection times must fit inside the configured window.
-- By default the confidence is at least 0.8 for the local detection and for
-  each report.
+- All the detection times must fit inside a window of one hour.
+- The confidence is at least 0.8 for the local detection and for each
+  report.
 - Informational observations, local evidence that came from peers, and old
   reports without a type do not count.
 
@@ -591,17 +587,19 @@ Agreement and reviews:
 - An incoming report is evaluated before any credit from that report is
   given.
 
-Configure `local_p2p.report_agreement` in `config/slips.yaml`, then restart:
+`local_p2p.report_agreement.enabled` in `config/slips.yaml` turns this
+learning on or off. The default is `true`. `false` removes its effect without
+deleting the saved rewards. Restart Slips to apply a change.
 
-| Setting | Default | Allowed | What it does and why |
-| --- | --- | --- | --- |
-| `enabled` | `true` | `true`, `false` | Turn this learning on. `false` removes its effect without deleting the saved rewards. |
-| `min_peers` | 2 | 2–50 | Number of different authenticated peer IDs, including the reporter. The local detection is always needed too. Higher values need more peers to agree. |
-| `min_confidence` | 0.8 | 0–1 | Minimum confidence of the local detection and of every report. Higher values avoid rewarding weak detections. |
-| `window_seconds` | 3600 | 1–86400 | Longest time between the local detection and the matching reports. A shorter window needs the observations to be closer in time. |
-| `trust_credit` | 0.025 | 0–0.05 | Increase for each new peer and target case. Larger values learn faster. The total increase stays limited to 0.20. |
+The other values are fixed:
 
-- Invalid settings keep their defaults.
+| Rule | Value |
+| --- | --- |
+| Different authenticated peer IDs needed, including the reporter. The local detection is needed too. | 2 |
+| Minimum confidence of the local detection and of every report | 0.8 |
+| Longest time between the local detection and the matching reports | 1 hour |
+| Trust added for each new peer and target case. The total increase stays limited to 0.20. | 0.025 |
+
 - Matching and saving run in the P2P worker, with a limited lookup for each
   target.
 - The capture and profiler flow path does no agreement matching and no extra

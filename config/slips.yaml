@@ -1620,48 +1620,13 @@ local_p2p:
    use_p2p : False
    # Dedicated TCP listener. SLIPS does not scan ephemeral ports for P2P.
    listen_port: 6668
-   # how fast an old local detection of a peer stops lowering its trust.
-   # slips keeps full confidence for the first hour, then halves it every
-   # 24 hours. a larger value keeps the penalty longer, a smaller value lets
-   # the peer recover faster.
-   # the trust goes back to what the peer gets for communicating well. this
-   # does not mean the peer is considered benign.
-   local_reputation_half_life_hours: 24
    catch_up:
       # after connecting to a peer, automatically ask it for the warnings
       # slips missed while it was away from this network.
       # old records do not raise current host scores and do not block anything.
       enabled: true
-      # a warning is recent when the malicious behavior was seen in the last
-      # 15 minutes. receiving or forwarding it does not reset this time.
-      fresh_minutes: 15
-      # incidents from the last recent_hours hours are fetched before older ones.
-      recent_hours: 24
-      # ask for and keep at most this many days of incident history.
+      # ask for and keep at most this many days of incident history. max 30.
       history_days: 7
-      # ask at most max_peers connected peers, with at most parallel_pages
-      # page requests waiting for an answer at the same time.
-      max_peers: 3
-      parallel_pages: 2
-      # a page ends at whichever limit is reached first. the bytes include
-      # the signed records.
-      page_records: 50
-      page_bytes: 65536
-      # max size in bytes of one signed incident (description, details about
-      # the detection, and signature).
-      record_bytes: 8192
-      # max outgoing catch-up traffic in KiB per second, for all peers together.
-      transfer_kib_per_second: 64
-      # stop fetching history automatically after this many MiB from one peer,
-      # and show the history as partial.
-      initial_transfer_mib: 2
-      # max size of the saved incident journal, for all networks together:
-      # number of records and MiB on disk.
-      max_records: 10000
-      max_store_mib: 64
-      # wait this many seconds after a short disconnect before catching up
-      # again, so a connection that keeps dropping does not repeat the exchange.
-      reconnect_cooldown_seconds: 60
       protection:
          # let catch-up ask for a temporary firewall block. only works when
          # firewall blocking is already enabled. catch-up never ARP poisons.
@@ -1677,20 +1642,7 @@ local_p2p:
       # raise the trust of a peer when our own detection and other peers agree
       # with its report.
       enabled: true
-      # number of different peer IDs that must agree, INCLUDING the reporter.
-      # our own local detection is needed too.
-      min_peers: 2
-      # minimum confidence (0-1) of our own detection and of each matching report.
-      min_confidence: 0.8
-      # all the matching detections must happen within this many seconds.
-      window_seconds: 3600
-      # trust added for each peer ID and target IP. given only once, for all
-      # runs, networks and detector versions.
-      # the total increase is limited to 0.20 and halves every 30 days.
-      trust_credit: 0.025
    # Authenticated connection records are refreshed by successful activity.
    connection_ttl: 30
    # Briefly hold candidate handshake flows while authentication completes.
    handshake_pending_seconds: 2
-   # the mDNS group name that peers use to find each other.
-   rendezvous: slips

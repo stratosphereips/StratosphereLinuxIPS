@@ -7,25 +7,40 @@ from tests.module_factory import ModuleFactory
 
 
 @pytest.mark.parametrize(
-    "config",
+    "config,expected_settings",
     [
-        pytest.param({}, id="empty_config"),
-        pytest.param({"enabled": False}, id="disabled"),
+        pytest.param(None, CatchupSettings(), id="no_config"),
         pytest.param(
-            {"max_peers": 10000, "page_bytes": 999999}, id="values_too_big"
+            {"enabled": False}, CatchupSettings(enabled=False), id="disabled"
         ),
-        pytest.param({"history_days": "bad"}, id="not_a_number"),
+        pytest.param(
+            {"history_days": 10},
+            CatchupSettings(history_days=10),
+            id="history_days",
+        ),
+        pytest.param(
+            {"history_days": 999},
+            CatchupSettings(history_days=30),
+            id="too_many_days",
+        ),
+        pytest.param(
+            {"history_days": "bad"}, CatchupSettings(), id="not_a_number"
+        ),
+        # the technical limits are fixed, the config can't change them
+        pytest.param(
+            {"max_peers": 10, "page_records": 1, "fresh_minutes": 60},
+            CatchupSettings(),
+            id="fixed_limits",
+        ),
     ],
 )
-def test_from_config_caps_values_and_ignores_bad_ones(config: dict) -> None:
+def test_from_config_reads_only_the_user_settings(
+    config: object, expected_settings: CatchupSettings
+) -> None:
     """
-    Whatever the user writes in the config, the limits stay under their max.
+    The user can only change enabled and history_days, which stays under its
+    max.
     """
     _factory = ModuleFactory()
 
-    settings = CatchupSettings.from_config(config)
-
-    assert settings.max_peers <= 16
-    assert settings.page_bytes <= 65536
-    assert settings.history_days <= 30
-    assert settings.enabled is config.get("enabled", True)
+    assert CatchupSettings.from_config(config) == expected_settings

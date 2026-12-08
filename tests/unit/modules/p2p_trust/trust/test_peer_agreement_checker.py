@@ -3,6 +3,7 @@ Tests of the small trust credit that peers earn when they and our own
 detection agree about an IP.
 """
 
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -60,12 +61,14 @@ def test_agreement_credit_needs_local_evidence_and_enough_matching_peers(
     confidence. each condition breaks (or keeps) one of these rules.
     """
     _factory = ModuleFactory()
-    settings = {"enabled": condition != "disabled"}
+    validator = ReportValidator(
+        tmp_path / "validation.sqlite",
+        {"enabled": condition != "disabled"},
+    )
     if condition == "three_required":
-        settings["min_peers"] = 3
+        validator.agreement = replace(validator.agreement, min_peers=3)
     if condition == "lower_confidence":
-        settings["min_confidence"] = 0.5
-    validator = ReportValidator(tmp_path / "validation.sqlite", settings)
+        validator.agreement = replace(validator.agreement, min_confidence=0.5)
     with patch(TIME_PATCH_TARGET, return_value=NOW):
         local = build_local_observation()
         first_report = build_peer_report()
@@ -357,9 +360,8 @@ def test_all_reports_must_fit_in_one_time_window(
     of them have to be within 1 window.
     """
     _factory = ModuleFactory()
-    validator = ReportValidator(
-        tmp_path / "validation.sqlite", {"min_peers": 3}
-    )
+    validator = ReportValidator(tmp_path / "validation.sqlite")
+    validator.agreement = replace(validator.agreement, min_peers=3)
     with patch(TIME_PATCH_TARGET, return_value=NOW):
         validator.store_peer_report(build_peer_report())
         for index, offset in enumerate(seconds_from_local_evidence):

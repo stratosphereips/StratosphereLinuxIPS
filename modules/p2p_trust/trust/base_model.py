@@ -121,7 +121,6 @@ class BaseModel:
         main_slips_db: DBManager,
         report_validator: ReportValidator | None = None,
         get_network_id: Callable[[], str] | None = None,
-        local_reputation_half_life: float = LOCAL_REPUTATION_HALF_LIFE_SECONDS,
     ):
         self.trustdb = trustdb
         self.main_slips_db = main_slips_db
@@ -129,7 +128,6 @@ class BaseModel:
         self.reliability_weight = RELIABILITY_WEIGHT
         self.report_validator = report_validator
         self.get_network_id = get_network_id
-        self.local_reputation_half_life = local_reputation_half_life
         # filled by the last get_opinion_on_ip() call that used validated
         # reports. says how much the peers backed up the reported ip
         # ("support"), which peers did, and the opinion of each detector
@@ -387,7 +385,7 @@ class BaseModel:
             self.report_validator.get_local_opinion_of_target(
                 f"{self.get_network_id()}|{reporter_ip}",
                 max_age=None,
-                decay_half_life=self.local_reputation_half_life,
+                decay_half_life=LOCAL_REPUTATION_HALF_LIFE_SECONDS,
             )
         )
         if local_score is None or local_confidence is None:

@@ -40,7 +40,7 @@ from modules.p2p_trust.trust.observation_record_builder import (
     build_observation_record,
 )
 from modules.p2p_trust.trust.report_validation_settings import (
-    get_local_reputation_half_life_seconds,
+    LOCAL_REPUTATION_HALF_LIFE_SECONDS,
 )
 from modules.p2p_trust.trust.report_validator import ReportValidator
 from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
@@ -59,6 +59,10 @@ from slips_files.core.structures.evidence import (
 )
 
 LOCALHOST = IPV4_LOCALHOST
+
+# the mDNS group name that peers use to find each other. peers with a
+# different name never find each other
+RENDEZVOUS = "slips"
 
 # the only message types pigeon puts in the p2p_gopy channel
 MESSAGE_TYPES_SENT_BY_PIGEON = ("peer_update", "connection_update", "go_data")
@@ -261,16 +265,6 @@ class Trust(IModule):
         conf = ConfigParser()
         self.create_p2p_logfile: bool = conf.create_p2p_logfile()
         self.p2p_listen_port: int = conf.p2p_listen_port()
-        self.local_reputation_half_life = (
-            get_local_reputation_half_life_seconds(
-                conf.read_configuration(
-                    "local_p2p", "local_reputation_half_life_hours", 24
-                )
-            )
-        )
-        self.rendezvous: str = conf.read_configuration(
-            "local_p2p", "rendezvous", "slips"
-        )
 
     def get_local_IP(self) -> str:
         """
@@ -313,7 +307,6 @@ class Trust(IModule):
             self.db,
             self.report_validator,
             self._get_network_id,
-            self.local_reputation_half_life,
         )
 
         self.go_director = GoDirector(
@@ -1504,7 +1497,7 @@ class Trust(IModule):
         params = {
             "-port": str(self.port),
             "-host": "0.0.0.0",
-            "-rendezvous": self.rendezvous,
+            "-rendezvous": RENDEZVOUS,
             "-key-file": self.pigeon_key_file,
             "-peerstore-file": "pigeon.peerstore.json",
             "--redis-db": f"{LOCALHOST_HOSTNAME}:{self.redis_port}",
@@ -2253,7 +2246,7 @@ class Trust(IModule):
             score, confidence, _ = validator.get_local_opinion_of_target(
                 f"{network_id}|{ip}",
                 max_age=None,
-                decay_half_life=self.local_reputation_half_life,
+                decay_half_life=LOCAL_REPUTATION_HALF_LIFE_SECONDS,
             )
             agreement_credit = (
                 validator.get_agreement_trust_adjustment_of_peer(peer_id)[

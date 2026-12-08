@@ -38,7 +38,7 @@ class PeerAgreementChecker:
         """
         Checks if we can believe a peer report that no analyst reviewed.
         We believe it when all of these happened close in time (see
-        local_p2p.report_agreement in slips.yaml):
+        PeerAgreementSettings):
         - the peer told us about the IP before we detected it ourselves,
         - then one of our own detectors saw the same thing,
         - and enough other peers also reported the same thing before we

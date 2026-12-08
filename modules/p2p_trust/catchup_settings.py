@@ -1,24 +1,11 @@
-"""Reads the limits of the p2p catch-up from the local_p2p.catch_up section
-of slips.yaml."""
+"""The limits of the p2p catch-up. only "enabled" and "history_days" can be
+changed in the local_p2p.catch_up section of slips.yaml."""
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from typing import Any
 
-# the highest value we accept for each setting, whatever the config says.
-MAX_SETTING_VALUES = {
-    "max_peers": 16,
-    "parallel_pages": 4,
-    "page_records": 50,
-    "page_bytes": 65536,
-    "record_bytes": 8192,
-    "history_days": 30,
-    "max_records": 100000,
-    "max_store_mib": 512,
-}
-# used for the settings that are not in MAX_SETTING_VALUES
-DEFAULT_MAX_SETTING_VALUE = 86400
-# a page smaller than this can't fit a few full size records
-MIN_PAGE_BYTES = 32768
+# the most days of history a user can ask for
+MAX_HISTORY_DAYS = 30
 
 
 @dataclass(frozen=True)
@@ -30,14 +17,17 @@ class CatchupSettings:
     Why we need it:
         - a peer that was offline can ask for days of incidents. without
           limits 1 peer can fill our disk or use all of our bandwidth.
-        - the config is written by the user, so every value is checked and
-          capped here once instead of in every place that uses it.
+        - the config is written by the user, so what they can change is
+          checked and capped here once instead of in every place that uses
+          it.
 
     How we use it:
         - P2PTrust calls CatchupSettings.from_config() with the
           local_p2p.catch_up section of slips.yaml.
         - the same object is given to CatchupIncidentsKeeper, and
           CatchupExchanger reads it from the keeper.
+        - the user can only change enabled and history_days. the other
+          limits are technical and fixed to the values below.
         - a missing or wrong value falls back to the default below.
     """
 
@@ -75,26 +65,20 @@ class CatchupSettings:
         is not a dict is treated as an empty config.
         """
         config = config if isinstance(config, dict) else {}
-        values = {}
-        for field in fields(cls):
-            value = config.get(field.name, field.default)
-            if field.name == "enabled":
-                values[field.name] = value is True
-                continue
-            values[field.name] = cls._limit_setting_value(
-                field.name, value, field.default
-            )
-        values["page_bytes"] = max(MIN_PAGE_BYTES, values["page_bytes"])
-        return cls(**values)
+        return cls(
+            enabled=config.get("enabled", cls.enabled) is True,
+            history_days=cls._limit_history_days(
+                config.get("history_days", cls.history_days)
+            ),
+        )
 
-    @staticmethod
-    def _limit_setting_value(name: str, value: Any, default: int) -> int:
+    @classmethod
+    def _limit_history_days(cls, value: Any) -> int:
         """
-        Returns the value as an int between 1 and the max allowed for this
-        setting, or the default when it is not a number.
+        Returns the value as an int between 1 and MAX_HISTORY_DAYS, or the
+        default when it is not a number.
         """
-        max_value = MAX_SETTING_VALUES.get(name, DEFAULT_MAX_SETTING_VALUE)
         try:
-            return min(max_value, max(1, int(value)))
+            return min(MAX_HISTORY_DAYS, max(1, int(value)))
         except (ValueError, TypeError, OverflowError):
-            return default
+            return cls.history_days
