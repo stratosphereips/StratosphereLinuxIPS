@@ -326,6 +326,10 @@ Block leases:
 
 Proposed starting limits. They are not measured performance promises.
 
+In what was built, only `enabled` and `history_days` from this table are
+settings. The other limits are fixed in the code, see
+[the fixed limits](p2p_catchup.md#fixed-limits).
+
 | Setting under proposed `local_p2p.catch_up` | First value and purpose |
 | --- | --- |
 | `enabled` | true when local P2P is enabled. Catch up automatically. |
