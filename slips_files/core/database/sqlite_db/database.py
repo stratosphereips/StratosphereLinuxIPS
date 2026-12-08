@@ -706,38 +706,66 @@ class SQLiteDB(ISQLite):
             return None
         return saddr, daddr, sport, dport, proto, packet_time
 
-    def evidence_network_state(
-        self, state: dict | None, observed_at: float, uids: list[str]
+    def get_network_state_at_evidence_time(
+        self,
+        network_state: dict | None,
+        evidence_ts: float,
+        uids: list[str],
     ) -> dict | None:
-        """Resolve local evidence context, reading one frame only near a poll.
-
-        Parameters:
-            state: Interface settings loaded by the submitting module worker.
-            observed_at: Evidence observation timestamp.
-            uids: Linked connection identifiers; at most the first is read.
-
-        Returns:
-            Capture-time settings, or None if the network is unknown.
         """
-        active = network_state_at(state, observed_at)
-        after_poll = network_state_at(
-            state, observed_at + NETWORK_POLL_GRACE_SECONDS
+        Returns the network settings of the interface (the ones in
+        network_state) that were used when the evidence happened.
+        Returns None if we don't know them.
+
+        Slips checks the interface for changes every few seconds, so a change
+        of network may be stored a bit later than it really happened. if the
+        settings changed within NETWORK_POLL_GRACE_SECONDS after the
+        evidence, we read the first flow of the evidence from the db to know
+        if it belongs to the old or the new network.
+
+        :param network_state: the interface's current settings and their
+            last changes, as returned by rdb.get_network_state()
+        :param evidence_ts: unix timestamp of the evidence
+        :param uids: uids of the flows of the evidence, only the first one
+            is read
+        """
+        state_at_evidence_time = network_state_at(network_state, evidence_ts)
+        state_after_next_poll = network_state_at(
+            network_state, evidence_ts + NETWORK_POLL_GRACE_SECONDS
         )
-        if active is after_poll or not uids:
-            return active
-        row = self.get_flow(uids[0]).get(uids[0])
+        if state_at_evidence_time is state_after_next_poll or not uids:
+            # the network didn't change around the evidence time
+            return state_at_evidence_time
+
+        flow = self._get_flow_that_started_at(uids[0], evidence_ts)
+        if flow is None:
+            return state_at_evidence_time
+        return network_state_at(
+            network_state, evidence_ts, SimpleNamespace(**flow)
+        )
+
+    def _get_flow_that_started_at(
+        self, uid: str, starttime: float
+    ) -> dict | None:
+        """
+        Returns the flow with the given uid as a dict, only if it started at
+        the given unix timestamp (1 ms of difference is ok).
+        Returns None if the flow is not found or started at another time.
+        """
+        flow = self.get_flow(uid).get(uid)
         try:
-            flow = json.loads(row) if isinstance(row, str) else row
-            if not isinstance(flow, dict) or not math.isclose(
+            flow = json.loads(flow) if isinstance(flow, str) else flow
+            if not isinstance(flow, dict):
+                return None
+            started_at_given_time = math.isclose(
                 float(flow.get("starttime", -1)),
-                observed_at,
+                starttime,
                 rel_tol=0,
                 abs_tol=0.001,
-            ):
-                return active
+            )
         except (TypeError, ValueError):
-            return active
-        return network_state_at(state, observed_at, SimpleNamespace(**flow))
+            return None
+        return flow if started_at_given_time else None
 
     @staticmethod
     def _flow_event_time(flow) -> float:
@@ -1406,16 +1434,12 @@ class SQLiteDB(ISQLite):
         )
         return {row[0] for row in res} if res else set()
 
-    def alert_evidence_records(self, alert_id: str) -> list[dict]:
-        """Read a bounded set of distinct detector sources for a local alert.
-
-        Parameters:
-            alert_id: Durable alert identifier.
-
-        Returns:
-            Up to 100 associated evidence snapshots, newest first.
+    def get_evidence_of_alert(self, alert_id: str) -> list[dict]:
         """
-        rows = self.select(
+        Returns the evidence that caused the given alert as a list of dicts,
+        newest first. returns 100 evidence max.
+        """
+        evidence_rows = self.select(
             "evidence",
             columns="data",
             condition="evidence_id IN (SELECT evidence_id FROM alert_evidence WHERE alert_id = ?)",
@@ -1423,7 +1447,7 @@ class SQLiteDB(ISQLite):
             order_by="evidence_time DESC",
             limit=100,
         )
-        return [json.loads(row[0]) for row in (rows or [])]
+        return [json.loads(row[0]) for row in (evidence_rows or [])]
 
     def add_alert(self, alert: Alert) -> None:
         """

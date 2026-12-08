@@ -69,7 +69,7 @@ def test_evidence_poll_gap_reads_one_linked_frame(
             ("roaming", json.dumps(flow) if packet != "malformed" else "{"),
         )
     with patch.object(database, "get_flow", wraps=database.get_flow) as lookup:
-        chosen = database.evidence_network_state(
+        chosen = database.get_network_state_at_evidence_time(
             state, observed_at, ["roaming", "unread"]
         )
         assert chosen is (hotspot if packet == "matching" else home)
@@ -99,7 +99,7 @@ def test_evidence_outside_poll_gap_needs_no_flow_lookup(
         "local_network": "172.20.10.0/28",
     }
     with patch.object(database, "get_flow") as lookup:
-        chosen = database.evidence_network_state(state, observed_at, uids)
+        chosen = database.get_network_state_at_evidence_time(state, observed_at, uids)
         assert chosen is (state if observed_at > state["changed_at"] else None)
         lookup.assert_not_called()
     database.close()
