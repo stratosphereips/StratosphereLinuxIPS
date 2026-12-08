@@ -19,12 +19,14 @@ from modules.p2p_trust.utils.utils import (
     send_evaluation_to_go,
 )
 from modules.p2p_trust.trust.trustdb import TrustDB
-from modules.p2p_trust.trust.report_validator import (
-    ReportValidator,
-    build_observation_record,
-    validate_detector_info_from_peer,
+from modules.p2p_trust.trust.detector_info_validator import (
     is_unsupported_long_connection,
+    validate_detector_info_from_peer,
 )
+from modules.p2p_trust.trust.observation_record_builder import (
+    build_observation_record,
+)
+from modules.p2p_trust.trust.report_validator import ReportValidator
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
 from slips_files.common.p2p_reports import (
@@ -71,7 +73,7 @@ class GoDirector:
         p2p_reports_logfile: str = "p2p_reports.log",
         is_slips_started_by_an_update: bool = False,
         report_validator: ReportValidator | None = None,
-        network_identity: Callable[[], str] | None = None,
+        get_network_id: Callable[[], str] | None = None,
         catchup: CatchupExchanger | None = None,
     ):
         self.printer = Printer(logger, self.name)
@@ -83,7 +85,7 @@ class GoDirector:
             )
         self.trustdb = trustdb
         self.report_validator = report_validator
-        self.network_identity = network_identity
+        self.get_network_id = get_network_id
         self.catchup = catchup
         self.pygo_channel = pygo_channel
         self.storage_name = storage_name
@@ -528,7 +530,7 @@ class GoDirector:
         report validator names an ip, because the same private ip can be a
         different host in another network.
         """
-        return f"{self.network_identity()}|{ip}"
+        return f"{self.get_network_id()}|{ip}"
 
     def _is_peer_reporting_its_own_ip(self, reporter: str, ip: str) -> bool:
         """True if the given ip is the ip of the peer that sent the report"""
@@ -881,7 +883,7 @@ class GoDirector:
             "provenance": provenance or [],
             "message_type": message_type,
             "network_id": (
-                self.network_identity() if self.network_identity else ""
+                self.get_network_id() if self.get_network_id else ""
             ),
         }
 
@@ -930,7 +932,7 @@ class GoDirector:
         """
         if self.report_validator is not None:
             record = build_observation_record(
-                utils.to_dict(evidence), self.network_identity()
+                utils.to_dict(evidence), self.get_network_id()
             )
             record["raw_report_id"] = self.trustdb.get_latest_report_id()
             self.report_validator.store_peer_report(

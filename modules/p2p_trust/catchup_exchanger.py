@@ -12,7 +12,7 @@ from modules.p2p_trust.catchup_incidents_keeper import (
     SECONDS_PER_DAY,
     CatchupIncidentsKeeper,
 )
-from modules.p2p_trust.trust.report_validator import (
+from modules.p2p_trust.trust.detector_info_validator import (
     is_unsupported_long_connection,
 )
 from slips_files.common.mac import classify_mac, normalize_mac

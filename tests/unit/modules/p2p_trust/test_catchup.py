@@ -336,9 +336,9 @@ def test_fresh_protection_requires_local_confirmation_or_enrolled_independent_au
     trust = create_trust()
     trust.args.interface = "en0"
     trust.args.access_point = None
-    trust._catchup_network_identity = lambda: "gateway:aa"
-    trust._network_identity = lambda: "gateway:aa"
-    trust.catchup_protection = {"enabled": True, "peer_ids": authors}
+    trust._get_catchup_network_id = lambda: "gateway:aa"
+    trust._get_network_id = lambda: "gateway:aa"
+    trust.catchup_protection_config = {"enabled": True, "peer_ids": authors}
     trust.db.get_pid_of.return_value = 1
     trust.db.get_network_state.return_value = {}
     trust.report_validator = Mock()
@@ -365,7 +365,7 @@ def test_fresh_protection_requires_local_confirmation_or_enrolled_independent_au
     with patch(
         "modules.p2p_trust.p2p_trust.utils.get_own_ips", return_value=[]
     ):
-        trust._consider_catchup_protection(record)
+        trust._block_or_unblock_target_of_incident(record)
     assert trust.db.publish.called is expected
     if expected:
         channel, encoded = trust.db.publish.call_args.args

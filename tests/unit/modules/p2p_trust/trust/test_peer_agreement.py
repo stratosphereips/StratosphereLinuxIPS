@@ -6,7 +6,8 @@ from unittest.mock import Mock, patch
 import pytest
 
 from modules.p2p_trust.trust.base_model import BaseModel, compute_peer_trust_details
-from modules.p2p_trust.trust.report_validator import PeerAgreementSettings, ReportValidator
+from modules.p2p_trust.trust.report_validation_settings import PeerAgreementSettings
+from modules.p2p_trust.trust.report_validator import ReportValidator
 from tests.module_factory import ModuleFactory
 from tests.unit.modules.p2p_trust.trust.test_report_validator import observation, report, review
 

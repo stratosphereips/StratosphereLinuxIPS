@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from modules.p2p_trust.catchup_settings import CatchupSettings
-from modules.p2p_trust.trust.report_validator import (
+from modules.p2p_trust.trust.detector_info_validator import (
     is_unsupported_long_connection,
 )
 from slips_files.common.slips_utils import utils

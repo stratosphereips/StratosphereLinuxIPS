@@ -42,10 +42,10 @@ def create_trust():
     trust.parent_output_dir = "output"
     trust.pigeon_binary_dir = "p2p4slips"
     trust.pigeon_binary = "p2p4slips/p2p4slips"
-    trust._sample_peer_trust = Mock()
+    trust._store_peer_trust_samples = Mock()
     trust.slips_version = "1.2.3"
     trust.rendezvous = "slips"
-    trust._pigeon_supports_flag = Mock(return_value=True)
+    trust._does_pigeon_support_flag = Mock(return_value=True)
     return trust
 
 
@@ -538,7 +538,7 @@ def test_start_pigeon_requires_local_dial_policy(
     trust.create_p2p_logfile = False
     trust.p2p_trust_runtime_dir = "permanent/p2p_trust_runtime"
     trust._rebuild_pigeon_binary_after_slips_update = Mock(return_value=True)
-    trust._pigeon_supports_flag.side_effect = [supported, updated]
+    trust._does_pigeon_support_flag.side_effect = [supported, updated]
     trust._build_pigeon_binary = Mock(return_value=rebuilt)
     trust._get_pigeon_command = Mock(return_value=["p2p4slips/p2p4slips"])
     with patch("modules.p2p_trust.p2p_trust.shutil.which", return_value=True), \
@@ -595,13 +595,13 @@ def test_pigeon_supports_flag(
         expected: Whether the requested flag should be detected.
     """
     trust = create_trust()
-    del trust._pigeon_supports_flag
+    del trust._does_pigeon_support_flag
     result = subprocess.CompletedProcess([], 0, stdout, stderr)
 
     with patch(
         "modules.p2p_trust.p2p_trust.subprocess.run", return_value=result
     ) as run:
-        assert trust._pigeon_supports_flag(flag) is expected
+        assert trust._does_pigeon_support_flag(flag) is expected
 
     run.assert_called_once_with(
         [str(trust.pigeon_binary), "-help"],
@@ -623,7 +623,7 @@ def test_start_pigeon_omits_unsupported_version_flag() -> None:
     trust.create_p2p_logfile = False
     trust.p2p_trust_runtime_dir = "permanent/p2p_trust_runtime"
     trust.pigeon_key_file = "pigeon.keys"
-    trust._pigeon_supports_flag.side_effect = lambda flag: flag == "-local-dial-version"
+    trust._does_pigeon_support_flag.side_effect = lambda flag: flag == "-local-dial-version"
     trust._rebuild_pigeon_binary_after_slips_update = Mock(return_value=True)
 
     with (
@@ -929,7 +929,7 @@ def test_main_defers_locked_report_compaction(
     trust.pigeon.poll.return_value = None
     trust.mutliaddress_printed = True
     trust.get_msg = Mock(return_value=None)
-    trust._refresh_pigeon_address = Mock()
+    trust._restart_pigeon_if_network_changed = Mock()
     trust.trust_db = Mock()
     trust.trust_db.compact_reports.side_effect = sqlite3.OperationalError(
         error_message
@@ -987,7 +987,7 @@ def test_pigeon_restarts_when_monitored_interface_address_changes() -> None:
     trust._start_pigeon = Mock()
 
     with patch("modules.p2p_trust.p2p_trust.time.monotonic", return_value=10):
-        trust._refresh_pigeon_address()
+        trust._restart_pigeon_if_network_changed()
 
     assert trust.host == "192.168.1.163"
     assert trust.mutliaddress_printed is False
@@ -1006,7 +1006,7 @@ def test_pigeon_restarts_when_gateway_changes_with_same_ip() -> None:
     trust.get_local_IP = Mock(return_value=trust.host)
     trust.pigeon = Mock()
     trust.last_local_ip_check = 0
-    trust._pigeon_network_identity = (
+    trust._networks_pigeon_started_in = (
         ("en0", "192.168.1.0/24", "00:11:22:33:44:55"),
     )
     trust.db.get_network_state.return_value = {
@@ -1018,7 +1018,7 @@ def test_pigeon_restarts_when_gateway_changes_with_same_ip() -> None:
     trust._start_pigeon = Mock()
 
     with patch("modules.p2p_trust.p2p_trust.time.monotonic", return_value=10):
-        trust._refresh_pigeon_address()
+        trust._restart_pigeon_if_network_changed()
 
     trust._stop_pigeon.assert_called_once()
     trust._start_pigeon.assert_called_once()
@@ -1165,7 +1165,7 @@ def test_trust_samples_use_current_network_and_skip_offline_peers(
     """
     _module_factory = ModuleFactory()
     trust = create_trust()
-    trust._network_identity = Mock(return_value="network-a")
+    trust._get_network_id = Mock(return_value="network-a")
     trust.local_reputation_half_life = 86400
     trust.db.get_authenticated_p2p_connections.return_value = [
         {"peer_id": "peer-a", "remote_ip": "192.0.2.1"},
@@ -1184,8 +1184,8 @@ def test_trust_samples_use_current_network_and_skip_offline_peers(
     trust.report_validator.get_agreement_trust_adjustment_of_peer.return_value = {"adjustment": agreement, "targets": 4}
     trust.reputation_model = BaseModel.__new__(BaseModel)
     trust.reputation_model.reliability_weight = 0.7
-    Trust._sample_peer_trust(trust, 100)
-    Trust._sample_peer_trust(trust, 101)
+    Trust._store_peer_trust_samples(trust, 100)
+    Trust._store_peer_trust_samples(trust, 101)
     samples, timestamp, days = trust.trust_db.store_peer_trust_samples.call_args.args
     effective = min(0.85, expected + (agreement if score != 1 else 0))
     assert samples == [("peer-a", "192.0.2.1", "network-a", pytest.approx(effective), 1.0)]

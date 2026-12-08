@@ -12,17 +12,23 @@ import pytest
 
 from modules.p2p_trust.trust.base_model import BaseModel
 from modules.p2p_trust.p2p_trust import Trust
-from modules.p2p_trust.trust.report_validator import (
-    TRUST_CREDIT_HALF_LIFE_SECONDS,
-    ReportValidator,
-    get_detector_family,
-    build_observation_record,
+from modules.p2p_trust.trust.detector_info_builder import (
     build_detector_info,
-    queue_review_event,
-    validate_detector_info_from_peer,
-    get_local_reputation_half_life_seconds,
-    is_unsupported_long_connection,
+    get_detector_family,
 )
+from modules.p2p_trust.trust.detector_info_validator import (
+    is_unsupported_long_connection,
+    validate_detector_info_from_peer,
+)
+from modules.p2p_trust.trust.observation_record_builder import (
+    build_observation_record,
+)
+from modules.p2p_trust.trust.report_validation_settings import (
+    TRUST_CREDIT_HALF_LIFE_SECONDS,
+    get_local_reputation_half_life_seconds,
+)
+from modules.p2p_trust.trust.report_validator import ReportValidator
+from modules.p2p_trust.trust.web_reviews_importer import queue_review_event
 from modules.supported_module_names import Modules
 from tests.module_factory import ModuleFactory
 
@@ -869,7 +875,7 @@ def test_review_clock_and_cache_revision_survive_clock_rollback(
     validator = ReportValidator(tmp_path / "validation.sqlite")
     run = tmp_path / "flows.sqlite"
     with patch(
-        "modules.p2p_trust.trust.report_validator.time.time_ns",
+        "modules.p2p_trust.trust.web_reviews_importer.time.time_ns",
         return_value=100,
     ):
         with sqlite3.connect(run) as connection:
@@ -879,7 +885,7 @@ def test_review_clock_and_cache_revision_survive_clock_rollback(
     validator.apply_queued_web_reviews(run)
     revision = validator.get_feedback_revision()
     with patch(
-        "modules.p2p_trust.trust.report_validator.time.time_ns",
+        "modules.p2p_trust.trust.web_reviews_importer.time.time_ns",
         return_value=10,
     ):
         with sqlite3.connect(run) as connection:
@@ -903,7 +909,7 @@ def test_validated_wire_message_and_request_reply_use_provenance(
     director = ModuleFactory().create_go_director_obj()
     validator = ReportValidator(tmp_path / "validation.sqlite")
     director.report_validator = validator
-    director.network_identity = lambda: "gateway:home"
+    director.get_network_id = lambda: "gateway:home"
     local = observation()
     validator.store_local_observation(local)
     with patch(
@@ -990,7 +996,7 @@ def test_local_and_remote_shared_error_does_not_supply_two_confirmations(
     validator.store_local_observation(local)
     trust = Trust.__new__(Trust)
     trust.report_validator = validator
-    trust._network_identity = lambda: "gateway:home"
+    trust._get_network_id = lambda: "gateway:home"
     trust.db = Mock()
     trust.print = Mock()
     trust.reputation_model = Mock()
@@ -1038,7 +1044,7 @@ def test_independent_blames_block_without_stale_target_support(
     factory = ModuleFactory()
     trust = Trust.__new__(Trust)
     trust.report_validator = ReportValidator(tmp_path / "validation.sqlite")
-    trust._network_identity = lambda: "gateway:home"
+    trust._get_network_id = lambda: "gateway:home"
     trust.db = Mock()
     trust.print = Mock()
     trust.reputation_model = Mock()
@@ -1145,15 +1151,15 @@ def test_feedback_consumed_by_web_still_invalidates_p2p_cache(
     trust.db.sqlite.get_db_path.return_value = run
     trust.trust_db = Mock()
     trust.print = Mock()
-    trust._drain_review_feedback()
-    assert trust._network_identity() == "gateway:home"
+    trust._apply_web_review_feedback()
+    assert trust._get_network_id() == "gateway:home"
     trust.trust_db.execute.reset_mock()
     with sqlite3.connect(run) as connection:
         queue_review_event(
             connection, "evidence:local", "true_positive", [observation()]
         )
     trust.report_validator.apply_queued_web_reviews(run)  # Web consumes the event first.
-    trust.last_feedback_check = 0
-    trust._drain_review_feedback()
+    trust.last_web_review_check = 0
+    trust._apply_web_review_feedback()
     trust.trust_db.execute.assert_called_once_with("DELETE FROM opinion_cache")
     assert factory is not None

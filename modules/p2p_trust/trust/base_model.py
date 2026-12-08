@@ -7,11 +7,15 @@ import time
 from slips_files.common.printer import Printer
 from slips_files.core.database.database_manager import DBManager
 from slips_files.core.output import Output
+from modules.p2p_trust.trust.report_validation_settings import (
+    LOCAL_REPUTATION_HALF_LIFE_SECONDS,
+)
 from modules.p2p_trust.trust.report_validator import (
     REPORT_MATCH_WINDOW_SECONDS,
-    LOCAL_REPUTATION_HALF_LIFE_SECONDS,
-    MAX_TRUST_CREDIT,
     ReportValidator,
+)
+from modules.p2p_trust.trust.trust_adjustment_calculator import (
+    MAX_TRUST_CREDIT,
 )
 
 RELIABILITY_WEIGHT = 0.7
@@ -116,7 +120,7 @@ class BaseModel:
         trustdb,
         main_slips_db: DBManager,
         report_validator: ReportValidator | None = None,
-        network_identity: Callable[[], str] | None = None,
+        get_network_id: Callable[[], str] | None = None,
         local_reputation_half_life: float = LOCAL_REPUTATION_HALF_LIFE_SECONDS,
     ):
         self.trustdb = trustdb
@@ -124,7 +128,7 @@ class BaseModel:
         self.printer = Printer(logger, self.name)
         self.reliability_weight = RELIABILITY_WEIGHT
         self.report_validator = report_validator
-        self.network_identity = network_identity
+        self.get_network_id = get_network_id
         self.local_reputation_half_life = local_reputation_half_life
         # filled by the last get_opinion_on_ip() call that used validated
         # reports. says how much the peers backed up the reported ip
@@ -202,7 +206,7 @@ class BaseModel:
         :return: (score, confidence), or (None, None) when no report can
          be used
         """
-        target = f"{self.network_identity()}|{ipaddr}"
+        target = f"{self.get_network_id()}|{ipaddr}"
         reports = self.report_validator.get_recent_reports_about_target(target)
         # {detector family: {peer id: (score, confidence, trust)}}
         opinions_per_family = {}
@@ -381,7 +385,7 @@ class BaseModel:
         """
         local_score, local_confidence, _ = (
             self.report_validator.get_local_opinion_of_target(
-                f"{self.network_identity()}|{reporter_ip}",
+                f"{self.get_network_id()}|{reporter_ip}",
                 max_age=None,
                 decay_half_life=self.local_reputation_half_life,
             )
