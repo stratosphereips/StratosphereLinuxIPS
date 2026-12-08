@@ -3,7 +3,6 @@
 import json
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -14,11 +13,14 @@ from tests.module_factory import ModuleFactory
 
 
 @pytest.mark.parametrize("interim", [False, True])
-def test_log_headers_of_each_http_transaction(interim: bool) -> None:
+def test_log_headers_of_each_http_transaction(
+    interim: bool, tmp_path: Path
+) -> None:
     """each request on a reused connection gets its own headers and file
     types, taken from the final reply and not from multipart parts.
 
     :param interim: whether the first request gets a 100 Continue reply first.
+    :param tmp_path: where the pcap and zeek logs are written.
     """
     http_analyzer = ModuleFactory().create_http_analyzer_obj()
     zeek = shutil.which("zeek") or shutil.which("bro")
@@ -132,32 +134,28 @@ def test_log_headers_of_each_http_transaction(interim: bool) -> None:
     )
     for index, packet in enumerate(packets):
         packet.time = 1635765895 + index * 0.1
-    with tempfile.TemporaryDirectory(
-        dir="output", prefix="http-headers-"
-    ) as directory:
-        zeek_output_dir = Path(directory)
-        scapy.wrpcap(str(zeek_output_dir / "input.pcap"), packets)
-        zeek_run = subprocess.run(
-            [
-                zeek,
-                "-C",
-                "-r",
-                str(zeek_output_dir / "input.pcap"),
-                "zeek-scripts/http-content-headers.zeek",
-                "LogAscii::use_json=T",
-                "-e",
-                f'redef Log::default_logdir = "{zeek_output_dir}";',
-            ],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-        assert zeek_run.returncode == 0, zeek_run.stderr
-        http_log_lines = [
-            json.loads(line)
-            for line in (zeek_output_dir / "http.log").read_text().splitlines()
-        ]
+    scapy.wrpcap(str(tmp_path / "input.pcap"), packets)
+    zeek_run = subprocess.run(
+        [
+            zeek,
+            "-C",
+            "-r",
+            str(tmp_path / "input.pcap"),
+            "zeek-scripts/http-content-headers.zeek",
+            "LogAscii::use_json=T",
+            "-e",
+            f'redef Log::default_logdir = "{tmp_path}";',
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert zeek_run.returncode == 0, zeek_run.stderr
+    http_log_lines = [
+        json.loads(line)
+        for line in (tmp_path / "http.log").read_text().splitlines()
+    ]
     assert len(http_log_lines) == 4
     assert len({http_log_line["uid"] for http_log_line in http_log_lines}) == 1
     assert [

@@ -19,7 +19,9 @@ from tests.module_factory import ModuleFactory
         ("443", "udp", False),
     ],
 )
-def test_is_dns_flow(dport: str | int, proto: str, expected_result: bool) -> None:
+def test_is_dns_flow(
+    dport: str | int, proto: str, expected_result: bool
+) -> None:
     """Test DNS flow detection by destination port and protocol."""
     module_factory = ModuleFactory()
     flow_alert_utils = module_factory.create_flow_alert_utils_obj()
@@ -57,12 +59,16 @@ def test_is_ignored_localnet_ip(ip: str, expected_result: bool) -> None:
         ("fd00:1::10", False),
     ],
 )
-def test_is_ip_allowed_outside_localnet(ip: str, expected_result: bool) -> None:
+def test_is_ip_allowed_outside_localnet(
+    ip: str, expected_result: bool
+) -> None:
     """Test IPs that should not produce different-localnet evidence."""
     module_factory = ModuleFactory()
     flow_alert_utils = module_factory.create_flow_alert_utils_obj()
 
-    assert flow_alert_utils.is_ip_allowed_outside_localnet(ip) is expected_result
+    assert (
+        flow_alert_utils.is_ip_allowed_outside_localnet(ip) is expected_result
+    )
 
 
 @pytest.mark.parametrize(
@@ -167,7 +173,7 @@ def test_is_ip_outside_local_network(
         ("10.0.2.2", "10.0.2.15", "fd00:1::/64", "", ""),
     ],
 )
-def test_find_flow_sides_outside_localnet(
+def test_check_if_src_or_dstip_outside_localnet(
     saddr: str,
     daddr: str,
     subnet: str,
@@ -200,7 +206,9 @@ def test_find_flow_sides_outside_localnet(
         dport=53 if resolver else 80,
     )
 
-    assert flow_alert_utils.find_flow_sides_outside_localnet(mock_db, flow) == (
+    assert flow_alert_utils.check_if_src_or_dstip_outside_localnet(
+        mock_db, flow
+    ) == (
         subnet,
         expected,
     )
@@ -255,7 +263,9 @@ def test_network_checks_use_settings_at_flow_time(
     )
 
     assert (
-        flow_alert_utils.is_ip_outside_local_network(mock_db, flow, "192.168.1.20")
+        flow_alert_utils.is_ip_outside_local_network(
+            mock_db, flow, "192.168.1.20"
+        )
         is expected_outside
     )
     assert (
@@ -346,7 +356,10 @@ def test_private_ip_exemptions_use_flow_time_resolver(
         dport=destination[1],
     )
 
-    assert flow_alert_utils.should_ignore_dns_or_dhcpv6_flow(mock_db, flow) is expected
+    assert (
+        flow_alert_utils.should_ignore_dns_or_dhcpv6_flow(mock_db, flow)
+        is expected
+    )
 
 
 @pytest.mark.parametrize(
@@ -395,7 +408,10 @@ def test_official_resolver_exception_matches_service(
         dport=destination[1],
     )
 
-    assert flow_alert_utils.is_official_dns_server(mock_db, flow, side) is expected
+    assert (
+        flow_alert_utils.is_official_dns_server(mock_db, flow, side)
+        is expected
+    )
     mock_db.is_official_dns_server.assert_not_called()
 
 
@@ -435,4 +451,7 @@ def test_private_dns_exception_requires_resolver_or_dns_protocol(
         dport=53,
     )
 
-    assert flow_alert_utils.should_ignore_dns_or_dhcpv6_flow(mock_db, flow) is expected
+    assert (
+        flow_alert_utils.should_ignore_dns_or_dhcpv6_flow(mock_db, flow)
+        is expected
+    )
