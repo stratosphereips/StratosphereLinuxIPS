@@ -976,7 +976,7 @@ class DBManager:
         It is left empty for the evidence that slips doesn't share with
         peers.
         """
-        from modules.p2p_trust.trust.report_validator import (
+        from modules.p2p_trust.trust.detector_info_builder import (
             build_detector_info,
         )
         from slips_files.core.database.sqlite_db.host_profiles import (
@@ -1587,6 +1587,11 @@ class DBManager:
 
     def init_host_profile_store(self, *args, **kwargs):
         return self._get_host_profile_store(*args, **kwargs)
+
+    def get_network_of_observation(self, *args, **kwargs):
+        return self._get_host_profile_store().get_network_of_observation(
+            *args, **kwargs
+        )
 
     def save_host_identity_from_flows(self, *args, **kwargs):
         return self._get_host_profile_store().save_host_identity_from_flows(
