@@ -490,3 +490,29 @@ def test_peer_trust_samples_are_kept_on_disk_and_old_ones_deleted(
         (now,),
     ).fetchone()[0]
     assert number_of_expired_samples == 1
+
+
+def test_ip_stored_without_a_timestamp_does_not_hide_newer_ips(tmp_path):
+    """The default timestamp is unix seconds, like the ones pigeon sends."""
+    trust_db = open_trust_db(tmp_path / "trust.db")
+    trust_db.insert_go_ip_pairing("peer", "192.0.2.1")
+    trust_db.insert_go_ip_pairing(
+        "peer", "192.0.2.2", timestamp=time.time() + 60
+    )
+
+    assert trust_db.get_ip_of_peer("peer")[1] == "192.0.2.2"
+
+
+@pytest.mark.parametrize(
+    "limit, expected_peers", [(1, ["c"]), (2, ["c", "b"])]
+)
+def test_get_recent_peer_ips_returns_at_most_limit_peers(
+    tmp_path, limit, expected_peers
+):
+    trust_db = open_trust_db(tmp_path / "trust.db")
+    for timestamp, peer in enumerate(["a", "b", "c"], start=1):
+        trust_db.insert_go_ip_pairing(peer, f"192.0.2.{timestamp}", timestamp)
+
+    peers = [row[0] for row in trust_db.get_recent_peer_ips(limit)]
+
+    assert peers == expected_peers

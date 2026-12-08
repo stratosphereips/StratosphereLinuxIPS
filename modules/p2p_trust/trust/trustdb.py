@@ -1,6 +1,5 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
-import datetime
 import sqlite3
 import time
 
@@ -423,7 +422,7 @@ class TrustDB(ISQLite):
         self, peerid: str, reliability: float, timestamp: int = None
     ):
         if timestamp is None:
-            timestamp = datetime.datetime.now()
+            timestamp = time.time()
 
         values = (peerid, reliability, timestamp)
         self.insert(
@@ -434,7 +433,7 @@ class TrustDB(ISQLite):
         self, peerid: str, ip: str, timestamp: int = None
     ):
         if timestamp is None:
-            timestamp = datetime.datetime.now()
+            timestamp = time.time()
 
         values = (ip, peerid, timestamp)
         self.insert("peer_ips", values, "ipaddress, peerid, update_time")
@@ -475,16 +474,31 @@ class TrustDB(ISQLite):
             "(newer.update_time = peer_addresses.update_time "
             "AND newer.id > peer_addresses.id)))"
         )
-        return (
-            self.select(
-                "peer_addresses",
-                columns="peerid, ipaddress, port, update_time",
-                condition=condition,
-                order_by="update_time DESC",
-                limit=max(1, int(limit)),
-            )
-            or []
+        return self._select_newest_rows(
+            "peer_addresses",
+            "peerid, ipaddress, port, update_time",
+            condition,
+            limit,
         )
+
+    def _select_newest_rows(
+        self, table: str, columns: str, condition: str, limit: int
+    ) -> list[tuple]:
+        """
+        Returns at most limit rows of the table, newest update_time first.
+        always a list, select() returns 1 bare row when the limit is 1.
+        """
+        limit = max(1, int(limit))
+        rows = self.select(
+            table,
+            columns=columns,
+            condition=condition,
+            order_by="update_time DESC",
+            limit=limit,
+        )
+        if not rows:
+            return []
+        return [rows] if limit == 1 else rows
 
     def get_recent_peer_ips(self, limit: int = 100) -> list[tuple]:
         """
@@ -502,15 +516,8 @@ class TrustDB(ISQLite):
             "(newer.update_time = peer_ips.update_time "
             "AND newer.id > peer_ips.id)))"
         )
-        return (
-            self.select(
-                "peer_ips",
-                columns="peerid, ipaddress, update_time",
-                condition=condition,
-                order_by="update_time DESC",
-                limit=max(1, int(limit)),
-            )
-            or []
+        return self._select_newest_rows(
+            "peer_ips", "peerid, ipaddress, update_time", condition, limit
         )
 
     def insert_new_go_report(
