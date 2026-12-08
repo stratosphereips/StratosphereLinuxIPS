@@ -33,7 +33,7 @@ class DeviceIPChangeTracker:
           find_previous_ip_on_this_network() for every private IPv4 source.
         - if it can't tell which network the flow belongs to, conn_analyzer
           does its usual check using the db instead.
-        - all its dicts are limited, the least recently used entry is dropped
+        - all its dicts are limited, the LRU entry is dropped
           first. nothing is saved to disk or redis.
     """
 
