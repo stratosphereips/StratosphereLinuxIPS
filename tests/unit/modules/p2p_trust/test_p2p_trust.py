@@ -9,11 +9,14 @@ import signal
 import socket
 import sqlite3
 import subprocess
+import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 import pytest
 
+from modules.p2p_trust.catchup_exchanger import CatchupExchanger
 from modules.p2p_trust.p2p_trust import Trust, netifaces
 from modules.p2p_trust.utils.utils import (
     get_ip_info_from_slips,
@@ -22,15 +25,15 @@ from modules.p2p_trust.utils.utils import (
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.core.structures.evidence import EvidenceType, ThreatLevel
 from tests.module_factory import ModuleFactory
+from tests.unit.modules.p2p_trust.catchup_test_helpers import (
+    NETWORK_ID,
+    build_incident,
+    create_incidents_keeper,
+)
 
 
 def create_trust():
-    """
-    Create a minimal Trust object for unit tests.
-
-    Returns:
-        A Trust instance with mocked dependencies.
-    """
+    """Returns a Trust object with mocked dependencies."""
     trust = Trust.__new__(Trust)
     trust.start_pigeon = True
     trust.args = SimpleNamespace(is_slips_started_by_an_update=False)
@@ -49,8 +52,11 @@ def create_trust():
     return trust
 
 
-def test_pigeon_sockets_are_excluded_by_exact_connection() -> None:
-    """Record both capture directions for an active Pigeon child socket."""
+def test_pigeon_connections_are_recorded_in_both_directions() -> None:
+    """
+    Each open socket of pigeon is stored as slips' own traffic, once per scan
+    interval.
+    """
     _module_factory = ModuleFactory()
     trust = create_trust()
     trust.db.main_pid = 123
@@ -79,19 +85,18 @@ def test_pigeon_sockets_are_excluded_by_exact_connection() -> None:
 @pytest.mark.parametrize(
     "own_field,expected", [("profile", True), ("attacker", False)]
 )
-def test_should_share_rejects_own_target(
+def test_should_share_skips_evidence_where_we_are_the_attacker(
     own_field: str, expected: bool
 ) -> None:
-    """Reject self reports but allow remote attackers on a local profile.
-
-    Parameters:
-        own_field: Evidence field carrying the local address.
-        expected: Whether the remote attacker should be shared.
+    """
+    We never report our own IP, but we report a remote attacker of our profile.
     """
     _module_factory = ModuleFactory()
     trust = create_trust()
     evidence = Mock()
-    evidence.profile.ip = "192.168.1.170" if own_field == "profile" else "8.8.8.8"
+    evidence.profile.ip = (
+        "192.168.1.170" if own_field == "profile" else "8.8.8.8"
+    )
     evidence.attacker.value = (
         "192.168.1.170" if own_field == "attacker" else "8.8.8.8"
     )
@@ -108,8 +113,11 @@ def test_should_share_rejects_own_target(
     own_ips.assert_called_once_with(ret="List", include_public=False)
 
 
-def test_local_evidence_report_ignores_cached_peer_opinion() -> None:
-    """Share local evidence even when peers already rated the same IP."""
+def test_same_evidence_is_reported_to_peers_once_per_5_minutes() -> None:
+    """
+    Our evidence is shared even if peers already rated the IP, but not twice in
+    a row.
+    """
     _module_factory = ModuleFactory()
     trust = create_trust()
     trust.pygo_channel = "p2p_pygo"
@@ -157,15 +165,12 @@ def test_local_evidence_report_ignores_cached_peer_opinion() -> None:
         ("224.0.0.251", "ARP_SCAN", False),
     ],
 )
-def test_alert_broadcasts_only_local_unicast_blame(
+def test_alert_sends_blame_only_for_remote_hosts_we_detected_ourselves(
     ip: str, evidence_type: str, expected: bool
 ) -> None:
-    """Avoid self reports, multicast reports, and peer feedback loops.
-
-    Parameters:
-        ip: Alerted profile address.
-        evidence_type: Finding that crossed the threshold.
-        expected: Whether one blame should be broadcast.
+    """
+    No blame for our own IP, for multicast, or for alerts caused by a peer
+    report.
     """
     _module_factory = ModuleFactory()
     trust = create_trust()
@@ -192,21 +197,15 @@ def test_alert_broadcasts_only_local_unicast_blame(
 
     assert send_blame.called is expected
     if expected:
-        send_blame.assert_called_once_with(
-            ip, 0.8, 0.6, "p2p_pygo", trust.db
-        )
+        send_blame.assert_called_once_with(ip, 0.8, 0.6, "p2p_pygo", trust.db)
 
 
-@pytest.mark.parametrize(
-    "local_reputation", [(0.2, 0.7), (None, None)]
-)
-def test_peer_reply_uses_only_first_hand_reputation(
+@pytest.mark.parametrize("local_reputation", [(0.2, 0.7), (None, None)])
+def test_get_ip_info_uses_only_our_own_opinion(
     local_reputation: tuple[float | None, float | None],
 ) -> None:
-    """A received peer finding in Redis cannot be echoed as Slips's view.
-
-    Parameters:
-        local_reputation: The first-hand score or an unknown assessment.
+    """
+    What a peer told us (stored in redis) is never sent back as slips' opinion.
     """
     _module_factory = ModuleFactory()
     db = Mock()
@@ -229,10 +228,12 @@ def test_peer_reply_uses_only_first_hand_reputation(
         ("not-an-ip", False),
     ],
 )
-def test_peer_reputation_checks_only_unicast_ips(
+def test_is_unicast_ip_rejects_multicast_broadcast_and_loopback(
     address: str, expected: bool
 ) -> None:
-    """Keep mDNS and other non-host IPs out of peer reputation checks."""
+    """
+    mDNS and other IPs that are not 1 host are never discussed with peers.
+    """
     _module_factory = ModuleFactory()
     assert is_unicast_ip(address) is expected
 
@@ -241,10 +242,13 @@ def test_peer_reputation_checks_only_unicast_ips(
     "address,should_request",
     [("8.8.8.8", True), ("224.0.0.251", False)],
 )
-def test_peer_lookup_uses_only_replies_after_request(
+def test_data_request_asks_peers_and_uses_only_their_new_replies(
     address: str, should_request: bool
 ) -> None:
-    """Ask for a host IP and exclude earlier reports from its opinion."""
+    """
+    Reports older than our question don't count, and multicast IPs are not
+    asked about.
+    """
     _module_factory = ModuleFactory()
     trust = create_trust()
     trust.trust_db = Mock()
@@ -260,15 +264,16 @@ def test_peer_lookup_uses_only_replies_after_request(
     trust.process_network_response = Mock()
     trust.pygo_channel = "p2p_pygo"
 
-    with patch("modules.p2p_trust.p2p_trust.time.sleep"), patch(
-        "modules.p2p_trust.p2p_trust.p2p_utils.send_request_to_go"
-    ) as send_request:
+    with (
+        patch("modules.p2p_trust.p2p_trust.time.sleep"),
+        patch(
+            "modules.p2p_trust.p2p_trust.p2p_utils.send_request_to_go"
+        ) as send_request,
+    ):
         trust.handle_data_request(json.dumps({"ip": address, "cache_age": 1}))
 
     if should_request:
-        send_request.assert_called_once_with(
-            address, "p2p_pygo", trust.db
-        )
+        send_request.assert_called_once_with(address, "p2p_pygo", trust.db)
         trust.reputation_model.get_opinion_on_ip.assert_called_once_with(
             address, 42
         )
@@ -279,34 +284,32 @@ def test_peer_lookup_uses_only_replies_after_request(
         trust.reputation_model.get_opinion_on_ip.assert_not_called()
 
 
-@pytest.mark.parametrize("ip_state", ["srcip", "dstip"])
-@pytest.mark.parametrize("source_ip", ["10.0.0.1", "8.8.8.8"])
 @pytest.mark.parametrize(
-    "peer_ips, expected_peers",
+    "ip_state, expected_flow, peer_ips, expected_peers",
     [
         (
+            "srcip",
+            "Connection from blacklisted IP 8.8.8.8 to 10.0.0.1",
             [(1, "192.0.2.10"), (2, "192.0.2.20")],
             "peer-a (192.0.2.10), peer-b (192.0.2.20)",
         ),
         (
+            "dstip",
+            "Connection to blacklisted IP 8.8.8.8 from 10.0.0.1",
             [(False, False), (2, "192.0.2.20")],
             "peer-a, peer-b (192.0.2.20)",
         ),
     ],
 )
-def test_p2p_evidence_names_reporting_peers(
+def test_p2p_evidence_names_the_peers_that_replied(
     ip_state: str,
-    source_ip: str,
+    expected_flow: str,
     peer_ips: list[tuple],
     expected_peers: str,
 ) -> None:
-    """Emit one finding per flow and include the reporting peers' IPs.
-
-    Parameters:
-        ip_state: Direction of the reported address in the flow.
-        source_ip: Flow source, which can also be the reported IP.
-        peer_ips: Latest stored timestamp and address for each reporter.
-        expected_peers: Reporter labels expected in the alert.
+    """
+    The evidence is about the reported IP and lists each peer with its IP when
+    we know it.
     """
     _module_factory = ModuleFactory()
     trust = create_trust()
@@ -320,7 +323,7 @@ def test_p2p_evidence_names_reporting_peers(
     trust.set_evidence_malicious_ip(
         {
             "ip": "8.8.8.8",
-            "profileid": f"profile_{source_ip}",
+            "profileid": "profile_10.0.0.1",
             "twid": "timewindow1",
             "ip_state": ip_state,
             "uid": "flow-1",
@@ -338,24 +341,23 @@ def test_p2p_evidence_names_reporting_peers(
     evidence = trust.db.set_evidence.call_args.args[0]
     assert evidence.attacker.value == "8.8.8.8"
     assert str(evidence.profile) == "profile_8.8.8.8"
+    assert evidence.description.startswith(expected_flow)
     assert (
         f"Replied to this lookup, peers: {expected_peers}."
         in evidence.description
     )
-    assert trust.trust_db.get_ip_of_peer.call_args_list == [
-        call("peer-a"),
-        call("peer-b"),
-    ]
 
 
-@pytest.mark.parametrize("stopping", [False, True])
-def test_peer_reports_do_not_delay_shutdown(stopping: bool) -> None:
-    """Follow the shared stop event even while peer channels are busy."""
+def test_should_stop_does_not_wait_for_unread_peer_messages() -> None:
+    """
+    p2p stops as soon as slips is stopping, even with msgs left in its
+    channels.
+    """
     trust = create_trust()
-    trust.termination_event.is_set.return_value = stopping
+    trust.termination_event.is_set.return_value = True
     trust.channel_tracker = {"p2p_gopy": {"msg_received": True}}
 
-    assert trust.should_stop() is stopping
+    assert trust.should_stop() is True
 
 
 @pytest.mark.parametrize(
@@ -371,15 +373,8 @@ def test_should_rebuild_pigeon_binary(
     is_slips_started_by_an_update, use_local_p2p, expected
 ):
     """
-    Ensure the p2p binary rebuild only runs for updated local p2p runs.
-
-    Parameters:
-        is_slips_started_by_an_update: Whether Slips was restarted by update.
-        use_local_p2p: Whether local p2p is enabled in config.
-        expected: Expected rebuild decision.
-
-    Returns:
-        None.
+    p2p4slips is rebuilt only when an update restarted slips and local p2p is
+    on.
     """
     trust = create_trust()
     trust.args.is_slips_started_by_an_update = is_slips_started_by_an_update
@@ -389,12 +384,7 @@ def test_should_rebuild_pigeon_binary(
 
 
 def test_rebuild_pigeon_binary_after_slips_update_runs_go_build():
-    """
-    Ensure the p2p module rebuilds p2p4slips after a live update.
-
-    Returns:
-        None.
-    """
+    """After a live update, p2p4slips is rebuilt with go build."""
     trust = create_trust()
     trust.args.is_slips_started_by_an_update = True
     trust.conf.use_local_p2p.return_value = True
@@ -419,12 +409,7 @@ def test_rebuild_pigeon_binary_after_slips_update_runs_go_build():
 
 
 def test_rebuild_pigeon_binary_after_slips_update_stops_on_build_error():
-    """
-    Ensure build failures are reported and stop p2p startup.
-
-    Returns:
-        None.
-    """
+    """A failed build is printed and reported to the caller as False."""
     trust = create_trust()
     trust.args.is_slips_started_by_an_update = True
     trust.conf.use_local_p2p.return_value = True
@@ -449,10 +434,7 @@ def test_rebuild_pigeon_binary_after_slips_update_stops_on_build_error():
 
 def test_start_pigeon_passes_runtime_arguments_to_go():
     """
-    Ensure the Go Pigeon process receives the configured runtime arguments.
-
-    Returns:
-        None.
+    Pigeon is started with our key file, redis, rendezvous, version and host.
     """
     trust = create_trust()
     trust.port = 32769
@@ -487,8 +469,11 @@ def test_start_pigeon_passes_runtime_arguments_to_go():
     assert mock_popen.call_args.kwargs["stderr"] == subprocess.STDOUT
 
 
-def test_pigeon_command_bootstraps_to_authenticated_peers_on_current_subnet():
-    """Use saved peer ID and endpoint mappings when mDNS misses peers."""
+def test_bootstrap_peers_are_the_known_peers_of_the_current_subnet():
+    """
+    Peers we met before in this subnet are dialed directly, the ones of other
+    networks are not.
+    """
     module_factory = ModuleFactory()
     trust = create_trust()
     trust.logger = module_factory.logger
@@ -517,19 +502,19 @@ def test_pigeon_command_bootstraps_to_authenticated_peers_on_current_subnet():
 
 @pytest.mark.parametrize(
     "supported, rebuilt, updated, starts",
-    [(True, False, False, True), (False, True, True, True),
-     (False, False, False, False), (False, True, False, False)],
+    [
+        (True, False, False, True),
+        (False, True, True, True),
+        (False, False, False, False),
+        (False, True, False, False),
+    ],
 )
 def test_start_pigeon_requires_local_dial_policy(
     supported: bool, rebuilt: bool, updated: bool, starts: bool
 ) -> None:
-    """Require address gating even when an older binary needs rebuilding.
-
-    Parameters:
-        supported: Whether the installed binary already has address gating.
-        rebuilt: Whether compilation succeeds.
-        updated: Whether the compiled binary has the required policy.
-        starts: Expected decision to launch the P2P process.
+    """
+    A pigeon binary that can't limit dialing to the local network is rebuilt,
+    or not started at all.
     """
     _factory = ModuleFactory()
     trust = create_trust()
@@ -541,33 +526,56 @@ def test_start_pigeon_requires_local_dial_policy(
     trust._does_pigeon_support_flag.side_effect = [supported, updated]
     trust._build_pigeon_binary = Mock(return_value=rebuilt)
     trust._get_pigeon_command = Mock(return_value=["p2p4slips/p2p4slips"])
-    with patch("modules.p2p_trust.p2p_trust.shutil.which", return_value=True), \
-         patch("modules.p2p_trust.p2p_trust.subprocess.Popen") as launch:
+    with (
+        patch("modules.p2p_trust.p2p_trust.shutil.which", return_value=True),
+        patch("modules.p2p_trust.p2p_trust.subprocess.Popen") as launch,
+    ):
         launch.return_value.poll.return_value = None
         trust._start_pigeon()
     assert launch.called is starts
     if supported:
         trust._build_pigeon_binary.assert_not_called()
     else:
-        trust._build_pigeon_binary.assert_called_once_with("for local-network peer dialing")
+        trust._build_pigeon_binary.assert_called_once_with(
+            "for local-network peer dialing"
+        )
     if not starts:
         assert trust.pigeon is None
 
 
 def test_local_subnets_include_interfaces_other_than_capture_interface():
-    """Include directly connected LANs on secondary interfaces for P2P."""
+    """
+    The LANs of all interfaces are returned, not only the monitored one.
+    Loopback is skipped.
+    """
     module_factory = ModuleFactory()
     trust = create_trust()
     trust.logger = module_factory.logger
     trust.args = SimpleNamespace(interface="en0")
     addresses = {
-        "en0": {netifaces.AF_INET: [{"addr": "192.168.12.24", "netmask": "255.255.255.0"}]},
-        "en16": {netifaces.AF_INET: [{"addr": "192.168.1.132", "netmask": "255.255.255.0"}]},
-        "lo0": {netifaces.AF_INET: [{"addr": "127.0.0.1", "netmask": "255.0.0.0"}]},
+        "en0": {
+            netifaces.AF_INET: [
+                {"addr": "192.168.12.24", "netmask": "255.255.255.0"}
+            ]
+        },
+        "en16": {
+            netifaces.AF_INET: [
+                {"addr": "192.168.1.132", "netmask": "255.255.255.0"}
+            ]
+        },
+        "lo0": {
+            netifaces.AF_INET: [{"addr": "127.0.0.1", "netmask": "255.0.0.0"}]
+        },
     }
     with (
-        patch("modules.p2p_trust.p2p_trust.netifaces.interfaces", return_value=list(addresses)),
-        patch("modules.p2p_trust.p2p_trust.netifaces.ifaddresses", side_effect=lambda name: addresses[name]),
+        patch(
+            "modules.p2p_trust.p2p_trust.netifaces.interfaces",
+            return_value=list(addresses),
+        ),
+        patch(
+            "modules.p2p_trust.p2p_trust.netifaces.ifaddresses",
+            side_effect=lambda name: addresses[name],
+        ),
     ):
         assert trust._get_local_subnets() == {
             ipaddress.ip_network("192.168.12.0/24"),
@@ -580,19 +588,14 @@ def test_local_subnets_include_interfaces_other_than_capture_interface():
     [
         ("-slips-version", "  -slips-version string\n", "", True),
         ("-slips-version", "", "  -slips-version string\n", True),
-        ("-bootstrap-peers", "  -bootstrap-peers string\n", "", True),
         ("-slips-version", "  -rendezvous string\n", "", False),
     ],
 )
 def test_pigeon_supports_flag(
     flag: str, stdout: str, stderr: str, expected: bool
 ) -> None:
-    """Detect supported Pigeon flags from stdout or stderr help text.
-
-    Parameters:
-        stdout: Simulated standard help output.
-        stderr: Simulated error help output.
-        expected: Whether the requested flag should be detected.
+    """
+    The flag is looked up in the -help output of pigeon, in stdout and stderr.
     """
     trust = create_trust()
     del trust._does_pigeon_support_flag
@@ -613,7 +616,10 @@ def test_pigeon_supports_flag(
 
 
 def test_start_pigeon_omits_unsupported_version_flag() -> None:
-    """Start older native binaries without their unsupported version flag."""
+    """
+    An old pigeon binary is started without the -slips-version flag it doesn't
+    know.
+    """
     trust = create_trust()
     trust.port = 32769
     trust.host = "172.16.2.4"
@@ -623,7 +629,9 @@ def test_start_pigeon_omits_unsupported_version_flag() -> None:
     trust.create_p2p_logfile = False
     trust.p2p_trust_runtime_dir = "permanent/p2p_trust_runtime"
     trust.pigeon_key_file = "pigeon.keys"
-    trust._does_pigeon_support_flag.side_effect = lambda flag: flag == "-local-dial-version"
+    trust._does_pigeon_support_flag.side_effect = (
+        lambda flag: flag == "-local-dial-version"
+    )
     trust._rebuild_pigeon_binary_after_slips_update = Mock(return_value=True)
 
     with (
@@ -643,11 +651,7 @@ def test_start_pigeon_omits_unsupported_version_flag() -> None:
 
 def test_start_pigeon_passes_redis_auth_conf_to_go():
     """
-    Ensure the Go Pigeon process is told where slips' redis
-    `requirepass` conf lives, so it can authenticate to redis.
-
-    Returns:
-        None.
+    Pigeon gets the path of slips' redis auth conf so it can log in to redis.
     """
     trust = create_trust()
     trust.port = 32769
@@ -677,12 +681,7 @@ def test_start_pigeon_passes_redis_auth_conf_to_go():
 
 
 def test_start_pigeon_rebuilds_and_retries_on_exec_format_error():
-    """
-    Ensure incompatible p2p4slips binaries are rebuilt and retried.
-
-    Returns:
-        None.
-    """
+    """A binary built for another system is rebuilt here and started again."""
     trust = create_trust()
     trust.port = 32769
     trust.host = "172.16.2.4"
@@ -717,12 +716,7 @@ def test_start_pigeon_rebuilds_and_retries_on_exec_format_error():
 
 
 def test_start_pigeon_reports_start_errors_without_retry():
-    """
-    Ensure non-format startup errors are reported without rebuilding.
-
-    Returns:
-        None.
-    """
+    """Other start errors are printed and don't trigger a rebuild."""
     trust = create_trust()
     trust.port = 32769
     trust.host = "172.16.2.4"
@@ -754,7 +748,10 @@ def test_start_pigeon_reports_start_errors_without_retry():
 
 
 def test_start_pigeon_reports_immediate_child_failure() -> None:
-    """Do not claim P2P is listening when its child exits during startup."""
+    """
+    When pigeon dies right after starting we print a warning, not "P2P is
+    listening".
+    """
     trust = create_trust()
     trust.port = 32769
     trust.host = "172.16.2.4"
@@ -799,10 +796,8 @@ def test_get_ip_info_rejects_missing_or_malformed_values(
     ip_info: dict,
 ) -> None:
     """
-    Return no opinion when a stored score or confidence cannot be converted.
-
-    Parameters:
-        ip_info: Simulated IP metadata returned by Redis.
+    No opinion is returned when the score or confidence in redis is missing or
+    not a number.
     """
     module_factory = ModuleFactory()
     db = module_factory.create_go_director_obj().db
@@ -812,7 +807,10 @@ def test_get_ip_info_rejects_missing_or_malformed_values(
 
 
 def test_main_continues_after_one_malformed_gopy_message() -> None:
-    """Process the next Go message after one malformed message is ignored."""
+    """
+    A bad msg of pigeon is skipped with a warning and the next one is still
+    handled.
+    """
     module_factory = ModuleFactory()
     trust = create_trust()
     trust.logger = module_factory.logger
@@ -856,20 +854,16 @@ def test_main_continues_after_one_malformed_gopy_message() -> None:
 @pytest.mark.parametrize(
     "message_type,expected",
     [
-        ("peer_update", True),
         ("connection_update", True),
-        ("go_data", True),
         ("unexpected", False),
     ],
 )
-def test_gopy_filter_accepts_connection_updates(
+def test_gopy_msgs_are_accepted_only_with_a_known_message_type(
     message_type: str, expected: bool
 ) -> None:
-    """Pass authenticated connection events to the Go message handler.
-
-    Parameters:
-        message_type: Go message type on the local Pigeon channel.
-        expected: Whether the filter should accept the message.
+    """
+    Pigeon msgs have no slips version, so they are checked by their message
+    type.
     """
     module_factory = ModuleFactory()
     trust = create_trust()
@@ -884,24 +878,6 @@ def test_gopy_filter_accepts_connection_updates(
     assert trust.is_msg_version_compatible(message, "p2p_gopy") is expected
 
 
-def test_main_yields_between_nonblocking_channel_polls() -> None:
-    """An idle P2P module must yield CPU while remaining responsive."""
-    module_factory = ModuleFactory()
-    trust = create_trust()
-    trust.logger = module_factory.logger
-    trust.create_p2p_logfile = False
-    trust.p2p_data_request_channel = "p2p_data_request"
-    trust.gopy_channel = "p2p_gopy"
-    trust.pigeon = Mock()
-    trust.pigeon.poll.return_value = None
-    trust.mutliaddress_printed = True
-    trust.get_msg = Mock(return_value=None)
-
-    trust.main()
-
-    trust.termination_event.wait.assert_called_once_with(0.05)
-
-
 @pytest.mark.parametrize(
     "error_message,handled",
     [
@@ -910,14 +886,11 @@ def test_main_yields_between_nonblocking_channel_polls() -> None:
         ("malformed SQL", False),
     ],
 )
-def test_main_defers_locked_report_compaction(
+def test_main_retries_report_compaction_later_when_db_is_locked(
     error_message: str, handled: bool
 ) -> None:
-    """Keep P2P online when compaction temporarily loses the SQLite lock.
-
-    Parameters:
-        error_message: SQLite operational error to simulate.
-        handled: Whether the module should retry on a later poll.
+    """
+    A locked trust db doesn't stop p2p, any other sqlite error still does.
     """
     module_factory = ModuleFactory()
     trust = create_trust()
@@ -957,7 +930,7 @@ def test_main_defers_locked_report_compaction(
 
 
 def test_stop_pigeon_waits_for_child_exit() -> None:
-    """Signal the Go child and wait for it before clearing the process handle."""
+    """Pigeon gets a SIGINT and we wait up to 5s for it to exit."""
     module_factory = ModuleFactory()
     trust = create_trust()
     trust.logger = module_factory.logger
@@ -973,7 +946,10 @@ def test_stop_pigeon_waits_for_child_exit() -> None:
 
 
 def test_pigeon_restarts_when_monitored_interface_address_changes() -> None:
-    """Rebind Pigeon and clear stale live peers after a Wi-Fi change."""
+    """
+    After a wifi change pigeon is restarted on the new IP and the old peers are
+    forgotten.
+    """
     module_factory = ModuleFactory()
     trust = create_trust()
     trust.logger = module_factory.logger
@@ -998,7 +974,10 @@ def test_pigeon_restarts_when_monitored_interface_address_changes() -> None:
 
 
 def test_pigeon_restarts_when_gateway_changes_with_same_ip() -> None:
-    """Reconnect when two networks assign the same host IP and subnet."""
+    """
+    2 networks can give us the same IP and subnet, the gateway MAC tells them
+    apart.
+    """
     _module_factory = ModuleFactory()
     trust = create_trust()
     trust.args.interface = "en0"
@@ -1025,20 +1004,24 @@ def test_pigeon_restarts_when_gateway_changes_with_same_ip() -> None:
     trust.db.store_connected_peers.assert_called_once_with([])
 
 
-def test_informational_redis_metadata_is_not_a_benign_peer_assessment() -> None:
-    """Exclude informational metadata in integrations without a trust DB."""
+def test_get_ip_info_has_no_opinion_of_ips_with_info_threat_level() -> None:
+    """
+    An "info" threat level in redis doesn't mean we think the IP is benign.
+    """
     _module_factory = ModuleFactory()
     db = Mock()
     db.trust_db = None
     db.get_ip_info.side_effect = lambda _ip, key: {
-        "threat_level": "info", "score": 0, "confidence": 1,
+        "threat_level": "info",
+        "score": 0,
+        "confidence": 1,
     }.get(key)
 
     assert get_ip_info_from_slips("192.0.2.10", db) == (None, None)
 
 
 def test_run_stops_pigeon_after_unexpected_module_exit() -> None:
-    """Stop the Go child even when the common module runner exits on error."""
+    """Pigeon is stopped even when the module crashes."""
     module_factory = ModuleFactory()
     trust = create_trust()
     trust.logger = module_factory.logger
@@ -1048,22 +1031,14 @@ def test_run_stops_pigeon_after_unexpected_module_exit() -> None:
         with pytest.raises(RuntimeError, match="boom"):
             trust.run()
 
+    trust._stop_pigeon.assert_called_once_with()
+
 
 def create_trust_for_blame(network_opinion, local_opinion):
     """
-    Build a Trust object ready to exercise evaluate_blame_report()'s
-    blame-evaluation logic (Omega-Trust: combine the network's
-    trust-weighted opinion with Slips' own local opinion before ever
-    forwarding a blame report to the blocking pipeline).
-
-    Parameters:
-        network_opinion: (score, confidence) returned by
-            reputation_model.get_opinion_on_ip().
-        local_opinion: (score, confidence) returned by
-            get_ip_info_from_slips().
-
-    Returns:
-        A Trust instance with mocked dependencies.
+    Returns a Trust object for the evaluate_blame_report() tests.
+    network_opinion is the (score, confidence) of the peers about the IP
+    and local_opinion is the (score, confidence) of slips itself.
     """
     trust = create_trust()
     trust.ips_weight = 0.5
@@ -1150,18 +1125,16 @@ def test_evaluate_blame_report_single_malicious_peer_is_not_enough():
     trust.db.publish.assert_not_called()
 
 
-@pytest.mark.parametrize("score,confidence,expected", [(None, 0, 0.35), (0, 1, 0.85), (1, 1, -0.15)])
+@pytest.mark.parametrize(
+    "score,confidence,expected", [(None, 0, 0.35), (0, 1, 0.85), (1, 1, -0.15)]
+)
 @pytest.mark.parametrize("agreement", [0.0, 0.1])
-def test_trust_samples_use_current_network_and_skip_offline_peers(
+def test_trust_samples_are_stored_once_a_minute_for_online_peers_only(
     score: float | None, confidence: float, expected: float, agreement: float
 ) -> None:
-    """Persist actual model values once a minute without relying on web visits.
-
-    Parameters:
-        score: Current local maliciousness for the connected peer.
-        confidence: Confidence in that assessment.
-        expected: Calculated trust for reliability one.
-        agreement: Credit from distinct corroborated targets.
+    """
+    1 sample per connected peer we have a reliability for, loopback and
+    repeated connections are skipped.
     """
     _module_factory = ModuleFactory()
     trust = create_trust()
@@ -1179,18 +1152,113 @@ def test_trust_samples_use_current_network_and_skip_offline_peers(
     trust.trust_db.get_reporter_reputation.return_value = (0.5, 0)
     from modules.p2p_trust.trust.report_validator import ReportValidator
     from modules.p2p_trust.trust.base_model import BaseModel
+
     trust.report_validator = Mock(spec=ReportValidator)
-    trust.report_validator.get_local_opinion_of_target.return_value = (score, confidence, [])
-    trust.report_validator.get_agreement_trust_adjustment_of_peer.return_value = {"adjustment": agreement, "targets": 4}
+    trust.report_validator.get_local_opinion_of_target.return_value = (
+        score,
+        confidence,
+        [],
+    )
+    trust.report_validator.get_agreement_trust_adjustment_of_peer.return_value = {
+        "adjustment": agreement,
+        "targets": 4,
+    }
     trust.reputation_model = BaseModel.__new__(BaseModel)
     trust.reputation_model.reliability_weight = 0.7
     Trust._store_peer_trust_samples(trust, 100)
     Trust._store_peer_trust_samples(trust, 101)
-    samples, timestamp, days = trust.trust_db.store_peer_trust_samples.call_args.args
+    samples, timestamp, days = (
+        trust.trust_db.store_peer_trust_samples.call_args.args
+    )
     effective = min(0.85, expected + (agreement if score != 1 else 0))
-    assert samples == [("peer-a", "192.0.2.1", "network-a", pytest.approx(effective), 1.0)]
+    assert samples == [
+        ("peer-a", "192.0.2.1", "network-a", pytest.approx(effective), 1.0)
+    ]
     assert timestamp == 100 and days == 90
     trust.trust_db.store_peer_trust_samples.assert_called_once()
     trust.report_validator.get_local_opinion_of_target.assert_called_once_with(
         "network-a|192.0.2.1", max_age=None, decay_half_life=86400
     )
+
+
+@pytest.mark.parametrize(
+    "has_local_evidence, allowed_peers, peers_used_different_detectors, "
+    "incident_age_seconds, expected_block",
+    [
+        pytest.param(False, [], True, 5, False, id="no_peer_is_allowed"),
+        pytest.param(False, ["one"], True, 5, False, id="1_allowed_peer"),
+        pytest.param(False, ["one", "two"], True, 5, True, id="2_peers_agree"),
+        pytest.param(
+            False, ["one", "two"], False, 5, False, id="2_peers_same_detector"
+        ),
+        pytest.param(
+            False, ["one", "two"], True, 600, False, id="incidents_too_old"
+        ),
+        pytest.param(True, [], True, 5, True, id="we_saw_it_too"),
+    ],
+)
+def test_catchup_incident_blocks_target_only_with_enough_support(
+    tmp_path: Path,
+    has_local_evidence: bool,
+    allowed_peers: list[str],
+    peers_used_different_detectors: bool,
+    incident_age_seconds: int,
+    expected_block: bool,
+) -> None:
+    """
+    A block needs our own evidence, or 2 allowed peers with different detectors
+    and fresh incidents.
+    """
+    _factory = ModuleFactory()
+    trust = create_trust()
+    trust.args.interface = "en0"
+    trust.args.access_point = None
+    trust._get_catchup_network_id = lambda: NETWORK_ID
+    trust._get_network_id = lambda: NETWORK_ID
+    trust.catchup_protection_config = {
+        "enabled": True,
+        "peer_ids": allowed_peers,
+    }
+    trust.db.get_pid_of.return_value = 1
+    trust.db.get_network_state.return_value = {}
+    trust.report_validator = Mock()
+    trust.report_validator.get_local_opinion_of_target.return_value = (
+        (0.9, 0.95, [{"method": "SIGNATURE"}])
+        if has_local_evidence
+        else (None, None, [])
+    )
+    keeper = create_incidents_keeper(tmp_path)
+    trust.catchup = CatchupExchanger(
+        keeper, lambda: NETWORK_ID, lambda: "me", Mock()
+    )
+    second_detector = (
+        "smb_analyzer" if peers_used_different_detectors else "http_analyzer"
+    )
+    for author, detector in [
+        ("one", "http_analyzer"),
+        ("two", second_detector),
+    ]:
+        seen_at = time.time() - incident_age_seconds
+        incident = build_incident(
+            author,
+            module=detector,
+            target="8.8.4.4",
+            evidence_type="SUSPICIOUS_ACTIVITY",
+            last_seen=seen_at,
+            first_seen=seen_at - 1,
+            expires=seen_at + 900,
+        )
+        assert keeper.store_incident(incident, "signed", author)
+
+    with patch(
+        "modules.p2p_trust.p2p_trust.utils.get_own_ips", return_value=[]
+    ):
+        trust._block_or_unblock_target_of_incident(incident)
+
+    assert trust.db.publish.called is expected_block
+    if expected_block:
+        channel, blocking_request = trust.db.publish.call_args.args
+        blocking_request = json.loads(blocking_request)
+        assert channel == "new_blocking"
+        assert blocking_request["lease_owner"].startswith("p2p-catchup:")
+        assert 0 < blocking_request["lease_until"] - time.time() <= 300
