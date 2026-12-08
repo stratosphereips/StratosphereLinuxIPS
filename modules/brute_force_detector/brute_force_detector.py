@@ -243,7 +243,7 @@ class BruteforceDetector(IModule):
         destination = f"{target} on {port_label}" if port_label else target
         description = (
             f"SSH password guessing from {campaign.saddr} to {destination}. "
-            f"Authentication attempts in failed sessions: {campaign.attempts}."
+            f"Failed authentication attempts: {campaign.attempts}."
         )
         if banner:
             description += (
