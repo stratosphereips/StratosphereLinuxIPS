@@ -1,6 +1,7 @@
 """Unit tests of CatchupExchanger, which asks peers for missed incidents."""
 
 import json
+import sqlite3
 import time
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -202,3 +203,55 @@ def test_reconnected_peer_is_asked_again_only_after_cooldown(
     assert request["message_type"] == "catchup_request"
     assert request["lane"] == "fresh"
     assert request["since_seq"] == 17
+
+
+def test_stored_observation_missing_a_field_is_skipped(tmp_path: Path) -> None:
+    """A broken row in the validator db must not stop the import."""
+    _factory = ModuleFactory()
+    keeper = create_incidents_keeper(tmp_path)
+    exchanger = CatchupExchanger(
+        keeper, lambda: NETWORK_ID, lambda: "me", Mock()
+    )
+    validator_db = sqlite3.connect(":memory:")
+    validator_db.row_factory = sqlite3.Row
+    validator_db.execute(
+        "CREATE TABLE observations (record_id, observed_at, data)"
+    )
+    # no id, target or score
+    validator_db.execute(
+        "INSERT INTO observations VALUES (?, ?, ?)",
+        ("broken", time.time(), json.dumps({"network_id": NETWORK_ID})),
+    )
+    validator = Mock()
+    validator.connect.return_value = validator_db
+
+    exchanger.import_own_past_observations(validator)
+
+    stored = CatchupIncidentsKeeper.read_incidents_for_web(
+        keeper.path, NETWORK_ID
+    )
+    assert stored["total"] == 0
+
+
+def test_page_item_whose_record_is_not_a_dict_is_skipped(
+    tmp_path: Path,
+) -> None:
+    """A peer can send anything as a record, it must not raise."""
+    _factory = ModuleFactory()
+    exchanger = CatchupExchanger(
+        create_incidents_keeper(tmp_path),
+        lambda: NETWORK_ID,
+        lambda: "me",
+        Mock(),
+    )
+    valid_item = {
+        "record": build_incident(),
+        "seal": "signed",
+        "verified_author": "origin",
+    }
+
+    accepted, skipped = exchanger._store_incidents_of_page(
+        "other", [{"record": "x"}, valid_item]
+    )
+
+    assert (accepted, skipped) == (1, 1)

@@ -747,6 +747,10 @@ def test_process_message_request_override_p2p():
             {"score": 0.8, "confidence": float("inf")},
             "Confidence value is out of bounds",
         ),
+        (
+            {"score": 10**400, "confidence": 0.8},
+            "Score or confidence have wrong data type",
+        ),
     ],
 )
 def test_process_evaluation_score_confidence_invalid(

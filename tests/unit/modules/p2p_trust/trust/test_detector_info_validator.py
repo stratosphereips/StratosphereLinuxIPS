@@ -64,6 +64,8 @@ def test_long_connection_is_unsupported_for_icmp_multicast_and_broadcast(
         ("evidence_type", "P2P_REPORT"),
         ("rule_version", "a" * 161),
         ("observed_at", float("nan")),
+        # an int too big to fit in a float
+        ("observed_at", 10**400),
     ],
 )
 def test_detector_info_with_bad_field_is_rejected(
@@ -71,7 +73,7 @@ def test_detector_info_with_bad_field_is_rejected(
 ) -> None:
     """
     An unknown module, a forbidden evidence type, a too long version or a nan
-    time raise ValueError.
+    or huge time raise ValueError.
     """
     _factory = ModuleFactory()
     detector_info = build_peer_report()["provenance"][0]

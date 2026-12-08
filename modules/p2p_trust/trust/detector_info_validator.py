@@ -87,7 +87,11 @@ def validate_observation_time_from_peer(item: dict[str, Any]) -> float:
     Returns the unix time the peer says it saw the detection.
     raises ValueError if it is missing, or more than 5 mins in the future.
     """
-    observed_at = float(item.get("observed_at", 0))
+    try:
+        observed_at = float(item.get("observed_at", 0))
+    except OverflowError:
+        # an int too big to be a float, e.g. 10**400
+        raise ValueError("Invalid observation time")
     if (
         not math.isfinite(observed_at)
         or observed_at <= 0

@@ -261,12 +261,17 @@ class CatchupExchanger:
                 row["record_id"],
             )
             observation = json.loads(row["data"])
+            if not isinstance(observation, dict):
+                continue
             if not self._is_own_observation_of_network(observation, network):
                 continue
+            try:
+                evidence = self._convert_observation_to_evidence(observation)
+            except (KeyError, TypeError):
+                # a stored observation that misses a field, skip it
+                continue
             self.incidents_keeper.store_own_evidence_as_incident(
-                self._convert_observation_to_evidence(observation),
-                network,
-                author,
+                evidence, network, author
             )
 
     @staticmethod
@@ -464,6 +469,9 @@ class CatchupExchanger:
             if not isinstance(item, dict):
                 continue
             record = item.get("record", {})
+            if not isinstance(record, dict):
+                skipped += 1
+                continue
             if record.get("network") != self.get_network() or record.get(
                 "author"
             ) != item.get("verified_author"):

@@ -760,7 +760,7 @@ class GoDirector:
             self.print("Score or confidence are missing", 0, 2)
             # TODO: lower reputation
             return False
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             self.print("Score or confidence have wrong data type", 0, 2)
             # TODO: lower reputation
             return False
@@ -984,7 +984,7 @@ class GoDirector:
                 )
         except KeyError:
             self.print("Reliability missing", 2, 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             self.print("Reliability is not a float", 2, 0)
 
         if "ip" in data and data["ip"]:
