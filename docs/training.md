@@ -7,12 +7,15 @@ Current ML modules:
 - `ml_linear_model`
 - `ml_online_model`
 
-In the web interface their findings are **ML suspicious flow · Linear** and
-**ML suspicious flow · Online**. ML means Machine learning. The linear model
-trains on batches of labeled flows; the online model trains on labeled flows
-one at a time. Both support separate training and testing modes; their names
-do not mean that a detection run automatically retrains them. Configuration
-sections and stored evidence identifiers keep their existing names.
+The web interface shows their evidence with these names. ML means machine learning.
+
+| Module | Evidence type | Name in the web interface | How the model is trained |
+|---|---|---|---|
+| `ml_linear_model` | `ML_LINEAR_MALICIOUS_FLOW` | **ML Suspicious Flow · Linear** | On batches of labeled flows. |
+| `ml_online_model` | `ML_ONLINE_MALICIOUS_FLOW` | **ML Suspicious Flow · Online** | On labeled flows, one at a time. |
+
+- Both modules have a train mode and a test mode. A model is only trained in train mode. The name "online" does not mean that the model keeps training while Slips is detecting.
+- Only the name shown in the web interface is different. The config sections and the evidence types keep the names in the table.
 
 ## Labels used for training
 
