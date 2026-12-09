@@ -827,6 +827,7 @@ Slips makes sure it doesn't perform duplicate searches of the same MAC Address e
 
 The IP info module keeps the names and identity clues of hosts across Slips runs,
 in ```permanent/host_profiles/hosts.sqlite``` (inside ```permanent_dir```).
+When Slips analyzes a PCAP or a file, it uses ```<output>/host_profiles/hosts.sqlite``` instead.
 
 - It reads the flows Slips already stored, in small batches, and saves the host names,
   MAC addresses and other clues found in them.

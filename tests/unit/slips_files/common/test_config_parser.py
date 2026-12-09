@@ -1,14 +1,89 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
 from unittest.mock import Mock, patch
+import sys
+from pathlib import Path
 
 import pytest
 
 from modules.supported_module_names import Modules
+from slips_files.common.parsers.arg_parser import (
+    ArgumentParser,
+    get_web_port_override,
+)
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.input_type import InputType
 from slips_files.core.structures.evidence import EvidenceType
 from tests.module_factory import ModuleFactory
+
+
+@pytest.mark.parametrize(
+    "cli_port",
+    [
+        # no --web-port, the port of slips.yaml is used
+        None,
+        # the smallest and the largest valid ports
+        1,
+        65535,
+    ],
+)
+def test_web_port_flag_wins_over_slips_yaml_and_leaves_the_file_unchanged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli_port: int | None,
+) -> None:
+    """
+    --web-port is used instead of the port in slips.yaml, and slips.yaml is
+    never edited, so several runs can share one config file.
+    """
+    _factory = ModuleFactory()
+    config_file = tmp_path / "slips.yaml"
+    config_text = "web_interface:\n  enabled: true\n  port: 55005\n"
+    config_file.write_text(config_text)
+    arguments = ["slips.py", "-c", str(config_file), "-m", "-w"]
+    if cli_port is not None:
+        arguments.extend(["--web-port", str(cli_port)])
+    monkeypatch.setattr(sys, "argv", arguments)
+    monkeypatch.setattr(ConfigParser, "_instance", None)
+
+    parser = ConfigParser()
+
+    assert parser.web_interface_port == (
+        55005 if cli_port is None else cli_port
+    )
+    assert parser.get_args().web_port == cli_port
+    assert parser.web_interface_enabled()
+    assert config_file.read_text() == config_text
+
+
+@pytest.mark.parametrize(
+    "invalid_port",
+    [
+        # below and above the valid range
+        "0",
+        "65536",
+        # not a number
+        "abc",
+    ],
+)
+def test_invalid_web_port_flag_stops_slips_with_a_usage_error(
+    invalid_port: str,
+) -> None:
+    """
+    A --web-port that is not a number from 1 to 65535 stops slips with a
+    usage error, in the early lookup of the port and in the full argument
+    parser.
+    """
+    _factory = ModuleFactory()
+    with pytest.raises(SystemExit) as error:
+        get_web_port_override(["--web-port", invalid_port])
+    assert error.value.code == 2
+
+    arguments = ["slips.py", "-w", "--web-port", invalid_port]
+    with patch.object(sys, "argv", arguments):
+        with pytest.raises(SystemExit) as error:
+            ArgumentParser().parse_arguments()
+    assert error.value.code == 2
 
 
 @pytest.mark.parametrize(

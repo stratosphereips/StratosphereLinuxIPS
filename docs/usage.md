@@ -385,6 +385,9 @@ Enable the run-specific local interface with `-w`:
 
 - Open `http://localhost:55000/`.
 - Or enable it in `config/slips.yaml` with `web_interface.enabled: true`. The port is `web_interface.port`.
+- To use another port for one run, add `--web-port`, for example `-w --web-port 55002`.
+  - It accepts ports from 1 to 65535 and is used instead of `web_interface.port`.
+  - It does not turn the web interface on. You still need `-w` or `web_interface.enabled: true`.
 - Tabs: Overview, Alerts, Evidence and Hosts, with search, sorting and filters.
 - You can click from an alert to its evidence to its flows.
 - More details: [Local web interface](web_interface.md).
@@ -414,6 +417,74 @@ sudo ./slips.py -d output/<run>/databases/dump.rdb
 
 - Loading needs **root** and is only supported on Linux.
 - Not supported in Docker because of Redis problems inside containers.
+- `-d` only loads the saved database into Redis and then stops. It does not open the web interface. To see a saved run in the web interface, use [`--view`](#reopen-a-saved-runs-webpage).
+
+### Reopen a saved run's webpage
+
+Use `--view` with the output folder of a finished run:
+
+```bash
+python3 slips.py --view output/pcap-case-18
+```
+
+- Slips opens the web interface of that run. It does not analyze the traffic again.
+- Zeek, the detection modules, P2P and blocking are not started. The original PCAP is not needed.
+- Slips prints the web address and the viewer PID when the page is ready.
+- The page header says **Viewing saved results**.
+
+**What it needs**
+
+- The whole output folder, with `databases/dump.rdb` and `databases/flows.sqlite` inside. `dump.rdb` alone is not enough, because the flows and the evidence are in `flows.sqlite`.
+- If one of the two files is missing, the viewer stops with `Cannot view this run: missing <file>`.
+- `redis-server` must be installed.
+- You need permission to read and write the output folder. Root is not needed.
+- The folder can be a copy, or it can be moved to another place.
+- The folder must not be the `-o` folder of a Slips that is still running. Use the web interface of that run, or stop the run first.
+
+**What it does**
+
+- It starts its own Redis from a temporary copy of `dump.rdb`. This Redis only listens on this computer (127.0.0.1), on a free port, so other Slips runs keep working.
+- The temporary copy is deleted when the viewer closes. The saved `dump.rdb` is not changed.
+- The login password is the same one used by every web interface of this Slips installation. See [Login](web_interface.md#login).
+- The **Configuration** tab shows the settings the saved run used.
+- Host names and labels come from the host database the run used, when it can still be found. Otherwise your current host database is used.
+- Time ranges such as **24 hours** are counted back from the latest saved detection, not from the current time.
+- Only data that is still in the folder is shown. Flows that [data retention](data_retention.md) already deleted cannot be brought back.
+- Reviews and other edits you make in the page are saved in the SQLite files of that folder.
+
+**Which port it uses**
+
+| Case | Port |
+|---|---|
+| You give `--web-port` | That port. |
+| You don't give `--web-port` | The web port of the original run, read from the folder's `metadata/`. |
+| No port was saved with the run | `web_interface.port` from your config. If it is busy, the next free port after it. |
+
+- In the first two cases, if the port is busy, the viewer stops with an error. It does not pick another port by itself. Choose a free one with `--web-port`:
+
+```bash
+python3 slips.py --view output/pcap-case-18 --web-port 55001
+```
+
+- The page only listens on this computer (127.0.0.1). To open it from another machine, forward the port over SSH like for any Slips web interface.
+- `--view` only accepts `--web-port`, `-c` and `-D`. Other flags, such as `-w`, `-f` or `-i`, are rejected.
+- Add `-c config/custom.yaml` if your installation uses its own config file. The viewer reads the permanent folder (where the web password is kept) and `web_interface.port` from it.
+
+**Stop it, or run it in the background**
+
+- Ctrl-C stops the viewer and its Redis.
+- Add `-D` to keep the viewer running in the background:
+
+```bash
+python3 slips.py --view output/pcap-case-18 --web-port 55001 -D
+python3 slips.py --list-instances
+python3 slips.py --stop PID
+```
+
+- Replace `PID` with the viewer PID that Slips printed.
+- `--list-instances` shows the viewer with the mode `viewer`, or `view-bg` when it runs in the background.
+- `--restart PID` also works for a background viewer.
+- The viewer writes its log to `web_interface/viewer.log` in the output folder.
 
 
 ## Whitelisting
@@ -898,6 +969,8 @@ or
 - ```--keep-history``` Keep the previous live run's detections and web history in the same `-o` folder (starts fresh if there is none). Redis DB 0 is cleared.
 - ```-g``` or  ```--growing``` Treat the given Zeek folder as growing, such as one made when running on an interface.
 - ```-w``` or  ```--webinterface``` Enable the local web interface for this Slips run
+- `--web-port PORT` Use this port for the web interface in this run instead of `web_interface.port`. It does not turn the web interface on, so use it with `-w`.
+- `--view OUTPUT_FOLDER` Open the web interface of a saved output folder without analyzing the traffic again. Works with `--web-port`, `-c` and `-D`.
 - ```-V``` or  ```--version``` Used for checking your running Slips version flags.
 - ```-im``` or  ```--input-module``` Used for reading flows from a module other than input process.
 - ```-ap``` or  ```--access-point``` Used for reading packets from two interfaces when Slips is running as an access point.

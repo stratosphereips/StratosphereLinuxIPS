@@ -740,6 +740,41 @@ def test_retention_removes_only_deleted_uids_from_web_index(db) -> None:
         ]
 
 
+def test_flows_db_of_an_old_run_gets_the_retention_columns_when_opened(
+    tmp_path: Path,
+) -> None:
+    """
+    A flows db saved before flow retention existed is upgraded when slips
+    opens it, and the flows it already had are still there.
+    """
+    _module_factory = ModuleFactory()
+    database_dir = tmp_path / "databases"
+    database_dir.mkdir()
+    with sqlite3.connect(database_dir / "flows.sqlite") as old_db:
+        old_db.execute(
+            "CREATE TABLE flows (uid TEXT PRIMARY KEY, flow TEXT, label TEXT, "
+            "profileid TEXT, twid TEXT, aid TEXT)"
+        )
+        old_db.execute(
+            "CREATE TABLE altflows (uid TEXT PRIMARY KEY, flow TEXT, "
+            "label TEXT, profileid TEXT, twid TEXT, flow_type TEXT)"
+        )
+        old_db.execute(
+            "CREATE TABLE alerts (alert_id TEXT PRIMARY KEY, "
+            "alert_time REAL, ip_alerted TEXT)"
+        )
+        old_db.execute("INSERT INTO flows(uid, flow) VALUES ('old-flow', '{}')")
+
+    upgraded_db = SQLiteDB(MagicMock(), str(tmp_path), 12345)
+
+    for table in ("flows", "altflows"):
+        assert {"event_time", "retention_class"}.issubset(
+            upgraded_db.get_columns(table)
+        )
+    assert upgraded_db.get_flow("old-flow") == {"old-flow": "{}"}
+    upgraded_db.close()
+
+
 def test_new_run_enables_incremental_vacuum(db) -> None:
     """Return freed pages gradually without blocking active profiling."""
     _module_factory = ModuleFactory()

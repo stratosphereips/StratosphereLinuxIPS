@@ -555,18 +555,32 @@ def test_disabled_evidence_message_is_deleted_without_processing() -> None:
     worker.db.mark_evidence_as_processed.assert_not_called()
 
 
-def test_info_evidence_cannot_open_alert_from_existing_score() -> None:
-    """Verify zero-weight evidence never becomes an alert threshold trigger."""
+@pytest.mark.parametrize(
+    "evidence_type, threat_level",
+    [
+        # evidence with info threat level
+        (EvidenceType.HTTP_TRAFFIC, ThreatLevel.INFO),
+        # a report received from a peer, whatever its threat level is
+        (EvidenceType.P2P_REPORT, ThreatLevel.CRITICAL),
+    ],
+)
+def test_non_scoring_evidence_cannot_open_alert_from_existing_score(
+    evidence_type: EvidenceType, threat_level: ThreatLevel
+) -> None:
+    """
+    Info evidence and reports received from peers never cause an alert, even
+    when the score of the profile is already above the threshold.
+    """
     worker = ModuleFactory().create_evidence_handler_worker_obj()
     evidence = Evidence(
-        evidence_type=EvidenceType.HTTP_TRAFFIC,
+        evidence_type=evidence_type,
         description="Unencrypted HTTP traffic",
         attacker=Attacker(
             direction=Direction.SRC,
             ioc_type=IoCType.IP,
             value="10.0.66.100",
         ),
-        threat_level=ThreatLevel.INFO,
+        threat_level=threat_level,
         confidence=1.0,
         profile=ProfileID("10.0.66.100"),
         timewindow=TimeWindow(1),

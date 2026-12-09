@@ -269,3 +269,33 @@ def test_update_slips_stats_in_the_db(
         metadata_manager.main.db.set_slips_internal_time.call_args_list
         == expected_set_slips_internal_time_call_args
     )
+
+
+@pytest.mark.parametrize(
+    "interface, access_point, expected_interfaces",
+    [
+        # slips was started with -i
+        ("en0", False, "en0"),
+        # slips was started with -ap
+        (False, "wlan_ap0,eth0", "wlan_ap0,eth0"),
+    ],
+)
+def test_input_metadata_records_every_capture_interface(
+    interface: str | bool, access_point: str | bool, expected_interfaces: str
+) -> None:
+    """
+    The metadata of a run lists every interface slips captures from, so the
+    web interface can show both interfaces of an access point.
+    """
+    metadata_manager = ModuleFactory().create_metadata_manager_obj()
+    metadata_manager.main.proc_man.get_disabled_modules = Mock(
+        return_value=(set(), set())
+    )
+    metadata_manager.main.args.interface = interface
+    metadata_manager.main.args.access_point = access_point
+    metadata_manager.main.args.filepath = False
+
+    metadata_manager.set_input_metadata()
+
+    metadata = metadata_manager.main.db.set_input_metadata.call_args.args[0]
+    assert metadata["interface"] == expected_interfaces

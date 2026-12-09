@@ -1,5 +1,5 @@
-# SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-FileCopyrightText: 2021 Sebastian Garcia
+# <sebastian.garcia@agents.fel.cvut.cz> SPDX-License-Identifier: GPL-2.0-only
 """
 Minimal session/login support shared by
 (webinterface/app.py's Flask app, and modules/web_interface/server.py's
@@ -8,38 +8,60 @@ for redis (see redis_auth.py) - one secret for a single local analyst to
 remember.
 
 This is deliberately not a full user-accounts system: slips is a
-single-user, per-analysis tool, so one shared password behind a signed,
-time-limited session cookie is the right amount of protection.
+single-user tool, so one shared password behind a signed session cookie
+that stays valid for a year is the right amount of protection.
 """
+
+from collections.abc import Mapping
 import hmac
-import os
-import pwd
-import secrets
+import json
 import time
 from hashlib import sha256
 from html import escape
 from typing import Dict, Optional, Tuple
 
 from slips_files.core.database.redis_db.redis_auth import (
+    ensure_web_password_matches_redis_password,
     get_redis_auth_conf_path,
+    get_web_auth_path,
 )
 
 SESSION_COOKIE_NAME = "slips_session"
-SESSION_TTL_SECONDS = 8 * 60 * 60
-
-# generated once per process. sessions are naturally invalidated whenever
-# slips restarts, which matches a per-analysis tool.
-_SESSION_KEY = secrets.token_bytes(32)
+SESSION_TTL_SECONDS = 365 * 24 * 60 * 60
 
 # ip -> (consecutive failed attempts, unlock-at epoch)
 _login_attempts: Dict[str, Tuple[int, float]] = {}
 _MAX_TRACKED_IPS = 1000
 
 
+def _get_session_signing_key() -> bytes:
+    """
+    Returns the key that signs the session tokens.
+
+    It is made from the web password hash stored in web_auth.json, so all
+    the web servers of this slips installation use the same key, and a
+    login is still valid after slips restarts. Setting the web password
+    again changes the key, which logs everybody out.
+
+    Raises ValueError if the stored hash is not 32 bytes long.
+
+    Returns:
+        The 32 bytes of the key.
+    """
+    ensure_web_password_matches_redis_password()
+    with open(get_web_auth_path(), "r") as auth_file:
+        password_hash = bytes.fromhex(json.load(auth_file)["hash"])
+    if len(password_hash) != 32:
+        raise ValueError("Invalid web password hash")
+    return sha256(b"Slips web session v2\0" + password_hash).digest()
+
+
 def issue_token() -> str:
     """returns a new signed, time-limited session token"""
     expiry = int(time.time()) + SESSION_TTL_SECONDS
-    mac = hmac.new(_SESSION_KEY, str(expiry).encode(), sha256).hexdigest()
+    mac = hmac.new(
+        _get_session_signing_key(), str(expiry).encode(), sha256
+    ).hexdigest()
     return f"{expiry}.{mac}"
 
 
@@ -54,8 +76,56 @@ def validate_token(token: Optional[str]) -> bool:
         return False
     if time.time() > expiry:
         return False
-    expected = hmac.new(_SESSION_KEY, expiry_str.encode(), sha256).hexdigest()
+    try:
+        signing_key = _get_session_signing_key()
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        # without a readable password hash no token can be checked
+        return False
+    expected = hmac.new(signing_key, expiry_str.encode(), sha256).hexdigest()
     return hmac.compare_digest(mac, expected)
+
+
+def get_session_cookie_name() -> str:
+    """
+    Returns the name of the session cookie of this slips installation.
+
+    Browsers share the cookies of a host between all its ports. So the
+    name ends with a few characters made from the signing key, and two
+    slips installations opened on the same host (e.g. localhost) don't
+    overwrite each other's login.
+
+    Returns:
+        "slips_session_" followed by 16 hex characters. They change when
+        the web password is set again.
+    """
+    key_fingerprint = sha256(_get_session_signing_key()).hexdigest()[:16]
+    return f"{SESSION_COOKIE_NAME}_{key_fingerprint}"
+
+
+def is_session_cookie_valid(cookies: Mapping[str, str]) -> bool:
+    """
+    Returns True if the browser sent a valid session cookie of this slips
+    installation.
+
+    The cookie named by get_session_cookie_name() is the one that counts when
+    it was sent. Only when it is missing, the old "slips_session" cookie
+    is checked, so whoever logged in before slips was updated stays
+    logged in.
+
+    Parameters:
+        cookies: the cookies sent by the browser, name -> value.
+
+    Returns:
+        True if the session is valid. False also when the web password
+        file can't be read.
+    """
+    try:
+        cookie_name = get_session_cookie_name()
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        return False
+    if cookie_name in cookies:
+        return validate_token(cookies[cookie_name])
+    return validate_token(cookies.get(SESSION_COOKIE_NAME))
 
 
 def is_locked_out(client_ip: str) -> bool:
@@ -87,15 +157,12 @@ def record_successful_login(client_ip: str) -> None:
 
 def _password_hint() -> str:
     """
-    text shown on the login page pointing the analyst at the file
-    holding the shared redis/web password, and who on the host owns it.
+    Returns:
+        The hint shown on the login page. It names the file that has the
+        redis password, which is also the web password by default.
     """
     path = get_redis_auth_conf_path()
-    try:
-        owner = pwd.getpwuid(os.stat(path).st_uid).pw_name
-    except (OSError, KeyError):
-        owner = "the user who started Slips"
-    return f"check {path} for {owner}'s password."
+    return f"Check {path} for the Redis password."
 
 
 def login_page_html(error: Optional[str], post_path: str = "/login") -> str:
@@ -104,6 +171,7 @@ def login_page_html(error: Optional[str], post_path: str = "/login") -> str:
     return f"""<!doctype html>
 <html><head><title>Slips - login</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/slips-logo.png?v=4" type="image/png" sizes="512x512">
 <style>
 :root {{
   color-scheme: dark;
@@ -141,7 +209,7 @@ button:hover {{ opacity:.9; }}
 <body>
 <form method="post" action="{post_path}">
 <div class="login-brand">
-<img class="login-logo" src="/slips-logo.png" alt="Slips">
+<img class="login-logo" src="/slips-logo.png?v=4" alt="Slips">
 <h2>Slips</h2>
 <p class="password-hint">{escape(_password_hint())}</p>
 </div>

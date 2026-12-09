@@ -7,9 +7,17 @@ import os
 import re
 import sqlite3
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterable, Iterator, Sequence
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Sequence,
+    TypeVar,
+)
 
 from slips_files.common.abstracts.isqlite import ISQLite
 from slips_files.common.network_context import network_state_at
@@ -29,7 +37,8 @@ MAX_IPS_PER_QUERY = 200
 MAX_IPS_PER_TRIAGE_QUERY = 300
 MAX_MDNS_BINDINGS_PER_FLOW = 64
 PUBLIC_NETWORK_ID = "public"
-# where the store lives inside the permanent directory
+# where the store lives inside the permanent dir or the output dir, see
+# build_host_profiles_db_path()
 HOST_PROFILES_DB_SUBPATH = Path("host_profiles") / "hosts.sqlite"
 
 TABLE_SCHEMAS = {
@@ -2399,3 +2408,134 @@ class HostProfileStore(ISQLite):
                 }
             )
         return host_profiles
+
+
+def build_host_profiles_db_path(
+    is_running_non_stop: bool,
+    permanent_dir: str | Path,
+    output_dir: str | Path,
+) -> Path:
+    """
+    Returns the path of the hosts.sqlite of a run. slips, the web
+    interface and --view all have to get the path from here, otherwise
+    one of them writes a file that the others never read.
+
+    Parameters:
+        is_running_non_stop: True if slips is running on an interface or
+            a growing zeek dir. False for a pcap or any other file.
+        permanent_dir: parameters.permanent_dir of slips.yaml.
+        output_dir: the output dir of the run.
+
+    Returns:
+        <permanent_dir>/host_profiles/hosts.sqlite when running non stop,
+        so the hosts are still known in the next run.
+        <output_dir>/host_profiles/hosts.sqlite for a pcap or a file, so
+        the hosts of an old capture are not mixed with the hosts of the
+        live network.
+    """
+    if is_running_non_stop:
+        return Path(permanent_dir) / HOST_PROFILES_DB_SUBPATH
+    return Path(output_dir) / HOST_PROFILES_DB_SUBPATH
+
+
+# what the store function given to run_read_only_host_profiles_query() returns
+_ProfileResult = TypeVar("_ProfileResult")
+
+
+class _ReadOnlyHostProfileStore(HostProfileStore):
+    """
+    A HostProfileStore that only reads. It runs the store's read functions
+    on a read-only sqlite connection that the caller opened, instead of
+    opening, creating and locking the db like the real store does.
+
+    Path of the db (see build_host_profiles_db_path):
+        - live traffic (interface or growing zeek dir):
+          <permanent_dir>/host_profiles/hosts.sqlite
+          permanent_dir is "permanent" by default in slips.yaml. it is kept
+          between runs.
+        - old pcaps and zeek files:
+          <output_dir>/host_profiles/hosts.sqlite
+        - the reader doesn't pick the path, it reads whatever db
+          run_read_only_host_profiles_query() was given.
+
+    Why we need it:
+        - the web interface runs in its own process and reads the hosts on
+          every page load. creating a HostProfileStore for each of those
+          reads would create the db, change its owner and take its lock
+          file while slips is writing to it.
+        - the queries are already written in HostProfileStore, we don't
+          want a second copy of them for the web interface.
+
+    How we use it:
+        - never directly. run_read_only_host_profiles_query() opens the db
+          read-only, creates a reader for one call and closes the db after it.
+        - only the store functions that just read can be called on it.
+          HostProfileStore.__init__ is skipped, so a function that needs
+          the printer, the run name or the caches fails.
+        - a query that fails returns nothing instead of being retried and
+          logged. no db or no table only means no host was saved yet.
+    """
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        """
+        Keeps the connection. HostProfileStore.__init__ is not called on
+        purpose, it would create and lock the db.
+
+        Parameters:
+            connection: open sqlite connection to the hosts db that returns
+                sqlite3.Row rows. the caller closes it.
+        """
+        self.conn = connection
+
+    def execute(
+        self, query: str, params: Sequence[Any] = ()
+    ) -> sqlite3.Cursor | None:
+        """
+        Runs a read query on the reader's connection. It replaces
+        ISQLite.execute(), which retries, commits and logs.
+
+        Parameters:
+            query: the SELECT to run.
+            params: values of the query's placeholders.
+
+        Returns:
+            The cursor of the query, or None if it failed, e.g. the db or
+            the table doesn't exist yet.
+        """
+        try:
+            return self.conn.execute(query, params)
+        except sqlite3.Error:
+            return None
+
+
+def run_read_only_host_profiles_query(
+    operation: Callable[..., _ProfileResult],
+    path: Path,
+    *args: Any,
+) -> _ProfileResult:
+    """
+    Calls one read function of HostProfileStore on the hosts db, which is
+    opened read-only just for this call and closed after it.
+
+    If the db can't be opened (e.g. no host was saved yet), the function
+    runs on an empty in-memory db instead, so the caller gets an empty
+    answer and not an error. A locked db is waited for 0.2 seconds at most.
+
+    Parameters:
+        operation: the HostProfileStore function to call, e.g.
+            HostProfileStore.get_identities_of_ips. it must only read.
+        path: path of hosts.sqlite.
+        args: the arguments of that function, without self.
+
+    Returns:
+        What the function returns.
+    """
+    try:
+        connection = sqlite3.connect(
+            f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=0.2
+        )
+    except sqlite3.OperationalError:
+        connection = sqlite3.connect(":memory:")
+    with closing(connection):
+        connection.row_factory = sqlite3.Row
+        return operation(_ReadOnlyHostProfileStore(connection), *args)

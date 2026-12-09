@@ -1307,6 +1307,51 @@ def test_live_flow_whitelist_requires_exact_slips_socket(
     )
 
 
+@pytest.mark.parametrize("is_google_whitelisted", [True, False])
+def test_upload_evidence_to_ip_of_whitelisted_organization_is_whitelisted(
+    is_google_whitelisted: bool,
+) -> None:
+    """
+    A large upload to an IP in the ranges of a whitelisted organization is
+    whitelisted, even when slips knows no domain or ASN of that IP.
+    """
+    factory = ModuleFactory()
+    set_evidence_helper = factory.create_conn_analyzer_set_evidence_helper()
+    google_ip = "142.250.82.212"
+    set_evidence_helper.data_exfiltration(
+        google_ip,
+        149.94737,
+        "profile_192.168.1.247",
+        "timewindow1",
+        ["upload-uid"],
+        1726249372.312124,
+    )
+    evidence = set_evidence_helper.db.set_evidence.call_args_list[0].args[0]
+    assert evidence.victim.value == google_ip
+
+    whitelist = factory.create_whitelist_obj()
+    whitelist.ip_analyzer.is_whitelisted = Mock(return_value=False)
+    whitelist.mac_analyzer.profile_has_whitelisted_mac = Mock(
+        return_value=False
+    )
+    whitelist.domain_analyzer.is_whitelisted = Mock(return_value=False)
+    org_analyzer = whitelist.org_analyzer
+    org_analyzer.whitelisted_orgs = (
+        {"google": json.dumps({"from": "both", "what_to_ignore": "alerts"})}
+        if is_google_whitelisted
+        else {}
+    )
+    org_analyzer.bloom_filters = {
+        "google": {"first_octets": ["142"], "asns": [], "domains": []}
+    }
+    whitelist.db.get_asn_info.return_value = None
+    whitelist.db.is_ip_in_org_ips.return_value = ["142.250.0.0/15"]
+
+    assert (
+        whitelist.is_whitelisted_evidence(evidence) is is_google_whitelisted
+    )
+
+
 @pytest.mark.parametrize("domain,expected", [
     ("api.example.com", True),
     ("child.api.example.com", True),

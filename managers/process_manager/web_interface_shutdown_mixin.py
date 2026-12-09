@@ -83,8 +83,11 @@ class WebInterfaceShutdownMixin:
             )
             return True
 
+        prompt = "Slips analysis has stopped. Stop the web interface? [y/N] "
+        # the question is only shown in the terminal, keep it in the log too
+        self.main.print(prompt.strip(), log_to_logfiles_only=True)
         print(
-            "Slips analysis has stopped. Stop the web interface? [y/N] ",
+            prompt,
             end="",
             flush=True,
         )

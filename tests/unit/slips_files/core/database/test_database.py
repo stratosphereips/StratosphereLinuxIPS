@@ -2259,6 +2259,32 @@ def test_host_profile_store_is_created_once_on_first_use(tmp_path) -> None:
     assert db._get_host_profile_store() is store
 
 
+@pytest.mark.parametrize(
+    "is_running_non_stop, expected_path",
+    [
+        # an interface or a growing zeek dir
+        (True, "custom_permanent/host_profiles/hosts.sqlite"),
+        # a pcap or any other file
+        (False, "output/test/host_profiles/hosts.sqlite"),
+    ],
+)
+def test_host_profiles_db_is_in_permanent_dir_only_when_running_non_stop(
+    is_running_non_stop: bool, expected_path: str
+) -> None:
+    """The hosts of a live network are kept in the permanent dir for the next
+    run. The hosts of a pcap or a file stay in the output dir of that run, so
+    they are not mixed with the hosts of the live network."""
+    _factory = ModuleFactory()
+    db = DBManager.__new__(DBManager)
+    db.rdb = Mock()
+    db.rdb.is_running_non_stop.return_value = is_running_non_stop
+    db.conf = Mock()
+    db.conf.permanent_dir.return_value = "custom_permanent"
+    db.output_dir = "output/test"
+
+    assert db.get_host_profiles_db_path() == Path(expected_path)
+
+
 def test_get_slips_mode_returns_the_stored_mode(db: DBManager) -> None:
     assert db.get_slips_mode() is None
     db.set_slips_mode("daemonized")

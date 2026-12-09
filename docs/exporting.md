@@ -213,3 +213,22 @@ the ```export_format``` parameter to your desired format.
 for now, the ```export_format``` parameter supports tsv or json formats only.
 
 the exported flows are stored in a file called ```labeled_flows.json``` or ```labeled_flows.tsv``` in the output directory.
+
+## Exporting flows with analyst review
+
+- The **Evidence** tab of the [web interface](web_interface.md) has an **Export reviewed flows** button.
+- It downloads `reviewed_flows.tsv`, a tab-separated file with the flows and altflows of this run.
+- Only flows that are still in `flows.sqlite` are exported. A deleted flow is not in the file.
+- The file is sent in small pieces, so a big database does not fill the memory of the browser or of Slips.
+- The columns are `uid`, `flow`, `label`, `profileid`, `twid`, `aid`, `event_time`, `retention_class` and `human_review`.
+- `label` is the label Slips gave the flow. A review never changes it.
+- `human_review` is what a person decided in the web interface about the evidence or the alerts linked to the flow:
+
+| `human_review` | When |
+|---|---|
+| `malicious` | A linked evidence or alert was marked **True positive**. |
+| `benign` | A linked evidence or alert was marked **False positive** or **Expected behavior**. |
+| `conflict` | The linked reviews disagree: one is a true positive and another is a false positive or expected behavior. |
+| empty | Nobody gave one of these three verdicts. |
+
+- The state of an alert (**Active**, **In review**, **Resolved**) is not a verdict, so it does not change `human_review`.

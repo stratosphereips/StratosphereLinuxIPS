@@ -460,6 +460,12 @@ In Slips:
 
 ### Looking at packet timing in the web interface
 
+Where the packet timing lines are shown:
+
+- only in `PERIODIC_PACKETS` and `SUSPICIOUS_PACKET_HEARTBEAT` evidence, next to the numbers that were recorded when the evidence was set.
+- not in any other evidence, even when it has the same connection uid. For example **Long Connection** only looks at how long the connection lasted.
+- they are not counted as application protocol records.
+
 The **Packet timing** tab:
 
 - shows the gap between each packet and the one before it, in seconds or milliseconds, next to the size of the packet.
