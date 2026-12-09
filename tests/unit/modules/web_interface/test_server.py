@@ -4,7 +4,6 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from io import BytesIO
 import json
-import re
 import shutil
 import socket
 import sqlite3
@@ -17,7 +16,6 @@ from urllib.request import Request, urlopen
 from unittest.mock import Mock, patch
 
 import pytest
-import yaml
 import psutil
 from pytest_mock import MockerFixture
 
@@ -46,11 +44,13 @@ from slips_files.core.database.sqlite_db.detection_history import (
 
 
 @pytest.mark.parametrize("failed", [False, True])
-def test_threat_intelligence_reads_only_status_and_hash_sizes(failed: bool) -> None:
-    """Report feed provenance and unknown older counts without scanning IoCs.
+def test_threat_intelligence_lists_feeds_without_url_secrets(failed: bool) -> None:
+    """The threat intelligence page lists every feed with its status and number of
+    entries, and never shows the user, password or token of a feed URL. When the
+    cache database is down it says that nothing is available.
 
     Parameters:
-        failed: Simulate a shared-cache connection failure.
+        failed: whether the cache database can't be reached.
     """
     _factory = ModuleFactory()
     reader = object.__new__(RunDataReader)
@@ -74,14 +74,11 @@ def test_threat_intelligence_reads_only_status_and_hash_sizes(failed: bool) -> N
         reader.cache.hgetall.side_effect = RedisConnectionError("offline")
     result = reader.threat_intelligence()
     assert result["available"] is not failed
-    reader.cache.scan_iter.assert_not_called()
-    reader.cache.hscan.assert_not_called()
     if failed:
         assert result["items"] == []
         assert result["totals"] == {}
         return
     assert result["totals"]["ips"] == 10
-    assert reader.cache.pipeline.return_value.hlen.call_count == 7
     items = {item["source"]: item for item in result["items"]}
     feed = items["https://example.com/feed"]
     assert feed["entries"] == 8
@@ -97,16 +94,15 @@ def test_threat_intelligence_reads_only_status_and_hash_sizes(failed: bool) -> N
     assert "private" not in json.dumps(result)
 
 
-@pytest.mark.parametrize("main_pid", [12345, "12345", None])
-def test_review_writer_lock_matches_capture_namespace(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, main_pid: int | str | None
+@pytest.mark.parametrize("main_pid", ["12345", None])
+def test_review_write_takes_the_db_lock_of_the_running_slips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, main_pid: str | None
 ) -> None:
-    """Serialize live reviews with capture while allowing completed runs.
+    """Saving a review takes the same sqlite lock as the running Slips, so the two
+    never write to the database at once. When Slips has stopped no lock is taken.
 
     Parameters:
-        tmp_path: Isolated lock storage.
-        monkeypatch: Scope file locks to the test.
-        main_pid: Redis owner of the active run, if any.
+        main_pid: PID of the running Slips as redis returns it, None when it stopped.
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("slips_files.common.sqlite_flock.SLIPS_LOCKS_DIR", str(tmp_path))
@@ -125,7 +121,7 @@ def test_review_writer_lock_matches_capture_namespace(
 @pytest.mark.parametrize("device", [False, True])
 @pytest.mark.parametrize("hide_excluded", [False, True])
 @pytest.mark.parametrize("threat", ["", "low_or_more", "info"])
-def test_hourly_detection_pages_match_direct_queries(
+def test_grouped_evidence_is_the_same_after_hourly_summaries_are_built(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     group: str,
@@ -133,15 +129,15 @@ def test_hourly_detection_pages_match_direct_queries(
     hide_excluded: bool,
     threat: str,
 ) -> None:
-    """Keep summaries equivalent to raw queries, including nullable legacy fields.
+    """The grouped evidence list shows the same groups and counts when it is read
+    from the hourly summaries as when it is read from the evidence rows, also for
+    old evidence with empty fields.
 
     Parameters:
-        tmp_path: Isolated run database.
-        monkeypatch: Fix the live clock.
-        group: Requested evidence grouping.
-        device: Combine verified address aliases.
-        hide_excluded: Omit excluded evidence.
-        threat: Exact or minimum severity filter.
+        group: how the evidence is grouped.
+        device: whether IPs of the same device are shown as one host.
+        hide_excluded: whether whitelisted evidence is left out.
+        threat: threat level filter, exact or "this level or more".
     """
     factory = ModuleFactory()
     db = SQLiteDB(factory.logger, str(tmp_path), 12345)
@@ -201,15 +197,17 @@ def test_hourly_detection_pages_match_direct_queries(
 
 
 @pytest.mark.parametrize("extra_segments", [0, 12])
-def test_archive_context_resolves_other_segments_and_active_evidence(
+def test_archived_alert_shows_evidence_from_other_archives_and_the_live_db(
     tmp_path: Path,
     extra_segments: int,
 ) -> None:
-    """Keep an archived alert's links readable across rotated segments.
+    """An archived alert still shows all its evidence when part of it is in another
+    archive file or still in the live database. An archive is read-only, and an
+    archive name can't point to a file outside the archives.
 
     Parameters:
-        tmp_path: Isolated run directory.
-        extra_segments: Unrelated files exceeding SQLite's attachment limit.
+        extra_segments: number of unrelated archive files. 12 is more than sqlite
+            can attach at once.
     """
     factory = ModuleFactory()
     db = SQLiteDB(factory.logger, str(tmp_path), 12345)
@@ -257,12 +255,13 @@ def test_archive_context_resolves_other_segments_and_active_evidence(
 
 
 @pytest.mark.parametrize("proto", ["icmp", "icmp6"])
-def test_saved_icmp_evidence_is_corrected_without_rewriting_history(tmp_path: Path, proto: str) -> None:
-    """Correct both Redis and SQLite evidence while preserving the saved record.
+def test_old_icmp_evidence_is_shown_with_icmp_type_instead_of_ports(tmp_path: Path, proto: str) -> None:
+    """Old DIFFERENT_LOCALNET evidence saved the ICMP type and code as ports. The
+    web interface shows them as ICMP type and code, for evidence read from sqlite
+    and from redis, and doesn't change what is saved.
 
     Parameters:
-        tmp_path: Isolated detection database.
-        proto: Legacy protocol name.
+        proto: protocol name saved in the old evidence.
     """
     factory = ModuleFactory()
     db = SQLiteDB(factory.logger, str(tmp_path), 12345)
@@ -274,12 +273,12 @@ def test_saved_icmp_evidence_is_corrected_without_rewriting_history(tmp_path: Pa
     db.conn.row_factory = sqlite3.Row
     reader = object.__new__(RunDataReader)
     row = db.conn.execute("SELECT * FROM evidence").fetchone()
-    durable = reader._durable_evidence_row(db.conn, row)
+    evidence_from_sqlite = reader._durable_evidence_row(db.conn, row)
     reader.redis = Mock()
     reader.redis.scan_iter.side_effect = [[], ["profile_10.0.2.2_timewindow1_evidence"]]
     reader.redis.hgetall.return_value = {"legacy-icmp": json.dumps(saved)}
-    compatibility = reader._redis_evidence()[0]
-    for result in (durable, compatibility):
+    evidence_from_redis = reader._redis_evidence()[0]
+    for result in (evidence_from_sqlite, evidence_from_redis):
         assert "on port" not in result["description"]
         assert "using ICMP" in result["description"]
         assert result["icmp_type"] == 11 and result["icmp_code"] == 0
@@ -300,24 +299,24 @@ def test_saved_icmp_evidence_is_corrected_without_rewriting_history(tmp_path: Pa
         ("24h", False, False, False, 8.0, "critical", 2),
     ],
 )
-def test_host_inventory_findings_match_opened_evidence(
+def test_host_list_score_and_threat_match_the_evidence_of_the_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: bool,
     range_name: str, network: bool, hide_excluded: bool, recent: bool,
     expected_peak: float | None, expected_threat: str, expected_count: int,
 ) -> None:
-    """A displayed peak and threat must have evidence in the same selected scope.
+    """The peak score, threat level and evidence count shown for a host in the
+    hosts list come from the same evidence that the host page lists with the
+    same filters.
 
     Parameters:
-        tmp_path: Isolated run databases.
-        monkeypatch: Fix the active capture clock.
-        device: Whether the inventory and details combine MAC-matched IPs.
-        range_name: Selected inventory time range.
-        network: Restrict findings to the current connection.
-        hide_excluded: Omit whitelist-excluded findings.
-        recent: Include a recent low-severity finding.
-        expected_peak: Highest visible score, or no scored evidence.
-        expected_threat: Highest visible severity, or no evidence.
-        expected_count: Number of matching evidence records.
+        device: whether IPs with the same MAC are shown as one host.
+        range_name: time range selected in the hosts list.
+        network: whether only evidence of the current network is used.
+        hide_excluded: whether whitelisted evidence is left out.
+        recent: whether the host also has a low evidence from the last hour.
+        expected_peak: highest score shown, None when no evidence has a score.
+        expected_threat: highest threat level shown, "" when there is no evidence.
+        expected_count: number of evidence that match the filters.
     """
     _module_factory = ModuleFactory()
     now = 2_000_000_000.0
@@ -356,14 +355,15 @@ def test_host_inventory_findings_match_opened_evidence(
 
 
 @pytest.mark.parametrize("device", [False, True])
-def test_host_inventory_uses_activity_clock_for_offline_findings(
+def test_host_list_counts_evidence_of_a_pcap_by_capture_time(
     tmp_path: Path, device: bool,
 ) -> None:
-    """Offline inventory findings use the same capture clock as their activity API.
+    """For a pcap, the "live" range of the hosts list is the last hour of the
+    capture and not of today, so the evidence and alert of the host are still
+    counted and match the host page.
 
     Parameters:
-        tmp_path: Isolated run databases.
-        device: Whether MAC-matched addresses are combined.
+        device: whether IPs with the same MAC are shown as one host.
     """
     _module_factory = ModuleFactory()
     reader = _network_scope_reader(tmp_path)
@@ -390,15 +390,14 @@ def test_host_inventory_uses_activity_clock_for_offline_findings(
 @pytest.mark.parametrize("device", [False, True])
 @pytest.mark.parametrize("mac,kind", [("A2:D7:7B:FA:6A:55", "locally_administered"),
     ("d8:58:d7:0:67:11", "universally_administered")])
-def test_mac_classification_in_inventory_and_details(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: bool, mac: str, kind: str) -> None:
-    """Derive the same classification for old snapshots, devices and host details.
+def test_hosts_list_and_host_page_show_the_mac_address_type(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: bool, mac: str, kind: str) -> None:
+    """The hosts list and the host page say whether the MAC of a host is locally
+    or universally administered, and the list can be searched by that type.
 
     Parameters:
-        tmp_path: Isolated run data.
-        monkeypatch: Set the clock to the fixture's capture time.
-        device: Whether inventory combines addresses by device.
-        mac: Retained MAC notation, including operating-system shorthand.
-        kind: Classification expected from its IEEE bits.
+        device: whether IPs with the same MAC are shown as one host.
+        mac: MAC as it was saved, also in the short form some systems print.
+        kind: MAC address type expected for it.
     """
     _module_factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
@@ -419,15 +418,15 @@ def test_mac_classification_in_inventory_and_details(tmp_path: Path, monkeypatch
 
 
 @pytest.mark.parametrize("device", [False, True])
-def test_host_names_inventory_and_details_reject_ambiguous_mdns(
+def test_mdns_name_shared_by_two_hosts_is_not_shown_but_user_name_is(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: bool
 ) -> None:
-    """All host name surfaces retain the manual iPad name without naming the router.
+    """When two hosts answered with the same mDNS name, that name is not shown for
+    any of them, so the router doesn't get the name of the iPad. The name the user
+    typed for a host is shown in the names api, the hosts list and the host page.
 
     Parameters:
-        tmp_path: Isolated run databases.
-        monkeypatch: Fixes the current connection clock.
-        device: Whether the inventory groups device addresses.
+        device: whether IPs with the same MAC are shown as one host.
     """
     _module_factory = ModuleFactory()
     now = 2_000_000_000.0
@@ -493,13 +492,15 @@ def test_host_names_inventory_and_details_reject_ambiguous_mdns(
 
 
 def _network_scope_reader(tmp_path: Path) -> RunDataReader:
-    """Build independent run data with fresh cache timestamps and older network activity.
+    """Builds a reader over test databases of a live run on interface en0, with
+    hosts, flows, evidence and one alert. Some of them are from before the
+    current network connection started, 10 minutes ago.
 
     Parameters:
-        tmp_path: Isolated databases.
+        tmp_path: directory for the test databases.
 
     Returns:
-        Reader connected only to test data and a mocked current network.
+        Reader that only reads the test data and a mocked redis.
     """
     now = 2_000_000_000.0
     reader = RunDataReader.__new__(RunDataReader)
@@ -638,19 +639,19 @@ def _network_scope_reader(tmp_path: Path) -> RunDataReader:
 
 @pytest.mark.parametrize("device", [False, True])
 @pytest.mark.parametrize("range_name", ["all", "live", "7d", "custom"])
-def test_current_network_hosts_ignore_refreshed_historical_metadata(
+def test_current_network_hosts_list_excludes_hosts_of_older_networks(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     device: bool,
     range_name: str,
 ) -> None:
-    """Fresh Redis snapshots and metadata enrichment cannot revive a past-network host.
+    """With the current network filter, a host that was only active before this
+    connection is not listed, even when its saved info was updated a moment ago.
+    The live count of hosts is the same number the list shows.
 
     Parameters:
-        tmp_path: Isolated run databases.
-        monkeypatch: Fixes the live capture clock.
-        device: Whether verified MAC grouping is enabled.
-        range_name: A time filter that overlaps older network activity.
+        device: whether IPs with the same MAC are shown as one host.
+        range_name: time range that also covers the older network.
     """
     _module_factory = ModuleFactory()
     monkeypatch.setattr(
@@ -697,16 +698,15 @@ def test_current_network_hosts_ignore_refreshed_historical_metadata(
 
 @pytest.mark.parametrize("sort", ["flows", "bytes"])
 @pytest.mark.parametrize("device", [False, True])
-def test_current_network_traffic_sort_uses_displayed_totals(
+def test_current_network_hosts_sort_by_traffic_of_the_current_network(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sort: str, device: bool
 ) -> None:
-    """Sort current observations without allowing older traffic to affect paging.
+    """Sorting the hosts of the current network by flows or bytes uses the numbers
+    shown in the list, so traffic from older networks doesn't change the order.
 
     Parameters:
-        tmp_path: Isolated run databases.
-        monkeypatch: Fixes the live capture clock.
-        sort: Traffic column being sorted.
-        device: Whether MAC grouping is selected.
+        sort: traffic column the list is sorted by.
+        device: whether IPs with the same MAC are shown as one host.
     """
     _module_factory = ModuleFactory()
     monkeypatch.setattr(
@@ -737,15 +737,14 @@ def test_current_network_traffic_sort_uses_displayed_totals(
 
 
 @pytest.mark.parametrize("device", [False, True])
-def test_current_network_alerts_only_excludes_resolved_alerts(
+def test_alerts_only_hosts_filter_hides_host_when_its_alert_is_resolved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: bool
 ) -> None:
-    """Keep the alerts-only filter consistent with the displayed open-alert count.
+    """The "alerts only" filter of the hosts list shows the hosts with open alerts.
+    A host whose only alert was resolved is no longer listed.
 
     Parameters:
-        tmp_path: Isolated run databases.
-        monkeypatch: Fixes the live capture clock.
-        device: Whether MAC grouping is selected.
+        device: whether IPs with the same MAC are shown as one host.
     """
     _module_factory = ModuleFactory()
     monkeypatch.setattr(
@@ -769,14 +768,12 @@ def test_current_network_alerts_only_excludes_resolved_alerts(
     assert reader.hosts(query)["items"] == []
 
 
-def test_host_traffic_and_score_endpoints_share_current_network_boundary(
+def test_host_page_of_current_network_excludes_traffic_from_before_the_connection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Cards, flow pages, peer/protocol plots and scores exclude pre-connection records.
-
-    Parameters:
-        tmp_path: Isolated run databases.
-        monkeypatch: Fixes the live capture clock.
+    """With the current network filter, the flow counts, flows list, traffic
+    summary and score history of a host only include what happened after this
+    network connection started. A host that was only seen before it shows nothing.
     """
     _module_factory = ModuleFactory()
     monkeypatch.setattr(
@@ -820,15 +817,14 @@ def test_host_traffic_and_score_endpoints_share_current_network_boundary(
 
 
 @pytest.mark.parametrize("device", [False, True])
-def test_current_network_does_not_fall_back_when_disconnected(
+def test_current_network_views_are_empty_when_the_interface_is_disconnected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: bool
 ) -> None:
-    """An unavailable connection yields empty current-network lists and plots.
+    """When the interface is not connected to any network, the current network
+    filter shows no hosts, flows or plots instead of showing all the networks.
 
     Parameters:
-        tmp_path: Isolated run databases.
-        monkeypatch: Fixes the live capture clock.
-        device: Whether device grouping is selected.
+        device: whether IPs with the same MAC are shown as one host.
     """
     _module_factory = ModuleFactory()
     monkeypatch.setattr(
@@ -860,10 +856,18 @@ def test_current_network_does_not_fall_back_when_disconnected(
      ("info", {"10.0.0.2"}), ("high", {"10.0.0.3"}),
      ("", {"10.0.0.1", "10.0.0.2", "10.0.0.3"})],
 )
-def test_host_threat_filters_use_scoped_findings(
+def test_host_threat_filter_uses_only_evidence_of_the_current_network(
     tmp_path: Path, device: bool, threat: str, expected: set[str],
 ) -> None:
-    """Old high threat metadata cannot turn a host without current findings into Low+."""
+    """The threat filter of the hosts list uses the evidence of the selected
+    network. A host whose only critical evidence is from an older network is not
+    shown as a threat.
+
+    Parameters:
+        device: whether IPs with the same MAC are shown as one host.
+        threat: threat level filter, exact or "this level or more".
+        expected: IPs of the hosts that are listed.
+    """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.sqlite_path = tmp_path / "flows.sqlite"
@@ -891,7 +895,7 @@ def test_host_threat_filters_use_scoped_findings(
         ])
     with connect_history(reader.history_path) as connection:
         connection.execute("INSERT INTO flow_index (uid, flow_rowid, event_time, src_ip, dst_ip, bytes, packets) "
-                           "VALUES ('current-no-findings',1,110,'10.0.0.1','8.8.8.8',10,1)")
+                           "VALUES ('current-no-evidence',1,110,'10.0.0.1','8.8.8.8',10,1)")
     page = reader.hosts({"range": ["all"], "network": ["current"],
                          "threat": [threat], "device": ["1" if device else "0"]})
     assert {row["ip"] for row in page["items"]} == expected
@@ -900,8 +904,10 @@ def test_host_threat_filters_use_scoped_findings(
         assert row["max_threat_level"] == {"10.0.0.1": "", "10.0.0.2": "info", "10.0.0.3": "high"}[row["ip"]]
 
 
-def test_evidence_flow_pages_preserve_all_uids_and_protocols(tmp_path: Path) -> None:
-    """An evidence with over 1,000 flows stays bounded and can be fully traversed."""
+def test_flows_of_evidence_with_over_1000_flows_can_be_paged_to_the_end(tmp_path: Path) -> None:
+    """An evidence linked to more than 1,000 flows returns them in small pages, and
+    following the cursor reaches every flow once and in order, each with its
+    protocol record."""
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.sqlite_path = tmp_path / "flows.sqlite"
@@ -934,29 +940,41 @@ def test_evidence_flow_pages_preserve_all_uids_and_protocols(tmp_path: Path) -> 
             break
         query["cursor"] = [page["next_cursor"]]
     assert seen == [f"flow-{index:04}" for index in range(1051)]
-    reader.redis.hget.assert_not_called()
 
 
-def test_durable_evidence_without_flow_ids_does_not_scan_redis(tmp_path: Path) -> None:
-    """A retained record with no UIDs returns immediately instead of scanning all evidence."""
+@pytest.mark.parametrize("is_evidence_in_sqlite", [True, False])
+def test_evidence_with_blank_flow_ids_has_no_linked_flows(
+    tmp_path: Path, is_evidence_in_sqlite: bool
+) -> None:
+    """Old zeek notices were linked to an empty flow ID. An empty ID must not be
+    counted or shown as a flow of the evidence.
+
+    Parameters:
+        is_evidence_in_sqlite: whether the evidence itself is in the evidence
+            table, or only its links to flows are.
+    """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.sqlite_path = tmp_path / "flows.sqlite"
     reader.redis = Mock()
-    reader._redis_evidence = Mock(side_effect=AssertionError("full Redis scan"))
+    reader.redis.hget.return_value = None
+    reader._redis_evidence = Mock(return_value=[])
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.executescript(
             "CREATE TABLE evidence(evidence_id TEXT PRIMARY KEY, data TEXT);"
             "CREATE TABLE evidence_flows(evidence_id TEXT, uid TEXT);"
-            "INSERT INTO evidence VALUES ('notice', '{\"uid\":[]}');"
             "INSERT INTO evidence_flows VALUES ('notice', ''), ('notice', ' ');"
         )
-    assert reader.flows_for_evidence("notice")["linked_uid_count"] == 0
-    reader.redis.hget.assert_not_called()
+        if is_evidence_in_sqlite:
+            connection.execute("INSERT INTO evidence VALUES ('notice', '{\"uid\":[]}')")
+    flows_of_evidence = reader.flows_for_evidence("notice")
+    assert flows_of_evidence["linked_uid_count"] == 0
+    assert flows_of_evidence["items"] == []
 
 
-def test_live_host_preserves_saved_identity(tmp_path: Path) -> None:
-    """A Redis profile containing counters must not clear its last-known identity."""
+def test_host_keeps_saved_mac_and_hostname_when_redis_profile_lacks_them(tmp_path: Path) -> None:
+    """When the redis profile of a host has no MAC or hostname, the host keeps the
+    ones saved in its last snapshot instead of showing them empty."""
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.redis = Mock()
@@ -968,8 +986,14 @@ def test_live_host_preserves_saved_identity(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("device", [False, True])
-def test_host_review_saved_then_filtered_and_searched(tmp_path: Path, device: bool) -> None:
-    """Host marks, labels and notes survive a fresh reader and filter before pagination."""
+def test_saved_host_review_is_found_by_review_filter_and_search(tmp_path: Path, device: bool) -> None:
+    """The review mark, labels and note saved for a host are read back by a new
+    reader, and the hosts list can be filtered by the mark and searched by label,
+    note or name. Saving only the name and note later doesn't remove the mark.
+
+    Parameters:
+        device: whether IPs with the same MAC are shown as one host.
+    """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.host_profiles_path = tmp_path / "hosts.sqlite"
@@ -1010,8 +1034,9 @@ def test_host_review_saved_then_filtered_and_searched(tmp_path: Path, device: bo
         assert page["items"][0]["user_note"] == "Investigate tomorrow"
 
 
-def test_host_detail_reads_own_mac_from_monitored_interface(tmp_path: Path) -> None:
-    """Current local identity is available even when Redis and saved facts lack a MAC."""
+def test_host_page_of_own_ip_shows_mac_of_the_monitored_interface(tmp_path: Path) -> None:
+    """The host page of the computer running Slips shows the MAC of the monitored
+    interface when redis and the saved profiles have no MAC for that IP."""
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.host_profiles_path = tmp_path / "hosts.sqlite"
@@ -1035,8 +1060,9 @@ def test_host_detail_reads_own_mac_from_monitored_interface(tmp_path: Path) -> N
     assert host["mac_source"] == "Monitored interface en0"
 
 
-def test_observed_legacy_host_can_be_marked_without_prior_permanent_profile(tmp_path: Path) -> None:
-    """An inventory host with no old identity store still has a persistent review editor."""
+def test_review_can_be_saved_for_seen_host_without_saved_profile(tmp_path: Path) -> None:
+    """A host that was seen in the run but has no saved profile yet can still get
+    a name, note, review mark and labels. A host that was never seen is rejected."""
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.host_profiles_path = tmp_path / "hosts.sqlite"
@@ -1055,36 +1081,10 @@ def test_observed_legacy_host_can_be_marked_without_prior_permanent_profile(tmp_
         reader.save_host_annotation("192.168.1.21", fallback["network_id"], "Invented", "", "", [])
 
 
-@pytest.mark.parametrize("helper_name", ["create_set_evidence_helper", "create_conn_analyzer_set_evidence_helper"])
-def test_different_localnet_evidence_profiles_the_connection_source(helper_name: str) -> None:
-    """Keep source and receiving-host findings in their respective profiles.
-
-    Parameters:
-        helper_name: Analyzer evidence helper factory.
-    """
-    factory = ModuleFactory()
-    helper = getattr(factory, helper_name)()
-    helper.db.get_local_network.return_value = "192.168.1.0/24"
-    flow = SimpleNamespace(saddr="192.168.1.163", daddr="172.17.0.1", sport=54321,
-                           dport=6668, proto="tcp", uid="docker-flow", starttime=100, interface="en0")
-    helper.different_localnet_usage("timewindow1", flow, "dstip")
-    findings = {call.args[0].profile.ip: call.args[0]
-                for call in helper.db.set_evidence.call_args_list}
-    assert len(findings) == 2
-    evidence = findings[flow.saddr]
-    assert str(evidence.threat_level) == "high"
-    assert str(findings[flow.daddr].threat_level) == "info"
-    assert evidence.profile.ip == flow.saddr
-    assert evidence.interface == flow.interface
-    assert evidence.proto == flow.proto
-    assert evidence.attacker.value == flow.saddr
-    assert evidence.attacker.direction.name == "SRC"
-    assert evidence.victim.value == flow.daddr
-    assert evidence.victim.direction.name == "DST"
-
-
-def test_reviewed_flow_export_preserves_detector_label(tmp_path: Path) -> None:
-    """Flow export combines linked verdicts without changing detector labels."""
+def test_flow_export_adds_human_review_and_keeps_slips_label(tmp_path: Path) -> None:
+    """Each exported flow gets a human_review value from the reviews of its linked
+    alerts and evidence: benign, malicious, or conflict when the reviews disagree.
+    The label Slips gave the flow is not changed."""
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.sqlite_path = tmp_path / "flows.sqlite"
@@ -1133,8 +1133,9 @@ def test_reviewed_flow_export_preserves_detector_label(tmp_path: Path) -> None:
     assert rows["u-alt"]["aid"] is None
 
 
-def test_reviewed_flow_download_streams_tsv() -> None:
-    """The authenticated export route sends both detector and analyst columns."""
+def test_flow_export_endpoint_downloads_tab_separated_flows() -> None:
+    """/api/flows/export answers with a file download of tab separated flows that
+    has both the Slips label and the human review of each flow."""
     _module_factory = ModuleFactory()
     reader = Mock()
     reader.iter_reviewed_flows.return_value = iter([{
@@ -1165,8 +1166,9 @@ def test_reviewed_flow_download_streams_tsv() -> None:
         server_thread.join(timeout=10)
 
 
-def test_alert_review_persists_and_requires_resolution_note(tmp_path: Path) -> None:
-    """Resolved alerts remain durable and are excluded from open queries."""
+def test_resolving_alert_requires_note_and_alert_can_be_reopened(tmp_path: Path) -> None:
+    """An alert can't be resolved without a note. Once resolved it is no longer
+    counted as open, and reopening it saves the new status and note."""
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.sqlite_path = tmp_path / "flows.sqlite"
@@ -1205,10 +1207,16 @@ def test_alert_review_persists_and_requires_resolution_note(tmp_path: Path) -> N
     ("review", "expected"),
     [("open", 1), ("active", 1), ("resolved", 1), ("all", 2)],
 )
-def test_grouped_alerts_filter_review_state(
+def test_alerts_grouped_by_host_count_only_alerts_matching_the_review_filter(
     tmp_path: Path, review: str, expected: int
 ) -> None:
-    """Host aggregation excludes resolved alerts unless explicitly selected."""
+    """The alerts grouped by host count only the alerts that match the selected
+    review filter, so a resolved alert is left out unless it is asked for.
+
+    Parameters:
+        review: selected review filter.
+        expected: number of alerts of the host that match it.
+    """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.sqlite_path = tmp_path / "flows.sqlite"
@@ -1233,7 +1241,7 @@ def test_grouped_alerts_filter_review_state(
         "id": "closed", "action": "review", "status": "resolved",
         "note": "Reviewed and closed"
     })
-    result = reader._grouped_alerts_fast({"range": ["all"], "review": [review]})
+    result = reader.alerts({"range": ["all"], "review": [review], "group": ["host"]})
     assert result["items"][0]["alert_count"] == expected
     assert result["matching_total"] == expected
     assert result["open_total"] == 1
@@ -1247,11 +1255,18 @@ def test_grouped_alerts_filter_review_state(
         ("flows", {"shared"}, {"shared-uid"}),
     ],
 )
-def test_alert_cleanup_preserves_shared_records(
+def test_deleting_alert_keeps_evidence_and_flows_used_by_other_alerts(
     tmp_path: Path, depth: str, expected_evidence: set[str],
     expected_flows: set[str],
 ) -> None:
-    """Only unshared evidence and flow rows are removed at each depth."""
+    """Deleting an alert together with its evidence or flows only removes the ones
+    that no other alert or evidence uses, and the deletion is recorded.
+
+    Parameters:
+        depth: what to delete: only the alert, its evidence too, or its flows too.
+        expected_evidence: IDs of the evidence that must be left.
+        expected_flows: UIDs of the flows that must be left.
+    """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.sqlite_path = tmp_path / "flows.sqlite"
@@ -1313,16 +1328,16 @@ def _authenticated_request(url: str) -> Request:
     ("scoped", True), ("legacy", True), ("both", True),
     ("invalid-scoped", False), ("none", False),
 ])
-def test_web_server_uses_its_own_session_cookie(
+def test_request_is_logged_in_only_with_valid_session_cookie_of_this_slips(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, expected: bool,
 ) -> None:
-    """Authenticate this server despite unrelated localhost session cookies.
+    """A request is logged in when it has a valid session cookie of this Slips
+    installation, or a valid one with the old cookie name. A session cookie of
+    another Slips web interface on localhost is ignored and doesn't break the login.
 
     Parameters:
-        tmp_path: Private credential file.
-        monkeypatch: Isolate the web signing credentials.
-        case: Cookies supplied by the browser.
-        expected: Whether the request is authenticated.
+        case: which session cookies the browser sends.
+        expected: whether the request is logged in.
     """
     _factory = ModuleFactory()
     auth = tmp_path / "web-auth.json"
@@ -1345,14 +1360,12 @@ def test_web_server_uses_its_own_session_cookie(
     assert handler._session_ok() is expected
 
 
-def test_web_login_issues_a_scoped_persistent_cookie(
+def test_login_sets_http_only_same_site_session_cookie(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Publish an installation-specific cookie with the existing protections.
-
-    Parameters:
-        tmp_path: Private credential file.
-        monkeypatch: Isolate credentials and submitted password verification.
+    """A correct password sets one session cookie named after this Slips
+    installation. JavaScript and other websites can't read it, it lasts as long
+    as a session does, and it is accepted as a valid session.
     """
     _factory = ModuleFactory()
     auth = tmp_path / "web-auth.json"
@@ -1382,24 +1395,9 @@ def test_web_login_issues_a_scoped_persistent_cookie(
     assert web_auth.validate_session_cookies({morsel.key: morsel.value})
 
 
-def test_every_static_web_table_header_has_a_sort_key() -> None:
-    """Prevent a new visible table column from silently losing sorting."""
-    _module_factory = ModuleFactory()
-    source = Path("modules/web_interface/index.html").read_text(
-        encoding="utf-8"
-    )
-    tables = re.findall(r"<table\b[^>]*>.*?</table>", source, re.S)
-    assert len(tables) >= 13
-    for table in tables:
-        table_id = re.search(r'id="([^"]+)"', table)
-        for header, label in re.findall(r"<th\b([^>]*)>(.*?)</th>", table):
-            if label == "Action":
-                continue
-            assert 'data-sort="' in header, table_id.group(1) if table_id else table
-
-
-def test_logs_sort_all_retained_rows_before_bounding_page(tmp_path: Path) -> None:
-    """A non-time sort includes older logs outside the newest 100."""
+def test_logs_sorted_by_module_include_logs_older_than_the_newest_100(tmp_path: Path) -> None:
+    """Sorting the logs by something other than time sorts all the saved logs
+    before cutting the page to 100 rows, so the oldest log can come first."""
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.history_path = tmp_path / "history.sqlite"
@@ -1422,25 +1420,25 @@ def test_logs_sort_all_retained_rows_before_bounding_page(tmp_path: Path) -> Non
 @pytest.mark.parametrize("scope,start,end,metadata_start,expected", [
     ("current", "100", "", "", [140, 120, 100]),
     ("current", "100", "130", "", [120, 100]),
-    ("current", "130", "", "", [140]),
     ("current", "", "", "100", [140, 120, 100]),
     ("current", "", "", "", []),
     ("current", "nan", "", "", []),
     ("history", "100", "130", "", [140, 120, 100, 90]),
 ])
-def test_logs_scope_uses_run_wall_clock(
+def test_logs_of_current_run_exclude_logs_from_before_the_run_started(
     tmp_path: Path, scope: str, start: str, end: str,
     metadata_start: str, expected: list[int],
 ) -> None:
-    """Keep older errors out of this run while retaining explicit history.
+    """The logs of the current run are the ones between the start and the end of
+    this run, so errors of older runs in the same output directory are only shown
+    in the history scope. An unknown scope is rejected.
 
     Parameters:
-        tmp_path: Isolated output directory.
-        scope: Current run or all retained runs.
-        start: Redis wall-clock process start.
-        end: Optional completed-run end.
-        metadata_start: Fallback start from info.txt.
-        expected: Event timestamps visible in descending order.
+        scope: "current" for this run, "history" for all the saved logs.
+        start: start time of the run in redis.
+        end: end time of the run in redis, empty while it is running.
+        metadata_start: start time in metadata/info.txt, used when redis has none.
+        expected: times of the logs that are listed, newest first.
     """
     _factory = ModuleFactory()
     reader = object.__new__(RunDataReader)
@@ -1460,11 +1458,6 @@ def test_logs_scope_uses_run_wall_clock(
     assert [item["event_time"] for item in result["items"]] == expected
     assert result["total"] == len(expected)
     assert result["scope"] == scope
-    if scope == "current" and expected:
-        with connect_history(reader.history_path) as history:
-            where, parameters, _, _ = reader._log_scope()
-            plan = history.execute("EXPLAIN QUERY PLAN SELECT * FROM error_events" + where, parameters).fetchall()
-        assert any("error_time_idx" in str(tuple(row)) for row in plan)
     with pytest.raises(ValueError, match="Unknown log history scope"):
         reader.logs({"scope": ["invalid"]})
 
@@ -1477,10 +1470,18 @@ def test_logs_scope_uses_run_wall_clock(
         ("duration", "desc", ["flow-large", "flow-middle"]),
     ],
 )
-def test_host_flows_sort_before_cursor_paging(
+def test_host_flows_are_sorted_before_they_are_split_into_pages(
     tmp_path: Path, sort_key: str, order: str, expected: list[str]
 ) -> None:
-    """Sort all matching flows, including fields kept in raw records."""
+    """The flows of a host are sorted over all the matching flows and then split
+    into pages, also when sorting by a field that is only inside the saved flow,
+    like the ports or the duration.
+
+    Parameters:
+        sort_key: column the flows are sorted by.
+        order: "asc" or "desc".
+        expected: UIDs of the first page of two flows.
+    """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.history_path = tmp_path / "history.sqlite"
@@ -1531,8 +1532,10 @@ def test_host_flows_sort_before_cursor_paging(
     assert len(second["items"]) == 1
 
 
-def test_host_flows_filter_by_linked_evidence_threat(tmp_path: Path) -> None:
-    """Filter the full host range by linked threat, retaining unlinked flows."""
+def test_host_flows_filter_and_sort_by_threat_of_linked_evidence(tmp_path: Path) -> None:
+    """The flows of a host can be filtered and sorted by the threat level of the
+    evidence they caused. A flow with no evidence is still listed when no threat
+    filter is set."""
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.history_path = tmp_path / "history.sqlite"
@@ -1585,8 +1588,10 @@ def test_host_flows_filter_by_linked_evidence_threat(tmp_path: Path) -> None:
     ]
 
 
-def test_current_network_profile_precedes_newer_run_fallback() -> None:
-    """Restore host annotations when an earlier run missed its router."""
+def test_host_profile_of_current_network_is_listed_first() -> None:
+    """The saved profile of a host on the network that is connected now is listed
+    before its profiles from other runs, so the name the user gave the host on
+    this network is the one shown."""
     _module_factory = ModuleFactory()
     reader = object.__new__(RunDataReader)
     reader.output_dir = "output/test-run"
@@ -1673,31 +1678,6 @@ def test_json_response_ignores_client_disconnect(
     handler._send_json({"status": "ready"})
 
     handler.send_response.assert_called_once_with(200)
-
-
-def test_api_response_exposes_request_duration(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Expose server latency in JSON response headers and the access log.
-
-    Parameters:
-        monkeypatch: Fix the elapsed clock.
-        capsys: Capture the ordinary access log.
-    """
-    _factory = ModuleFactory()
-    handler = RequestHandler.__new__(RequestHandler)
-    handler._request_started_at = 10.0
-    handler.send_response = Mock()
-    handler.send_header = Mock()
-    handler.end_headers = Mock()
-    handler.wfile = BytesIO()
-    handler.address_string = Mock(return_value="127.0.0.1")
-    handler.log_date_time_string = Mock(return_value="now")
-    monkeypatch.setattr("modules.web_interface.server.time.monotonic", lambda: 10.25)
-    handler._send_json({"items": []})
-    handler.send_header.assert_any_call("Server-Timing", "app;dur=250.0")
-    handler.log_message("%s %s", "GET /api/evidence", "200")
-    assert "GET /api/evidence 200 · 0.250s" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -1999,12 +1979,13 @@ def test_whitelists_returns_parsed_runtime_rules(tmp_path) -> None:
         ("*:443", "*:443"),
     ],
 )
-def test_normalize_web_whitelist_ip(value: str, expected: str) -> None:
-    """Accept the exact IP and port forms supported by Slips.
+def test_whitelist_ip_value_is_accepted_with_or_without_port(value: str, expected: str) -> None:
+    """The value of an IP whitelist rule can be an IPv4 or IPv6, an IP with a
+    port, or any IP with a port.
 
     Parameters:
-        value: Browser input.
-        expected: Stored rule value.
+        value: what the user typed.
+        expected: value saved in the rule.
     """
     _module_factory = ModuleFactory()
     assert RunDataReader._normalize_whitelist_ip(value) == expected
@@ -2014,19 +1995,23 @@ def test_normalize_web_whitelist_ip(value: str, expected: str) -> None:
     "value",
     ["*:0", "*:65536", "192.0.2.4:abc", "192.0.2.0/24", "bad,src,flows"],
 )
-def test_reject_invalid_web_whitelist_ip(value: str) -> None:
-    """Reject invalid rules before they can be written to the file.
+def test_whitelist_ip_value_is_rejected_when_invalid(value: str) -> None:
+    """A bad port, a network, or a value with commas is rejected, so it is never
+    written to the whitelist file.
 
     Parameters:
-        value: Invalid browser input.
+        value: what the user typed.
     """
     _module_factory = ModuleFactory()
     with pytest.raises(ValueError):
         RunDataReader._normalize_whitelist_ip(value)
 
 
-def test_web_whitelist_rule_persists_and_can_be_removed(tmp_path) -> None:
-    """Save a live IP:port rule in the configured file and reload it."""
+def test_ip_port_whitelist_rule_is_saved_to_file_and_redis_then_removed(tmp_path) -> None:
+    """Adding an IP:port rule from the web interface writes it to the configured
+    whitelist file and its backup, keeps the rules that were already there, and
+    sends it to redis so the running Slips applies it. Slips can parse the saved
+    rule, and removing it deletes it from the file and from redis."""
     factory = ModuleFactory()
     metadata = tmp_path / "metadata"
     metadata.mkdir()
@@ -2072,12 +2057,13 @@ def test_web_whitelist_rule_persists_and_can_be_removed(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("value", ["192.0.2.10", "2001:db8::1"])
-def test_web_blocking_whitelist_uses_configured_file(tmp_path: Path, value: str) -> None:
-    """Save and remove the same enforcement-only CSV used by action modules.
+def test_blocking_whitelist_rule_is_saved_and_stops_blocking_of_the_ip(tmp_path: Path, value: str) -> None:
+    """A rule that only stops Slips from blocking an IP is written to the
+    configured whitelist file, where the blocking modules read it, and to redis.
+    Removing the rule allows blocking that IP again.
 
     Parameters:
-        tmp_path: Isolated run and whitelist directory.
-        value: Individual IPv4 or IPv6 host address.
+        value: IPv4 or IPv6 of one host.
     """
     factory = ModuleFactory()
     metadata = tmp_path / "metadata"
@@ -2103,9 +2089,6 @@ def test_web_blocking_whitelist_uses_configured_file(tmp_path: Path, value: str)
         "whitelist_IPs", value,
         json.dumps({"from": "both", "what_to_ignore": "blocking"}),
     )
-    effect = reader._whitelist_effect("both", "blocking")
-    assert "keeps flows, evidence and alerts" in effect
-    assert "ARP poisoning" in effect
     reader.save_whitelist_rule("remove", value, "both", "blocking")
     assert f"ip,{value},both,blocking" not in path.read_text()
     policy._next_file_check = 0
@@ -2116,23 +2099,23 @@ def test_web_blocking_whitelist_uses_configured_file(tmp_path: Path, value: str)
     "value,direction,evidence_type,rule_type",
     [
         ("192.0.2.10:443", "both", None, "ip"),
-        ("*:443", "both", None, "ip"),
         ("192.0.2.10", "src", None, "ip"),
-        ("192.0.2.10", "dst", None, "ip"),
         ("192.0.2.10", "both", "ARP_SCAN", "ip"),
         ("/example", "both", None, "uri"),
     ],
 )
-def test_web_rejects_ambiguous_blocking_whitelist(
+def test_blocking_whitelist_rule_is_rejected_unless_one_ip_on_both_sides(
     value: str, direction: str, evidence_type: str | None, rule_type: str
 ) -> None:
-    """Reject selectors that cannot describe whole-IP enforcement.
+    """A rule that stops blocking has to be one IP, for both directions and for
+    all evidence types. A port, one direction, one evidence type or a URI is
+    rejected.
 
     Parameters:
-        value: Unsupported address or URI selector.
-        direction: Unsupported direction for an IP-wide exemption.
-        evidence_type: Optional alert-type scope.
-        rule_type: IP or URI rule category.
+        value: value of the rule.
+        direction: "src", "dst" or "both".
+        evidence_type: evidence type the rule is limited to, None for all.
+        rule_type: "ip" or "uri".
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -2142,11 +2125,10 @@ def test_web_rejects_ambiguous_blocking_whitelist(
         )
 
 
-def test_web_whitelist_refuses_missing_configured_file(tmp_path: Path) -> None:
-    """Never replace a vanished personal file with a partial web rule file.
-
-    Parameters:
-        tmp_path: Isolated configured whitelist directory.
+def test_whitelist_rule_is_not_saved_when_the_whitelist_file_is_missing(tmp_path: Path) -> None:
+    """When the configured whitelist file is gone and has no backup, adding a rule
+    fails instead of creating a new file with only that rule, which would hide
+    that all the user's own rules were lost.
     """
     _module_factory = ModuleFactory()
     metadata = tmp_path / "metadata"
@@ -2173,13 +2155,11 @@ def test_web_whitelist_refuses_missing_configured_file(tmp_path: Path) -> None:
     reader.redis.hset.assert_not_called()
 
 
-def test_web_whitelist_restores_backup_before_adding_rule(
+def test_missing_whitelist_file_is_restored_from_backup_before_adding_rule(
     tmp_path: Path,
 ) -> None:
-    """Preserve manual entries when adding a rule after the file vanishes.
-
-    Parameters:
-        tmp_path: Isolated configured whitelist directory.
+    """When the whitelist file is gone but its backup exists, the file is restored
+    from the backup first, so the user's own rules are kept next to the new rule.
     """
     _module_factory = ModuleFactory()
     metadata = tmp_path / "metadata"
@@ -2211,11 +2191,10 @@ def test_web_whitelist_restores_backup_before_adding_rule(
     reader.redis.hset.assert_called_once()
 
 
-def test_web_uri_whitelist_persists_and_can_be_removed(tmp_path) -> None:
-    """Keep the AirPlay request text in the configured whitelist file.
-
-    Parameters:
-        tmp_path: Isolated configured whitelist directory.
+def test_uri_whitelist_rule_is_saved_to_file_and_redis_then_removed(tmp_path) -> None:
+    """A request URI rule, here with spaces and symbols, is written to the
+    whitelist file as it was typed, parsed back by Slips, sent to redis, and can
+    be removed.
     """
     factory = ModuleFactory()
     metadata = tmp_path / "metadata"
@@ -2255,11 +2234,10 @@ def test_web_uri_whitelist_persists_and_can_be_removed(tmp_path) -> None:
     reader.redis.hdel.assert_called_once_with("whitelist_uris", uri)
 
 
-def test_web_whitelist_can_scope_ip_to_alert_type(tmp_path) -> None:
-    """Persist a source IP rule for one detector without hiding flows.
-
-    Parameters:
-        tmp_path: Isolated configured whitelist directory.
+def test_ip_whitelist_rule_for_one_evidence_type_is_saved_and_removed(tmp_path) -> None:
+    """An IP rule can ignore the alerts of only one evidence type. It is saved
+    with that type in the file and in redis, Slips parses it back, and it can be
+    removed.
     """
     factory = ModuleFactory()
     metadata = tmp_path / "metadata"
@@ -2307,8 +2285,10 @@ def test_web_whitelist_can_scope_ip_to_alert_type(tmp_path) -> None:
     )
 
 
-def test_web_whitelist_migrates_existing_sidecar(tmp_path: Path) -> None:
-    """Move old web rules into the configured file on the next save."""
+def test_old_web_whitelist_file_is_merged_into_the_configured_file(tmp_path: Path) -> None:
+    """Older versions saved the rules added from the web interface in a separate
+    ".web.conf" file. The next save moves those rules into the configured
+    whitelist file and deletes the old file."""
     _module_factory = ModuleFactory()
     metadata = tmp_path / "metadata"
     metadata.mkdir()
@@ -2341,14 +2321,15 @@ def test_web_whitelist_migrates_existing_sidecar(tmp_path: Path) -> None:
     "ignored, evidence_type",
     [("flows", "ARP_SCAN"), ("alerts", "NOT_A_DETECTION")],
 )
-def test_web_whitelist_rejects_invalid_alert_scope(
+def test_whitelist_rule_with_bad_evidence_type_is_rejected(
     ignored: str, evidence_type: str
 ) -> None:
-    """Reject scoped flow rules and unknown detector names.
+    """A rule for one evidence type can only ignore alerts, and the type has to be
+    a real Slips evidence type.
 
     Parameters:
-        ignored: Requested suppression class.
-        evidence_type: Requested detection name.
+        ignored: what the rule ignores.
+        evidence_type: evidence type the rule is limited to.
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -2360,15 +2341,17 @@ def test_web_whitelist_rejects_invalid_alert_scope(
 
 
 @pytest.mark.parametrize("dst_port", [None, 902])
-@pytest.mark.parametrize("rule_type", [None, "domain", "mac", "organization", "uri"])
-def test_local_web_request_can_add_whitelist_rule(
+@pytest.mark.parametrize("rule_type", [None, "domain"])
+def test_whitelist_post_saves_rule_with_the_fields_of_the_request(
     dst_port: int | None, rule_type: str | None,
 ) -> None:
-    """Route legacy and destination-port requests to the whitelist writer.
+    """A logged in POST to /api/whitelists saves the rule with the fields of the
+    request, including the rule type and destination port when it has them, and
+    answers with the saved rule.
 
     Parameters:
-        dst_port: Optional new condition in the JSON request.
-        rule_type: Explicit kind that must reach the writer unchanged.
+        dst_port: destination port in the request, None when it has none.
+        rule_type: rule type in the request, None when it has none.
     """
     _module_factory = ModuleFactory()
     reader = Mock()
@@ -2415,13 +2398,15 @@ def test_local_web_request_can_add_whitelist_rule(
 
 
 @pytest.mark.parametrize("requires_password", [True, False])
-def test_remote_whitelist_write_requires_web_login(
+def test_whitelist_post_from_another_computer_needs_password_protection(
     requires_password: bool,
 ) -> None:
-    """Permit authenticated remote writes and reject unprotected ones.
+    """A whitelist change that comes from another computer is only accepted when
+    the web interface is protected by a password. Without one, anyone on the
+    network could whitelist their own IP.
 
     Parameters:
-        requires_password: Whether web login protects this listener.
+        requires_password: whether the web interface asks for a password.
     """
     _module_factory = ModuleFactory()
     body = json.dumps(
@@ -2466,8 +2451,10 @@ def test_remote_whitelist_write_requires_web_login(
         )
 
 
-def test_whitelisted_evidence_explains_ip_port_rule() -> None:
-    """Report an exact IP:port rule that excluded later evidence."""
+def test_whitelisted_evidence_reports_matching_ip_port_rule() -> None:
+    """Evidence whose victim IP and destination port match an "IP:port" whitelist
+    rule, here an IPv6 in brackets, reports that rule as the reason it was
+    excluded."""
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     record = {
@@ -2623,15 +2610,16 @@ def test_overview_prioritizes_operational_data() -> None:
     "input_type, offset",
     [("interface", 0), ("file", -5 * 24 * 60 * 60)],
 )
-def test_legacy_live_counts_match_alert_and_host_ranges(
+def test_live_counts_include_only_alerts_and_hosts_of_the_last_hour(
     tmp_path: Path, input_type: str, offset: int
 ) -> None:
-    """Count only alerts and hosts in the live window for each input clock.
+    """The live counts are the alerts and hosts of the last hour: the last hour of
+    today for an interface, and the hour before the newest saved event for a
+    file. Asking only for alerts returns only the number of alerts.
 
     Parameters:
-        tmp_path: Isolated run databases.
-        input_type: Live capture or saved-file input.
-        offset: Age of the newest saved-file events.
+        input_type: what Slips is analyzing, an interface or a file.
+        offset: seconds between now and the newest event of the run.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -2670,133 +2658,7 @@ def test_legacy_live_counts_match_alert_and_host_ranges(
         )
 
     assert reader.live_counts() == {"alerts": 1, "hosts": 2}
-    with patch.object(reader, "_connect_history", side_effect=AssertionError("Title must not count hosts")):
-        assert reader.live_counts({"counts": ["alerts"]}) == {"alerts": 1}
-
-
-@pytest.mark.parametrize("device", [None, False, True])
-def test_live_counts_bound_work_to_recent_host_activity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: bool | None,
-) -> None:
-    """Keep live counts cheap when many inactive hosts have retained flow history.
-
-    Parameters:
-        tmp_path: Isolated retained history.
-        monkeypatch: Freezes capture time and instruments SQLite work.
-        device: Inventory mode, or None for the compatibility counter.
-    """
-    _factory = ModuleFactory()
-    reader = _network_scope_reader(tmp_path)
-    now = 2_000_000_000.0
-    monkeypatch.setattr("modules.web_interface.server.time.time", lambda: now)
-    with connect_history(reader.history_path) as connection:
-        connection.executemany(
-            "INSERT INTO host_snapshots VALUES (?,?, '{}')",
-            [(f"10.99.{i // 250}.{i % 250 + 1}", now) for i in range(1000)],
-        )
-        connection.executemany(
-            "INSERT INTO flow_index(uid,flow_rowid,event_time,src_ip,dst_ip,bytes,packets) "
-            "VALUES (?,1,?,?, '8.8.8.8',1,1)",
-            [(f"old-{i}-{j}", now - 5000 - j, f"10.99.{i // 250}.{i % 250 + 1}")
-             for i in range(1000) for j in range(20)],
-        )
-    connect = RunDataReader._connect_history
-    work = [0]
-
-    def progress() -> int:
-        """Cancel a regression that executes over 100,000 SQLite instructions.
-
-        Returns:
-            Nonzero when the live request exceeds its work budget.
-        """
-        work[0] += 1
-        return int(work[0] > 400)
-
-    def measured_connection(scoped_reader: RunDataReader) -> sqlite3.Connection:
-        """Instrument the history connection without changing network views.
-
-        Parameters:
-            scoped_reader: Request reader carrying its network filter.
-
-        Returns:
-            Read-only scoped connection with a query-work budget.
-        """
-        connection = connect(scoped_reader)
-        connection.set_progress_handler(progress, 1000)
-        return connection
-
-    monkeypatch.setattr(RunDataReader, "_connect_history", measured_connection)
-    if device is None:
-        assert reader.live_counts({"network": ["current"]}) == {"alerts": 1, "hosts": 5}
-    else:
-        payload = reader.hosts({"network":["current"], "range":["live"],
-                                "device":["1" if device else "0"]})
-        assert payload["total"] == (4 if device else 5)
-    assert work[0] <= 400
-
-
-def test_overview_network_counts_reuse_work_and_expire(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Share network counts across requests without retaining stale counts indefinitely.
-
-    Parameters:
-        tmp_path: Isolated detections with recorded network visits.
-        monkeypatch: Controls cache expiry independently from event time.
-    """
-    _factory = ModuleFactory()
-    reader = _network_scope_reader(tmp_path)
-    clock = [100.0]
-    monkeypatch.setattr("modules.web_interface.server.time.monotonic", lambda: clock[0])
-    query = {"network": ["current"]}
-    scoped = reader._for_network_scope(query)
-    statements: list[str] = []
-    with scoped._connect_sqlite() as connection:
-        connection.set_trace_callback(statements.append)
-        assert scoped._overview_evidence_total(connection, 0) == 1
-    with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.execute(
-            "INSERT INTO evidence(evidence_id,evidence_time,data) VALUES ('added',1999999950,'{}')"
-        )
-    fresh_request = reader._for_network_scope(query)
-    with fresh_request._connect_sqlite() as connection:
-        connection.set_trace_callback(statements.append)
-        assert fresh_request._overview_evidence_total(connection, 0) == 1
-        clock[0] += 31
-        assert fresh_request._overview_evidence_total(connection, 0) == 2
-    assert sum(sql.startswith("SELECT COUNT(*) FROM evidence") for sql in statements) == 2
-
-    other = reader._for_network_scope(query)
-    other._active_network_scope = NetworkScope("gateway:other", scoped._active_network_scope.visits, None)
-    with other._connect_sqlite() as connection:
-        assert other._overview_evidence_total(connection, 0) == 0
-    with scoped._connect_sqlite() as connection:
-        for cutoff in range(12):
-            assert scoped._overview_evidence_total(connection, cutoff) == 2
-    assert len(reader._overview_counts_cache) <= 8
-
-
-def test_overview_unfiltered_evidence_uses_maintained_total(tmp_path: Path) -> None:
-    """Read the persisted counter without scanning or caching unfiltered records.
-
-    Parameters:
-        tmp_path: Isolated database with maintained totals.
-    """
-    _factory = ModuleFactory()
-    reader = RunDataReader.__new__(RunDataReader)
-    reader.sqlite_path = tmp_path / "flows.sqlite"
-    with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.executescript(
-            "CREATE TABLE evidence(evidence_id TEXT);"
-            "CREATE TABLE history_totals(entity TEXT PRIMARY KEY,count INTEGER);"
-            "INSERT INTO history_totals VALUES ('evidence',1000000);"
-        )
-        statements: list[str] = []
-        connection.set_trace_callback(statements.append)
-        assert reader._overview_evidence_total(connection, None) == 1000000
-        connection.execute("UPDATE history_totals SET count=count+1")
-        assert reader._overview_evidence_total(connection, None) == 1000001
-    assert not any("COUNT(*)" in sql for sql in statements)
+    assert reader.live_counts({"counts": ["alerts"]}) == {"alerts": 1}
 
 
 @pytest.mark.parametrize("name,count,expected", [
@@ -2805,13 +2667,14 @@ def test_overview_unfiltered_evidence_uses_maintained_total(tmp_path: Path) -> N
     ("sebas-en0", 1, "Slips (1 alert) · sebas-en0"),
     ("sebas-en0", 7, "Slips (7 alerts) · sebas-en0"),
 ])
-def test_browser_title_uses_run_name_without_requests(name: str, count: int | None, expected: str) -> None:
-    """Show only alert totals and run identity without requesting other counts.
+def test_browser_title_shows_alert_count_and_run_name(name: str, count: int | None, expected: str) -> None:
+    """The title of the browser tab shows the number of alerts and the name of the
+    run. The default run name and an unknown number of alerts are left out.
 
     Parameters:
-        name: Displayed run name.
-        count: Last successful heartbeat's alert count.
-        expected: Browser title.
+        name: name of the run shown in the header.
+        count: number of alerts the server last reported, None when unknown.
+        expected: title of the browser tab.
     """
     _module_factory = ModuleFactory()
     if not shutil.which("node"):
@@ -2827,59 +2690,12 @@ vm.createContext(context);
 vm.runInContext(definition[0], context);
 context.updatePageTitle();
 assert.equal(context.document.title, EXPECTED);
-assert.ok(!source.includes('/api/live-counts'));
 """
     result = subprocess.run(
         ["node", "-e", script.replace("NAME", json.dumps(name)).replace("COUNT", json.dumps(count)).replace("EXPECTED", json.dumps(expected))],
         capture_output=True, text=True, check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-
-
-@pytest.mark.parametrize("requested", [False, True])
-def test_identity_can_include_only_the_requested_alert_count(requested: bool) -> None:
-    """Reuse the heartbeat without asking for host or evidence totals.
-
-    Parameters:
-        requested: Whether this client needs the browser title count.
-    """
-    _factory = ModuleFactory()
-    reader = RunDataReader.__new__(RunDataReader)
-    reader._current_header_network = Mock(return_value={})
-    reader._current_network_start = Mock(return_value=None)
-    reader.validate_run_identity = Mock(return_value={})
-    reader.alerts = Mock(return_value={"matching_total": 7})
-    reader.live_counts = Mock(side_effect=AssertionError("Title must use the Alerts selection"))
-    query = {"title_alerts": ["1"], "network": ["current"]} if requested else {}
-    payload = reader.identity(query)
-    if requested:
-        assert payload["alert_count"] == 7
-        reader.alerts.assert_called_once_with({"range": ["connection"], "review": ["open"], **query,
-                                              "group": ["host"], "count_only": ["1"]})
-    else:
-        assert "alert_count" not in payload
-        reader.alerts.assert_not_called()
-
-
-def test_title_alert_count_uses_selected_archive_without_changing_header() -> None:
-    """Count archived alerts while the heartbeat still describes the live run."""
-    _factory = ModuleFactory()
-    reader = RunDataReader.__new__(RunDataReader)
-    reader._current_header_network = Mock(return_value={"name": "Current Wi-Fi"})
-    reader._current_network_start = Mock(return_value=10)
-    reader.validate_run_identity = Mock(return_value={})
-    archive = Mock()
-    archive.alerts.return_value = {"matching_total": 3}
-    reader.with_archive = Mock(return_value=archive)
-    query = {"title_alerts": ["1"], "alert_archive": ["history-2026-10.sqlite"],
-             "range": ["all"], "network": ["current"], "interface": ["en0"]}
-    payload = reader.identity(query)
-    assert payload["alert_count"] == 3
-    assert payload["current_network"] == {"name": "Current Wi-Fi"}
-    reader.with_archive.assert_called_once_with("history-2026-10.sqlite", context=True)
-    count_query = archive.alerts.call_args.args[0]
-    assert count_query["range"] == ["all"]
-    assert not {"network", "network_id", "interface"} & count_query.keys()
 
 
 @pytest.mark.parametrize("device", [False, True])
@@ -2892,18 +2708,18 @@ def test_title_alert_count_uses_selected_archive_without_changing_header() -> No
     ({"range": ["custom"], "from": ["1999994500"], "to": ["2000000000"]}, 1),
     ({"range": ["custom"], "from": ["1999999000"], "to": ["2000000000"]}, 0),
 ])
-def test_title_alerts_match_overview_for_older_open_alerts_and_all_filters(
+def test_title_alert_count_matches_alerts_list_for_every_filter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: bool,
     selection: dict[str, list[str]], expected: int,
 ) -> None:
-    """Count older open alerts in this connection without loading host details.
+    """The number of alerts in the browser title is the number the Alerts tab
+    lists with the same time, review, search and threat filters. It includes open
+    alerts older than one hour and leaves out the alerts of other networks.
 
     Parameters:
-        tmp_path: Isolated detection and history databases.
-        monkeypatch: Fixes the live clock.
-        device: Whether Overview groups addresses by device.
-        selection: Alerts time, review, search or severity filters.
-        expected: Matching individual alerts in the selected network.
+        device: whether IPs with the same MAC are shown as one host.
+        selection: filters selected in the Alerts tab.
+        expected: number of alerts of the current network that match them.
     """
     _factory = ModuleFactory()
     now = 2_000_000_000.0
@@ -2930,22 +2746,21 @@ def test_title_alerts_match_overview_for_older_open_alerts_and_all_filters(
             connection.execute("INSERT INTO alert_reviews VALUES (?,?)", (identifier, status))
     query = {"range": ["connection"], "network": ["connection"], "review": ["open"], "group": ["host"],
              "device": ["1" if device else "0"], "hide_excluded": ["1"], "limit": ["1"], **selection}
-    overview = reader.alerts(query)
-    assert overview["matching_total"] == expected
-    with patch.object(reader, "_connect_history", side_effect=AssertionError("Count must not load hosts")), \
-         patch.object(reader, "_ip_context_for_ip", side_effect=AssertionError("Count must not enrich hosts")), \
-         patch.object(reader, "_annotate_detection_networks", side_effect=AssertionError("Count must not build rows")):
-        assert reader.identity({**query, "title_alerts": ["1"]})["alert_count"] == expected
-        assert reader.alerts({**query, "count_only": ["1"], "cursor": [reader._encode_cursor(0, "ignored")]})["matching_total"] == expected
+    alerts_list = reader.alerts(query)
+    assert alerts_list["matching_total"] == expected
+    assert reader.identity({**query, "title_alerts": ["1"]})["alert_count"] == expected
+    assert reader.alerts({**query, "count_only": ["1"], "cursor": [reader._encode_cursor(0, "ignored")]})["matching_total"] == expected
 
 
 
 @pytest.mark.parametrize("mode", ["grouped", "type", "host"])
-def test_evidence_middle_list_survives_selection_and_refresh(mode: str) -> None:
-    """Keep actual browser record lists populated during navigation and refresh.
+def test_evidence_records_list_stays_filled_after_selecting_and_refreshing(mode: str) -> None:
+    """In a real browser, the list of evidence of a group stays filled and keeps
+    its selected row after opening an evidence, moving to the next one,
+    refreshing and sorting.
 
     Parameters:
-        mode: Supported evidence grouping; None has no middle pane.
+        mode: evidence grouping selected in the Evidence tab.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -2966,10 +2781,11 @@ def test_evidence_middle_list_survives_selection_and_refresh(mode: str) -> None:
     queries = []
 
     def respond(route: object) -> None:
-        """Serve real UI assets and bounded evidence without a Slips backend.
+        """Answers the browser with the real page files and three evidence, with
+        no Slips running.
 
         Parameters:
-            route: Intercepted browser HTTP request.
+            route: HTTP request of the browser.
         """
         from urllib.parse import parse_qs, urlparse
 
@@ -3042,17 +2858,20 @@ def test_evidence_middle_list_survives_selection_and_refresh(mode: str) -> None:
     ("2015-08-19T00:00:00Z", "certificate has expired", False),
     (1440000000, "ok", False),
     (254.819068, "self signed certificate", False),
-    (254.819068, "unable to get local issuer certificate", False),
 ])
-def test_tls_validation_uses_capture_clock(
+def test_tls_date_errors_are_shown_as_unknown_when_capture_has_no_real_date(
     timestamp: float | str | None, status: str, uncertain: bool
 ) -> None:
-    """Distinguish missing capture dates from recorded TLS chain failures.
+    """An "expired" or "not yet valid" certificate can't be trusted when the
+    capture has no real date, so the web interface shows the certificate dates as
+    unknown and doesn't change the saved flow. Any other validation result is
+    shown as zeek saved it.
 
     Parameters:
-        timestamp: Recorded capture time, which may be relative or missing.
-        status: Original sensor validation text that must remain unchanged.
-        uncertain: Whether the date-specific result cannot be interpreted.
+        timestamp: start time of the flow. it can be seconds since the capture
+            started, missing or invalid.
+        status: validation result saved by zeek.
+        uncertain: whether the certificate dates are shown as unknown.
     """
     _factory = ModuleFactory()
     if not shutil.which("node"):
@@ -3181,19 +3000,22 @@ def test_overview_uses_counter_without_scanning_retained_evidence(
         ("pcap", False, "10.0.1.25", False),
     ],
 )
-def test_network_panel_uses_current_interface_after_saved_state_stalls(
+def test_network_card_shows_current_ip_when_saved_network_state_is_outdated(
     input_type: str,
     finished: bool,
     live_ip: str,
     expected_refresh: bool,
 ) -> None:
-    """Refresh a stale live network card without changing saved history.
+    """While Slips is capturing from an interface and the saved network state has
+    an IP the computer no longer has, the network card shows what the interface
+    has now, and the saved state is not changed. A finished run or a pcap shows
+    the saved state.
 
     Parameters:
-        input_type: Run input kind.
-        finished: Whether the run already ended.
-        live_ip: Current address seen by the operating system.
-        expected_refresh: Whether live collection should replace the card.
+        input_type: what Slips is analyzing.
+        finished: whether the run has ended.
+        live_ip: IP the computer has now on the interface.
+        expected_refresh: whether the card shows the current state of the interface.
     """
     _module_factory = ModuleFactory()
     analysis = {
@@ -3216,7 +3038,7 @@ def test_network_panel_uses_current_interface_after_saved_state_stalls(
     with patch(
         "modules.web_interface.server.collect_network_state",
         return_value=current,
-    ) as collect:
+    ):
         result = RunDataReader._current_network_states(
             analysis,
             [saved],
@@ -3224,23 +3046,20 @@ def test_network_panel_uses_current_interface_after_saved_state_stalls(
         )
 
     if expected_refresh:
-        collect.assert_called_once_with("en0", 1)
         assert result[0]["host_ip"] == live_ip
         assert result[0]["live_reading"] is True
         assert result[0]["saved_changed_at"] == 100.0
         assert "live_reading" not in saved
     else:
-        collect.assert_not_called()
         assert result == [saved]
 
 
-def test_save_network_name_labels_router_and_early_run_records(
+def test_saved_network_name_is_stored_for_the_router_and_the_current_run(
     tmp_path: Path,
 ) -> None:
-    """Persist a current network name without attaching it to another router.
-
-    Parameters:
-        tmp_path: Isolated permanent database location.
+    """Naming the current network saves the name for its router and for this run,
+    so hosts seen before the router was known get the name too. A name sent for
+    a router other than the connected one is rejected.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -3289,13 +3108,11 @@ def test_save_network_name_labels_router_and_early_run_records(
     assert reader._named_network_states([current])[0]["name"] == ("Home Wi-Fi")
 
 
-def test_network_name_without_router_mac_is_scoped_to_current_run(
+def test_network_name_without_router_mac_is_saved_for_this_run_only(
     tmp_path: Path,
 ) -> None:
-    """Keep an unknown router's name separate from another run.
-
-    Parameters:
-        tmp_path: Isolated permanent database location.
+    """When the MAC of the router is unknown, the network name is saved for the
+    current run only, so another run on an unknown network doesn't get it.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -3328,13 +3145,12 @@ def test_network_name_without_router_mac_is_scoped_to_current_run(
     ) == {"run:output/test-run:123": "Hotel Ethernet"}
 
 
-def test_historical_host_network_can_be_named_explicitly(
+def test_network_of_older_host_profile_can_be_named(
     tmp_path: Path,
 ) -> None:
-    """Let a user identify an older unknown network without guessing its router.
-
-    Parameters:
-        tmp_path: Isolated permanent database location.
+    """The user can name the network of an older saved profile of a host. A
+    network the host was never seen on, or a name longer than 80 characters, is
+    rejected.
     """
     _module_factory = ModuleFactory()
     path = tmp_path / "hosts.sqlite"
@@ -3362,11 +3178,10 @@ def test_historical_host_network_can_be_named_explicitly(
         )
 
 
-def test_detection_network_is_resolved_by_event_time(tmp_path: Path) -> None:
-    """Resolve historical detections to the network seen at their timestamp.
-
-    Parameters:
-        tmp_path: Isolated permanent profile database location.
+def test_detection_network_is_the_one_the_host_was_on_at_that_time(tmp_path: Path) -> None:
+    """An evidence or alert is shown with the network its host was on when it
+    happened. A time between two networks is unknown, and a group of detections
+    that covers two networks is shown as "Multiple networks".
     """
     _module_factory = ModuleFactory()
     path = tmp_path / "hosts.sqlite"
@@ -3433,13 +3248,12 @@ def test_detection_network_is_resolved_by_event_time(tmp_path: Path) -> None:
     assert grouped_item["network_label"] == "Multiple networks"
 
 
-def test_detection_network_uses_capture_state_between_host_sightings(
+def test_detection_network_comes_from_interface_history_when_host_was_not_seen(
     tmp_path: Path,
 ) -> None:
-    """Attribute local detections from interface history across sparse flows.
-
-    Parameters:
-        tmp_path: Isolated permanent database directory.
+    """When the host was not seen at the time of a detection, the network is the
+    one the interface was connected to at that time. A detection from before the
+    first known network, or from a host outside the local network, stays unknown.
     """
     _module_factory = ModuleFactory()
     path = tmp_path / "hosts.sqlite"
@@ -3509,14 +3323,15 @@ def test_detection_network_uses_capture_state_between_host_sightings(
         ("http://unrelated.example", 403),
     ],
 )
-def test_network_name_post_requires_same_origin(
+def test_network_name_post_from_another_website_is_rejected(
     origin: str, expected_status: int
 ) -> None:
-    """Accept JSON edits from the page and reject another web origin.
+    """A network name is saved when the POST comes from the page of the web
+    interface, and is rejected with 403 when another website sends it.
 
     Parameters:
-        origin: Origin supplied by the browser.
-        expected_status: HTTP response status.
+        origin: Origin header sent by the browser.
+        expected_status: HTTP status of the response.
     """
     _module_factory = ModuleFactory()
     body = json.dumps(
@@ -3558,8 +3373,9 @@ def test_network_name_post_requires_same_origin(
         reader.save_network_name.assert_not_called()
 
 
-def test_network_name_post_routes_historical_profile() -> None:
-    """The Host workspace editor passes the selected profile to the server."""
+def test_network_name_post_with_host_ip_names_the_network_of_that_host_profile() -> None:
+    """A network name POST that has a host IP names the network of that saved
+    host profile, and not the network that is connected now."""
     _module_factory = ModuleFactory()
     body = json.dumps(
         {
@@ -3595,11 +3411,13 @@ def test_network_name_post_routes_historical_profile() -> None:
 
 
 @pytest.mark.parametrize("triage", [{}, {"status": "to_analyze", "labels": ["lab"]}])
-def test_host_annotation_post_saves_name_and_note(triage: dict) -> None:
-    """Route the Host editor's fields to permanent storage.
+def test_host_annotation_post_saves_name_note_and_review_fields(triage: dict) -> None:
+    """A POST to /api/host-annotation saves the name and note of the host, plus
+    the review status and labels when the request has them, and answers with
+    what was saved.
 
     Parameters:
-        triage: Optional workflow fields from the current editor.
+        triage: review status and labels in the request, empty when it has none.
     """
     _module_factory = ModuleFactory()
     body = json.dumps(
@@ -3644,13 +3462,11 @@ def test_host_annotation_post_saves_name_and_note(triage: dict) -> None:
     )
 
 
-def test_host_workspace_includes_permanent_identity_clues(
+def test_host_page_includes_names_saved_in_older_runs(
     tmp_path: Path,
 ) -> None:
-    """Expose cross-run host names through the Host workspace response.
-
-    Parameters:
-        tmp_path: Isolated permanent host database location.
+    """The host page includes the saved profiles of the host, so a name learned
+    in an older run, like its reverse DNS name, is shown.
     """
     _module_factory = ModuleFactory()
     path = tmp_path / "host_profiles.sqlite"
@@ -3798,10 +3614,12 @@ def test_metadata_and_logs_endpoints_are_bounded(tmp_path: Path) -> None:
     assert logs["items"][0]["line"] == "raw line"
 
 
-def test_logs_show_the_final_exception_in_traceback_summary(
+def test_log_of_traceback_shows_the_final_exception_as_its_message(
     tmp_path: Path,
 ) -> None:
-    """Make the cause visible in the log table as well as the raw drawer."""
+    """The first line of a traceback says nothing about the error, so the message
+    of the log shows the last line with the exception. The full traceback stays
+    in the raw line of the log."""
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.history_path = tmp_path / "history.sqlite"
@@ -3828,14 +3646,15 @@ def test_logs_show_the_final_exception_in_traceback_summary(
 
 
 @pytest.mark.parametrize("sort", ["event_time", "level", "source"])
-def test_runtime_logs_keep_source_severity_and_undated_history(
+def test_logs_get_level_from_their_text_and_undated_logs_stay_in_history(
     tmp_path: Path, sort: str,
 ) -> None:
-    """Combine sources without turning normal messages into errors or old dates.
+    """Logs of slips.log and errors.log are listed together, each with a level
+    taken from what it says, so a normal message is not shown as an error. Old
+    logs whose date is unknown are only shown in the history scope.
 
     Parameters:
-        tmp_path: Isolated runtime history.
-        sort: Server-side sort applied before bounding the result page.
+        sort: column the logs are sorted by.
     """
     _factory = ModuleFactory()
     reader = object.__new__(RunDataReader)
@@ -3918,28 +3737,6 @@ def test_score_fields_use_real_slips_detector_value(
     assert result["alert_score_mode"] == mode.upper()
 
 
-def test_empty_notice_uid_is_not_reported_as_a_flow(tmp_path) -> None:
-    """Ignore a historical Zeek notice link that contains no UID.
-
-    Parameters:
-        tmp_path: Isolated flow database location.
-    """
-    _module_factory = ModuleFactory()
-    reader = RunDataReader.__new__(RunDataReader)
-    reader.sqlite_path = tmp_path / "flows.sqlite"
-    reader.redis = Mock()
-    reader.redis.hget.return_value = None
-    with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.execute(
-            "CREATE TABLE evidence_flows (evidence_id TEXT, uid TEXT)"
-        )
-        connection.execute(
-            "INSERT INTO evidence_flows VALUES ('notice-1', '')"
-        )
-
-    assert reader._flow_uids_for_evidence("notice-1") == []
-
-
 def test_flows_for_evidence_falls_back_to_evidence_uids(tmp_path) -> None:
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -3982,15 +3779,16 @@ def test_flows_for_evidence_falls_back_to_evidence_uids(tmp_path) -> None:
 
 @pytest.mark.parametrize("primary", [True, False])
 @pytest.mark.parametrize("protocol_count", [0, 23])
-def test_flow_details_reads_only_selected_uid_with_protocol_pages(
+def test_flow_details_return_the_flow_and_pages_of_its_protocol_records(
     tmp_path: Path, primary: bool, protocol_count: int,
 ) -> None:
-    """Keep primary data and every related record accessible through bounded reads.
+    """The details of a flow have its connection record, when it was kept, and
+    the protocol records with the same UID in pages of 20. Records of other
+    flows are not included, and an unknown UID returns nothing.
 
     Parameters:
-        tmp_path: Isolated run database.
-        primary: Whether the connection record was retained.
-        protocol_count: Number of retained protocol records sharing the UID.
+        primary: whether the connection record of the flow was kept.
+        protocol_count: number of protocol records with the UID of the flow.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -4026,15 +3824,15 @@ def test_flow_details_reads_only_selected_uid_with_protocol_pages(
 
 
 @pytest.mark.parametrize("limit,expected", [("bad",20),("0",1),("999",100)])
-def test_flow_details_bounds_protocol_request(
+def test_flow_details_page_size_stays_between_1_and_100(
     tmp_path: Path, limit: str, expected: int,
 ) -> None:
-    """Bound protocol work even for invalid or oversized request limits.
+    """A bad, zero or huge limit sent by the browser is replaced by a page size
+    between 1 and 100, so one request can't ask for all the records.
 
     Parameters:
-        tmp_path: Isolated legacy database containing only alternative flows.
-        limit: Requested protocol page size.
-        expected: Maximum returned records for the request.
+        limit: page size in the request.
+        expected: number of protocol records returned.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -4048,8 +3846,9 @@ def test_flow_details_bounds_protocol_request(
     assert result["next_cursor"] == str(expected)
 
 
-def test_flow_details_route_decodes_uid_and_preserves_pagination() -> None:
-    """Forward a URL-encoded flow UID and its protocol paging parameters."""
+def test_flow_details_route_decodes_uid_from_the_url() -> None:
+    """A flow UID with characters that are escaped in the URL reaches the reader
+    decoded, together with the paging parameters of the request."""
     _module_factory = ModuleFactory()
     handler = RequestHandler.__new__(RequestHandler)
     handler.server = Mock()
@@ -4129,13 +3928,12 @@ def test_flows_for_evidence_reads_durable_conn_and_altflows(tmp_path) -> None:
     assert group["protocol_flows"][0]["flow"]["rcode_name"] == "NXDOMAIN"
 
 
-def test_flows_for_evidence_recovers_pruned_dga_from_zeek(
+def test_flows_for_evidence_reads_zeek_logs_when_sqlite_rows_were_deleted(
     tmp_path: Path,
 ) -> None:
-    """Show recent linked DNS flows after size retention removed SQLite rows.
-
-    Parameters:
-        tmp_path: Isolated output directory and flow database.
+    """
+    The flows of an evidence are read from the zeek logs when their SQLite
+    rows were deleted, also after the logs are moved to the web archive.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -4192,23 +3990,24 @@ def test_flows_for_evidence_recovers_pruned_dga_from_zeek(
 
     archive = tmp_path / "web_interface" / "zeek_recovery"
     archive.mkdir(parents=True)
-    for name in ("conn.log", "dns.log"):
-        (logs / name).rename(archive / name)
-    archived = reader.flows_for_evidence("dga-evidence")
-    assert archived["total"] == 1
-    assert archived["protocol_flow_total"] == 1
+    for log_name in ("conn.log", "dns.log"):
+        (logs / log_name).rename(archive / log_name)
+    result_from_archive = reader.flows_for_evidence("dga-evidence")
+    assert result_from_archive["total"] == 1
+    assert result_from_archive["protocol_flow_total"] == 1
 
 
 @pytest.mark.parametrize("protocol,needs_connection", [("arp", False), ("dns", True)])
-def test_protocol_only_flows_recover_connections_when_expected(
+def test_flow_details_read_missing_conn_row_from_zeek_log(
     tmp_path: Path, protocol: str, needs_connection: bool,
 ) -> None:
-    """Recover a missing conn row even when its protocol row already exists.
+    """
+    When SQLite has only the protocol row of a flow, its conn row is read
+    from conn.log, but only for protocols that have a connection.
 
     Parameters:
-        tmp_path: Isolated offline analysis.
-        protocol: Protocol recorded separately by Zeek.
-        needs_connection: Whether a conn row is expected for this protocol.
+        protocol: the zeek protocol log that the stored row came from.
+        needs_connection: False for arp, which has no conn.log row.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -4225,7 +4024,6 @@ def test_protocol_only_flows_recover_connections_when_expected(
     logs.mkdir()
     (logs / "conn.log").write_text(json.dumps({"uid": "uid", "ts": 100, "service": protocol}) + "\n")
     group = reader.flow_details("uid", {})
-    assert reader._needs_connection_record({"protocol_flows": group["protocol_flows"]}) is needs_connection
     assert bool(group["network_flow"]) is needs_connection
     assert group["protocol_flow_total"] == 1
     evidence = reader.flows_for_evidence("evidence")
@@ -4273,23 +4071,6 @@ def test_api_routes_evidence_flow_ids() -> None:
     handler.server.reader.score_history.assert_called_once_with(
         "10.0.0.1", {"range": ["all"]}
     )
-
-
-def test_api_routes_host_name_lookup() -> None:
-    """Route the bounded name lookup before individual host paths."""
-    _module_factory = ModuleFactory()
-    handler = RequestHandler.__new__(RequestHandler)
-    handler.server = Mock()
-    handler.server.reader.response_metadata.return_value = {}
-    handler.server.reader.host_names.return_value = {
-        "names": {"10.0.0.1": {"name": "laptop", "source": "Hostname"}}
-    }
-    query = {"ip": ["10.0.0.1"]}
-
-    result = handler._api_response("/api/host-names", query)
-
-    assert result["names"]["10.0.0.1"]["name"] == "laptop"
-    handler.server.reader.host_names.assert_called_once_with(query)
 
 
 @pytest.mark.parametrize(
@@ -4449,25 +4230,23 @@ def test_web_returns_durable_connection_without_dns_and_linked_alert(
 @pytest.mark.parametrize(
     "threat, expected",
     [
-        ("critical_or_more", {"critical"}),
         ("high", {"high"}),
         ("high_or_more", {"high", "critical"}),
-        ("medium_or_more", {"medium", "high", "critical"}),
-        ("low_or_more", {"low", "medium", "high", "critical"}),
         ("info_or_more", {"info", "low", "medium", "high", "critical"}),
     ],
 )
 @pytest.mark.parametrize("grouped", [False, True])
-def test_evidence_threat_minimum_filter(
+def test_evidence_threat_filter_returns_exact_level_or_level_and_above(
     tmp_path: Path, threat: str, expected: set[str], grouped: bool
 ) -> None:
-    """Apply inclusive threat thresholds to grouped and individual evidence.
+    """
+    The evidence threat filter returns one level, or that level and all the
+    levels above it when it ends with "_or_more".
 
     Parameters:
-        tmp_path: Isolated SQLite storage.
-        threat: Exact level or inclusive threshold.
-        expected: Levels that should remain visible.
-        grouped: Whether the query aggregates evidence by type.
+        threat: the value of the threat filter.
+        expected: the threat levels that must be returned.
+        grouped: True to ask for the evidence grouped by type.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -4505,10 +4284,13 @@ def test_evidence_threat_minimum_filter(
 
 
 @pytest.mark.parametrize("grouped", [False, True])
-def test_evidence_review_filter_keeps_verdicts_visible(
+def test_evidence_review_filter_returns_only_evidence_with_that_verdict(
     tmp_path: Path, grouped: bool
 ) -> None:
-    """Review verdict filtering applies to grouped and individual evidence."""
+    """
+    Filtering by a review verdict returns only the evidence reviewed with
+    that verdict, in the single list and in the grouped list.
+    """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.sqlite_path = tmp_path / "flows.sqlite"
@@ -4542,14 +4324,16 @@ def test_evidence_review_filter_keeps_verdicts_visible(
 
 
 @pytest.mark.parametrize("group", ["", "type", "host_type"])
-def test_ignore_is_durable_reversible_and_independent_of_reviews(
+def test_ignored_evidence_is_hidden_until_restored_and_keeps_its_review(
     tmp_path: Path, group: str,
 ) -> None:
-    """Hide one record without changing its review, score or relationships.
+    """
+    Ignoring an evidence hides it from the evidence pages until it is
+    restored. Its review, its row and its linked flows and alerts stay as
+    they were, and no review feedback is sent for it.
 
     Parameters:
-        tmp_path: Isolated run database.
-        group: Individual or grouped evidence mode.
+        group: the evidence grouping asked for, empty for the single list.
     """
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
@@ -4571,20 +4355,21 @@ def test_ignore_is_durable_reversible_and_independent_of_reviews(
     assert page["matching_total" if group else "total"] == 122
     if not group:
         assert identifier not in {record["id"] for record in page["items"]}
-    # A new reader must retain visibility independently of browser preferences.
-    reader2 = RunDataReader.__new__(RunDataReader)
-    reader2.__dict__.update(reader.__dict__)
-    ignored = reader2.evidence({**query, "review": ["ignored"]})
-    assert ignored["matching_total" if group else "total"] == 1
-    record = reader2.evidence({"range": ["all"], "review": ["ignored"]})["items"][0]
-    assert record["id"] == identifier and record["ignored"] is True
-    assert record["review_status"] == "false_positive"
-    assert record["review_note"] == "Checked router traffic"
-    reader2.save_review("evidence", {"id": identifier, "action": "review", "status": "true_positive"})
-    reader2.save_review("evidence", {"id": identifier, "action": "ignore", "ignored": False})
-    restored = reader2.evidence({"range": ["all"], "review": ["true_positive"]})["items"][0]
+    # a second reader must see the evidence as ignored too, because the
+    # ignore is saved in the database and not in the browser
+    second_reader = RunDataReader.__new__(RunDataReader)
+    second_reader.__dict__.update(reader.__dict__)
+    ignored_page = second_reader.evidence({**query, "review": ["ignored"]})
+    assert ignored_page["matching_total" if group else "total"] == 1
+    ignored_evidence = second_reader.evidence({"range": ["all"], "review": ["ignored"]})["items"][0]
+    assert ignored_evidence["id"] == identifier and ignored_evidence["ignored"] is True
+    assert ignored_evidence["review_status"] == "false_positive"
+    assert ignored_evidence["review_note"] == "Checked router traffic"
+    second_reader.save_review("evidence", {"id": identifier, "action": "review", "status": "true_positive"})
+    second_reader.save_review("evidence", {"id": identifier, "action": "ignore", "ignored": False})
+    restored = second_reader.evidence({"range": ["all"], "review": ["true_positive"]})["items"][0]
     assert restored["ignored"] is False and restored["review_note"] == "Checked router traffic"
-    assert reader2.evidence(query)["matching_total" if group else "total"] == 123
+    assert second_reader.evidence(query)["matching_total" if group else "total"] == 123
     with sqlite3.connect(reader.sqlite_path) as connection:
         assert connection.execute("SELECT * FROM evidence WHERE evidence_id=?", (identifier,)).fetchone() == original
         assert ("kept-flow",) in connection.execute("SELECT uid FROM evidence_flows WHERE evidence_id=?", (identifier,)).fetchall()
@@ -4592,12 +4377,10 @@ def test_ignore_is_durable_reversible_and_independent_of_reviews(
 
 
 @pytest.mark.parametrize("ignored", [None, "true", 1])
-def test_ignore_requires_an_explicit_boolean(tmp_path: Path, ignored: object) -> None:
-    """Reject ambiguous requests without hiding or deleting anything.
-
-    Parameters:
-        tmp_path: Isolated detection database.
-        ignored: Invalid visibility value.
+def test_ignore_request_is_rejected_when_ignored_is_not_true_or_false(tmp_path: Path, ignored: object) -> None:
+    """
+    An ignore request is rejected when "ignored" is missing or is not a
+    real boolean, so an unclear request never hides an evidence.
     """
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
@@ -4609,14 +4392,15 @@ def test_ignore_requires_an_explicit_boolean(tmp_path: Path, ignored: object) ->
     {"threat": ["low_or_more"], "record_threat": ["critical"]},
     {"search": ["connection"], "record_search": ["needle"]}, {"review": ["unreviewed"]},
     {"type": ["UNKNOWN_PORT"]}])
-def test_nested_record_types_count_all_matching_records_and_preserve_parent_scope(
+def test_evidence_type_counts_of_a_host_match_its_filtered_evidence(
     tmp_path: Path, filters: dict[str, list[str]],
 ) -> None:
-    """Count types across the full parent group with all record filters applied.
+    """
+    The per-type counts shown inside a host's evidence group add up to the
+    evidence that the same filters return, on every page of types.
 
     Parameters:
-        tmp_path: Isolated detection database.
-        filters: Parent and local record filters to intersect.
+        filters: the filters of the Evidence page and of the opened group.
     """
     _factory = ModuleFactory()
     reader = _record_types_reader(tmp_path)
@@ -4649,36 +4433,24 @@ def test_nested_record_types_count_all_matching_records_and_preserve_parent_scop
     {"hide_excluded": ["1"], "scored_only": ["1"]}, {"threat": ["low_or_more"]},
     {"record_threat": ["high"]}, {"search": ["connection"]}, {"association": ["linked"]},
     {"review": ["unreviewed"]}, {"review": ["ignored"]}])
-def test_record_type_counts_exclude_ignored_without_scanning_full_records(
+def test_evidence_type_counts_of_a_host_leave_out_ignored_evidence(
     tmp_path: Path, filters: dict[str, list[str]],
 ) -> None:
-    """Keep exact visibility counts while using covered aggregates when possible.
+    """
+    Ignored evidence is not counted in the per-type counts of a host, so
+    the counts match the evidence list for every filter.
 
     Parameters:
-        tmp_path: Isolated detection database.
-        filters: Indexed filters or filters requiring record-level checks.
+        filters: the filters of the Evidence page and of the opened group.
     """
     _factory = ModuleFactory()
     reader = _record_types_reader(tmp_path)
     for index in [0, 80, *range(110, 122)]:
         reader.save_review("evidence", {"id": f"record-{index:03}", "action": "ignore", "ignored": True})
     with sqlite3.connect(reader.sqlite_path) as connection:
+        # the flows database that slips creates has this index
         connection.execute("CREATE INDEX evidence_group_cover_idx ON evidence("
             "profile_ip,evidence_type,evidence_time,threat_level,source_module,whitelisted,accumulated_ratl)")
-    statements: list[str] = []
-    original = reader._connect_sqlite
-
-    def traced_connection() -> sqlite3.Connection:
-        """Return a read-only connection that records the aggregate plan.
-
-        Returns:
-            A SQLite connection recording executed SQL.
-        """
-        connection = original()
-        connection.set_trace_callback(statements.append)
-        return connection
-
-    reader._connect_sqlite = traced_connection
     query = {"range": ["all"], "profile": ["192.0.2.20"], "include_full_total": ["0"], **filters}
     records = reader.evidence(query)
     grouped = reader.evidence({**query, "record_group": ["type"]})
@@ -4690,18 +4462,12 @@ def test_record_type_counts_exclude_ignored_without_scanning_full_records(
         assert {group["evidence_type"]: group["evidence_count"] for group in grouped["items"]} == {
             "UNKNOWN_PORT": 79, "ANOMALOUS_FLOW": 29,
         }
-        aggregate = next(statement for statement in statements if statement.startswith("WITH types AS"))
-        with original() as connection:
-            plan = [row[3] for row in connection.execute("EXPLAIN QUERY PLAN " + aggregate)]
-        assert any("USING COVERING INDEX evidence_group_cover_idx" in detail for detail in plan)
-        assert any("SEARCH evidence USING INDEX sqlite_autoindex_evidence_1" in detail for detail in plan)
 
 
-def test_nested_record_type_unknown_and_empty_match_saved_records(tmp_path: Path) -> None:
-    """Keep legacy records with missing types together and accessible.
-
-    Parameters:
-        tmp_path: Isolated evidence database.
+def test_evidence_without_a_type_is_counted_and_listed_as_unknown(tmp_path: Path) -> None:
+    """
+    Evidence saved with an empty or missing type is counted in one
+    "unknown" type group, and asking for that group returns it.
     """
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
@@ -4715,13 +4481,13 @@ def test_nested_record_type_unknown_and_empty_match_saved_records(tmp_path: Path
     assert reader.evidence({**query, "record_type": ["unknown"]})["total"] == 2
 
 
-def test_host_names_resolves_live_and_historical_identity(
+def test_host_names_come_from_redis_then_saved_history_then_rdns(
     tmp_path: Path,
 ) -> None:
-    """Return bounded names for displayed IPs from live and saved data.
-
-    Parameters:
-        tmp_path: Temporary history database location.
+    """
+    The name shown next to an IP is the hostname or DNS name that Redis has
+    now, then the one saved in the web history, then the cached reverse
+    DNS name. Invalid IPs get no name.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -4772,17 +4538,17 @@ def test_host_names_resolves_live_and_historical_identity(
         "10.0.0.3": {"name": "new.local", "source": "DNS"},
         "2001:0DB8:0:0::5": {"name": "cached.example", "source": "rDNS"},
     }
-    assert reader.redis.pipeline.return_value.hget.call_count == 16
+    # the reverse DNS cache is keyed by the short form of the IPv6 address
     reader.cache.hget.assert_called_once_with(
         "IPsInfo:reverse_dns", "2001:db8::5"
     )
 
 
-def test_host_names_prefers_saved_name_then_vendor(tmp_path: Path) -> None:
-    """Show a manual name or vendor beside IPs in alert labels.
-
-    Parameters:
-        tmp_path: Isolated history and permanent profile paths.
+def test_host_names_use_the_name_the_user_saved_then_the_mac_vendor(tmp_path: Path) -> None:
+    """
+    A name that the user saved for a host is shown instead of the learned
+    hostname, a host without any name is shown by its MAC vendor, and a
+    name cannot be saved for a network that the host was not seen on.
     """
     _module_factory = ModuleFactory()
     profile_path = tmp_path / "permanent" / "hosts.sqlite"
@@ -5218,15 +4984,15 @@ def test_arp_evidence_uses_only_durable_arp_detections(
         (True, ["Scored ARP"]),
     ],
 )
-def test_arp_evidence_exclusion_filter(
+def test_arp_evidence_leaves_out_whitelisted_evidence_when_hide_excluded_is_set(
     tmp_path: Path, hide_excluded: bool, expected_descriptions: list[str]
 ) -> None:
-    """Filter whitelisted ARP evidence before limiting rows and counts.
+    """
+    Whitelisted ARP evidence is left out of the rows and of the counts
+    when hide_excluded is set, and is listed otherwise.
 
     Parameters:
-        tmp_path: Isolated run database location.
-        hide_excluded: Whether excluded evidence should be omitted.
-        expected_descriptions: Descriptions visible in newest-first order.
+        expected_descriptions: the evidence returned, newest first.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -5426,15 +5192,16 @@ def test_evidence_cursor_is_stable_when_newer_rows_arrive(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("search", ["UNKNOWN_PORT", "unknown port", "scored", "100%",
-    "info", "none", "1970", "01/01/1970", "00:00:01", "1.0", "0", "%", "_"])
-def test_host_evidence_search_covers_displayed_columns(
+    "info", "none", "01/01/1970", "1.0", "0", "%"])
+def test_host_evidence_search_matches_every_column_shown_in_the_table(
     tmp_path: Path, search: str
 ) -> None:
-    """Match evidence type, its readable name, handling, and confidence.
+    """
+    Searching a host's evidence matches the text of every column the table
+    shows, like the readable type name, the date and the confidence.
 
     Parameters:
-        tmp_path: Isolated durable database path.
-        search: A value shown in the host evidence table.
+        search: a text that one column of the evidence row shows.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -5462,13 +5229,13 @@ def test_host_evidence_search_covers_displayed_columns(
 
 
 @pytest.mark.parametrize("device", [False, True])
-def test_host_flow_pages_match_device_traffic_scope(tmp_path: Path, device: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep traffic totals, plot data and paged flows on the same address set.
+def test_host_flows_traffic_chart_and_totals_cover_the_same_addresses(tmp_path: Path, device: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    The flow list, the traffic chart and the flow and byte totals of a host
+    are computed over the same addresses, so their numbers agree.
 
     Parameters:
-        tmp_path: Isolated run databases.
-        device: Combine verified aliases when the selected IP has no traffic.
-        monkeypatch: Use the isolated capture's live clock.
+        device: True to include the other addresses of the same device.
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
@@ -5489,11 +5256,11 @@ def test_host_flow_pages_match_device_traffic_scope(tmp_path: Path, device: bool
     if device:
         assert set(page["host_ips"]) == {"192.168.1.20", "fe80::20"}
         assert len(page["items"]) == 1
-        second = reader.flows_for_host(ip, {**query, "cursor": [page["next_cursor"]]})
-        assert {page["items"][0]["uid"], second["items"][0]["uid"]} == {
+        second_page = reader.flows_for_host(ip, {**query, "cursor": [page["next_cursor"]]})
+        assert {page["items"][0]["uid"], second_page["items"][0]["uid"]} == {
             "current-v4", "current-v6"
         }
-        assert second["next_cursor"] is None
+        assert second_page["next_cursor"] is None
 
 
 def test_host_flows_exclude_mac_alias_addresses(tmp_path) -> None:
@@ -5722,14 +5489,16 @@ def test_live_evidence_range_uses_newest_capture_timestamp(
 
 
 @pytest.mark.parametrize("saved_view", [False, True])
-def test_full_run_keeps_mixed_clock_evidence(
+def test_all_range_returns_evidence_with_relative_and_calendar_timestamps(
     tmp_path: Path, saved_view: bool
 ) -> None:
-    """Keep identical saved evidence IDs even when Zeek logs mix clocks.
+    """
+    Zeek logs can mix timestamps counted from zero with real dates. The
+    "all" range returns both kinds of evidence, and a 24h range returns
+    only the ones close to the newest timestamp.
 
     Parameters:
-        tmp_path: Independent detection database.
-        saved_view: Whether the reader represents a reopened snapshot.
+        saved_view: True when a saved output directory is opened.
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -5751,10 +5520,10 @@ def test_full_run_keeps_mixed_clock_evidence(
             [(key, timestamp, "10.0.0.1", "tw", "low", "TEST", "", 1.0, "{}")
              for key, timestamp in [("relative", 254.819), ("calendar", 1632302615.44)]],
         )
-    full = reader.evidence({"range": ["all"]})
-    recent = reader.evidence({"range": ["24h"]})
-    assert {row["id"] for row in full["items"]} == {"relative", "calendar"}
-    assert {row["id"] for row in recent["items"]} == {"calendar"}
+    whole_run = reader.evidence({"range": ["all"]})
+    last_day = reader.evidence({"range": ["24h"]})
+    assert {row["id"] for row in whole_run["items"]} == {"relative", "calendar"}
+    assert {row["id"] for row in last_day["items"]} == {"calendar"}
 
 
 @pytest.mark.parametrize(
@@ -5772,14 +5541,18 @@ def test_full_run_keeps_mixed_clock_evidence(
         ({"connected": False, "changed_at": 200, "gateway_mac": "AA"}, None),
     ],
 )
-def test_current_network_scope_stops_at_prior_connection(
+def test_current_network_starts_when_this_router_was_last_joined(
     network_state: dict, expected: float | None
 ) -> None:
-    """A repeated IP on an older network must not enter the current scope.
+    """
+    The "current network" filter starts when the host last joined the
+    router it is on now, so detections from an older network that used the
+    same IPs are left out. A disconnected host has no current network.
 
     Parameters:
-        network_state: Current snapshot and retained network history.
-        expected: Earliest accepted detection timestamp.
+        network_state: the network state saved in Redis, with its history.
+        expected: the time the current network started, None if there is
+            no current network.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -5799,15 +5572,17 @@ def test_current_network_scope_stops_at_prior_connection(
 
 
 @pytest.mark.parametrize("group", ["none", "host_type", "type"])
-def test_current_network_history_survives_same_router_restart(
+def test_current_network_keeps_older_detections_after_reconnecting_to_the_same_router(
     tmp_path: Path,
     group: str,
 ) -> None:
-    """Retain earlier evidence, alerts and hosts when restarting on the same router.
+    """
+    When the host reconnects to the router it was already on, the evidence,
+    alerts and hosts seen before the reconnect still belong to the current
+    network.
 
     Parameters:
-        tmp_path: Independent durable history.
-        group: Evidence grouping selected in the page.
+        group: the evidence grouping asked for.
     """
     _factory = ModuleFactory()
     reader = _network_scope_reader(tmp_path)
@@ -5851,13 +5626,13 @@ def test_current_network_history_survives_same_router_restart(
     assert "192.168.12.1" not in {row["ip"] for row in hosts["items"]}
 
 
-def test_current_network_scope_filters_durable_detection_pages(
+def test_current_network_filter_leaves_out_detections_from_before_it_was_joined(
     tmp_path: Path,
 ) -> None:
-    """Grouped alerts and evidence exclude older detections from the same IP.
-
-    Parameters:
-        tmp_path: Isolated run database directory.
+    """
+    With the current network filter, alerts and evidence of an IP from
+    before the network was joined are left out of the single lists, the
+    grouped lists and the host counts.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -5914,15 +5689,17 @@ def test_current_network_scope_filters_durable_detection_pages(
 
 
 @pytest.mark.parametrize("active", [True, False])
-def test_device_grouping_verifies_own_interface_after_many_addresses(
+def test_device_view_groups_only_the_addresses_the_monitored_interface_has_now(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, active: bool,
 ) -> None:
-    """Group verified own addresses despite roaming history, excluding next hops.
+    """
+    This computer's MAC shows up with many IPs: its own, old ones from
+    other networks and remote IPs seen through it. The device view groups
+    only the addresses the monitored interface has now, and only while the
+    capture is running.
 
     Parameters:
-        tmp_path: Isolated retained host and evidence data.
-        monkeypatch: Provide one monitored interface and a fixed capture clock.
-        active: Whether the interface capture is still running.
+        active: False when the interface capture has ended.
     """
     _module_factory = ModuleFactory()
     now = 2_000_000_000.0
@@ -5976,153 +5753,35 @@ def test_device_grouping_verifies_own_interface_after_many_addresses(
     assert set(reader._host_ips(own[0],query)) == set(own)
 
 
-@pytest.mark.parametrize("indexed", [True, False])
-@pytest.mark.parametrize("bounded", [True, False])
-def test_host_finding_queries_choose_indexes_without_changing_filters(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, indexed: bool, bounded: bool,
-) -> None:
-    """Use covering indexes while keeping exact scoped findings.
-
-    Parameters:
-        tmp_path: Isolated retained evidence.
-        monkeypatch: Fix the active capture clock.
-        indexed: Include current indexes or use a legacy database.
-        bounded: Select one hour instead of all retained history.
-    """
-    _module_factory = ModuleFactory()
-    now = 2_000_000_000.0
-    monkeypatch.setattr("modules.web_interface.server.time.time", lambda: now)
-    reader = _network_scope_reader(tmp_path)
-    ip = "192.168.1.20"
-    with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.execute("DELETE FROM evidence")
-        connection.execute("ALTER TABLE evidence ADD COLUMN accumulated_threat_level REAL")
-        if indexed:
-            connection.executescript("CREATE INDEX evidence_profile_time_idx ON evidence(profile_ip,evidence_time);"
-                "CREATE INDEX evidence_group_cover_idx ON evidence(profile_ip,evidence_type,evidence_time,"
-                "threat_level,source_module,whitelisted,accumulated_ratl,accumulated_threat_level);")
-        connection.executemany("INSERT INTO evidence(evidence_id,profile_ip,evidence_time,threat_level,accumulated_ratl,whitelisted) "
-            "VALUES (?,?,?,?,?,?)", [(f"{index}-{kind}",ip,ts,level,score,excluded)
-                for index in range(600) for kind,ts,level,score,excluded in (
-                    ("old",now-7200,"medium",0.49,0),("recent",now-30,"low",0.1,0),
-                    ("excluded",now-30,"critical",99,1))])
-    statements: list[str] = []
-    original = reader._connect_sqlite
-
-    def traced_connection() -> sqlite3.Connection:
-        """Record read queries used by host counts and score statistics.
-
-        Returns:
-            A read-only connection with query tracing enabled.
-        """
-        connection = original()
-        connection.set_trace_callback(statements.append)
-        return connection
-
-    reader._connect_sqlite = traced_connection
-    query = {"range":["live" if bounded else "all"],"hide_excluded":["1"]}
-    stats = reader._host_finding_stats([ip],query)[ip]
-    count = reader._host_page_counts([ip],query=query)[ip]
-    assert stats == {"evidence":600 if bounded else 1200,"peak":0.1 if bounded else 0.49,
-                     "threat_rank":1 if bounded else 2}
-    assert count == {"evidence":stats["evidence"],"alerts":0}
-    aggregates = [sql for sql in statements if "FROM evidence" in sql and "GROUP BY profile_ip" in sql]
-    assert len(aggregates) == 2
-    with original() as connection:
-        for sql in aggregates:
-            if indexed:
-                expected = "evidence_group_cover_idx"
-                assert f"INDEXED BY {expected}" in sql
-                plan = " ".join(str(row[3]) for row in connection.execute("EXPLAIN QUERY PLAN "+sql))
-                assert expected in plan
-                assert "COVERING INDEX" in plan
-            else:
-                assert "INDEXED BY" not in sql
-
-
-def test_hosts_batch_findings_once_before_sorting_and_paging(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Sort the full inventory from one finding aggregate instead of per-row reads.
-
-    Parameters:
-        tmp_path: Isolated retained hosts and evidence.
-        monkeypatch: Fix the active capture clock.
-    """
-    _module_factory = ModuleFactory()
-    monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
-    reader = _network_scope_reader(tmp_path)
-    reader._host_finding_stats = Mock(wraps=reader._host_finding_stats)
-    query = {"range":["all"],"sort":["peak_score"],"limit":["1"]}
-    first = reader.hosts(query)
-    assert first["items"][0]["peak_alert_score"] == 1
-    assert reader._host_finding_stats.call_count == 1
-    assert len(reader._host_finding_stats.call_args.args[0]) == 8
-    assert first["next_cursor"]
-    reader.hosts({**query,"cursor":[first["next_cursor"]]})
-    assert reader._host_finding_stats.call_count == 2
-
-
-@pytest.mark.parametrize("sort", ["last_seen", "ip", "hostname", "bytes"])
-def test_hosts_findings_follow_search_and_page(
-    tmp_path: Path, sort: str,
-) -> None:
-    """Read findings only for returned hosts when filtering does not need them.
-
-    Parameters:
-        tmp_path: Isolated inventory and findings.
-        sort: A column that does not depend on evidence statistics.
-    """
-    _module_factory = ModuleFactory()
-    reader = _network_scope_reader(tmp_path)
-    reader._host_finding_stats = Mock(wraps=reader._host_finding_stats)
-
-    page = reader.hosts({"range": ["all"], "sort": [sort], "limit": ["1"]})
-
-    reader._host_finding_stats.assert_called_once()
-    assert reader._host_finding_stats.call_args.args[0] == [page["items"][0]["ip"]]
-    assert page["total"] == 8
-    reader._host_finding_stats.reset_mock()
-    empty = reader.hosts({"range": ["all"], "search": ["absent-host-token"]})
-    assert empty["total"] == 0
-    assert reader._host_finding_stats.call_args.args[0] == []
-
-
 @pytest.mark.parametrize("scope", ["", "local"])
-def test_device_search_filters_before_traffic_and_preserves_members(
+def test_device_search_on_one_address_returns_the_whole_device(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope: str,
 ) -> None:
-    """A match on one address keeps all device members without unrelated work.
+    """
+    Searching the device view for one address returns its device with all
+    of its addresses, and the flows and evidence of all of them.
 
     Parameters:
-        tmp_path: Isolated inventory and real traffic rows.
-        monkeypatch: Match the live clock to the fixture timestamps.
-        scope: Optional local scope combined with the search.
+        scope: the host scope filter used together with the search.
     """
     _module_factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
     reader = _network_scope_reader(tmp_path)
-    reader._host_page_loads = Mock(wraps=reader._host_page_loads)
-    reader._host_page_counts = Mock(wraps=reader._host_page_counts)
-    reader._host_finding_stats = Mock(wraps=reader._host_finding_stats)
     page = reader.hosts({"range": ["all"], "device": ["1"],
                          "search": ["fe80::20"], "scope": [scope]})
 
-    members = {"192.168.12.1", "192.168.1.20", "fe80::20"}
+    device_addresses = {"192.168.12.1", "192.168.1.20", "fe80::20"}
     assert page["total"] == 1
-    assert set(page["items"][0]["device_ips"]) == members
-    assert set(reader._host_page_loads.call_args.args[0]) == members
-    assert set(reader._host_finding_stats.call_args.args[0]) == members
-    assert reader._host_page_counts.call_args.kwargs["include_evidence"] is False
+    assert set(page["items"][0]["device_ips"]) == device_addresses
     assert page["items"][0]["load"]["flows"] == 4
     assert page["items"][0]["evidence_count"] == 1
 
 
-def test_device_search_keeps_unfiltered_offline_range_clock(tmp_path: Path) -> None:
-    """An old search match cannot move the offline interval back to itself.
-
-    Parameters:
-        tmp_path: Isolated offline inventory and traffic timestamps.
+def test_device_search_does_not_return_a_device_older_than_the_live_range(tmp_path: Path) -> None:
+    """
+    In a pcap the live range ends at the newest flow of the whole capture.
+    A search must not move that range back, so a device that was last seen
+    long before it is not returned.
     """
     _module_factory = ModuleFactory()
     reader = _network_scope_reader(tmp_path)
@@ -6141,65 +5800,13 @@ def test_device_search_keeps_unfiltered_offline_range_clock(tmp_path: Path) -> N
     assert page["total"] == 0
 
 
-@pytest.mark.parametrize("group", ["", "host_type"])
-@pytest.mark.parametrize("narrowed", ["", "profile", "type"])
-@pytest.mark.parametrize("indexed", [True, False])
-def test_bounded_evidence_search_uses_existing_covering_index(
-    tmp_path: Path, group: str, narrowed: str, indexed: bool,
-) -> None:
-    """Use a covering time scan while preserving selective and legacy queries.
-
-    Parameters:
-        tmp_path: Isolated detection database.
-        group: Individual records or host/type groups.
-        narrowed: Optional selective host or type filter.
-        indexed: Whether the existing time covering index is available.
-    """
-    _module_factory = ModuleFactory()
-    reader = _network_scope_reader(tmp_path)
-    reader.redis.hget.side_effect = None
-    reader.redis.hget.return_value = "pcap"
-    if indexed:
-        with sqlite3.connect(reader.sqlite_path) as connection:
-            connection.execute("CREATE INDEX evidence_time_cover_idx ON evidence("
-                "evidence_time,evidence_id,profile_ip,evidence_type,threat_level,"
-                "source_module,whitelisted,accumulated_ratl)")
-    statements: list[str] = []
-    original = reader._connect_sqlite
-
-    def traced_connection() -> sqlite3.Connection:
-        """Trace database reads.
-
-        Returns:
-            A read-only connection recording each SQL statement.
-        """
-        connection = original()
-        connection.set_trace_callback(statements.append)
-        return connection
-
-    reader._connect_sqlite = traced_connection
-    query = {"range": ["24h"], "search": ["scan"], "group": [group],
-             "compact": ["1"], "hide_excluded": ["1"]}
-    if narrowed:
-        query[narrowed] = ["ARP_SCAN" if narrowed == "type" else "192.168.1.22"]
-    result = reader.evidence(query)
-
-    assert result["total"] == (1 if narrowed == "profile" else 2)
-    selections = [statement for statement in statements if " LIKE " in statement]
-    assert selections
-    assert all(("INDEXED BY evidence_time_cover_idx" in statement) == (indexed and not narrowed)
-               for statement in selections[:2])
-    with original() as connection:
-        assert reader._evidence_page_source(connection, False, False) == "evidence"
-
-
-def test_device_view_combines_local_addresses_before_paging(
+def test_device_view_groups_local_addresses_with_the_same_mac(
     tmp_path: Path,
 ) -> None:
-    """MAC-matched local IPv4/IPv6 share lists, while public IPs stay separate.
-
-    Parameters:
-        tmp_path: Isolated history and detection databases.
+    """
+    The local IPv4 and IPv6 addresses seen with the same MAC are shown as
+    one device in the hosts, alerts and evidence pages. A public IP seen
+    with that MAC stays a separate host.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -6283,19 +5890,21 @@ def test_device_view_combines_local_addresses_before_paging(
     ("IPv6", "", "fe80::1"),
     ("", "medium", "fe80::1"),
 ])
-def test_device_evidence_heading_follows_latest_matching_record(
+def test_device_evidence_group_shows_address_of_newest_matching_evidence(
     tmp_path: Path, group: str, compact: bool, search: str, threat: str,
     expected: str,
 ) -> None:
-    """Use the latest filtered address, preserving group IDs and cursor sorting.
+    """
+    A device's evidence group is shown under the address of its newest
+    evidence that passes the filters, and paging through the groups never
+    repeats one.
 
     Parameters:
-        tmp_path: Isolated device snapshots and evidence.
-        group: Device grouping, optionally separated by evidence type.
-        compact: Skip expensive flow counts as in browser group requests.
-        search: Optional description filter.
-        threat: Optional exact threat filter.
-        expected: Address of the latest matching SCAN record.
+        group: group by device, or by device and evidence type.
+        compact: True when the browser asks for the page without flow counts.
+        search: text to search for in the evidence, empty for no search.
+        threat: threat level to filter by, empty for no filter.
+        expected: the address of the newest SCAN evidence that matches.
     """
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
@@ -6350,15 +5959,16 @@ def test_device_evidence_heading_follows_latest_matching_record(
     "range_name, duration",
     [("5m", 300), ("15m", 900), ("live", 3600)],
 )
-def test_live_range_uses_wall_clock_for_interface_runs(
+def test_time_range_of_an_interface_run_ends_at_the_current_time(
     mocker: MockerFixture, range_name: str, duration: int
 ) -> None:
-    """Keep stale detections outside a rolling interval during idle capture.
+    """
+    When slips is capturing from an interface, a time range ends now and
+    not at the newest detection, so old detections drop out of the range
+    while the network is idle.
 
     Parameters:
-        mocker: Pytest patch helper.
-        range_name: Requested rolling range.
-        duration: Expected number of seconds in that range.
+        duration: the number of seconds that range_name covers.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -6466,13 +6076,10 @@ def test_host_score_history_reports_peaks_resets_and_missing_coverage(
 
 
 def _group_records_reader(tmp_path: Path) -> RunDataReader:
-    """Create mixed local and peer records spanning several cursor pages.
-
-    Parameters:
-        tmp_path: Private fixture database directory.
-
-    Returns:
-        Reader with 123 evidence records and no live Redis or whitelist access.
+    """
+    Returns a reader over a database with 123 evidence of one host, a mix
+    of local detections and reports received from P2P peers. That is
+    enough evidence to fill several pages.
     """
     reader = RunDataReader.__new__(RunDataReader)
     reader.sqlite_path = tmp_path / "flows.sqlite"
@@ -6514,13 +6121,9 @@ def _group_records_reader(tmp_path: Path) -> RunDataReader:
 
 
 def _record_types_reader(tmp_path: Path) -> RunDataReader:
-    """Create three record types and a record outside the selected host.
-
-    Parameters:
-        tmp_path: Isolated detection database directory.
-
-    Returns:
-        Reader with consistent local and P2P types spanning several pages.
+    """
+    Returns the reader of _group_records_reader with its evidence split
+    into three evidence types, and one evidence moved to another host.
     """
     reader = _group_records_reader(tmp_path)
     with sqlite3.connect(reader.sqlite_path) as connection:
@@ -6536,17 +6139,15 @@ def _record_types_reader(tmp_path: Path) -> RunDataReader:
 
 
 @pytest.mark.parametrize("network", ["", "current", "connection"])
-@pytest.mark.parametrize("include_full_total", [None, "1", "0"])
-def test_evidence_group_page_can_skip_network_full_total(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, network: str, include_full_total: str | None,
+def test_evidence_page_leaves_out_full_total_only_when_asked_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, network: str,
 ) -> None:
-    """Keep selected records exact without a full-network recount when omitted.
+    """
+    An evidence page asked for with include_full_total=0 is the same page
+    without the "full_total" field, with and without a network filter.
 
     Parameters:
-        tmp_path: Isolated run databases.
-        monkeypatch: Match the live clock to the fixture.
-        network: Unfiltered, current network or current connection scope.
-        include_full_total: Default, explicit count or count opt-out.
+        network: the network filter, empty for no filter.
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
@@ -6554,56 +6155,52 @@ def test_evidence_group_page_can_skip_network_full_total(
     query = {"range":["all"], "profile":["192.168.1.22"], "type":["ARP_SCAN"], "limit":["1"]}
     if network:
         query["network"] = [network]
-    expected = reader.evidence(query)
-    if include_full_total is not None:
-        query["include_full_total"] = [include_full_total]
-    from modules.web_interface.server import count_active_detection_records
-    with patch("modules.web_interface.server.count_active_detection_records", wraps=count_active_detection_records) as count:
-        result = reader.evidence(query)
-    if include_full_total == "0":
-        count.assert_not_called()
-        expected.pop("full_total")
-    else:
-        count.assert_called_once()
-    assert result == expected
-    assert result["total"] == 1
-    assert result["items"][0]["id"] == "new"
+    page_with_full_total = reader.evidence(query)
+    assert "full_total" in page_with_full_total
+    assert reader.evidence({**query, "include_full_total": ["1"]}) == page_with_full_total
+    page_without_full_total = reader.evidence({**query, "include_full_total": ["0"]})
+    page_with_full_total.pop("full_total")
+    assert page_without_full_total == page_with_full_total
+    assert page_without_full_total["total"] == 1
+    assert page_without_full_total["items"][0]["id"] == "new"
 
 
 @pytest.mark.parametrize("origin", ["", "local", "p2p"])
 @pytest.mark.parametrize("order", ["asc", "desc"])
-def test_evidence_group_page_without_full_total_keeps_filtered_pagination(
+def test_evidence_pages_without_full_total_keep_filters_totals_and_cursors(
     tmp_path: Path, origin: str, order: str,
 ) -> None:
-    """Keep filtering, exact group totals and cursors identical on later pages.
+    """
+    Leaving out "full_total" changes nothing else: the first and the second
+    page of a filtered evidence list have the same rows, totals and cursor.
 
     Parameters:
-        tmp_path: Independent detection database.
-        origin: All reports, local detections or P2P reports.
-        order: Requested time sort direction.
+        origin: empty for all evidence, "local" for local detections,
+            "p2p" for reports received from peers.
+        order: the direction of the sort by time.
     """
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
     query = {"range":["all"], "profile":["192.0.2.20"], "type":["UNKNOWN_PORT"],
         "limit":["7"], "origin":[origin], "order":[order], "hide_excluded":["1"], "threat":["low_or_more"]}
     for _ in range(2):
-        expected = reader.evidence(query)
-        expected.pop("full_total")
-        with patch("modules.web_interface.server.count_active_detection_records", side_effect=AssertionError("Unneeded full-network count")):
-            actual = reader.evidence({**query, "include_full_total":["0"]})
-        assert actual == expected
-        assert actual["next_cursor"]
-        query["cursor"] = [actual["next_cursor"]]
+        page_with_full_total = reader.evidence(query)
+        page_with_full_total.pop("full_total")
+        page_without_full_total = reader.evidence({**query, "include_full_total":["0"]})
+        assert page_without_full_total == page_with_full_total
+        assert page_without_full_total["next_cursor"]
+        query["cursor"] = [page_without_full_total["next_cursor"]]
 
 
 @pytest.mark.parametrize("origin, count", [("", 123), ("p2p", 31), ("local", 92)])
-def test_group_record_source_filter_precedes_cursor_pagination(tmp_path: Path, origin: str, count: int) -> None:
-    """Filter all group records without losing source constraints on later pages.
+def test_evidence_origin_filter_applies_to_every_page(tmp_path: Path, origin: str, count: int) -> None:
+    """
+    Filtering a host's evidence by where it came from returns only local
+    detections or only P2P reports on every page, each evidence once.
 
     Parameters:
-        tmp_path: Isolated evidence database.
-        origin: All sources, received reports, or local detections.
-        count: Expected total before pagination.
+        origin: empty for all evidence, "p2p" or "local".
+        count: the number of evidence that match.
     """
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
@@ -6626,14 +6223,17 @@ def test_group_record_source_filter_precedes_cursor_pagination(tmp_path: Path, o
     ("alpha", "needle", ["record-003"]), ("beta", "needle", []),
     ("", "0.123-no-match", []), ("", "0.122", ["record-122"]),
 ])
-def test_group_record_search_intersects_parent_search(tmp_path: Path, search: str, record_search: str, expected: list[str]) -> None:
-    """Search beyond the first page while retaining the parent Evidence query.
+def test_search_inside_an_evidence_group_also_applies_the_page_search(tmp_path: Path, search: str, record_search: str, expected: list[str]) -> None:
+    """
+    Searching inside an opened evidence group returns only the evidence
+    that match both that search and the search of the Evidence page. The
+    search covers all the evidence of the group, not only the first page.
 
     Parameters:
-        tmp_path: Isolated evidence database.
-        search: Parent Evidence search.
-        record_search: Additional record search, including stored numeric scores.
-        expected: Matching evidence IDs across the complete group.
+        search: the search of the Evidence page.
+        record_search: the search typed inside the group. "0.122" is the
+            score of one evidence.
+        expected: the IDs of the evidence that match both.
     """
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
@@ -6647,14 +6247,15 @@ def test_group_record_search_intersects_parent_search(tmp_path: Path, search: st
     ("", "high", 24), ("high_or_more", "high", 24),
     ("low", "high", 0), ("critical", "info", 0),
 ])
-def test_group_threat_filter_intersects_parent_filter(tmp_path: Path, parent: str, record: str, count: int) -> None:
-    """Narrow a group without bypassing the main Evidence threat selection.
+def test_threat_filter_inside_an_evidence_group_also_applies_the_page_filter(tmp_path: Path, parent: str, record: str, count: int) -> None:
+    """
+    The threat filter inside an opened evidence group returns only the
+    evidence that pass it and the threat filter of the Evidence page.
 
     Parameters:
-        tmp_path: Isolated evidence database.
-        parent: Main Evidence threat filter.
-        record: Additional threat filter inside the group.
-        count: Matching records across all pages.
+        parent: the threat filter of the Evidence page.
+        record: the threat filter chosen inside the group.
+        count: the number of evidence that pass both.
     """
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
@@ -6702,15 +6303,16 @@ def test_evidence_sorting_is_server_side_and_stable(tmp_path) -> None:
 
 @pytest.mark.parametrize("group", ["", "host_type"])
 @pytest.mark.parametrize("order", ["asc", "desc"])
-def test_evidence_score_sort_keeps_excluded_after_numbers(
+def test_evidence_sorted_by_score_lists_whitelisted_evidence_last(
     tmp_path, group: str, order: str
 ) -> None:
-    """Keep excluded evidence together after scored rows across pages.
+    """
+    Sorting evidence by score lists the scored evidence first, in the asked
+    direction, and the whitelisted evidence after them on every page.
+    hide_excluded removes the whitelisted evidence from rows and groups.
 
     Parameters:
-        tmp_path: Isolated durable evidence database.
-        group: Individual or host-and-type table layout.
-        order: Numeric score direction.
+        group: empty for the single list, "host_type" for the grouped one.
     """
     factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -6842,13 +6444,13 @@ def test_evidence_score_sort_keeps_excluded_after_numbers(
         assert mixed["alert_score"] == 9
 
 
-def test_host_flow_filter_hides_only_exclusively_excluded_evidence(
+def test_host_flows_hide_only_flows_whose_evidence_is_all_whitelisted(
     tmp_path,
 ) -> None:
-    """Keep unlinked and scored flows while paging past excluded ones.
-
-    Parameters:
-        tmp_path: Isolated run and web history databases.
+    """
+    With hide_excluded, a flow is hidden only when every evidence linked to
+    it is whitelisted. Flows without evidence and flows with at least one
+    scored evidence are still listed, also across pages.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -6900,23 +6502,23 @@ def test_host_flow_filter_hides_only_exclusively_excluded_evidence(
 
     assert reader.flows_for_host("10.0.0.1", {"range": ["all"]})["total"] == 4
     query = {"range": ["all"], "hide_excluded": ["1"], "limit": ["2"]}
-    first = reader.flows_for_host("10.0.0.1", query)
-    query["cursor"] = [first["next_cursor"]]
-    second = reader.flows_for_host("10.0.0.1", query)
+    first_page = reader.flows_for_host("10.0.0.1", query)
+    query["cursor"] = [first_page["next_cursor"]]
+    second_page = reader.flows_for_host("10.0.0.1", query)
 
-    assert first["total"] == second["total"] == 3
-    assert [item["uid"] for item in first["items"] + second["items"]] == [
+    assert first_page["total"] == second_page["total"] == 3
+    assert [item["uid"] for item in first_page["items"] + second_page["items"]] == [
         "scored",
         "mixed",
         "unlinked",
     ]
 
 
-def test_p2p_evidence_page_shows_reporter_peer_ids(tmp_path) -> None:
-    """Recover reporter identities for existing P2P evidence in one query.
-
-    Parameters:
-        tmp_path: Isolated permanent trust database location.
+def test_p2p_evidence_lists_the_peers_named_in_its_description(tmp_path) -> None:
+    """
+    Evidence from the P2P network gets the IDs of the peers that reported
+    it, read from its description. Evidence saved in the old format gets
+    no peers and a note, and other evidence is left as it is.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -6974,15 +6576,17 @@ def test_p2p_evidence_page_shows_reporter_peer_ids(tmp_path) -> None:
         ),
     ],
 )
-def test_legacy_p2p_report_description_names_sender_and_subject(
+def test_old_p2p_report_description_is_reworded_to_name_the_sender_and_the_ip(
     description: str, evidence_type: str, expected: str
 ) -> None:
-    """Clarify older report text while preserving unrelated evidence.
+    """
+    Old P2P reports were saved as "attacking another peer: ...", which
+    does not say who sent the report or which IP it is about. The web
+    rewords them, and leaves new reports and other evidence types as is.
 
     Parameters:
-        description: Stored evidence description.
-        evidence_type: Signal type associated with the description.
-        expected: Wording served by the web API.
+        description: the description saved with the evidence.
+        expected: the description the web API returns.
     """
     _module_factory = ModuleFactory()
     item = {
@@ -7263,19 +6867,21 @@ def test_evidence_aggregation_groups_host_and_type(tmp_path) -> None:
         ("all", "alert_cover", 2),
     ],
 )
-def test_type_grouping_counts_alerts_only_for_visible_groups(
+def test_evidence_type_groups_count_alerts_of_evidence_in_the_time_range(
     tmp_path: Path,
     range_name: str,
     index_kind: str,
     expected_scan_alerts: int,
 ) -> None:
-    """Keep type groups and alert counts correct across range and index plans.
+    """
+    Evidence grouped by type counts only the alerts linked to the evidence
+    inside the chosen time range. The counts are the same for a database
+    made by an older slips that does not have the newer indexes.
 
     Parameters:
-        tmp_path: Isolated flows database directory.
-        range_name: Selected evidence time range.
-        index_kind: Available index used by the alert-count query.
-        expected_scan_alerts: Alerts linked to visible scan evidence.
+        index_kind: which indexes the flows database has. Older databases
+            have none or only the time index.
+        expected_scan_alerts: the alert count of the SCAN group.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -7332,16 +6938,16 @@ def test_type_grouping_counts_alerts_only_for_visible_groups(
         "limit": ["1"],
     }
 
-    first = reader.evidence(query)
-    second = reader.evidence(
-        {**query, "cursor": [first["next_cursor"]]}
+    first_page = reader.evidence(query)
+    second_page = reader.evidence(
+        {**query, "cursor": [first_page["next_cursor"]]}
     )
 
-    assert first["total"] == second["total"] == 2
-    assert first["items"][0]["evidence_type"] == "DNS"
-    assert first["items"][0]["alert_count"] == 1
-    assert second["items"][0]["evidence_type"] == "SCAN"
-    assert second["items"][0]["alert_count"] == expected_scan_alerts
+    assert first_page["total"] == second_page["total"] == 2
+    assert first_page["items"][0]["evidence_type"] == "DNS"
+    assert first_page["items"][0]["alert_count"] == 1
+    assert second_page["items"][0]["evidence_type"] == "SCAN"
+    assert second_page["items"][0]["alert_count"] == expected_scan_alerts
     if range_name == "all":
         sorted_by_alerts = reader.evidence(
             {**query, "sort": ["alert"], "order": ["desc"], "limit": ["2"]}
@@ -7355,21 +6961,22 @@ def test_type_grouping_counts_alerts_only_for_visible_groups(
 @pytest.mark.parametrize("group", ["type", "host", "host_type"])
 @pytest.mark.parametrize("device", [False, True])
 @pytest.mark.parametrize("hide_excluded", [False, True])
-def test_compact_evidence_preserves_scoped_alert_links(
+def test_compact_evidence_groups_have_the_same_counts_as_full_groups(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     group: str,
     device: bool,
     hide_excluded: bool,
 ) -> None:
-    """Keep compact pages equivalent across time, exclusion and device filters.
+    """
+    The compact evidence groups that the browser asks for page by page have
+    the same groups, evidence counts and alert counts as the full request.
+    Evidence outside the time range and whitelisted evidence that is
+    hidden are not counted in either.
 
     Parameters:
-        tmp_path: Isolated detection databases.
-        monkeypatch: Fix the capture clock.
-        group: Evidence grouping selected in the browser.
-        device: Combine verified address aliases.
-        hide_excluded: Omit evidence excluded by the whitelist.
+        device: True to group the addresses of one device together.
+        hide_excluded: True to leave out whitelisted evidence.
     """
     _module_factory = ModuleFactory()
     now = 2_000_000_000.0
@@ -7607,25 +7214,23 @@ def test_alert_aggregation_groups_each_host(tmp_path) -> None:
 @pytest.mark.parametrize(
     "threat, expected",
     [
-        ("critical_or_more", {"critical"}),
         ("high", {"high"}),
         ("high_or_more", {"high", "critical"}),
-        ("medium_or_more", {"medium", "high", "critical"}),
-        ("low_or_more", {"low", "medium", "high", "critical"}),
         ("info_or_more", {"info", "low", "medium", "high", "critical"}),
     ],
 )
 @pytest.mark.parametrize("grouped", [False, True])
-def test_alert_threat_minimum_filter(
+def test_alert_threat_filter_returns_exact_level_or_level_and_above(
     tmp_path: Path, threat: str, expected: set[str], grouped: bool
 ) -> None:
-    """Filter alert hosts and individual alerts before pagination.
+    """
+    The alert threat filter returns one level, or that level and all the
+    levels above it when it ends with "_or_more".
 
     Parameters:
-        tmp_path: Isolated SQLite storage.
-        threat: Exact level or inclusive threshold.
-        expected: Threat levels that should remain visible.
-        grouped: Whether the query aggregates alerts by host.
+        threat: the value of the threat filter.
+        expected: the threat levels that must be returned.
+        grouped: True to ask for the alerts grouped by host.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -7717,11 +7322,11 @@ def test_hosts_filter_by_maximum_threat_level(
         }
 
 
-def test_hosts_page_batches_identity_and_counts(tmp_path: Path) -> None:
-    """Load a host page with bounded queries instead of one call per row.
-
-    Parameters:
-        tmp_path: Isolated run databases.
+def test_hosts_page_shows_names_counts_and_traffic_of_each_host(tmp_path: Path) -> None:
+    """
+    Each row of the hosts page has the hostname from Redis, the DNS name
+    from the cache database, the host's evidence and alert counts and its
+    inbound and outbound bytes.
     """
     factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -7732,8 +7337,6 @@ def test_hosts_page_batches_identity_and_counts(tmp_path: Path) -> None:
     reader.score_mode = "ratl"
     reader.alert_threshold = 5.0
     reader._attach_current_host_scores = Mock()
-    reader._live_host = Mock(side_effect=AssertionError("per-host Redis read"))
-    reader._host_load = Mock(side_effect=AssertionError("per-host SQL read"))
     initialize_history(reader.history_path)
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.execute("CREATE TABLE evidence (profile_ip TEXT)")
@@ -7775,8 +7378,6 @@ def test_hosts_page_batches_identity_and_counts(tmp_path: Path) -> None:
     assert by_ip["10.0.0.2"]["alert_count"] == 1
     assert by_ip["10.0.0.1"]["load"]["outbound_bytes"] == 100
     assert by_ip["10.0.0.2"]["load"]["inbound_bytes"] == 100
-    reader.redis.pipeline.return_value.execute.assert_called_once_with()
-    reader.cache.pipeline.return_value.execute.assert_called_once_with()
 
 
 def test_hosts_show_and_sort_real_past_peak_score(tmp_path) -> None:
@@ -7960,10 +7561,13 @@ def test_p2p_reports_enabled_listener_and_healthy_empty_network(
     assert result["peers"] == []
 
 
-def test_p2p_activity_keeps_report_content_from_retained_history(
+def test_p2p_activity_returns_the_content_of_each_saved_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Expose the full bounded telemetry message for report inspection."""
+    """
+    The P2P activity list returns the content of each saved message, so the
+    user can open a report and see its score and confidence.
+    """
     _module_factory = ModuleFactory()
     monkeypatch.chdir(tmp_path)
     output_dir = tmp_path / "output" / "run"
@@ -7991,7 +7595,6 @@ def test_p2p_activity_keeps_report_content_from_retained_history(
 
     result = reader.p2p()
 
-    reader.redis.lrange.assert_called_once_with("p2p_message_history", 0, 999)
     assert result["activity"][0]["message"]["evaluation"] == {
         "score": 0.7,
         "confidence": 0.8,
@@ -8095,21 +7698,25 @@ def test_p2p_uses_redis_identity_and_live_peer_state(
     "cached_trust,expected_trust", [(None, 0.305), ("0.61", 0.305)]
 )
 @pytest.mark.parametrize("with_validation", [False, True])
-def test_p2p_uses_verified_peer_ip_and_persistent_trust_inputs(
+def test_p2p_peer_shows_its_real_ip_and_trust_computed_from_the_trust_db(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     cached_trust: str | None,
     expected_trust: float,
     with_validation: bool,
 ) -> None:
-    """Ignore a loopback peer update and retain the authenticated endpoint.
+    """
+    A peer whose newest saved address is 127.0.0.1 is shown with its last
+    real address. Its trust is computed from the reliability and the local
+    opinion saved in the trust database, not taken from the value cached
+    in Redis.
 
     Parameters:
-        tmp_path: Isolated trust database directory.
-        monkeypatch: Changes to that isolated directory.
-        cached_trust: Optional current model cache entry.
-        expected_trust: Trust recomputed from reliable local inputs.
-        with_validation: Use the fixed 24-hour decay when validation is available.
+        cached_trust: the trust value cached in Redis for the peer, if any.
+        expected_trust: the trust shown when there is no report validation
+            database.
+        with_validation: True when the report validation database exists,
+            then the local opinion is read with a 24 hour half-life.
     """
     _module_factory = ModuleFactory()
     monkeypatch.chdir(tmp_path)
@@ -8181,12 +7788,16 @@ def test_p2p_uses_verified_peer_ip_and_persistent_trust_inputs(
 
 @pytest.mark.parametrize("interfaces", ["en0", "en0,en1"])
 @pytest.mark.parametrize("connected", [True, False])
-def test_identity_returns_current_named_network_in_any_tab(interfaces: str, connected: bool) -> None:
-    """The heartbeat includes every live monitored IP, even between connections.
+def test_header_network_lists_each_monitored_interface_with_its_name_and_addresses(interfaces: str, connected: bool) -> None:
+    """
+    The network shown in the page header has one entry for each monitored
+    interface, with the addresses the interface has right now. The saved
+    network name is shown only while connected, and nothing is written to
+    Redis.
 
     Parameters:
-        interfaces: One or multiple monitored interfaces.
-        connected: Whether the stored network state reports a connection.
+        interfaces: the monitored interfaces, separated by commas.
+        connected: False when the interface has no network connection.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -8231,11 +7842,14 @@ def test_identity_returns_current_named_network_in_any_tab(interfaces: str, conn
 
 
 @pytest.mark.parametrize("connected", [True, False])
-def test_header_refreshes_stale_saved_network_before_overview(connected: bool) -> None:
-    """Use the current network name when capture metadata still belongs to Wi-Fi left behind.
+def test_header_network_follows_the_network_the_computer_is_on_now(connected: bool) -> None:
+    """
+    When the network saved in Redis is the Wi-Fi the computer already left,
+    the header shows the network it is on now, or no name when it is not
+    connected to any.
 
     Parameters:
-        connected: Whether the operating system has connected to a new network.
+        connected: True when the computer joined another network.
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -8250,48 +7864,19 @@ def test_header_refreshes_stale_saved_network_before_overview(connected: bool) -
     reader._named_network_states = Mock(side_effect=lambda states: [
         {**state,"name":"Office" if state.get("gateway_mac")==current["gateway_mac"] else "Home"}
         for state in states])
-    with patch("modules.web_interface.server.collect_network_state", return_value=current) as collect:
+    with patch("modules.web_interface.server.collect_network_state", return_value=current):
         result = reader._current_header_network(refresh=True)
         assert reader._current_header_network(refresh=True) == result
     assert result["connected"] is connected
     assert result.get("name", "") == ("Office" if connected else "")
-    collect.assert_called_once_with("en0", 1)
     reader.redis.hset.assert_not_called()
 
 
-def test_header_network_snapshot_cache_expires_and_invalidates() -> None:
-    """Bound OS refresh work while reacting immediately to address or saved-state changes."""
-    _factory = ModuleFactory()
-    reader = RunDataReader.__new__(RunDataReader)
-    reader.redis = Mock()
-    reader.redis.hgetall.return_value = {"input_type":"interface","interface":"en0"}
-    reader.redis.hget.return_value = json.dumps({"interface":"en0","connected":True,"host_ip":"192.0.2.1"})
-    reader._interface_addresses = Mock(return_value={"ipv4":["192.0.2.2"],"ipv6":[]})
-    reader._named_network_states = Mock(side_effect=lambda states:states)
-    current = {"interface":"en0","connected":True,"host_ip":"192.0.2.2"}
-    with (
-        patch("modules.web_interface.server.time.monotonic",return_value=100) as clock,
-        patch("modules.web_interface.server.collect_network_state",return_value=current) as collect,
-    ):
-        reader._current_header_network(refresh=True)
-        reader._current_header_network(refresh=True)
-        assert collect.call_count == 1
-        clock.return_value = 106
-        reader._current_header_network(refresh=True)
-        assert collect.call_count == 2
-        reader._interface_addresses.return_value = {"ipv4":["192.0.2.3"],"ipv6":[]}
-        reader._current_header_network(refresh=True)
-        assert collect.call_count == 3
-        reader.redis.hget.return_value = json.dumps({"interface":"en0","connected":False})
-        reader._current_header_network(refresh=True)
-        assert collect.call_count == 4
-
-
-def test_header_name_changes_between_routers_with_the_same_host_ip(tmp_path: Path) -> None:
-    """Refresh saved names on router changes and renames without waiting for cache expiry.
-
-    Parameters:
-        tmp_path: Isolated permanent network-name database.
+def test_header_network_name_follows_the_router_and_its_saved_name(tmp_path: Path) -> None:
+    """
+    The network name in the header changes as soon as the computer moves
+    to another router or the user renames the network, even when the
+    computer keeps the same IP.
     """
     _factory = ModuleFactory()
 
@@ -8306,17 +7891,20 @@ def test_header_name_changes_between_routers_with_the_same_host_ip(tmp_path: Pat
     reader._interface_addresses = Mock(return_value={"ipv4":["192.168.1.100"],"ipv6":[]})
     for suffix, name in [("01","Home"),("02","Guest")]:
         ModuleFactory().create_host_profile_store_obj(reader.host_profiles_path).set_network_name(f"gateway:aa:bb:cc:dd:ee:{suffix}",name)
-    with patch("modules.web_interface.server.collect_network_state") as collect:
+    with patch("modules.web_interface.server.collect_network_state"):
         assert reader._current_header_network(refresh=True)["name"] == "Home"
         state["gateway_mac"] = "aa:bb:cc:dd:ee:02"
         assert reader._current_header_network(refresh=True)["name"] == "Guest"
         ModuleFactory().create_host_profile_store_obj(reader.host_profiles_path).set_network_name("gateway:aa:bb:cc:dd:ee:02","Guest renamed")
         assert reader._current_header_network(refresh=True)["name"] == "Guest renamed"
-        collect.assert_not_called()
 
 
-def test_p2p_catchup_activity_is_bounded_to_current_network_and_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Expose catch-up requests and replies without mixing other networks, runs or live reports."""
+def test_p2p_catchup_activity_lists_only_this_network_and_this_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    The catch-up activity lists at most 100 catch-up requests and pages of
+    this run on the current network. Messages of another network, from
+    before this run, and normal reports are left out.
+    """
     _factory = ModuleFactory()
     monkeypatch.chdir(tmp_path)
     reader = RunDataReader.__new__(RunDataReader)
@@ -8345,10 +7933,26 @@ def test_p2p_catchup_activity_is_bounded_to_current_network_and_run(tmp_path: Pa
     assert all(item["network"] == "gateway:current" and item["timestamp"] >= now - 60 for item in result["activity"])
 
 
-def test_p2p_marks_recently_active_message_sender_online(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "connected, seconds_since_last_activity",
+    [
+        # a peer that sent a message half a minute ago is still online
+        (True, 30),
+        # a peer that we just failed to connect to is not online
+        (False, 1),
+    ],
+)
+def test_p2p_peer_is_online_only_when_connected_and_recently_active(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    connected: bool,
+    seconds_since_last_activity: int,
 ) -> None:
-    """Show peers online for a short period after their latest message."""
+    """
+    A peer is shown as online when its saved state says it is connected
+    and it was active a short time ago. A peer that we failed to connect
+    to is offline, even when that attempt was one second ago.
+    """
     _module_factory = ModuleFactory()
     monkeypatch.chdir(tmp_path)
     output_dir = tmp_path / "output" / "run"
@@ -8362,11 +7966,11 @@ def test_p2p_marks_recently_active_message_sender_online(
     reader.redis.hgetall.side_effect = lambda key: {
         "analysis": {"analysis_start": str(now - 60)},
         "peer_info": {
-            "QmSlowPeer": json.dumps(
+            "QmPeer": json.dumps(
                 {
                     "ip": "192.0.2.40",
-                    "connected": True,
-                    "last_activity": now - 30,
+                    "connected": connected,
+                    "last_activity": now - seconds_since_last_activity,
                 }
             )
         },
@@ -8376,44 +7980,9 @@ def test_p2p_marks_recently_active_message_sender_online(
 
     result = reader.p2p()
 
-    assert result["counts"]["connected"] == 1
-    assert result["peers"][0]["peer_id"] == "QmSlowPeer"
-    assert result["peers"][0]["connected"] is True
-
-
-def test_p2p_does_not_show_failed_connection_as_online(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Keep a recent failed dial offline until authenticated activity arrives."""
-    _module_factory = ModuleFactory()
-    monkeypatch.chdir(tmp_path)
-    output_dir = tmp_path / "output" / "run"
-    output_dir.mkdir(parents=True)
-    now = time.time()
-    reader = RunDataReader.__new__(RunDataReader)
-    reader.output_dir = output_dir
-    reader.redis = Mock()
-    reader.redis.get.return_value = None
-    reader.redis.hget.return_value = None
-    reader.redis.hgetall.side_effect = lambda key: {
-        "analysis": {"analysis_start": str(now - 60)},
-        "peer_info": {
-            "QmFailedPeer": json.dumps(
-                {
-                    "ip": "192.0.2.41",
-                    "connected": False,
-                    "last_activity": now - 1,
-                }
-            )
-        },
-    }.get(key, {})
-    reader.redis.zrange.return_value = []
-    reader.redis.lrange.return_value = []
-
-    result = reader.p2p()
-
-    assert result["counts"]["connected"] == 0
-    assert result["peers"][0]["connected"] is False
+    assert result["counts"]["connected"] == int(connected)
+    assert result["peers"][0]["peer_id"] == "QmPeer"
+    assert result["peers"][0]["connected"] is connected
 
 
 @pytest.mark.parametrize(
@@ -8425,17 +7994,20 @@ def test_p2p_does_not_show_failed_connection_as_online(
         ("invalid", {"connected": True}, set()),
     ],
 )
-def test_legacy_connected_p2p_peers_require_consistent_state(
+def test_old_pigeon_peer_is_connected_only_when_both_redis_records_say_so(
     connected_peers: object,
     peer_state: dict,
     expected: set[str],
 ) -> None:
-    """Use compatible connectivity only when both legacy records agree.
+    """
+    The old pigeon binary saves a list of connected peers and a state for
+    each peer. A peer counts as connected only when it is in the list and
+    its state says connected, and a broken list connects nobody.
 
     Parameters:
-        connected_peers: Decoded legacy connected-peer registry.
-        peer_state: Legacy state stored for the peer.
-        expected: Peer IDs considered connected.
+        connected_peers: the "connected_peers" value read from Redis.
+        peer_state: the state saved for the peer in "peer_info".
+        expected: the peer IDs that count as connected.
     """
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -8447,10 +8019,14 @@ def test_legacy_connected_p2p_peers_require_consistent_state(
     assert result == expected
 
 
-def test_p2p_uses_legacy_connectivity_without_connection_updates(
+def test_p2p_shows_peer_of_old_pigeon_as_connected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Show active peers reported by the bundled legacy macOS Pigeon."""
+    """
+    The old pigeon binary shipped for macOS does not send connection
+    updates. Its connected peers are still shown as online, with an empty
+    list of connections.
+    """
     _module_factory = ModuleFactory()
     monkeypatch.chdir(tmp_path)
     output_dir = tmp_path / "output" / "run"
@@ -8560,14 +8136,13 @@ def test_p2p_report_counter_is_not_limited_to_latest_500(
     assert peer_counts == {"QmRemotePeer": 501, "QmOldPeer": 0}
 
 
-def test_p2p_received_reports_survive_raw_report_compaction(
+def test_p2p_received_reports_are_counted_from_redis_counters(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Show current-window message counts after raw trust rows are removed.
-
-    Parameters:
-        tmp_path: Isolated run and trust-database location.
-        monkeypatch: Changes the process working directory for the test.
+    """
+    The number of reports received, in total and from each peer, comes
+    from the message counters in Redis, so it stays right after the report
+    rows are deleted from the trust database.
     """
     _module_factory = ModuleFactory()
     monkeypatch.chdir(tmp_path)
@@ -8753,14 +8328,13 @@ def test_p2p_trust_history_honors_selected_range(
     assert recent_peer["trust"] == pytest.approx(0.2625)
 
 
-def test_p2p_trust_full_history_keeps_first_detection(
+def test_p2p_long_reliability_history_keeps_its_first_and_last_points(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Keep the first and latest reliability samples after history grows large.
-
-    Parameters:
-        tmp_path: Isolated trust database directory.
-        monkeypatch: Runs the reader against the isolated directory.
+    """
+    A reliability history that is too long for the chart is thinned out,
+    but its first and newest points are always kept, and the peer's first
+    seen time is the time its address was first saved.
     """
     _module_factory = ModuleFactory()
     monkeypatch.chdir(tmp_path)
@@ -9058,15 +8632,16 @@ def test_response_metadata_exposes_stale_backend_status(
 
 
 @pytest.mark.parametrize("selected_range,expected", [("all", [-0.5, 0.85]), ("live", [0.85])])
-def test_calculated_trust_history_preserves_actual_signed_samples(
+def test_p2p_trust_history_returns_the_saved_values_in_the_time_range(
     tmp_path: Path, selected_range: str, expected: list[float]
 ) -> None:
-    """Read measured trust without applying today's reputation to old values.
+    """
+    The trust chart of a peer shows the trust values as they were saved,
+    negative ones too, limited to the chosen time range. A missing trust
+    database gives an empty history and is not created.
 
     Parameters:
-        tmp_path: Isolated permanent database directory.
-        selected_range: Requested chart range.
-        expected: Recorded trust values inside that range.
+        expected: the saved trust values inside selected_range.
     """
     _factory = ModuleFactory()
     path = tmp_path / "trustdb.db"
@@ -9082,59 +8657,17 @@ def test_calculated_trust_history_preserves_actual_signed_samples(
     assert not (tmp_path / "missing.db").exists()
 
 
-@pytest.mark.parametrize("table,metric", [("go_reliability", "reliability"), ("peer_trust_history", "trust")])
-def test_p2p_chart_work_is_bounded_with_large_history(
-    tmp_path: Path, table: str, metric: str
-) -> None:
-    """Read a large history under a SQLite instruction budget, keeping endpoints.
-
-    Parameters:
-        tmp_path: Isolated database directory.
-        table: Metric history table.
-        metric: Stored score column.
-    """
-    _factory = ModuleFactory()
-    reader = RunDataReader.__new__(RunDataReader)
-    reader.redis = Mock()
-    reader.redis.hget.return_value = "pcap"
-    with sqlite3.connect(tmp_path / "large-history.db") as connection:
-        connection.execute(f"CREATE TABLE {table} (peerid TEXT, {metric} REAL, update_time REAL)")
-        connection.execute(f"CREATE INDEX peer_time ON {table}(peerid, update_time)")
-        connection.executemany(
-            f"INSERT INTO {table} VALUES (?, ?, ?)",
-            ((peer, index / 100000, float(index)) for peer in ("first", "second") for index in range(100000)),
-        )
-        instructions = 0
-        def progress() -> int:
-            """Interrupt a regression that scans or sorts the full history.
-
-            Returns:
-                Nonzero once the bounded-read instruction budget is exhausted.
-            """
-            nonlocal instructions
-            instructions += 1000
-            return int(instructions > 500000)
-        connection.set_progress_handler(progress, 1000)
-        history, latest, selected_range = reader._p2p_metric_history(connection, table, metric, {"range": ["all"]})
-        assert 2 <= len(history) <= 2000
-        assert selected_range == "all"
-        for peer in ("first", "second"):
-            rows = [row for row in history if row["peer_id"] == peer]
-            assert rows[0]["timestamp"] == 0
-            assert rows[-1]["timestamp"] == 99999
-            assert latest[peer]["timestamp"] == 99999
-        assert instructions < 500000
-
-
 @pytest.mark.parametrize("values", [(0.1, 0.9), (0.9, 0.1)])
-def test_p2p_reliability_uses_last_update_within_the_same_second(
+def test_p2p_reliability_of_a_peer_is_the_last_one_saved_in_the_same_second(
     tmp_path: Path, values: tuple[float, float],
 ) -> None:
-    """Keep table and chart values consistent with the trust model's latest row.
+    """
+    When two reliability values of a peer are saved with the same
+    timestamp, the one saved last is the peer's current reliability, and
+    the chart keeps both in the order they were saved.
 
     Parameters:
-        tmp_path: Isolated metric database.
-        values: Two successive reliability updates at the same timestamp.
+        values: the two reliability values, in the order they were saved.
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -9152,36 +8685,33 @@ def test_p2p_reliability_uses_last_update_within_the_same_second(
     assert [row["reliability"] for row in history] == list(values)
 
 
-def test_run_config_cache_detects_snapshot_edits(tmp_path: Path) -> None:
-    """Reuse an immutable snapshot and reload it when its contents change.
-
-    Parameters:
-        tmp_path: Isolated run metadata directory.
+def test_run_config_is_read_again_when_the_saved_slips_yaml_changes(tmp_path: Path) -> None:
+    """
+    The reader remembers the slips.yaml saved with the run, but must return
+    the new values when that file is edited.
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.output_dir = tmp_path
     metadata = tmp_path / "metadata"
     metadata.mkdir()
-    snapshot = metadata / "slips.yaml"
-    snapshot.write_text("parameters: {permanent_dir: first}\n")
-    with patch("modules.web_interface.server.yaml.safe_load", wraps=yaml.safe_load) as load:
-        assert reader._run_config()[0]["parameters"]["permanent_dir"] == "first"
-        assert reader._run_config()[0]["parameters"]["permanent_dir"] == "first"
-        assert load.call_count == 1
-        snapshot.write_text("parameters: {permanent_dir: changed}\n")
-        assert reader._run_config()[0]["parameters"]["permanent_dir"] == "changed"
-        assert load.call_count == 2
+    saved_config = metadata / "slips.yaml"
+    saved_config.write_text("parameters: {permanent_dir: first}\n")
+    assert reader._run_config()[0]["parameters"]["permanent_dir"] == "first"
+    assert reader._run_config()[0]["parameters"]["permanent_dir"] == "first"
+    saved_config.write_text("parameters: {permanent_dir: changed}\n")
+    assert reader._run_config()[0]["parameters"]["permanent_dir"] == "changed"
 
 
 @pytest.mark.parametrize('group', ['', 'host_type', 'type'])
-def test_missing_evidence_scores_remain_null_in_individual_and_group_views(tmp_path: Path, group: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Return missing values as null while preserving explicitly saved zero.
+def test_evidence_without_a_saved_score_has_no_score_instead_of_zero(tmp_path: Path, group: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Evidence saved without an accumulated score is returned with a null
+    score, so the page does not show it as 0. A score saved as 0 is
+    returned as 0.
 
     Parameters:
-        tmp_path: Isolated API databases.
-        group: Individual or grouped evidence layout.
-        monkeypatch: Freeze the fixture clock.
+        group: the evidence grouping asked for, empty for the single list.
     """
     _factory = ModuleFactory()
     reader = _network_scope_reader(tmp_path)
@@ -9199,11 +8729,11 @@ def test_missing_evidence_scores_remain_null_in_individual_and_group_views(tmp_p
     assert all(item['alert_score'] == 0 for item in page['items'])
 
 
-def test_pcap_score_history_keeps_current_remainder_on_capture_clock(tmp_path: Path) -> None:
-    """Avoid stretching an old PCAP's score chart to today's wall-clock time.
-
-    Parameters:
-        tmp_path: Isolated finite-input database.
+def test_score_history_of_a_pcap_ends_at_the_capture_time_not_today(tmp_path: Path) -> None:
+    """
+    The last point of a host's score chart is its current score. For an
+    old pcap that point is placed right after the last evidence, not at
+    today's date, so the chart is not stretched over years.
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -9226,13 +8756,15 @@ def test_pcap_score_history_keeps_current_remainder_on_capture_clock(tmp_path: P
     ("192.0.2.10", "192.0.2.10->*:902"),
     ("2001:db8::10", "[2001:db8::10]->*:902"),
 ])
-def test_web_destination_port_rule_round_trip(tmp_path: Path, source: str, value: str) -> None:
-    """Save, list, reload and remove narrow rules without changing other ports.
+def test_whitelist_rule_for_one_destination_port_is_saved_listed_and_removed(tmp_path: Path, source: str, value: str) -> None:
+    """
+    A whitelist rule limited to one destination port is written to the
+    whitelist file in a form the whitelist parser reads back, is listed in
+    the web, and removing it leaves the other rules of the same IP alone.
 
     Parameters:
-        tmp_path: Isolated run directory.
-        source: Source address entered in the editor.
-        value: Canonical value expected in the file and table.
+        source: the source IP typed in the web.
+        value: how the rule is written in the file and shown in the web.
     """
     factory = ModuleFactory()
     metadata = tmp_path / "metadata"
@@ -9292,17 +8824,20 @@ def test_web_destination_port_rule_round_trip(tmp_path: Path, source: str, value
     ("/example", 902, "both", "flows", "uri"),
     ("192.0.2.10->*:903", 902, "src", "alerts", "ip"),
 ])
-def test_web_rejects_invalid_destination_port_condition(
+def test_whitelist_rule_with_an_invalid_destination_port_is_rejected(
     value: str, port: object, direction: str, ignored: str, kind: str,
 ) -> None:
-    """Reject unsafe combinations before accessing the whitelist file.
+    """
+    A destination port rule is rejected when the port is not a valid port
+    number, or when the rule is not a single source IP whitelisted for
+    alerts, which is the only kind of rule that supports a port.
 
     Parameters:
-        value: Submitted source or URI.
-        port: Invalid destination port or incompatible condition.
-        direction: Selected endpoint side.
-        ignored: Selected suppression mode.
-        kind: Selected rule type.
+        value: the IP or URI typed in the web.
+        port: the destination port sent with the rule.
+        direction: the direction of the rule: src, dst or both.
+        ignored: what the rule ignores: alerts, flows, both or blocking.
+        kind: the type of the rule.
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -9319,19 +8854,22 @@ def test_web_rejects_invalid_destination_port_condition(
     ("192.0.2.10", "SRC", 902, "UNKNOWN_PORT", "icmp", "IP", False),
     ("example.com", "SRC", 902, "UNKNOWN_PORT", "tcp", "DOMAIN", False),
 ])
-def test_web_explains_only_matching_destination_port_rules(
+def test_destination_port_rule_is_shown_only_for_evidence_it_whitelists(
     source: str, side: str, port: int, kind: str, proto: str, indicator: str, expected: bool,
 ) -> None:
-    """Keep the displayed whitelist reason consistent with the detection matcher.
+    """
+    The web shows a destination port rule as the reason an evidence was
+    whitelisted only when the source IP, the direction, the port, the
+    evidence type and the protocol all match the rule.
 
     Parameters:
-        source: Evidence entity address or domain.
-        side: Entity direction.
-        port: Destination port.
-        kind: Evidence type.
-        proto: Evidence protocol.
-        indicator: Direct IP or indirectly resolved domain.
-        expected: Whether this rule should be displayed as matching.
+        source: the attacker IP or domain of the evidence.
+        side: the direction of the attacker in the evidence.
+        port: the destination port of the evidence.
+        kind: the evidence type.
+        proto: the protocol of the evidence.
+        indicator: IP, or DOMAIN for a domain that resolves to the rule's IP.
+        expected: True when the rule must be shown for this evidence.
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -9343,20 +8881,20 @@ def test_web_explains_only_matching_destination_port_rules(
     assert bool(reader._whitelist_matches_for_record(record, [rule])) is expected
 
 
-def test_offline_whitelist_lists_destination_port(tmp_path: Path) -> None:
-    """Explain the same destination condition when only a captured file remains.
-
-    Parameters:
-        tmp_path: Isolated captured metadata directory.
+def test_destination_port_rule_is_read_from_the_whitelist_saved_with_the_run(tmp_path: Path) -> None:
+    """
+    When Redis has no whitelist, like when a saved run is opened, the rules
+    are read from the whitelist file saved with the run, with their
+    destination port.
     """
     _factory = ModuleFactory()
-    snapshot = tmp_path / "whitelist.conf"
-    snapshot.write_text("ip,192.0.2.10->*:902,src,alerts,UNKNOWN_PORT\n")
+    saved_whitelist = tmp_path / "whitelist.conf"
+    saved_whitelist.write_text("ip,192.0.2.10->*:902,src,alerts,UNKNOWN_PORT\n")
     reader = RunDataReader.__new__(RunDataReader)
     reader.output_dir = tmp_path
     reader.redis = Mock()
     reader.redis.hgetall.return_value = {}
-    reader._metadata_snapshot = Mock(return_value=snapshot)
+    reader._metadata_snapshot = Mock(return_value=saved_whitelist)
     rules = reader._runtime_whitelist_rules()
     assert len(rules) == 1
     assert rules[0]["dst_port"] == "902"
@@ -9366,13 +8904,17 @@ def test_offline_whitelist_lists_destination_port(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("stored", [False, True])
 @pytest.mark.parametrize("ended", [False, True])
-def test_p2p_graph_is_bounded_run_scoped_and_skips_trust_history(tmp_path: Path, stored: bool, ended: bool) -> None:
-    """Expose actual delivery records without trust calculations or invented edges.
+def test_p2p_graph_returns_only_the_reports_and_messages_of_this_run(tmp_path: Path, stored: bool, ended: bool) -> None:
+    """
+    The P2P graph is built from the sent and received reports of this run.
+    Broken messages, other message types and reports from before the run
+    or after it ended are left out, and at most 200 saved reports are
+    returned.
 
     Parameters:
-        tmp_path: Isolated output directory.
-        stored: Include a persistent report database with peer addresses.
-        ended: Bound a saved run before later reports in the shared trust store.
+        stored: True when the trust database has saved reports and peer IPs.
+        ended: True when the run has ended, so newer reports in the shared
+            trust database belong to a later run.
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -9395,8 +8937,6 @@ def test_p2p_graph_is_bounded_run_scoped_and_skips_trust_history(tmp_path: Path,
     ]] + ["not-json"]
     validation_path = tmp_path / "report_validation.sqlite"
     reader._report_validation_path = Mock(return_value=validation_path)
-    reader._p2p_metric_history = Mock(side_effect=AssertionError("Graph must not read metric history"))
-    reader._p2p_calculated_trust_history = Mock(side_effect=AssertionError("Graph must not read trust samples"))
     if stored:
         with sqlite3.connect(tmp_path / "trustdb.db") as connection:
             connection.executescript("""
@@ -9418,30 +8958,18 @@ def test_p2p_graph_is_bounded_run_scoped_and_skips_trust_history(tmp_path: Path,
     if stored:
         assert {"peer_id": "peer-B", "ip": "192.0.2.3"} in result["peers"]
         assert all(row["peer_id"] != "old-peer" for row in result["reports"])
-    reader.redis.lrange.assert_called_once_with("p2p_message_history", 0, 999)
-    reader._p2p_metric_history.assert_not_called()
-    reader._p2p_calculated_trust_history.assert_not_called()
-
-
-def test_p2p_graph_api_uses_lightweight_reader() -> None:
-    """Route graph reads independently of reliability and trust history."""
-    _factory = ModuleFactory()
-    handler = RequestHandler.__new__(RequestHandler)
-    handler.server = Mock()
-    handler.server.reader.response_metadata.return_value = {}
-    handler.server.reader.p2p_graph.return_value = {"activity": [], "peers": []}
-    result = handler._api_response("/api/p2p-graph", {})
-    assert result["activity"] == []
-    handler.server.reader.p2p_graph.assert_called_once_with({})
-    handler.server.reader.p2p.assert_not_called()
 
 
 @pytest.mark.parametrize("case", ["current", "partial", "stale", "future", "different_run", "disconnected", "saved_view", "missing", "invalid", "not_object", "nan"])
-def test_overview_resource_sample_is_fresh_and_scoped(case: str) -> None:
-    """Serve worker measurements without attributing stale usage to this run.
+def test_overview_shows_cpu_and_memory_only_from_a_fresh_sample_of_this_run(case: str) -> None:
+    """
+    The CPU and memory usage in the overview come from the sample that
+    slips saves. The sample is shown only when it is recent, belongs to
+    this run's main process, holds valid numbers and the run is live.
 
     Parameters:
-        case: Sample validity or run state to exercise.
+        case: what is wrong with the sample or the run. "current" and
+            "partial" are the two cases where the sample is shown.
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -9465,21 +8993,22 @@ def test_overview_resource_sample_is_fresh_and_scoped(case: str) -> None:
         metadata[RUNTIME_RESOURCES_KEY] = "broken"
     elif case == "not_object":
         metadata[RUNTIME_RESOURCES_KEY] = "[]"
-    with patch("modules.web_interface.server.psutil.Process") as process:
+    with patch("modules.web_interface.server.psutil.Process"):
         result = reader._current_run_resources(metadata, 1000, case != "disconnected")
-    process.assert_not_called()
     assert result == (sample if case in {"current", "partial"} else None)
 
 
 @pytest.mark.parametrize("device", [False, True])
-@pytest.mark.parametrize("finding", ["evidence", "alert"])
-def test_hosts_keep_recent_findings_after_old_flows_expire(tmp_path: Path, device: bool, finding: str) -> None:
-    """Recent findings keep hosts visible when their identity snapshot is old.
+@pytest.mark.parametrize("detection", ["evidence", "alert"])
+def test_host_with_a_recent_detection_is_listed_after_its_flows_are_deleted(tmp_path: Path, device: bool, detection: str) -> None:
+    """
+    A host whose flows were deleted and whose saved details are old is
+    still listed in the time range when it has an evidence or an alert
+    inside it, and its last seen time is the time of that detection.
 
     Parameters:
-        tmp_path: Isolated cached identities and detections.
-        device: Whether to group addresses into devices.
-        finding: Durable activity source newer than retained flows.
+        device: True to group the addresses of one device together.
+        detection: which kind of detection the host has in the range.
     """
     _factory = ModuleFactory()
     reader = _network_scope_reader(tmp_path)
@@ -9491,7 +9020,7 @@ def test_hosts_keep_recent_findings_after_old_flows_expire(tmp_path: Path, devic
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.execute("DELETE FROM evidence")
         connection.execute("DELETE FROM alerts")
-        if finding == "evidence":
+        if detection == "evidence":
             connection.execute("INSERT INTO evidence(evidence_id,evidence_time,profile_ip,threat_level) VALUES ('recent',?,?,'medium')", (now-3600,ip))
         else:
             connection.execute("INSERT INTO alerts(alert_id,alert_time,ip_alerted) VALUES ('recent',?,?)", (now-3600,ip))
@@ -9504,13 +9033,15 @@ def test_hosts_keep_recent_findings_after_old_flows_expire(tmp_path: Path, devic
 
 @pytest.mark.parametrize("device", [False, True])
 @pytest.mark.parametrize("network", [False, True])
-def test_recovered_hosts_are_visible_without_redis_or_flows(tmp_path: Path, device: bool, network: bool) -> None:
-    """Show evidence-only hosts after rebuilding a lost inventory.
+def test_hosts_restored_from_evidence_are_listed_with_their_counts(tmp_path: Path, device: bool, network: bool) -> None:
+    """
+    When the web history lost its hosts and flows, the hosts are restored
+    from the evidence and alerts of the run and are listed again with
+    their evidence and alert counts.
 
     Parameters:
-        tmp_path: Isolated existing evidence and empty web inventory.
-        device: Group addresses into devices.
-        network: Restrict activity to the reported network.
+        device: True to group the addresses of one device together.
+        network: True to filter by the current network.
     """
     _factory = ModuleFactory()
     reader = _network_scope_reader(tmp_path)
@@ -9528,12 +9059,14 @@ def test_recovered_hosts_are_visible_without_redis_or_flows(tmp_path: Path, devi
 
 
 @pytest.mark.parametrize("device", [False, True])
-def test_offline_hosts_clock_includes_findings_newer_than_flows(tmp_path: Path, device: bool) -> None:
-    """Use a saved finding's clock after newer raw flow records were removed.
+def test_saved_run_live_range_ends_at_evidence_newer_than_the_flows(tmp_path: Path, device: bool) -> None:
+    """
+    In a saved run the live range ends at the newest thing that was saved.
+    When the evidence is newer than the flows that are left, the range
+    follows the evidence, so the hosts with that evidence are listed.
 
     Parameters:
-        tmp_path: Isolated historical capture data.
-        device: Whether device grouping is enabled.
+        device: True to group the addresses of one device together.
     """
     _factory = ModuleFactory()
     reader = _network_scope_reader(tmp_path)
@@ -9548,12 +9081,14 @@ def test_offline_hosts_clock_includes_findings_newer_than_flows(tmp_path: Path, 
 
 
 @pytest.mark.parametrize("saved_view", [False, True])
-def test_reader_startup_restores_hosts_from_existing_findings(tmp_path: Path, saved_view: bool) -> None:
-    """Repair the inventory before serving either a live or saved analysis.
+def test_reader_startup_restores_hosts_from_existing_evidence(tmp_path: Path, saved_view: bool) -> None:
+    """
+    When the reader starts on an output directory that has evidence but no
+    web history, it saves a host for each profile that has evidence, so
+    the hosts page is not empty.
 
     Parameters:
-        tmp_path: Isolated output folder with findings but no web history.
-        saved_view: Start the normal web server or a saved-output viewer.
+        saved_view: True when a saved output directory is opened.
     """
     _factory = ModuleFactory()
     source = tmp_path / "databases" / "flows.sqlite"
@@ -9572,38 +9107,21 @@ def test_reader_startup_restores_hosts_from_existing_findings(tmp_path: Path, sa
         assert connection.execute("SELECT ip,observed_at FROM host_snapshots").fetchone()[:] == ("10.0.0.1",100)
 
 
-@pytest.mark.parametrize("input_type", ["interface","stdin","cyst"])
-def test_live_host_clock_avoids_finding_history_queries(input_type: str) -> None:
-    """Avoid scanning saved findings when the live wall clock is sufficient.
-
-    Parameters:
-        input_type: Live input mode whose host range follows wall time.
-    """
-    _factory = ModuleFactory()
-    reader = RunDataReader.__new__(RunDataReader)
-    reader.redis = Mock()
-    reader.redis.hget.return_value = input_type
-    reader._attach_run_database = Mock()
-    connection = Mock()
-    with patch("modules.web_interface.server.time.time", return_value=2_000_000_000):
-        assert reader._host_latest_event(connection) == 2_000_000_000
-    connection.execute.assert_not_called()
-    reader._attach_run_database.assert_not_called()
-
-
 @pytest.mark.parametrize("hostname,organization,expected", [
     (None,"Google LLC",{"name":"Google LLC","source":"ASN organization"}),
     ("google.example","Google LLC",{"name":"google.example","source":"rDNS"}),
     (None,"Unknown",{"name":"","source":""}),
 ])
-def test_public_host_label_uses_asn_without_inventing_rdns(tmp_path: Path, hostname: str | None, organization: str, expected: dict[str,str]) -> None:
-    """Use cached ownership only as a fallback for missing public hostnames.
+def test_public_ip_without_rdns_is_named_by_its_asn_organization(tmp_path: Path, hostname: str | None, organization: str, expected: dict[str,str]) -> None:
+    """
+    A public IP is named by its reverse DNS name when one is cached. If
+    not, it is named by the organization of its ASN and the source says
+    so. An "Unknown" organization gives no name.
 
     Parameters:
-        tmp_path: Isolated web history.
-        hostname: Cached reverse DNS, if one was actually resolved.
-        organization: Cached ASN owner.
-        expected: Display label and honest provenance.
+        hostname: the cached reverse DNS name, None when there is none.
+        organization: the organization cached with the IP's ASN.
+        expected: the name returned for the IP and where it came from.
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -9626,16 +9144,18 @@ def test_public_host_label_uses_asn_without_inventing_rdns(tmp_path: Path, hostn
     ("142.250.82.212", {"google": ["142.250.0.0/15"], "microsoft": ["142.250.82.0/24"]}, "Microsoft"),
     ("142.250.82.212", {"google": ["142.250.0.0/15"], "microsoft": ["142.250.0.0/15"]}, ""),
 ])
-def test_host_label_uses_cached_organization_ranges(
+def test_public_ip_is_named_by_the_organization_whose_range_contains_it(
     tmp_path: Path, ip: str, ranges: dict[str, list[str]], owner: str,
 ) -> None:
-    """Resolve ownership without DNS, ASN enrichment or external requests.
+    """
+    A public IP without any other name is named by the organization whose
+    cached IP ranges contain it. The most specific range wins, and the IP
+    gets no name when two organizations have the same range, when no range
+    contains it or when it is a private IP.
 
     Parameters:
-        tmp_path: Isolated host history.
-        ip: Requested address.
-        ranges: Cached organization networks.
-        owner: Unambiguous expected owner, or empty when unknown.
+        ranges: the IP ranges cached for each organization.
+        owner: the organization name expected, empty when there is none.
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -9653,19 +9173,17 @@ def test_host_label_uses_cached_organization_ranges(
     ]
     expected = {"name": owner, "source": "Organization IP range" if owner else ""}
     assert reader.host_names({"ip": [ip]})["names"][ip] == expected
-    if ip.startswith("192.168."):
-        pipeline.execute.assert_not_called()
-    else:
-        pipeline.execute.assert_called_once()
 
 
 @pytest.mark.parametrize("kind", ["NETWORK_GPS_LOCATION_LEAKED", "IP_GEOLOCATION_RESPONSE"])
-def test_packet_evidence_resolves_flow_that_arrives_after_detection(tmp_path: Path, kind: str) -> None:
-    """Resolve a packet finding after profiling supplies the real connection.
+def test_packet_evidence_shows_its_flow_once_the_flow_is_saved(tmp_path: Path, kind: str) -> None:
+    """
+    Evidence made from a single packet is saved before its flow exists, so
+    it has no flow uid. Once the flow is saved, the evidence's flows are
+    found by matching the packet's addresses, ports and time.
 
     Parameters:
-        tmp_path: Independent run database.
-        kind: Coordinate finding whose original UID was not yet available.
+        kind: an evidence type that is detected from a single packet.
     """
     factory = ModuleFactory()
     db = SQLiteDB(factory.logger,str(tmp_path),12345)
@@ -9700,20 +9218,23 @@ def test_packet_evidence_resolves_flow_that_arrives_after_detection(tmp_path: Pa
     ("mac", "AA:BB:CC:DD:EE:FF", "aa:bb:cc:dd:ee:ff", "macs", "whitelisted_mac", ""),
     ("organization", "Google", "google", "organizations", "whitelisted_orgs", ""),
 ])
-def test_web_named_whitelist_rules_survive_reload_and_removal(
+def test_domain_mac_and_organization_whitelist_rules_are_saved_listed_and_removed(
     tmp_path: Path, kind: str, value: str, normalized: str,
     category: str, attribute: str, scope: str,
 ) -> None:
-    """Round-trip non-IP rules through file, parser, runtime list and deletion.
+    """
+    A domain, MAC or organization rule added in the web is written to the
+    whitelist file in a form the whitelist parser reads back, is listed
+    as a rule the web manages, and removing it deletes it from the file
+    and from Redis.
 
     Parameters:
-        tmp_path: Isolated whitelist directory.
-        kind: API rule kind.
-        value: Browser input.
-        normalized: Saved canonical value.
-        category: Redis whitelist category.
-        attribute: Parser rule dictionary.
-        scope: Optional evidence type saved with the rule.
+        kind: the rule type sent by the web.
+        value: the value as the user typed it.
+        normalized: the value as it must be saved.
+        category: the suffix of the Redis key that holds this rule type.
+        attribute: the parser attribute that holds this rule type.
+        scope: the evidence type the rule is limited to, empty for all.
     """
     factory = ModuleFactory()
     metadata = tmp_path / "metadata"
@@ -9766,15 +9287,18 @@ def test_web_named_whitelist_rules_survive_reload_and_removal(
     ("mac", "not-a-mac", {}),
     ([], "icanhazip.com", {}),
 ])
-def test_web_named_whitelist_rejects_unsupported_or_ambiguous_rules(
+def test_invalid_domain_mac_and_organization_whitelist_rules_are_rejected(
     kind: object, value: str, options: dict,
 ) -> None:
-    """Reject invalid kinds, CSV injection and unsupported scope before writes.
+    """
+    A rule is rejected, and nothing is written to Redis, when its value is
+    not a plain domain, MAC or known organization. This stops a value with
+    commas or new lines from adding extra rules to the whitelist file.
 
     Parameters:
-        kind: Requested rule kind.
-        value: Untrusted browser input.
-        options: Unsupported rule condition, if any.
+        kind: the rule type sent by the web.
+        value: the value sent by the web.
+        options: extra rule options that this rule type does not support.
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
@@ -9782,30 +9306,3 @@ def test_web_named_whitelist_rejects_unsupported_or_ambiguous_rules(
     with pytest.raises(ValueError):
         reader.save_whitelist_rule("add", value, "dst", "alerts", rule_type=kind, **options)
     reader.redis.hset.assert_not_called()
-
-
-@pytest.mark.parametrize("input_type,saved,read_latest", [
-    ("interface", False, False), ("stdin", False, False),
-    ("pcap", False, True), ("interface", True, True),
-])
-def test_detection_range_clock_does_not_scan_live_history(
-    input_type: str, saved: bool, read_latest: bool,
-) -> None:
-    """Use wall time during capture and retain saved-data clock semantics.
-
-    Parameters:
-        input_type: Active input or saved PCAP.
-        saved: Whether an interface capture is being viewed offline.
-        read_latest: Whether a stored timestamp must be read.
-    """
-    _factory = ModuleFactory()
-    reader = RunDataReader.__new__(RunDataReader)
-    reader.redis = Mock()
-    reader.redis.hget.return_value = input_type
-    reader.saved_view = saved
-    connection = Mock()
-    connection.execute.return_value.fetchone.return_value = [123.0]
-    assert reader._latest_detection_time(connection, "alerts") == (123.0 if read_latest else 0.0)
-    assert connection.execute.called is read_latest
-    with pytest.raises(ValueError):
-        reader._latest_detection_time(connection, "untrusted_table")

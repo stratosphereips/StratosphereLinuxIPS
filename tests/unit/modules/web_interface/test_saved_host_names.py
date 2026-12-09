@@ -1,4 +1,7 @@
-"""Display durable learned names on every host surface after Redis expiry."""
+"""
+Tests that the web interface shows the host names saved in the host
+profiles db when redis doesn't have them anymore.
+"""
 
 import json
 import sqlite3
@@ -12,15 +15,18 @@ from tests.unit.modules.web_interface.test_server import _network_scope_reader
 
 
 @pytest.mark.parametrize("device", [False, True])
-def test_expired_names_are_restored_in_labels_inventory_details_and_search(
+def test_name_saved_in_an_older_run_is_shown_and_searchable_for_the_same_device(
     tmp_path: Path, device: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Recover names from history with empty live and snapshot name fields.
+    """
+    A device told its mDNS name two weeks ago, in another run. Redis and the
+    last host snapshot have no name for its IP now, but the device has the
+    same MAC, so its saved name is shown in the labels, in the hosts list
+    (also when searching for the name) and in the page of the host.
 
     Parameters:
-        tmp_path: Independent databases.
-        device: Grouped devices or individual addresses.
-        monkeypatch: Keeps live filtering at a fixed observation time.
+        device: True lists the hosts grouped by device, False lists each
+            IP on its own.
     """
     _factory = ModuleFactory()
     now = 2_000_000_000.0
@@ -88,13 +94,14 @@ def test_expired_names_are_restored_in_labels_inventory_details_and_search(
     assert detail["hostname_source"] == "mDNS"
 
 
-def test_reassigned_ip_does_not_use_stale_snapshot_or_dns_cache(
+def test_ip_given_to_another_device_does_not_show_the_name_of_the_old_device(
     tmp_path: Path,
 ) -> None:
-    """Reject expired identity from another device that owned the same IP.
-
-    Parameters:
-        tmp_path: Independent identity and history files.
+    """
+    The IP now belongs to a device with another MAC. The name of the old
+    device is not shown for it, even though the old host snapshot and the
+    DNS cache of redis still have that name. The old name stays saved with
+    the old device.
     """
     _factory = ModuleFactory()
     reader = _network_scope_reader(tmp_path)

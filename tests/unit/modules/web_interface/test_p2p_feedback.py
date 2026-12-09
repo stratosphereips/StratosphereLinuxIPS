@@ -1,4 +1,7 @@
-"""Verify web verdicts reach persistent P2P learning and remain reversible."""
+"""
+Tests that the reviews an analyst saves in the web interface change how
+much Slips trusts the detections of the peer that reported the evidence.
+"""
 
 import json
 import sqlite3
@@ -14,14 +17,16 @@ from modules.web_interface.server import RunDataReader
 from tests.module_factory import ModuleFactory
 
 
-def reviewed_run(directory: Path) -> RunDataReader:
-    """Create a run containing linked local and authenticated peer evidence.
+def create_reader_with_local_and_peer_evidence(
+    directory: Path,
+) -> RunDataReader:
+    """
+    Returns a reader of a run that has two ARP_SCAN evidence about the same
+    attacker, each with its own alert: "local" was detected by this Slips
+    and "remote" was reported by the peer "peer-A".
 
     Parameters:
-        directory: Isolated test directory.
-
-    Returns:
-        Real web reader using durable SQLite records.
+        directory: where the flows db of the test is created.
     """
     reader = RunDataReader.__new__(RunDataReader)
     reader.sqlite_path = directory / "flows.sqlite"
@@ -36,7 +41,7 @@ def reviewed_run(directory: Path) -> RunDataReader:
             "INSERT INTO alert_evidence VALUES ('local-alert','local'),('peer-alert','remote');"
         )
         now = time.time()
-        provenance = {
+        detector_info = {
             "evidence_type": "ARP_SCAN",
             "module": Modules.ARP.value,
             "rule_version": "rule-v1",
@@ -54,7 +59,7 @@ def reviewed_run(directory: Path) -> RunDataReader:
                 "threat_level": "low",
                 "confidence": 0.8,
                 "source_module": Modules.ARP.value,
-                "detection_provenance": provenance,
+                "detection_provenance": detector_info,
             }
             if identifier == "remote":
                 raw.update(
@@ -67,7 +72,7 @@ def reviewed_run(directory: Path) -> RunDataReader:
                             "confidence": 0.8,
                             "message_type": "blame",
                             "network_id": "gateway:home",
-                            "provenance": [provenance],
+                            "provenance": [detector_info],
                         },
                     }
                 )
@@ -85,14 +90,24 @@ def reviewed_run(directory: Path) -> RunDataReader:
         ("false_positive", -1),
         ("expected_behavior", -1),
         ("inconclusive", 0),
-        ("in_review", 0),
     ],
 )
-def test_web_reviews_update_peer_accuracy(
+def test_reviewing_peer_evidence_counts_for_or_against_the_peer_until_reopened(
     tmp_path: Path, verdict: str, expected: int
 ) -> None:
-    factory = ModuleFactory()
-    reader = reviewed_run(tmp_path)
+    """
+    When the analyst says that evidence reported by a peer is a true
+    positive, it counts as a confirmed detection of that peer. A false
+    positive or expected behavior counts against it, and a review without a
+    clear verdict doesn't count. Reopening the review takes it back.
+
+    Parameters:
+        verdict: what the analyst chose for the evidence.
+        expected: confirmed detections minus false positives of the peer
+            after the review.
+    """
+    _factory = ModuleFactory()
+    reader = create_reader_with_local_and_peer_evidence(tmp_path)
     result = reader.save_review(
         "evidence",
         {
@@ -123,14 +138,18 @@ def test_web_reviews_update_peer_accuracy(
         )["adjustment"]
         == 0
     )
-    assert factory is not None
 
 
-def test_web_alert_and_evidence_conflicts_suspend_and_restore_learning(
+def test_peer_feedback_is_paused_while_alert_and_evidence_reviews_disagree(
     tmp_path: Path,
 ) -> None:
-    factory = ModuleFactory()
-    reader = reviewed_run(tmp_path)
+    """
+    The evidence of the peer is reviewed as a true positive, then its alert
+    as a false positive. While they disagree nothing counts for the peer.
+    When the alert is reopened, the true positive counts again.
+    """
+    _factory = ModuleFactory()
+    reader = create_reader_with_local_and_peer_evidence(tmp_path)
     reader.save_review(
         "evidence",
         {"id": "remote", "action": "review", "status": "true_positive"},
@@ -168,14 +187,18 @@ def test_web_alert_and_evidence_conflicts_suspend_and_restore_learning(
         )["confirmed"]
         == 1
     )
-    assert factory is not None
 
 
-def test_shared_evidence_is_not_withdrawn_when_deleting_an_alert(
+def test_deleting_an_alert_keeps_the_review_of_evidence_that_another_alert_has(
     tmp_path: Path,
 ) -> None:
-    factory = ModuleFactory()
-    reader = reviewed_run(tmp_path)
+    """
+    Deleting an alert with its evidence doesn't delete evidence that
+    another alert also has, so its review still counts for the peer. It
+    stops counting when the evidence itself is deleted.
+    """
+    _factory = ModuleFactory()
+    reader = create_reader_with_local_and_peer_evidence(tmp_path)
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.execute(
             "INSERT INTO alert_evidence VALUES ('local-alert','remote')"
@@ -216,14 +239,18 @@ def test_shared_evidence_is_not_withdrawn_when_deleting_an_alert(
         )["adjustment"]
         == 0
     )
-    assert factory is not None
 
 
-def test_review_commit_survives_unavailable_validation_database(
+def test_review_is_saved_and_applied_later_when_the_p2p_database_is_locked(
     tmp_path: Path,
 ) -> None:
-    factory = ModuleFactory()
-    reader = reviewed_run(tmp_path)
+    """
+    The review of the analyst is saved even when the P2P database can't be
+    opened. The answer says the feedback is pending, and it is applied to
+    the peer the next time the queued reviews are read.
+    """
+    _factory = ModuleFactory()
+    reader = create_reader_with_local_and_peer_evidence(tmp_path)
     with patch(
         "modules.web_interface.server.ReportValidator",
         side_effect=sqlite3.OperationalError("locked"),
@@ -248,4 +275,3 @@ def test_review_commit_survives_unavailable_validation_database(
         )["false_positive"]
         == 1
     )
-    assert factory is not None

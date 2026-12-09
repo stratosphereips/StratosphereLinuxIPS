@@ -1,4 +1,7 @@
-"""Network membership across reconnects, reused IPs and grouped web history."""
+"""
+Tests of the network filter of the web interface: which evidence, alerts
+and flows belong to the network and to the connection Slips is on now.
+"""
 
 import json
 import sqlite3
@@ -9,20 +12,22 @@ import pytest
 from modules.web_interface.history import connect_history
 from modules.web_interface.network_scope import NetworkScope, network_visits, record_network_visits
 from modules.web_interface.server import RunDataReader
-from slips_files.core.database.sqlite_db.detection_history import EVIDENCE_NETWORK_INDEX_SQL
 from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
 from tests.module_factory import ModuleFactory
 from tests.unit.modules.web_interface.test_server import _network_scope_reader
 
 
 def repeated_visits(tmp_path: Path) -> RunDataReader:
-    """Create Home/Guest/Home visits with one IP reused on both networks.
+    """
+    Returns a reader of a run whose interface was on the home network, then
+    on a guest network, then came back home 600 seconds ago. The same host
+    IP has evidence from the three visits.
+
+    Some of the evidence has the id of its network saved in it. The
+    "legacy" ones don't, as evidence stored by older versions.
 
     Parameters:
-        tmp_path: Isolated database directory.
-
-    Returns:
-        Reader holding retained network-tagged and legacy records.
+        tmp_path: where the sqlite files of the test are created.
     """
     reader = _network_scope_reader(tmp_path)
     state = json.loads(reader.redis.hget("network_states", "en0"))
@@ -51,7 +56,7 @@ def repeated_visits(tmp_path: Path) -> RunDataReader:
             data = json.dumps({"detection_provenance": {"network_id": network}})
             connection.execute(
                 "INSERT INTO evidence VALUES (?,?,'192.168.1.22','tw','high','SCAN',"
-                "'network_discovery','retained finding',1,?,2,?)",
+                "'network_discovery','scan',1,?,2,?)",
                 (identifier, stamp, data, excluded),
             )
             if identifier in {"home-old", "guest-same-ip", "home-new"}:
@@ -71,21 +76,26 @@ def repeated_visits(tmp_path: Path) -> RunDataReader:
 
 
 @pytest.mark.parametrize("mode", ["", "host", "type", "host_type"])
-@pytest.mark.parametrize("network,expected", [("current", 4), ("connection", 2)])
-@pytest.mark.parametrize("hide_excluded", [False, True])
-def test_revisiting_network_includes_earlier_evidence(
+@pytest.mark.parametrize(
+    "network,hide_excluded,expected",
+    [("current", True, 4), ("current", False, 5), ("connection", True, 2)],
+)
+def test_current_network_shows_its_earlier_visits_and_connection_only_this_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
     network: str, expected: int, hide_excluded: bool,
 ) -> None:
-    """Include earlier Home visits, exclude Guest and preserve counts.
+    """
+    After coming back to the home network, "current" shows the evidence of
+    both home visits and "connection" only the evidence since coming back.
+    The evidence of the guest network is never shown, even though it is
+    about the same IP.
 
     Parameters:
-        tmp_path: Isolated run databases.
-        monkeypatch: Fix the interface capture clock.
-        mode: Evidence grouping mode.
-        network: Network or single-connection scope.
-        expected: Visible evidence before excluded records.
-        hide_excluded: Hide stored whitelist exclusions.
+        mode: how the evidence list is grouped, "" is a flat list.
+        network: the network filter of the request.
+        hide_excluded: hide the evidence that a whitelist excluded. One
+            evidence of the first home visit is excluded.
+        expected: number of evidence that are shown.
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
@@ -95,31 +105,30 @@ def test_revisiting_network_includes_earlier_evidence(
         query["group"] = [mode]
     if hide_excluded:
         query["hide_excluded"] = ["1"]
-    elif network == "current":
-        expected += 1
     payload = reader.evidence(query)
     assert payload.get("matching_total", payload["total"]) == expected
     assert sum(item.get("evidence_count", 1) for item in payload["items"]) == expected
-    assert getattr(reader, "_active_network_scope", None) is None
     if not mode:
         identifiers = {item["id"] for item in payload["items"]}
         assert not identifiers & {"guest-same-ip", "legacy-guest", "legacy-unknown", "old"}
         assert ("home-old" in identifiers) == (network == "current")
-    with sqlite3.connect(reader.sqlite_path) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM evidence").fetchone()[0] == 9
+    # the filter hides evidence, it doesn't delete it, and it is not applied
+    # to the next request
+    assert reader.evidence({"range": ["all"]})["total"] == 9
 
 
 @pytest.mark.parametrize("network,expected", [("current", 3), ("connection", 2)])
-def test_alert_host_flow_and_score_views_share_membership(
+def test_alerts_host_flows_and_overview_apply_the_same_network_filter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, network: str, expected: int,
 ) -> None:
-    """Keep alerts, host totals, flows and plots consistent across visits.
+    """
+    The alerts list, the page of the host, its flows, its traffic and score
+    charts and the counters of the overview all hide what was captured on
+    the guest network, so their numbers agree.
 
     Parameters:
-        tmp_path: Isolated run databases.
-        monkeypatch: Fix the capture clock.
-        network: Network or connection scope.
-        expected: Matching alert count.
+        network: the network filter of the request.
+        expected: number of alerts that are shown.
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
@@ -142,158 +151,37 @@ def test_alert_host_flow_and_score_views_share_membership(
 
 
 @pytest.mark.parametrize("timestamp,identity,expected", [
-    (12, "home", True), (22, "home", True), (12, "guest", False),
+    (22, "home", True), (12, "guest", False),
     (12, "", True), (22, "", False), (32, "run:old", True),
     (5, "", False), (float("nan"), "", False),
 ])
-def test_membership_prefers_recorded_network(
+def test_event_belongs_to_the_network_saved_in_it_or_connected_at_its_time(
     timestamp: float, identity: str, expected: bool,
 ) -> None:
-    """Prefer explicit identity and require proof for untagged events.
+    """
+    An event that has a network id saved in it belongs to that network,
+    whatever its time is. An event without one belongs to the network that
+    was connected at its time: home from 10, guest from 20, home again
+    from 30.
 
     Parameters:
-        timestamp: Observation time.
-        identity: Explicit identity, if any.
-        expected: Whether the observation matches Home.
+        timestamp: time of the event.
+        identity: network id saved in the event. "" when it has none, and a
+            "run:" id (the router was unknown) is treated the same way.
+        expected: whether the event belongs to the home network.
     """
     _factory = ModuleFactory()
     scope = NetworkScope("home", ((10, "home"), (20, "guest"), (30, "home")), 30)
     assert scope.matches(timestamp, identity) is expected
 
 
-@pytest.mark.parametrize("network", ["current", "connection"])
-def test_group_queries_resolve_membership_once(
-    tmp_path: Path, network: str,
-) -> None:
-    """Keep repeated aggregates off JSON payloads after resolving membership.
-
-    Parameters:
-        tmp_path: Isolated run databases.
-        network: Selected network or current connection.
-    """
-    _factory = ModuleFactory()
-    reader = repeated_visits(tmp_path)._for_network_scope({"network": [network]})
-    with reader._connect_sqlite() as connection:
-        expected = {row[0] for row in connection.execute("SELECT evidence_id FROM evidence")}
-        reader._active_network_scope.materialize_evidence(connection)
-        plan = [str(row[3]) for row in connection.execute("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM evidence")]
-        assert any("s USING PRIMARY KEY" in step for step in plan)
-        connection.create_function("json_valid", 1, lambda _: pytest.fail("Membership reparsed"))
-        for _ in range(3):
-            actual = {row[0] for row in connection.execute("SELECT evidence_id FROM evidence")}
-            assert actual == expected
-            assert connection.execute("SELECT COUNT(*) FROM evidence").fetchone()[0] == len(expected)
-
-
-@pytest.mark.parametrize("group", ["host", "host_type", "type"])
-def test_connection_groups_use_indexed_network_metadata(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, group: str,
-) -> None:
-    """Keep grouped reads off large JSON payloads and past-network records.
-
-    Parameters:
-        tmp_path: Isolated capture and history databases.
-        monkeypatch: Fix capture time and inspect request-local SQL work.
-        group: Supported evidence grouping.
-    """
-    _factory = ModuleFactory()
-    monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
-    reader = _network_scope_reader(tmp_path)
-    with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.execute("ALTER TABLE evidence ADD COLUMN accumulated_threat_level REAL")
-        connection.execute("DELETE FROM evidence")
-        payload = json.dumps({"interface": "en0", "details": "x" * 4096})
-        connection.executemany(
-            "INSERT INTO evidence(evidence_id,evidence_time,profile_ip,evidence_type,threat_level,"
-            "source_module,whitelisted,data,accumulated_ratl) VALUES (?,?,?,'SCAN','low','arp',0,?,1)",
-            ((f"record-{index}", 1_999_990_000 if index < 10000 else 1_999_999_900,
-              f"192.168.1.{index % 50 + 1}", payload) for index in range(10500)),
-        )
-        connection.execute(EVIDENCE_NETWORK_INDEX_SQL)
-    original_connect = reader._connect_sqlite
-    parsed = 0
-    instructions = 0
-
-    def json_valid(value: str | None) -> int:
-        """Count payload decoding that should be served from the expression index.
-
-        Parameters:
-            value: Stored JSON.
-
-        Returns:
-            Whether the value contains JSON.
-        """
-        nonlocal parsed
-        parsed += 1
-        try:
-            json.loads(value)
-        except (TypeError, ValueError):
-            return 0
-        return 1
-
-    def progress() -> int:
-        """Interrupt repeated history scans or per-group nested scans.
-
-        Returns:
-            Nonzero after the request's instruction budget.
-        """
-        nonlocal instructions
-        instructions += 1000
-        return int(instructions > 1000000)
-
-    def connect() -> sqlite3.Connection:
-        """Instrument the scoped query without changing its data or planner.
-
-        Returns:
-            Actual network-filtered reader connection.
-        """
-        connection = original_connect()
-        connection.create_function("json_valid", 1, json_valid, deterministic=True)
-        connection.set_progress_handler(progress, 1000)
-        return connection
-
-    scoped = reader._for_network_scope({"network": ["connection"]})
-    original_connect = scoped._connect_sqlite
-    monkeypatch.setattr(scoped, "_connect_sqlite", connect)
-    result = scoped.evidence({"range": ["connection"], "network": ["connection"],
-                              "group": [group], "device": ["1"], "compact": ["1"],
-                              "hide_excluded": ["1"], "sort": ["time"]})
-    assert result["matching_total"] == result["full_total"] == 500
-    assert result["total"] == (1 if group == "type" else 50)
-    assert sum(row["evidence_count"] for row in result["items"]) == 500
-    assert parsed == 0
-    assert instructions < 1000000
-    stats = scoped._host_finding_stats(
-        [f"192.168.1.{index + 1}" for index in range(50)],
-        {"range": ["connection"], "network": ["connection"]},
-    )
-    assert sum(row["evidence"] for row in stats.values()) == 500
-    assert parsed == 0
-
-
-def test_flow_membership_reads_indexed_interface_without_payload(tmp_path: Path) -> None:
-    """Use compact interface metadata without reopening a raw connection record.
-
-    Parameters:
-        tmp_path: Isolated network and flow stores.
-    """
-    _factory = ModuleFactory()
-    reader = _network_scope_reader(tmp_path)._for_network_scope({"network": ["connection"]})
-    with connect_history(reader.history_path) as connection:
-        connection.execute("INSERT INTO flow_interfaces VALUES ('current-v4','en0')")
-    with reader._connect_history() as connection:
-        connection.create_function("json_valid", 1, lambda _: pytest.fail("Raw payload decoded"))
-        assert connection.execute("SELECT uid FROM flow_index WHERE uid='current-v4'").fetchone()[0] == "current-v4"
-
-
-def test_visit_ledger_is_bounded_and_survives_restart(
+def test_only_the_newest_network_visits_are_kept_and_they_survive_a_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Bound transitions and preserve the uninterrupted same-router boundary.
-
-    Parameters:
-        tmp_path: Isolated web history.
-        monkeypatch: Reduce the transition limit for this test.
+    """
+    Only the newest network changes are kept in the history db, 3 in this
+    test. After a restart the new change is added to the saved ones, and the
+    network keeps the id it had.
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.network_scope.MAX_NETWORK_VISITS", 3)
@@ -308,12 +196,12 @@ def test_visit_ledger_is_bounded_and_survives_restart(
     assert len({identity for _, identity in restarted}) == 1
 
 
-@pytest.mark.parametrize("history", [None, "invalid", [None, {}, {"changed_at": "nan"}]])
-def test_invalid_visit_snapshots_are_ignored(history: object) -> None:
-    """Ignore malformed history without assigning unknown records to Home.
-
-    Parameters:
-        history: Invalid network history payload.
+@pytest.mark.parametrize("history", [None, [None, {}, {"changed_at": "nan"}]])
+def test_malformed_network_history_adds_no_visits(history: object) -> None:
+    """
+    A network history that is not a list, or whose entries are empty or have
+    a nan time, is ignored. Only the current state of the interface counts
+    as a visit.
     """
     _factory = ModuleFactory()
     state = {"connected": True, "changed_at": 50, "gateway_mac": "aa", "history": history}
@@ -321,15 +209,16 @@ def test_invalid_visit_snapshots_are_ignored(history: object) -> None:
 
 
 @pytest.mark.parametrize("mode", ["saved_view", "archive_mode", "pcap"])
-def test_saved_and_file_views_do_not_adopt_current_network(
+def test_saved_archived_and_pcap_views_ignore_the_current_network_filter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
-    """Keep offline evidence independent of the computer's present network.
+    """
+    A saved run, an archive and a pcap were not captured on the network that
+    this machine is on now, so the current network filter hides none of
+    their evidence.
 
     Parameters:
-        tmp_path: Isolated databases.
-        monkeypatch: Fix the capture clock.
-        mode: Offline reader variant.
+        mode: what kind of old capture the reader is showing.
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)

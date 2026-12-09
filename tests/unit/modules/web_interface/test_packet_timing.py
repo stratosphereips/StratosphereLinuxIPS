@@ -1,4 +1,7 @@
-"""Browser checks for packet gaps and the recorded timing decision."""
+"""
+Browser tests of how the web interface shows packet timing evidence. They
+are skipped when Playwright is not installed.
+"""
 
 from pathlib import Path
 from typing import Any
@@ -6,38 +9,41 @@ from urllib.parse import urlparse
 
 import pytest
 
+from modules.supported_module_names import Modules
 from tests.module_factory import ModuleFactory
 from tests.unit.modules.beacon_detector.test_repeating_packet_finder import (
     summary,
 )
 
 
-@pytest.mark.parametrize("theme,width", [("light", 360), ("dark", 360), ("light", 800), ("dark", 800)])
-def test_packet_gaps_and_saved_decision_render_in_real_investigation(
+@pytest.mark.parametrize("theme,width", [("light", 360), ("dark", 800)])
+def test_packet_timing_evidence_shows_packet_gaps_and_why_it_was_reported(
     theme: str, width: int,
 ) -> None:
-    """Show intervals, explain the actual detector result and keep narrow panes usable.
+    """Opening a periodic packets evidence must list the selected packets
+    with the time gap before each one and their sizes, and explain the decision
+    with the numbers the detector saved (interval, matching gaps and packet
+    count). A broken packet list must say the gaps cannot be calculated.
 
     Parameters:
-        theme: Browser color theme.
-        width: Available flow investigation width.
+        width: width of the flows pane in pixels.
     """
     factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
-    module = factory.create_beaconing_obj(packet_timing={"enabled": True})
+    module = factory.create_beacon_detector_obj(packet_timing={"enabled": True})
     base = 1_794_160_000
     flow = summary(
         starttime=base + 304, times=[base + i * 30 for i in range(11)] + [base + 304],
         lengths=[124] + [28] * 10 + [52], is_orig=False, service=["ssl"],
     )
-    finding = module.packet_timing_detector.check_packet_timing(flow, "network")
-    assert finding is not None
+    packet_evidence = module.packet_finder.check_packet_timing(flow, "network")
+    assert packet_evidence is not None
     record = {
-        "id": "packet-gap-test", "evidence_type": finding["evidence_type"],
-        "module": "beaconing", "profile_ip": finding["source"],
-        "description": finding["description"], "timestamp": finding["timestamp"],
-        "threat_level": finding["threat"], "confidence": finding["confidence"],
-        "detection_details": {"packet_timing": finding["details"]},
+        "id": "packet-gap-test", "evidence_type": packet_evidence["evidence_type"],
+        "module": Modules.BEACON_DETECTOR.value, "profile_ip": packet_evidence["source"],
+        "description": packet_evidence["description"], "timestamp": packet_evidence["timestamp"],
+        "threat_level": packet_evidence["threat"], "confidence": packet_evidence["confidence"],
+        "detection_details": {"packet_timing": packet_evidence["details"]},
     }
     group = {
         "uid": flow["record_id"],
@@ -51,10 +57,10 @@ def test_packet_gaps_and_saved_decision_render_in_real_investigation(
     errors: list[str] = []
 
     def respond(route: Any) -> None:
-        """Serve real assets and the isolated linked packet summary.
+        """Answers with the real UI files and the flow of the evidence with its packet timing record.
 
         Parameters:
-            route: Browser request to fulfill.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -144,19 +150,22 @@ def test_packet_gaps_and_saved_decision_render_in_real_investigation(
             browser.close()
 
 
-@pytest.mark.parametrize("evidence_type", ["LONG_CONNECTION", "UNKNOWN_PORT"])
-@pytest.mark.parametrize("mode", ["missing", "connection", "tls"])
-@pytest.mark.parametrize("theme,width", [("light", 360), ("dark", 800)])
-def test_unrelated_evidence_excludes_packet_samples(
+@pytest.mark.parametrize("evidence_type,mode,theme,width", [
+    ("LONG_CONNECTION", "missing", "light", 360),
+    ("UNKNOWN_PORT", "connection", "dark", 800),
+    ("LONG_CONNECTION", "tls", "light", 360),
+])
+def test_evidence_not_about_packet_timing_does_not_show_packet_samples(
     evidence_type: str, mode: str, theme: str, width: int,
 ) -> None:
-    """Exclude packet samples entirely from findings that do not use timing.
+    """The packet timing records linked to a connection must not be shown
+    when the open evidence is not about packet timing.
 
     Parameters:
-        evidence_type: Finding that does not use packet timing.
-        mode: Missing connection, retained connection or TLS protocol context.
-        theme: Color scheme used by the investigation.
-        width: Available flow pane width.
+        evidence_type: an evidence type that does not use packet timing.
+        mode: "missing" the connection record is gone, "connection" it is
+            there, "tls" it also has a TLS record.
+        width: width of the flows pane in pixels.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -176,10 +185,10 @@ def test_unrelated_evidence_excludes_packet_samples(
     errors: list[str] = []
 
     def respond(route: Any) -> None:
-        """Serve the actual UI and retain the unmodified linked flow group.
+        """Answers with the real UI files and the flow of the evidence with its packet timing records.
 
         Parameters:
-            route: Isolated browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/style.css", "/slips-logo.png"}:

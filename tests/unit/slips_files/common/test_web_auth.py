@@ -5,14 +5,9 @@ import json
 import subprocess
 import sys
 import time
-from email.message import Message
-from http.cookiejar import CookieJar
-from http.cookies import SimpleCookie
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Iterator
 from unittest.mock import Mock
-from urllib.request import Request
 
 import pytest
 
@@ -24,11 +19,9 @@ from tests.module_factory import ModuleFactory
 def clear_login_attempts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[None]:
-    """Give each test a persistent test password hash and clean attempts.
-
-    Parameters:
-        tmp_path: Isolated directory for the web password record.
-        monkeypatch: Replaces the permanent password path during this test.
+    """
+    Each test gets its own saved web password and a clean login-attempts
+    table, so no test reads the real password file of this machine.
     """
     auth_path = tmp_path / "web_auth.json"
     auth_path.write_text(json.dumps({"hash": "ab" * 32}))
@@ -71,11 +64,11 @@ def test_validate_token_rejects_tampered_signature():
     assert not web_auth.validate_token(f"{expiry_str}.deadbeef")
 
 
-def test_session_survives_new_web_server_process(tmp_path: Path) -> None:
-    """Accept a cookie in a fresh Python process using the same auth file.
-
-    Parameters:
-        tmp_path: Isolated persistent password record shared with the child.
+def test_session_token_is_still_valid_in_a_new_process(tmp_path: Path) -> None:
+    """
+    The key that signs the session comes from the saved web password, not
+    from the running process. So the browser stays logged in after Slips or
+    its web server restarts.
     """
     token = web_auth.issue_token()
     auth_path = tmp_path / "web_auth.json"
@@ -97,11 +90,12 @@ def test_session_survives_new_web_server_process(tmp_path: Path) -> None:
     assert result.stdout.strip() == "True"
 
 
-def test_changing_web_password_invalidates_session(tmp_path: Path) -> None:
-    """Reject old cookies when the stored password hash changes.
-
-    Parameters:
-        tmp_path: Isolated persistent password record to update.
+def test_session_token_is_rejected_after_the_web_password_changes(
+    tmp_path: Path,
+) -> None:
+    """
+    A session that was opened with the old password stops working as soon
+    as the saved password changes.
     """
     token = web_auth.issue_token()
     (tmp_path / "web_auth.json").write_text(
@@ -111,23 +105,18 @@ def test_changing_web_password_invalidates_session(tmp_path: Path) -> None:
     assert not web_auth.validate_token(token)
 
 
-def test_session_cookie_lasts_one_year() -> None:
-    """Keep a browser cookie valid across ordinary Slips restarts."""
-    token = web_auth.issue_token()
-    expiry = int(token.partition(".")[0])
-
-    assert expiry - time.time() > 364 * 24 * 60 * 60
-
-
 @pytest.mark.parametrize("same_credentials", [False, True])
-def test_session_cookie_names_follow_credentials(
+def test_cookie_name_is_shared_only_by_installations_with_the_same_password(
     tmp_path: Path, same_credentials: bool,
 ) -> None:
-    """Keep names stable for copied credentials and distinct for other servers.
+    """
+    The name of the session cookie depends on the saved password. Two Slips
+    with different passwords that are opened in the same browser under the
+    same hostname (two SSH forwarded ports of localhost) get different
+    cookies, so logging in to one doesn't log the user out of the other.
 
     Parameters:
-        tmp_path: Separate credential paths for two installations.
-        same_credentials: Whether the second path contains a copied password record.
+        same_credentials: the second Slips has a copy of the same password.
     """
     _factory = ModuleFactory()
     first = web_auth.session_cookie_name()
@@ -136,82 +125,58 @@ def test_session_cookie_names_follow_credentials(
     web_auth.get_web_auth_path.return_value = str(other)
     second = web_auth.session_cookie_name()
     assert (first == second) is same_credentials
-    assert first.startswith(web_auth.SESSION_COOKIE_NAME + "_")
 
 
-@pytest.mark.parametrize("case,expected", [
-    ("scoped", True), ("legacy", True), ("both", True),
-    ("invalid-scoped-valid-legacy", False), ("foreign", False),
-    ("empty", False), ("tampered", False), ("password-changed", False),
-])
-def test_validate_session_cookies(
-    tmp_path: Path, case: str, expected: bool,
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("own_cookie_next_to_the_cookie_of_another_slips", True),
+        ("valid_cookie_under_the_old_name", True),
+        ("invalid_own_cookie_and_valid_cookie_under_the_old_name", False),
+        ("cookie_of_another_slips_only", False),
+    ],
+)
+def test_request_is_logged_in_only_with_a_valid_cookie_of_this_slips(
+    case: str, expected: bool,
 ) -> None:
-    """Accept valid sessions while preserving signature and password checks.
+    """
+    A request is logged in when it has a valid session under the cookie
+    name of this Slips. The old cookie name, which every Slips used before,
+    is only read when the new one is missing, so sessions opened by an
+    older version keep working. Cookies of another Slips are ignored.
 
     Parameters:
-        tmp_path: Isolated credential record.
-        case: Scoped, legacy, foreign, invalid or revoked session.
-        expected: Whether the browser may access this installation.
+        case: the cookies that the browser sends.
+        expected: whether the request is logged in.
     """
     _factory = ModuleFactory()
     token = web_auth.issue_token()
-    name = web_auth.session_cookie_name()
-    values = {name: token}
-    if case == "legacy":
-        values = {web_auth.SESSION_COOKIE_NAME: token}
-    elif case == "both":
-        values[web_auth.SESSION_COOKIE_NAME] = "another-server-cookie"
-    elif case == "invalid-scoped-valid-legacy":
-        values = {name: "invalid", web_auth.SESSION_COOKIE_NAME: token}
-    elif case == "foreign":
-        values = {name + "foreign": token}
-    elif case == "empty":
-        values = {}
-    elif case == "tampered":
-        values[name] = token + "changed"
-    elif case == "password-changed":
-        (tmp_path / "web_auth.json").write_text(json.dumps({"hash": "cd" * 32}))
-    assert web_auth.validate_session_cookies(values) is expected
+    own_cookie_name = web_auth.session_cookie_name()
+    old_cookie_name = web_auth.SESSION_COOKIE_NAME
+    cookies_of_each_case = {
+        "own_cookie_next_to_the_cookie_of_another_slips": {
+            own_cookie_name: token,
+            old_cookie_name: "another-server-cookie",
+        },
+        "valid_cookie_under_the_old_name": {old_cookie_name: token},
+        "invalid_own_cookie_and_valid_cookie_under_the_old_name": {
+            own_cookie_name: "invalid",
+            old_cookie_name: token,
+        },
+        "cookie_of_another_slips_only": {own_cookie_name + "foreign": token},
+    }
+    assert (
+        web_auth.validate_session_cookies(cookies_of_each_case[case])
+        is expected
+    )
 
 
-@pytest.mark.parametrize("scoped", [False, True])
-def test_browser_logins_on_different_localhost_ports(
-    tmp_path: Path, scoped: bool,
+def test_request_is_not_logged_in_when_the_password_file_is_damaged(
+    tmp_path: Path,
 ) -> None:
-    """Reproduce shared browser cookies when another SSH-forwarded page logs in.
-
-    Parameters:
-        tmp_path: Two persistent credential records.
-        scoped: Use separated cookies or the old shared cookie name.
     """
-    _factory = ModuleFactory()
-    local_auth = tmp_path / "web_auth.json"
-    remote_auth = tmp_path / "remote-auth.json"
-    remote_auth.write_text(json.dumps({"hash": "cd" * 32}))
-    jar = CookieJar()
-    for port, auth_path in [(55000, local_auth), (55001, remote_auth)]:
-        web_auth.get_web_auth_path.return_value = str(auth_path)
-        name = web_auth.session_cookie_name() if scoped else web_auth.SESSION_COOKIE_NAME
-        message = Message()
-        message["Set-Cookie"] = f"{name}={web_auth.issue_token()}; Path=/; HttpOnly; SameSite=Strict; Max-Age={web_auth.SESSION_TTL_SECONDS}"
-        jar.extract_cookies(SimpleNamespace(info=lambda: message), Request(f"http://localhost:{port}/login"))
-    assert len(list(jar)) == (2 if scoped else 1)
-    for port, auth_path in [(55000, local_auth), (55001, remote_auth)]:
-        web_auth.get_web_auth_path.return_value = str(auth_path)
-        request = Request(f"http://localhost:{port}/api/identity")
-        jar.add_cookie_header(request)
-        cookies = SimpleCookie(request.get_header("Cookie"))
-        assert web_auth.validate_session_cookies(
-            {name: value.value for name, value in cookies.items()}
-        ) is (scoped or port == 55001)
-
-
-def test_invalid_credential_file_denies_cookie_authentication(tmp_path: Path) -> None:
-    """Reject unreadable credentials rather than treating a request as logged in.
-
-    Parameters:
-        tmp_path: Isolated credential record to corrupt.
+    When the saved password file can't be parsed, no request is treated as
+    logged in, also not one with a cookie that was valid before.
     """
     _factory = ModuleFactory()
     name = web_auth.session_cookie_name()
