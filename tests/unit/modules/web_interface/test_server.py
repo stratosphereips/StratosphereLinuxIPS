@@ -2975,7 +2975,6 @@ def test_overview_uses_counter_without_scanning_retained_evidence(
 
     if scoped:
         reader._active_network_filter = InterfaceNetworkFilter("gateway:test", ((0, "gateway:test"),), 0)
-    reader._count_overview_evidence = Mock(side_effect=AssertionError("Overview must not evaluate network counts"))
     result = reader.overview()
     assert result["evidence_scope"] == "run"
 

@@ -371,8 +371,6 @@ class RunDataReader:
             socket_timeout=2,
         )
         self._processes: Dict[int, psutil.Process] = {}
-        self._overview_counts_cache: Dict[Any, Any] = {}
-        self._overview_counts_lock = threading.Lock()
         initialize_history(self.history_path)
         HistoryCollector.restore_hosts_from_detections(
             self.history_path, self.sqlite_path, complete=True
@@ -2955,9 +2953,6 @@ class RunDataReader:
         Copies this reader for one request and sets the networks that
         request selected on the copy.
 
-        The copy uses the same overview counts cache and lock as this
-        reader, so the counts are not computed again for every request.
-
         Parameters:
             network_selection: the networks and interfaces the request
                 selected.
@@ -2969,12 +2964,6 @@ class RunDataReader:
             this reader.
         """
         reader = copy.copy(self)
-        reader._overview_counts_cache = self.__dict__.setdefault(
-            "_overview_counts_cache", {}
-        )
-        reader._overview_counts_lock = self.__dict__.setdefault(
-            "_overview_counts_lock", threading.Lock()
-        )
         reader._active_network_filter = network_selection
         reader._connection_only = connection_only
         return reader
@@ -14520,67 +14509,6 @@ class RunDataReader:
             raise ValueError("The selected host profile is unavailable")
         store.run_name = network_id.removeprefix("run:")
         store._save_host_facts(ip, "", run_profile["last_seen"], [])
-
-    def _count_overview_evidence(
-        self, connection: sqlite3.Connection, start: Optional[float]
-    ) -> int:
-        """
-        Returns the number of evidence to show in the overview page. When
-        the request is limited to some networks or has a start time, we
-        have to go through the evidence to count them, which is slow. So
-        that count is reused for 30 seconds instead of counting again on
-        every refresh of the page.
-
-        Parameters:
-            connection: read-only connection to the run's database, already
-                limited to the networks selected in this request.
-            start: unix timestamp, only evidence from this time on are
-                counted. None to count all of them.
-
-        Returns:
-            the number of evidence. It can be up to 30 seconds old when the
-            request has selected networks or a start time. 0 if the
-            database has no evidence table.
-        """
-        if not self._table_exists(connection, "evidence"):
-            return 0
-        selected_networks = getattr(self, "_active_network_filter", None)
-        if selected_networks is None and start is None:
-            return count_active_detection_records(connection, "evidence")
-        # the device and inode are in the key so a count of an older
-        # database file at the same path is never reused
-        database_file = self.sqlite_path.stat()
-        cache_key = (
-            str(self.sqlite_path),
-            database_file.st_dev,
-            database_file.st_ino,
-            selected_networks,
-            start,
-        )
-        count_cache = self.__dict__.setdefault("_overview_counts_cache", {})
-        count_cache_lock = self.__dict__.setdefault(
-            "_overview_counts_lock", threading.Lock()
-        )
-        with count_cache_lock:
-            cached_count = count_cache.get(cache_key)
-            if cached_count and time.monotonic() - cached_count[0] < 30:
-                return cached_count[1]
-            time_filter_sql = ""
-            time_filter_values: tuple = ()
-            if start is not None:
-                time_filter_sql = " WHERE evidence_time>=?"
-                time_filter_values = (start,)
-            evidence_count = int(
-                connection.execute(
-                    "SELECT COUNT(*) FROM evidence" + time_filter_sql,
-                    time_filter_values,
-                ).fetchone()[0]
-            )
-            count_cache[cache_key] = (time.monotonic(), evidence_count)
-            # keep only the 8 counts that were added last
-            while len(count_cache) > 8:
-                del count_cache[next(iter(count_cache))]
-            return evidence_count
 
     def _get_current_run_resources(
         self, metadata: Dict[str, str], now: float, connected: bool
