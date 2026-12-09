@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import IO, Optional
+from typing import IO, Any, Optional
 
 import psutil
 import redis
@@ -22,6 +22,9 @@ from slips_files.common.parsers.analysis_config import (
 from slips_files.common.slips_utils import utils
 from slips_files.core.database.redis_db.redis_auth import (
     try_connect_with_and_without_password,
+)
+from slips_files.core.database.sqlite_db.host_profiles import (
+    HOST_PROFILES_DB_SUBPATH,
 )
 
 
@@ -41,15 +44,30 @@ class WebInterface(IModule):
         self.history_thread: Optional[threading.Thread] = None
         self.backfill_thread: Optional[threading.Thread] = None
         self.history_stop = threading.Event()
+        # the IP that the web server listens on now, and the
+        # web_interface.bind of this run ("localhost" or "interface").
+        # main() needs them to follow an interface that changes its IP.
         self.bound_address: Optional[str] = None
         self.bind_mode: str = "localhost"
 
+    def _get_host_profiles_db_path(self) -> Path:
+        """
+        Returns:
+            Path of the sqlite db of the host profiles (host names, notes,
+            ...) in the permanent dir.
+        """
+        return Path(self.conf.permanent_dir()) / HOST_PROFILES_DB_SUBPATH
+
     def _start_server(self, bind_address: str, port: int) -> None:
-        """Launch the run-owned web server on one exact address.
+        """
+        Starts the web server of this run as a separate process and stores
+        its PID in the db. The server writes its output to server.log, and
+        has its own session so it can keep showing the page after slips
+        stops.
 
         Parameters:
-            bind_address: IPv4 address on which the server should listen.
-            port: Configured web port.
+            bind_address: the IPv4 address that the server listens on.
+            port: the port of the web interface.
         """
         command = [
             sys.executable,
@@ -62,11 +80,7 @@ class WebInterface(IModule):
             "--permanent-dir",
             str(Path(self.conf.permanent_dir())),
             "--host-profiles-path",
-            str(
-                Path(self.conf.permanent_dir())
-                / "host_profiles"
-                / "hosts.sqlite"
-            ),
+            str(self._get_host_profiles_db_path()),
             "--redis-port",
             str(self.redis_port),
             "--output-dir",
@@ -84,10 +98,14 @@ class WebInterface(IModule):
         self.db.store_pid("Web Interface", self.server_process.pid)
 
     def _stop_owned_server(self) -> bool:
-        """Stop this launcher's own server before changing its bind address.
+        """
+        Stops the web server that this module started, so it can be started
+        again on another IP. Asks it to stop first, and kills it if it is
+        still running 3 seconds later.
 
         Returns:
-            True when the old child process has exited.
+            True if the server is not running anymore, False if it could
+            not be stopped.
         """
         if not self.server_process or self.server_process.poll() is not None:
             return True
@@ -145,16 +163,43 @@ class WebInterface(IModule):
             connections = []
         for connection in connections:
             if (
-                connection.status == psutil.CONN_LISTEN
-                and connection.laddr
-                and connection.laddr.port == port
+                WebInterface._is_listening_on_port(connection, port)
                 and connection.pid
             ):
                 return connection.pid
+        return WebInterface._find_listener_pid_process_by_process(port)
 
-        # macOS can expose system-wide listeners without their owning PID to
-        # an unprivileged process. Same-user per-process inspection still
-        # provides the PID and lets the caller verify the command safely.
+    @staticmethod
+    def _is_listening_on_port(connection: Any, port: int) -> bool:
+        """
+        Parameters:
+            connection: a tcp connection as psutil returns it.
+            port: local tcp port.
+
+        Returns:
+            True if it is a socket that listens on this port.
+        """
+        return bool(
+            connection.status == psutil.CONN_LISTEN
+            and connection.laddr
+            and connection.laddr.port == port
+        )
+
+    @staticmethod
+    def _find_listener_pid_process_by_process(port: int) -> Optional[int]:
+        """
+        Asks each process for its own connections to find who listens on
+        the port. Needed on macOS, where the list of all the connections of
+        the machine doesn't give the PIDs to a user that isn't root, but
+        the user can still look at their own processes.
+
+        Parameters:
+            port: local tcp port.
+
+        Returns:
+            PID of the process that listens on the port, or None if none of
+            the processes we are allowed to look at does.
+        """
         try:
             for process in psutil.process_iter(["pid"]):
                 try:
@@ -162,11 +207,7 @@ class WebInterface(IModule):
                 except (psutil.Error, OSError, AttributeError):
                     continue
                 for connection in process_connections:
-                    if (
-                        connection.status == psutil.CONN_LISTEN
-                        and connection.laddr
-                        and connection.laddr.port == port
-                    ):
+                    if WebInterface._is_listening_on_port(connection, port):
                         return process.pid
         except (psutil.Error, OSError):
             return None
@@ -372,9 +413,7 @@ class WebInterface(IModule):
             history_path,
             redis_client,
             self.ppid,
-            host_profiles_path=Path(self.conf.permanent_dir())
-            / "host_profiles"
-            / "hosts.sqlite",
+            host_profiles_path=self._get_host_profiles_db_path(),
         )
         # Publish live hosts before the HTTP server accepts requests. Detection
         # backfill runs separately so it cannot delay live host refreshes.
@@ -404,6 +443,29 @@ class WebInterface(IModule):
         )
         return False
 
+    def _move_server_if_interface_ip_changed(self) -> None:
+        """
+        Restarts the web server on the new IP of the monitored interface
+        when that IP changed, e.g. the machine joined another network.
+        The old server listens on an IP that nobody can reach anymore.
+        Does nothing while the IP is the same or the interface has none.
+        """
+        new_address = self._bind_address("interface")
+        if not new_address or new_address == self.bound_address:
+            return
+        if not self._stop_owned_server():
+            self.print(
+                "Could not move the web interface to its new IP.",
+                0,
+                1,
+            )
+            return
+        self._start_server(new_address, self.conf.web_interface_port)
+        self.print(
+            f"Web interface moved to http://{new_address}:"
+            f"{self.conf.web_interface_port}/ after network change."
+        )
+
     def main(self) -> bool:
         """
         Monitor whether the detached HTTP server is still running.
@@ -416,22 +478,7 @@ class WebInterface(IModule):
             return True
         if self.server_process.poll() is None:
             if self.bind_mode == "interface":
-                new_address = self._bind_address("interface")
-                if new_address and new_address != self.bound_address:
-                    if not self._stop_owned_server():
-                        self.print(
-                            "Could not move the web interface to its new IP.",
-                            0,
-                            1,
-                        )
-                        return False
-                    self._start_server(
-                        new_address, self.conf.web_interface_port
-                    )
-                    self.print(
-                        f"Web interface moved to http://{new_address}:"
-                        f"{self.conf.web_interface_port}/ after network change."
-                    )
+                self._move_server_if_interface_ip_changed()
             return False
         self.print(
             f"Web interface stopped with exit code "
@@ -450,6 +497,8 @@ class WebInterface(IModule):
             self.backfill_thread.join(timeout=2)
         if self.history_collector:
             try:
+                # save the hosts as they are now in history.sqlite, so the
+                # page still has them after slips stops
                 self.history_collector.snapshot_hosts()
                 self.history_collector.collect_once()
             except Exception as error:

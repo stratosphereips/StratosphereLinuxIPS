@@ -282,10 +282,11 @@ def index() -> str:
 @app.route("/slips-logo.png")
 def favicon() -> Response:
     """
-    Serve the shared Slips logo for the tab icon and login page.
+    Sends the slips logo. The icon of the browser tab and the login page
+    both use it, and the login page needs it before the user is logged in.
 
-    Return:
-    The logo PNG response.
+    Returns:
+        The logo as a PNG response.
     """
     return send_file(
         Path("../modules/web_interface/slips-logo.png"),
