@@ -90,6 +90,11 @@ class ProcessManager(
         # this one has its own termination event because we want it to
         # shutdown at the very end of all other slips modules.
         self.evidence_handler_termination_event = Event()
+        # the LLM modules (alert_summary and llm_proxy) stop even after the
+        # evidence handler: the evidence handler keeps generating alerts
+        # while it drains its queue at shutdown, and each of those alerts
+        # still has to be summarized. local LLMs may take minutes per reply.
+        self.llm_termination_event = Event()
         self.stopped_modules: List[str] = []
 
         # modules whose process exited but whose "stopped" message isn't

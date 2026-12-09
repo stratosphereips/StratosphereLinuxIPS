@@ -297,7 +297,7 @@ modules:
   # ml_linear_model, ml_online_model
   disable:
     - template
-    # The beaconing module replaces this old module. Remove this line to run both.
+    # The beacon_detector module replaces this old module. Remove this line to run both.
     - rnn_cc_detection
 
   # For each line in timeline file there is a timestamp.
@@ -865,7 +865,7 @@ network_discovery:
 
   # Maximum number of source and port pairs followed at the same time.
   # When full, the pair that was quiet the longest is dropped.
-  horizontal_max_groups: 256
+  horizontal_max_source_port_pairs: 256
 
   # Maximum number of destination IPs remembered per source and port.
   # Can't be lower than the two min_targets values above.
@@ -890,7 +890,7 @@ network_discovery:
 
   # Maximum number of source and destination pairs followed at the same
   # time. When full, the pair that was quiet the longest is dropped.
-  vertical_max_groups: 256
+  vertical_max_source_destination_pairs: 256
 
   # Maximum number of failed ports remembered per source and destination.
   # Can't be lower than vertical_min_ports.
@@ -900,11 +900,11 @@ network_discovery:
 
   # Maximum number of DHCP clients, and of ICMP scanners, followed at the
   # same time.
-  other_scan_max_groups: 256
+  dhcp_icmp_max_sources: 256
 
   # A DHCP or ICMP scan is considered over after this many seconds without
   # activity. Anything seen after that is treated as a new scan.
-  other_scan_quiet_seconds: 300
+  dhcp_icmp_quiet_seconds: 300
 
   # How many different IPs one DHCP client has to request before it's
   # reported. Requesting the same IP again counts once.
@@ -914,133 +914,122 @@ network_discovery:
 
 #############################
 smb_analyzer:
-  # Start the SMB behavior detector. It reads Zeek records, not packet bodies.
+  # Finds suspicious use of Windows file sharing (SMB). See docs/smb_detection.md.
   enabled: true
-  # Record the first read/write per file handle and file closes in new Zeek runs.
-  # Needed for executable writes, reported file sizes and rapid file changes.
-  log_file_operations: true
-  # Keep failed SMB session-setup replies, without logging every SMB command.
-  # Needed when NTLM records do not contain a definite authentication result.
-  log_authentication_failures: true
-  # Treat these TCP destination ports as SMB candidates. Other ports need RPC context.
-  ports: [139, 445]
-  # Count distinct scanned hosts, shares, failed logins and changed files over this
-  # many capture seconds. Shorter periods require more concentrated activity.
-  window_seconds: 60
-  # Connect scanning with later transfers, and executable writes with later service
-  # requests, for this many capture seconds. This is not a training period.
-  correlation_seconds: 900
-  # Accept records arriving this far behind the newest capture timestamp. Allows
-  # parallel parsing and long connections without mixing unrelated days of activity.
-  max_lateness_seconds: 1800
-  # Require this many distinct SMB targets before calling the behavior a scan.
-  scan_min_hosts: 20
-  # Scan confidence is based on distinct hosts: 95% requires twice this count
-  # (minimum 20) with at least 90% explicit failed SYNs; 100% requires ten times
-  # (minimum 100) and 95%. Then release probe records, retain a fixed 1 KiB
-  # distinct-host counter and 20 sample IDs, and report near 1000, 10000, etc.
-  # Missing SYN history cannot acquire full confidence from volume alone.
-  # At least this fraction of those targets must have failed to establish TCP.
-  # A successful connection to a busy file server does not count as a failed probe.
-  scan_min_failure_ratio: 0.8
-  # Broad share access: trigger at this many servers OR this many share names.
-  # One ordinary IPC$ or C$ access is insufficient.
-  share_min_hosts: 8
-  share_min_names: 10
-  # Require the same literal IP inside a share path to disagree with this many
-  # actual destination IPs before the medium-threat repeated-mismatch finding.
-  # Each individual mismatch is reported separately as SMB_SHARE_IP_MISMATCH.
-  mismatch_min_hosts: 3
-  # Raise suspected propagation only when repeated path mismatches also accompany
-  # probing or share access involving this many hosts. No fixed malware IP/domain.
-  propagation_min_hosts: 20
-  # Report an established SMB session sending OR receiving at least this many
-  # bytes. Default is 4 MiB. Ordinary volume is informational; sending this much
-  # with recent scanning or repeated mismatched share paths produces the stronger finding.
-  large_transfer_bytes: 4194304
-  # Report an accessed file whose recorded size reaches this many bytes (100 MiB).
-  # Reported file size does not prove the whole file was uploaded or downloaded.
-  large_file_bytes: 104857600
-  # Require this many distinct connections with explicit authentication failures.
-  # Duplicate NTLM/SMB reports for one connection count once. Unknown results,
-  # unfinished negotiations and TCP failures are not failed password attempts.
-  auth_min_failures: 10
-  # Count these SMB session-setup results as rejected credentials. Generic access
-  # denial, password expiry and unfinished negotiation are excluded by default.
-  authentication_failure_statuses: [LOGON_FAILURE, WRONG_PASSWORD, NO_SUCH_USER]
-  # After enough failures, flag possible spraying across this many known accounts
-  # OR servers. Password values are unavailable; reuse of one password is unproven.
-  spray_min_accounts: 5
-  spray_min_hosts: 5
-  # Flag a burst affecting this many distinct files. Repeated chunks of one file
-  # cannot meet this threshold. Backups and bulk administration can also do this.
-  file_change_min_files: 30
-  # The stronger possible-ransomware finding requires BOTH this many distinct
-  # renamed files and this many files written/deleted during window_seconds.
-  # These records cannot establish encryption or see changes made only locally.
-  ransomware_min_renames: 20
-  ransomware_min_other_changes: 10
-  # Recognize these filename suffixes when correlating an executable write with
-  # a later remote service request. A filename alone does not prove execution.
-  executable_extensions: [.exe, .dll, .scr, .ps1, .bat, .cmd, .vbs, .msi]
-  # Approved external SMB servers/subnets, e.g. [203.0.113.10/32]. Suppresses only
-  # external-connection findings. Other behaviors still run; use whitelist.conf
-  # for evidence-specific exceptions to known authorized activity.
-  external_allowed_networks: []
-  # Shares used to correlate executable writes with remote service requests.
-  admin_shares: [admin$, c$]
-  # RPC operations considered service creation/start after an executable write.
-  # A request does not prove that Windows successfully executed the service.
-  remote_service_operations: [CreateServiceW, CreateServiceA, CreateServiceWOW64W, StartServiceW, StartServiceA]
-  # Wait this many capture seconds before repeating the same rule for one source
-  # (or source/server for transfer/external/service findings). Limits alert floods.
-  # Stronger confidence for SMB_SCAN / SMB_SHARE_SWEEP bypasses this cooldown.
-  # Confirmed scans/share sweeps report powers-of-ten growth and reset after
-  # this many seconds without their qualifying probes/mappings. Share sweeps
-  # compact the confirmed dimension (distinct hosts or distinct share names).
-  # Other SMB correlations keep their own bounded records and unchanged rules.
-  cooldown_seconds: 300
-  # Recalculate scan counters after this many capture seconds or another
-  # scan_min_hosts probes (so a fast burst is detected immediately). SMB
-  # share, authentication and file events are evaluated immediately.
-  evaluation_interval_seconds: 1
-  # Resource ceilings. Evict older context when a ceiling is reached and report
-  # that loss of detection context. Raw events already saved on disk remain saved.
-  # Most initiating clients tracked at once; older client context is discarded.
-  max_sources: 256
-  # Most distinct targets, file actions, login results and correlations per client.
-  max_events_per_source: 2048
-  # Combined observation ceiling across all clients, to bound total memory use.
-  max_total_events: 32768
-  # Most connection summaries kept while joining SMB operations to their sessions.
-  max_sessions: 4096
-  # Most source/rule/server repeat timers retained to limit repeated findings.
-  max_cooldowns: 4096
-  # Each rule can be disabled or assigned a different threat/confidence below.
-  # Threat describes the seriousness of the behavior. Confidence describes how
-  # strongly the available records establish that behavior, NOT malware probability.
-  # Volume alone is info; combined propagation/execution-like behavior is high.
-  # For SMB_SCAN / SMB_SHARE_SWEEP, confidence is the starting value and grows
-  # with verified distinct hosts/shares; for other rules it stays fixed.
-  rules:
-    SMB_SCAN: {enabled: true, threat_level: medium, confidence: 0.85}
-    SMB_SHARE_SWEEP: {enabled: true, threat_level: medium, confidence: 0.8}
-    SMB_SHARE_PATH_MISMATCH: {enabled: true, threat_level: medium, confidence: 0.75}
-    # A literal IP in the requested share differs from the connected server IP.
-    # Report the first occurrence; cooldown_seconds limits repeats per source/server.
-    SMB_SHARE_IP_MISMATCH: {enabled: true, threat_level: low, confidence: 0.9}
-    SMB_SUSPECTED_PROPAGATION: {enabled: true, threat_level: high, confidence: 0.9}
-    SMB_EXTERNAL_CONNECTION: {enabled: true, threat_level: low, confidence: 0.8}
-    SMB_LARGE_TRANSFER: {enabled: true, threat_level: info, confidence: 0.95}
-    SMB_LARGE_FILE: {enabled: true, threat_level: info, confidence: 0.8}
-    SMB_SUSPICIOUS_TRANSFER: {enabled: true, threat_level: high, confidence: 0.85}
-    SMB_REMOTE_EXECUTION: {enabled: true, threat_level: high, confidence: 0.85}
-    SMB_PASSWORD_GUESSING: {enabled: true, threat_level: medium, confidence: 0.85}
-    SMB_PASSWORD_SPRAYING: {enabled: true, threat_level: high, confidence: 0.85}
-    SMB_RAPID_FILE_CHANGES: {enabled: true, threat_level: medium, confidence: 0.8}
-    SMB_RANSOMWARE_BEHAVIOR: {enabled: true, threat_level: high, confidence: 0.85}
 
-beaconing:
+  # Extra details Zeek logs for this module, only in new Zeek runs:
+  #   - log_file_operations: file reads, writes and closes
+  #   - log_authentication_failures: failed SMB logins
+  log_file_operations: true
+  log_authentication_failures: true
+
+  # Server ports that are treated as SMB.
+  smb_server_ports: [139, 445]
+
+  ## Time settings, in seconds of capture time
+
+  # Hosts, shares, failed logins and changed files are counted over this long.
+  counting_window_seconds: 60
+  # How far apart two related actions can be, like a scan and a later upload,
+  # or writing a program and then starting it as a service.
+  max_seconds_between_related_actions: 900
+  # Flows that arrive later than this, compared to the newest one, are ignored.
+  max_flow_delay_seconds: 1800
+  # The same evidence is not repeated for the same client for this long, unless
+  # its confidence goes up or a confirmed scan grows a lot.
+  seconds_before_repeating_evidence: 300
+  # How often scans are checked while only connections arrive. They are also
+  # checked after every scan_min_servers connection attempts.
+  connection_check_interval_seconds: 1
+
+  ## Scans and shares
+
+  # A scan needs this many different servers...
+  scan_min_servers: 20
+  # ...and at least this share (0 to 1) of the connections must fail.
+  scan_min_failure_ratio: 0.8
+  # A share sweep needs this many servers, or this many different share names.
+  share_sweep_min_servers: 8
+  share_sweep_min_share_names: 10
+  # The same IP written in a share path must be sent to this many different
+  # servers. A single case is already reported as SMB_SHARE_IP_MISMATCH.
+  path_mismatch_min_servers: 3
+  # Spreading (propagation) is suspected when the mismatch above comes with
+  # this many scanned or opened servers.
+  propagation_min_servers: 20
+
+  ## Files and data
+
+  # An SMB connection that sends or receives this many bytes (4 MiB) is large.
+  large_connection_bytes: 4194304
+  # A file of this size or bigger (100 MiB) that is read, written or closed.
+  large_file_bytes: 104857600
+  # This many different files written, renamed or deleted.
+  rapid_changes_min_files: 30
+  # Possible ransomware needs BOTH this many renamed files and this many
+  # written or deleted files.
+  ransomware_min_renamed_files: 20
+  ransomware_min_written_or_deleted_files: 10
+
+  ## Failed logins
+
+  # This many connections with a failed login are reported as password guessing.
+  password_guessing_min_failed_logins: 10
+  # SMB reply statuses that count as a failed login.
+  authentication_failure_statuses: [LOGON_FAILURE, WRONG_PASSWORD, NO_SUCH_USER]
+  # It is reported as password spraying if the failures use this many accounts
+  # or hit this many servers.
+  password_spraying_min_accounts: 5
+  password_spraying_min_servers: 5
+
+  ## Remote execution
+
+  # Remote execution is: a file with one of these endings is written to an admin
+  # share, then one of these service actions is requested on the same server.
+  executable_extensions: [.exe, .dll, .scr, .ps1, .bat, .cmd, .vbs, .msi]
+  admin_shares: [admin$, c$]
+  remote_service_operations: [CreateServiceW, CreateServiceA, CreateServiceWOW64W, StartServiceW, StartServiceA]
+
+  # Public SMB servers you trust, for example [203.0.113.10/32]. Only silences
+  # SMB_EXTERNAL_CONNECTION. For other exceptions use config/whitelist.conf.
+  external_allowed_networks: []
+
+  ## Memory limits. When one is reached, the oldest information is forgotten
+  ## and Slips prints a warning.
+
+  # Clients tracked at the same time.
+  max_clients_kept_in_memory: 256
+  # Servers, files, logins, etc. remembered per client.
+  max_actions_kept_per_client: 2048
+  # The same, for all clients together. Also limits how many already checked
+  # flows are remembered.
+  max_actions_kept_for_all_clients: 32768
+  # SMB connections remembered.
+  max_smb_connections_kept_in_memory: 4096
+  # Recently sent evidence remembered, to avoid repeating it.
+  max_reported_evidence_kept_in_memory: 4096
+
+  # Change the threat level and confidence of each evidence. To turn an
+  # evidence off, add it to DisabledAlerts.disabled_detections.
+  # Confidence is how clearly the logs show the behavior, not how likely
+  # malware is. For SMB_SCAN and SMB_SHARE_SWEEP it is only the starting value.
+  threat_level_and_confidence_per_evidence:
+    SMB_SCAN: {threat_level: medium, confidence: 0.85}
+    SMB_SHARE_SWEEP: {threat_level: medium, confidence: 0.8}
+    SMB_SHARE_PATH_MISMATCH: {threat_level: medium, confidence: 0.75}
+    SMB_SHARE_IP_MISMATCH: {threat_level: low, confidence: 0.9}
+    SMB_SUSPECTED_PROPAGATION: {threat_level: high, confidence: 0.9}
+    SMB_EXTERNAL_CONNECTION: {threat_level: low, confidence: 0.8}
+    SMB_LARGE_CONNECTION: {threat_level: info, confidence: 0.95}
+    SMB_LARGE_FILE: {threat_level: info, confidence: 0.8}
+    SMB_SUSPICIOUS_UPLOAD: {threat_level: high, confidence: 0.85}
+    SMB_REMOTE_EXECUTION: {threat_level: high, confidence: 0.85}
+    SMB_PASSWORD_GUESSING: {threat_level: medium, confidence: 0.85}
+    SMB_PASSWORD_SPRAYING: {threat_level: high, confidence: 0.85}
+    SMB_RAPID_FILE_CHANGES: {threat_level: medium, confidence: 0.8}
+    SMB_RANSOMWARE_BEHAVIOR: {threat_level: high, confidence: 0.85}
+
+beacon_detector:
   # Finds connections that repeat on a regular schedule, like malware calling
   # its C2 server. Restart Slips after changing this.
   enabled: true
@@ -1090,195 +1079,130 @@ beaconing:
   alert_cooldown_seconds: 3600.0
   # Model used to check if a beacon looks like known malware C2.
   # Set to '' to only report the beacons, without this check.
-  model_file: modules/beaconing/model.json
+  model_file: modules/beacon_detector/c2_pattern_model.json
   # Lowest score needed to report a beacon as suspected C2. The score is not
   # the chance of an infection. Higher gives fewer evidence and misses more
   # C2. Range: 0.5-1.
   c2_score_threshold: 0.5
 
 #############################
-anomaly_detection_services:
-  # Turn on learning and warnings for new local services, unfamiliar clients,
-  # unusual connection hours and lengths. A service is one computer's TCP/UDP port.
+service_anomaly_detector:
+  # Learns how services (a computer's TCP/UDP port) are used and reports new local services,
+  # unknown clients, unusual hours and unusual connection lengths. See docs/service_anomaly_detection.md
   enabled: true
-  # auto: learn normal connections, then report unusual ones.
-  # train: only learn; use this to teach Slips about legitimate changes.
-  # detect: check connections using saved learning; do not accept new habits.
+  # - auto: learn first, then check.
+  # - train: only learn, e.g. to accept legitimate changes.
+  # - detect: only check for anomalies, accept no new habits.
   mode: auto
-  # Local timezone for learning usual connection hours, e.g. Europe/Prague.
-  # Use your network's timezone so working hours are understood correctly.
-  # Changing it clears learned connection hours, but preserves known clients and lengths.
+  # Your local timezone, e.g. Europe/Prague. Changing it clears the learned connection hours.
   timezone: UTC
-  # Hours learning each local host's usual answering ports, and each service's normal clients.
-  # Per-service learning starts at the first reply; host learning starts at first activity.
-  # The capture computer starts at capture startup even when quiet. Uses connection start times.
-  # 168 = 7 days; 0.0167 is about 1 minute. Client/time/length checks also need
-  # min_training_connections and min_training_days, so time alone does not finish their training.
+  # Hours of learning before checking. 168 = 7 days, 0.0167 = about 1 minute.
   training_hours: 168
-  # Report a local port first seen answering after its host's training window, even if
-  # that host had no incoming connections during training. Unanswered probes do not count.
-  # Such a port stays unusual until accepted with mode: train. false disables this check.
+  # Report a local port that first answers after its computer's training.
   detect_new_services: true
-  # Maximum local computers whose answering ports are remembered. Bounds memory use;
-  # hosts beyond this limit are skipped, rather than judged from incomplete learning.
-  max_hosts: 1024
-  # Maximum new-service warnings for one host per UTC hour, using connection start times.
-  # Limits warning floods across all its ports; other checks use max_alerts_per_service_hour.
-  max_new_services_per_host_hour: 10
-  # Successful connections needed before client/time/length findings for one service.
-  # More connections give Slips more examples; failed attempts cannot teach normality.
-  min_training_connections: 30
-  # Different UTC dates with successful connections needed for per-service findings.
-  # This prevents one busy day from being treated as several days of learning.
-  # This, min_training_connections and training_hours must all pass; new-port checks need only hours.
-  min_training_days: 3
-  # Different local dates with learned connections needed before reporting unusual hours.
-  # This gives Slips time to learn when people normally connect; empty days do not count.
-  time_min_days: 14
-  # For weekday checks, require connections on this many different weekday dates.
-  # For weekend checks, require weekend dates instead, so weekday habits do not judge weekends.
-  time_min_matching_days: 3
-  # Report an unusual hour only when its learned half-hour frequency is below this limit.
-  # Higher values report more times as unusual; this is not the chance of an attack.
-  time_probability_threshold: 0.01
-  # How much learned activity must gather around usual hours before checking unusual hours (0-1).
-  # Higher values need a clearer routine, avoiding warnings for irregular hours. 0 checks any routine.
-  time_min_concentration: 0.35
-  # Normally completed TCP connections needed before checking their length in seconds.
-  # More examples give a better idea of usual lengths; UDP and unfinished TCP do not count.
-  duration_min_samples: 50
-  # Maximum learned TCP connection lengths kept per client and for the whole service.
-  # More use more memory and retain older habits; fewer replace old examples sooner.
-  # Must be at least duration_min_samples, so enough examples can be kept to start checking.
-  duration_samples: 128
-  # How far a connection length must differ, relative to the variation in learned lengths.
-  # Higher values require a larger difference. This is not a number of seconds or a length ratio.
-  duration_zscore: 4.5
-  # Extra length check: exceed the learned upper end times this value,
-  # or fall below the lower end divided by it. Avoids reporting small length changes.
-  duration_ratio: 3
-  # Also require this many seconds of difference from the learned lower/upper end.
-  # Avoids reporting tiny absolute changes; all three length checks must pass.
-  duration_min_difference_seconds: 30
-  # Keep learning from successful, usual connections by known clients after initial training.
-  # Lets habits change gradually; false stops this learning. mode: train can still accept changes.
-  # This does not add unfamiliar clients after training or accept newly active ports.
-  adapt_known_clients: true
-  # Days of learned connection times kept for the usual-hours check.
-  # Limits memory and forgets old schedules; does not delete known clients or learned lengths.
-  history_days: 56
-  # Forget inactive hosts, answering ports and clients after this many days of connection time.
-  # Removes old learning to limit memory and disk use; returning hosts need fresh training.
-  # Host activity does not keep every port active: an unused port can expire on an active host.
-  retention_days: 90
-  # Maximum services with learned clients, and separately the total ports remembered across hosts.
-  # Each list has this cap to limit memory. Extra service records are skipped when full.
-  # An incomplete host port list stops new-port warnings, so missing learning cannot cause false alarms.
-  max_services: 4096
-  # Maximum client-to-service records across all services; limits memory.
-  # A computer connecting to two services uses two records.
-  # An incomplete client list stops unfamiliar-client warnings for the affected service.
-  max_clients: 4096
-  # Maximum clients remembered for one service; prevents one busy port using all memory.
-  # If a client list is incomplete, Slips stops reporting unfamiliar clients for that service.
-  max_clients_per_service: 64
-  # Seconds of connection timestamps to wait before repeating the same warning
-  # for a client/service and combination of reasons. Reduces repeated evidence; 0 disables this wait.
-  # For new-service warnings, the wait is per host/port, across all clients.
-  alert_cooldown_seconds: 3600
-  # Maximum client/hour/length evidence records for one service per UTC hour of connection time.
-  # Limits warning floods across clients. New ports use max_new_services_per_host_hour instead.
-  max_alerts_per_service_hour: 10
-  # Real seconds between saving what Slips has learned to disk.
-  # Shorter intervals reduce loss after a crash but cause more disk writes.
-  # Normal shutdown also saves learning; this interval does not delay connection checks.
-  flush_interval_seconds: 30
+  # Local computers whose answering ports are remembered. Extra computers are skipped.
+  max_hosts_kept_in_memory: 1024
+  # New service evidence allowed per computer per hour.
+  max_new_service_evidence_per_host_per_hour: 10
+  # A service also needs this many successful connections before checking clients, hours and lengths.
+  min_connections_before_checking: 30
+  # And successful connections on this many different days (UTC).
+  min_days_before_checking: 3
+  # Days with connections needed before checking for unusual hours.
+  unusual_hour_min_days: 14
+  # Weekdays needed to check a weekday connection, or weekend days to check a weekend one.
+  unusual_hour_min_weekdays_or_weekend_days: 3
+  # A half hour scoring below this is unusual. Higher reports more.
+  unusual_hour_probability_threshold: 0.01
+  # How clear the daily routine must be (0-1). 0 removes this requirement.
+  unusual_hour_min_routine_strength: 0.35
+  # Normally closed TCP connections needed before checking lengths.
+  unusual_duration_min_connections: 50
+  # Connection lengths kept per client and per service. At least unusual_duration_min_connections.
+  max_durations_kept_per_client: 128
+  # A length is unusual only if it passes all 3 checks below.
+  # How far from usual, compared with how much lengths vary. Higher reports less.
+  unusual_duration_min_score: 4.5
+  # This many times above the usual upper end, or below the usual lower end.
+  unusual_duration_min_times_longer_or_shorter: 3
+  # Seconds above the usual upper end, or below the usual lower end.
+  unusual_duration_min_difference_seconds: 30
+  # After training, keep learning from usual connections of known clients.
+  keep_learning_from_known_clients: true
+  # Days of connection times kept to learn usual hours.
+  days_of_connection_hours_kept: 56
+  # Forget computers, services, ports and clients inactive for this many days.
+  days_before_forgetting_inactive: 90
+  # Services with learned clients, and separately the ports remembered across all computers.
+  max_services_kept_in_memory: 4096
+  # Clients across all services. One computer using 2 services counts twice.
+  max_clients_kept_in_memory: 4096
+  # Clients remembered per service.
+  max_clients_kept_per_service: 64
+  # Seconds before repeating the same evidence. 0 = no wait.
+  seconds_before_repeating_evidence: 3600
+  # Connections reported for client, hour or length per service per hour.
+  max_evidence_per_service_per_hour: 10
+  # Seconds between saving what was learned to disk. Also saved on shutdown.
+  seconds_between_saves: 30
 
 #############################
-anomaly_detection_https:
-  # Hours of observed HTTPS activity per host used to learn normal behavior before warning.
-  # Counts closed clock-hour groups with traffic, not empty hours or real time spent running.
-  # Use whole numbers. 0 skips this training wait; numerical checks still need min_baseline_points.
+https_anomaly_detector:
+  # Hours with HTTPS traffic to learn per computer before reporting. Whole numbers only, 0 = no training.
   training_hours: 2
-  # How to learn normal averages and variation during training:
-  # welford gives every training example equal weight; ewma favors recent examples.
-  # Choose ewma if normal behavior changes during training and recent examples should matter more.
+  # - welford: all training values weigh the same.
+  # - ewma: recent training values weigh more.
   training_fit_method: welford
-  # Weight of new measurements when training_fit_method is ewma (0.001-1).
-  # Higher values change learned averages faster; lower values remember older examples longer.
-  # Ignored with welford. 1 uses the newest value for the average; it does not select welford.
+  # Weight of each new value with ewma (0.001-1). Higher follows changes faster. Ignored with welford.
   training_alpha: 1
 
-  # How different an hourly HTTPS count or data volume must be from learned behavior to warn.
-  # Higher values give fewer warnings; this measures difference relative to usual variation.
-  # Used when training has not supplied a learned limit; see empirical_threshold_quantile.
+  # How far from usual an hourly count or byte amount must be to be reported. Higher reports less.
+  # Used when training gave no limit.
   hourly_zscore_threshold: 3.0
-  # How different one connection's byte count to a known server must be to warn.
-  # Higher values give fewer byte-count warnings; new-server warnings are separate.
-  # Used when no limit was learned for that server; it is not seconds or bytes.
+  # Same, for the bytes of one connection to a known server.
   flow_zscore_threshold: 3.5
 
-  # Largest combined anomaly score treated as a small change when choosing how fast to learn.
-  # Higher values allow larger changes to use drift_alpha rather than suspicious_alpha.
-  # max_small_flow_anomalies must also pass; this does not decide whether to produce evidence.
-  # With ADWIN off, individual-connection updates use the anomaly count alone.
+  # Highest total difference from usual that still counts as a small change.
   adaptation_score_threshold: 2.0
 
-  # Weight of new measurements in routine average/variation updates after training (0.001-1).
-  # Higher values follow changes faster. With ADWIN enabled, used whenever it finds no lasting change,
-  # even if an individual measurement was unusual; without ADWIN, used for normal connections.
+  # The next 3 weights set how fast Slips learns after training. Higher is faster.
+  # Normal weight (0.001-1). With ADWIN, used until it finds a lasting change.
   baseline_alpha: 0.5
-  # Weight for average/variation updates when a change is classified as small (0.001-1).
-  # Lower values accept new habits more slowly; used only after ADWIN reports a change when enabled.
+  # Weight for a small change (0.001-1).
   drift_alpha: 0.05
-  # Weight for average/variation updates when a change is classified as suspicious (0-1).
-  # Keep small to slow acceptance of suspicious behavior. 0 skips these updates.
-  # With ADWIN enabled, used only after it reports a lasting change.
+  # Weight for a suspicious change (0-1). Keep it small. 0 = don't learn it.
   suspicious_alpha: 0.005
 
-  # Previous measurements needed before checking numerical differences: hours for hourly checks,
-  # connections to that server for byte-count checks. More examples reduce early false alarms.
-  # This does not delay direct warnings about a new server or a new server TLS fingerprint.
+  # Earlier hours (hourly checks) or connections to a server (byte checks) needed before checking numbers.
   min_baseline_points: 6
 
-  # Maximum unusual connections in an hour allowed when treating a change as small.
-  # For individual connections, also limits the number of unusual reasons treated as small.
-  # Higher values allow more anomalies before choosing the slower suspicious_alpha updates.
+  # Most unusual connections in an hour, or reasons in one connection, for a small change.
   max_small_flow_anomalies: 1
 
-  # Use ADWIN, which compares older and newer measurements to find a lasting behavior change.
-  # true: choose drift_alpha/suspicious_alpha only after that signal; otherwise use baseline_alpha.
-  # false, or missing river package: choose updates directly from anomaly scores/counts.
-  # This changes how Slips learns after training, not whether anomaly checks run.
+  # Use ADWIN, which compares older and newer values to find a lasting change in behavior.
+  # If false, or the river package is missing, the weights are chosen from the scores and counts.
   use_adwin_drift: true
-  # How easily ADWIN accepts a difference between older and newer measurements as a change (0.000001-1).
-  # Higher values report changes more readily; lower values require stronger evidence of change.
+  # How easily ADWIN accepts a change (0.000001-1). Higher reports changes sooner.
   adwin_delta: 0.01
-  # Check for a lasting change every this many measurements; 1 checks each measurement.
-  # Higher values reduce checking work but can delay recognizing changed habits.
-  # A measurement is one hourly value or one connection value, depending on the check.
+  # Look for a change every this many measurements.
   adwin_clock: 1
-  # Minimum measurements ADWIN must collect before checking for a lasting change.
-  # Higher values wait for more examples and reduce decisions from very little data.
-  # This counts measurements, not seconds, and is separate from training_hours.
+  # Measurements needed before ADWIN looks for changes.
   adwin_grace_period: 5
-  # Minimum measurements in each older/newer group that ADWIN compares.
-  # Higher values need more support for a change; lower values react sooner but can mistake noise for change.
+  # Measurements needed in both the older and the newer group ADWIN compares.
   adwin_min_window_length: 5
-  # Where to place learned warning limits among differences seen during training.
-  # 0.995 uses the 99.5th percentile. Higher values generally give fewer warnings.
-  # With fewer than 10 training examples for a check, its fixed zscore threshold is used instead.
+  # Sets limits from the differences seen in training. 0.995 = 99.5th percentile. Higher reports less.
+  # With fewer than 10 training values, the zscore thresholds above are used.
   empirical_threshold_quantile: 0.995
 
-  # Used only with training_hours: 0. JA3 is a fingerprint of how client software starts TLS.
-  # Minimum hourly total of new client fingerprints across a host's server connections before
-  # checking that total for anomalies. Higher values avoid warnings from just a few changes.
-  # Despite this key's name, the limit is on the host's hourly total, not each server separately.
+  # Only with training_hours: 0. New client TLS fingerprints (JA3) a computer needs in an hour,
+  # across all servers, before this count is checked.
   ja3_min_variants_per_server: 3
 
-  # Detail in this module's log: 0 none; 1 warnings, learning changes and start/stop;
-  # 2 also hourly summaries; 3 also every connection and learning update.
-  # Lower values reduce log volume and disk writes without disabling detection.
+  # Module log detail:
+  # - 0: none
+  # - 1: detections, learning changes, start and stop
+  # - 2: also hourly summaries
+  # - 3: also every connection and learning update
   log_verbosity: 3
 
 #############################
@@ -1542,14 +1466,17 @@ DisabledAlerts:
   # CONNECTION_TO_MULTIPLE_PORTS, HIGH_ENTROPY_DNS_ANSWER,
   # INVALID_DNS_RESOLUTION, PORT_0_CONNECTION, MALICIOUS_JA3, MALICIOUS_JA3S,
   # DATA_UPLOAD, BAD_SMTP_LOGIN, SMTP_LOGIN_BRUTEFORCE, MALICIOUS_SSL_CERT,
-  # ANOMALOUS_FLOW, MALICIOUS_FLOW, SUSPICIOUS_USER_AGENT, EMPTY_CONNECTIONS,
+  # ANOMALOUS_FLOW, ANOMALOUS_FLOW_NEW_SERVICE, ANOMALOUS_FLOW_UNKNOWN_CLIENT,
+  # ANOMALOUS_FLOW_UNUSUAL_HOUR, ANOMALOUS_FLOW_UNUSUAL_LENGTH,
+  # MALICIOUS_FLOW, SUSPICIOUS_USER_AGENT, EMPTY_CONNECTIONS,
   # INCOMPATIBLE_USER_AGENT, EXECUTABLE_MIME_TYPE, MULTIPLE_USER_AGENT,
   # SMB_SCAN, SMB_SHARE_SWEEP, SMB_SHARE_IP_MISMATCH, SMB_SHARE_PATH_MISMATCH,
   # SMB_SUSPECTED_PROPAGATION,
-  # SMB_EXTERNAL_CONNECTION, SMB_LARGE_TRANSFER, SMB_LARGE_FILE, SMB_SUSPICIOUS_TRANSFER,
+  # SMB_EXTERNAL_CONNECTION, SMB_LARGE_CONNECTION, SMB_LARGE_FILE, SMB_SUSPICIOUS_UPLOAD,
   # SMB_REMOTE_EXECUTION, SMB_PASSWORD_GUESSING, SMB_PASSWORD_SPRAYING,
   # SMB_RAPID_FILE_CHANGES, SMB_RANSOMWARE_BEHAVIOR,
   # HTTP_TRAFFIC, MALICIOUS_JARM, NETWORK_GPS_LOCATION_LEAKED,
+  # IP_GEOLOCATION_RESPONSE,
   # HTTP_IP_HOST, HTTP_BINARY_POST_WITHOUT_CONTENT_TYPE, HTTP_BINARY_RESPONSE_AS_HTML,
   # PERIODIC_PACKETS, SUSPICIOUS_PACKET_HEARTBEAT,
   # ICMP_TIMESTAMP_SCAN, ICMP_ADDRESS_SCAN, ICMP_ADDRESS_MASK_SCAN,
@@ -1584,6 +1511,10 @@ EvidenceSignals:
     PERIODIC_PACKETS: DAMP
     SUSPICIOUS_PACKET_HEARTBEAT: DAMP
     ANOMALOUS_FLOW: DAMP
+    ANOMALOUS_FLOW_NEW_SERVICE: DAMP
+    ANOMALOUS_FLOW_UNKNOWN_CLIENT: DAMP
+    ANOMALOUS_FLOW_UNUSUAL_HOUR: DAMP
+    ANOMALOUS_FLOW_UNUSUAL_LENGTH: DAMP
     MALICIOUS_FLOW: DAMP
     UNSOLICITED_ARP: DAMP
     CONNECTION_TO_MULTIPLE_PORTS: DAMP
@@ -1676,7 +1607,8 @@ global_p2p:
    # running slips on an interface
    use_global_p2p: False
    iris_conf: config/iris_config.yaml
-   # Path relative to the repository root; use a native build on macOS.
+   # path of the iris binary, relative to the slips repo root.
+   # on macOS, build it on the mac itself.
    iris_binary: modules/iris/iris
    bootstrapping_node: False
    bootstrapping_modules: ["fides", "iris"]
@@ -1688,62 +1620,29 @@ local_p2p:
    use_p2p : False
    # Dedicated TCP listener. SLIPS does not scan ephemeral ports for P2P.
    listen_port: 6668
-   # How quickly an old local detection loses influence on a peer's trust.
-   # Keep full confidence for the first hour, then halve it every 24 hours.
-   # Larger values keep penalties longer; smaller values allow faster recovery.
-   # This returns trust toward the communication baseline, not a benign verdict.
-   local_reputation_half_life_hours: 24
    catch_up:
-      # Request missed network warnings automatically after connecting to a peer.
-      # Historical records do not increase current host scores or trigger blocking.
+      # after connecting to a peer, automatically ask it for the warnings
+      # slips missed while it was away from this network.
+      # old records do not raise current host scores and do not block anything.
       enabled: true
-      # A warning is recent when malicious behavior was observed within 15 minutes.
-      # Receiving or forwarding it does not renew this observation time.
-      fresh_minutes: 15
-      # Prefer these recent incidents before older history; expressed in hours.
-      recent_hours: 24
-      # Keep and request at most this many days of incident history.
+      # ask for and keep at most this many days of incident history. max 30.
       history_days: 7
-      # Compare up to three connected sources; cap simultaneous page requests.
-      max_peers: 3
-      parallel_pages: 2
-      # Stop a page at either limit. Byte limits include signed record contents.
-      page_records: 50
-      page_bytes: 65536
-      # Bound each incident's description, provenance and signature payload.
-      record_bytes: 8192
-      # Total outgoing catch-up budget, shared across peers, in KiB per second.
-      transfer_kib_per_second: 64
-      # Stop automatic history after this many MiB per source; show partial coverage.
-      initial_transfer_mib: 2
-      # Bound the permanent incident journal across all retained networks.
-      max_records: 10000
-      max_store_mib: 64
-      # Brief disconnects must not trigger repeated full catch-up exchanges.
-      reconnect_cooldown_seconds: 60
       protection:
-         # Only when firewall blocking is already enabled. Never ARP poison from catch-up.
-         # Require a fresh concrete local confirmation, or two enrolled authors
-         # using independent detector families. Old history cannot authorize a block.
+         # let catch-up ask for a temporary firewall block. only works when
+         # firewall blocking is already enabled. catch-up never ARP poisons.
+         # a block needs a recent local detection of the same IP, or two authors
+         # listed in peer_ids whose detections do not depend on each other.
+         # old history can never cause a block.
          enabled: true
-         # Optional authenticated peer IDs allowed to support remote-only protection.
-         # Empty means local confirmation is required; discovery alone grants no authority.
+         # optional. authenticated peer IDs that are allowed to support a
+         # block without a local detection. empty means a local detection is
+         # always needed. just discovering a peer never gives it this right.
          peer_ids: []
    report_agreement:
-      # Increase peer trust when our own detection and other peers agree.
+      # raise the trust of a peer when our own detection and other peers agree
+      # with its report.
       enabled: true
-      # Distinct peer IDs, INCLUDING the reporter. Our local detection is also required.
-      min_peers: 2
-      # Minimum confidence in both our own detection and each matching report (0-1).
-      min_confidence: 0.8
-      # All matching detections must occur within this many seconds of one another.
-      window_seconds: 3600
-      # Reward per peer ID and target IP, once across runs, networks and detector versions.
-      # The total agreement increase is capped at 0.20 and halves every 30 days.
-      trust_credit: 0.025
    # Authenticated connection records are refreshed by successful activity.
    connection_ttl: 30
    # Briefly hold candidate handshake flows while authentication completes.
    handshake_pending_seconds: 2
-   # Peers discover other nodes using this mDNS group name.
-   rendezvous: slips

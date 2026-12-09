@@ -2108,7 +2108,7 @@ def test_web_blocking_whitelist_uses_configured_file(tmp_path: Path, value: str)
     assert "ARP poisoning" in effect
     reader.save_whitelist_rule("remove", value, "both", "blocking")
     assert f"ip,{value},both,blocking" not in path.read_text()
-    policy._next_check = 0
+    policy._next_file_check = 0
     assert not policy.is_whitelisted_from_blocking(value)
 
 
@@ -8109,7 +8109,7 @@ def test_p2p_uses_verified_peer_ip_and_persistent_trust_inputs(
         monkeypatch: Changes to that isolated directory.
         cached_trust: Optional current model cache entry.
         expected_trust: Trust recomputed from reliable local inputs.
-        with_validation: Use the run's configured decay when validation is available.
+        with_validation: Use the fixed 24-hour decay when validation is available.
     """
     _module_factory = ModuleFactory()
     monkeypatch.chdir(tmp_path)
@@ -8149,14 +8149,11 @@ def test_p2p_uses_verified_peer_ip_and_persistent_trust_inputs(
     reader.redis.zrange.return_value = []
     reader.redis.lrange.return_value = []
     validator = Mock()
-    validator.local_report.return_value = (0.8, 0.5, [])
-    validator.peer_feedback.return_value = []
-    validator.peer_agreement.return_value = {"adjustment": 0.025, "targets": 1}
+    validator.get_local_opinion_of_target.return_value = (0.8, 0.5, [])
+    validator.get_detector_adjustments_of_peer.return_value = []
+    validator.get_agreement_trust_adjustment_of_peer.return_value = {"adjustment": 0.025, "targets": 1}
     if with_validation:
         trust_path.with_name("report_validation.sqlite").touch()
-        metadata = output_dir / "metadata"
-        metadata.mkdir()
-        (metadata / "run.yaml").write_text("local_p2p:\n  local_reputation_half_life_hours: 48\n")
         reader.redis.hget.side_effect = lambda key, field: (
             json.dumps({"connected": True, "local_network": "192.168.1.0/24",
                         "gateway_mac": "aa:bb:cc:dd:ee:ff"})
@@ -8165,8 +8162,8 @@ def test_p2p_uses_verified_peer_ip_and_persistent_trust_inputs(
     with patch("modules.web_interface.server.ReportValidator", return_value=validator):
         peer = reader.p2p()["peers"][0]
     if with_validation:
-        assert validator.local_report.call_args.kwargs == {
-            "max_age": None, "decay_half_life": 172800,
+        assert validator.get_local_opinion_of_target.call_args.kwargs == {
+            "max_age": None, "decay_half_life": 86400,
         }
         expected_trust = 0.155
 
@@ -8297,7 +8294,6 @@ def test_header_name_changes_between_routers_with_the_same_host_ip(tmp_path: Pat
         tmp_path: Isolated permanent network-name database.
     """
     _factory = ModuleFactory()
-    from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
 
     reader = RunDataReader.__new__(RunDataReader)
     reader.redis = Mock()

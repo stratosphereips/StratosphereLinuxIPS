@@ -8,9 +8,11 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from modules.p2p_trust.trust.report_validation import (
-    provenance_for_evidence,
-    validate_provenance,
+from modules.p2p_trust.trust.detector_info_builder import (
+    build_detector_info,
+)
+from modules.p2p_trust.trust.detector_info_validator import (
+    validate_detector_info_from_peer,
 )
 from modules.web_interface.server import RunDataReader
 from slips_files.core.database.sqlite_db.database import SQLiteDB
@@ -30,7 +32,7 @@ def detection_details(kind: str = "UNKNOWN_PORT") -> dict:
     Returns:
         Wire metadata produced from a local evidence record.
     """
-    return provenance_for_evidence(
+    return build_detector_info(
         {
             "id": "original-evidence",
             "evidence_type": kind,
@@ -53,7 +55,7 @@ def test_packet_details_are_bounded_validated_and_exclude_private_fields() -> (
 ):
     """Keep useful reported facts without copying analyst notes or raw packets."""
     _factory = ModuleFactory()
-    details = validate_provenance([detection_details()])[0]
+    details = validate_detector_info_from_peer([detection_details()])[0]
     assert details["description"] == "Connection to unknown TCP port 8123"
     assert (details["proto"], details["src_port"], details["dst_port"]) == (
         "tcp",
@@ -64,7 +66,7 @@ def test_packet_details_are_bounded_validated_and_exclude_private_fields() -> (
     raw = detection_details()
     raw["description"] = "x" * 3000
     with pytest.raises(ValueError):
-        validate_provenance([raw])
+        validate_detector_info_from_peer([raw])
 
 
 @pytest.mark.parametrize(
@@ -91,7 +93,7 @@ def test_packet_details_reject_invalid_values(
     details = detection_details()
     details[field] = value
     with pytest.raises(ValueError):
-        validate_provenance([details])
+        validate_detector_info_from_peer([details])
 
 
 def test_each_reported_detection_gets_a_separate_peer_evidence() -> None:

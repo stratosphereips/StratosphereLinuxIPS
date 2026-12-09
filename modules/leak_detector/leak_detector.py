@@ -6,16 +6,16 @@ import os
 import subprocess
 import json
 import shutil
-import ipaddress
-import math
 from collections import deque
-from urllib.parse import urlsplit
 from typing import (
     Dict,
     List,
 )
 from uuid import uuid4
 
+from modules.leak_detector.ip_geolocation_parser import (
+    IPGeolocationReplyParser,
+)
 from slips_files.common.slips_utils import utils
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.core.structures.evidence import (
@@ -31,6 +31,12 @@ from slips_files.core.structures.evidence import (
     Victim,
     EvidenceSignal,
 )
+
+# how many reported geolocation replies we remember to not report them twice
+MAX_REMEMBERED_GEOLOCATION_PACKETS = 1024
+# the profiler may still be creating the time window of a packet
+SECONDS_TO_WAIT_FOR_TIMEWINDOW = 4
+SECONDS_BETWEEN_TIMEWINDOW_LOOKUPS = 0.1
 
 
 class LeakDetector(IModule):
@@ -51,8 +57,12 @@ class LeakDetector(IModule):
         self.compiled_yara_rules_path = self.get_module_specific_output_path(
             "compiled_yara_rules"
         )
-        self.packet_details = {}
-        self._geolocation_packets = deque(maxlen=1024)
+        # filled by get_packet_info() for the last packet it found
+        self.matched_frame_number = None
+        self.matched_packet_geolocation = None
+        self.reported_geolocation_packets = deque(
+            maxlen=MAX_REMEMBERED_GEOLOCATION_PACKETS
+        )
         self.bin_found = False
         if self.is_yara_installed():
             self.bin_found = True
@@ -93,7 +103,8 @@ class LeakDetector(IModule):
         Parse pcap and determine the packet at this offset
         returns  a tuple with packet info (srcip, dstip, proto, sport, dport, ts) or False if not found
         """
-        self.packet_details = {}
+        self.matched_frame_number = None
+        self.matched_packet_geolocation = None
         offset = int(offset)
         with open(self.pcap, "rb") as f:
             # every pcap header is 24 bytes
@@ -199,81 +210,30 @@ class LeakDetector(IModule):
                         except KeyError:
                             return
 
-                        self.packet_details = {
-                            "frame_number": packet_number,
-                            "geolocation": self.ip_geolocation_response(
-                                json_packet
-                            ),
-                        }
+                        self.matched_frame_number = packet_number
+                        self.matched_packet_geolocation = (
+                            IPGeolocationReplyParser.parse_reply(json_packet)
+                        )
                         return srcip, dstip, proto, sport, dport, ts
 
         return False
 
-    @staticmethod
-    def ip_geolocation_response(layers: dict) -> dict | None:
-        """Recognize an IP-geolocation JSON reply from its HTTP request context.
-
-        Parameters:
-            layers: Dissected packet protocol layers from tshark.
-
-        Returns:
-            Validated lookup coordinates and queried IP, or None.
-        """
-        http = layers.get("http", {})
-        if not isinstance(http, dict) or str(http.get("http.response")) != "1":
-            return None
-        try:
-            uri = urlsplit(str(http.get("http.response_for.uri") or ""))
-            host = uri.hostname
-        except ValueError:
-            return None
-        if (
-            uri.scheme not in {"http", "https"}
-            or host not in {"ip-api.com", "pro.ip-api.com"}
-            or not (uri.path == "/json" or uri.path.startswith("/json/"))
-        ):
-            return None
-        raw = http.get("http.file_data", "")
-        if not isinstance(raw, str) or len(raw) > 65536:
-            return None
-        try:
-            payload = json.loads(bytes.fromhex(raw.replace(":", "")).decode())
-            if (
-                not isinstance(payload, dict)
-                or payload.get("status") != "success"
-            ):
-                return None
-            query_ip = str(ipaddress.ip_address(payload["query"]))
-            latitude, longitude = float(payload["lat"]), float(payload["lon"])
-            if not (
-                math.isfinite(latitude)
-                and math.isfinite(longitude)
-                and -90 <= latitude <= 90
-                and -180 <= longitude <= 180
-            ):
-                return None
-        except (ValueError, KeyError, TypeError, UnicodeError):
-            return None
-        return {
-            "host": host,
-            "query_ip": query_ip,
-            "latitude": latitude,
-            "longitude": longitude,
-        }
-
-    def packet_timewindow(
+    def wait_for_timewindow_of_packet(
         self, ip: str, timestamp: float
     ) -> TimeWindow | None:
-        """Wait briefly in this worker for profiling to create a packet's window.
+        """
+        gets the time window of a packet, waiting a few seconds if the
+        profiler didn't create it yet. only blocks this module.
 
         Parameters:
-            ip: Evidence profile address.
-            timestamp: Packet timestamp in seconds.
+            ip: ip of the profile the evidence will be set on.
+            timestamp: packet timestamp in seconds.
 
-        Returns:
-            Recorded time window, or None when unavailable or stopping.
+        Return:
+            the time window, or None if it never showed up or slips is
+            stopping.
         """
-        deadline = time.monotonic() + 4
+        deadline = time.monotonic() + SECONDS_TO_WAIT_FOR_TIMEWINDOW
         while True:
             twid = self.db.get_tw_of_ts(f"profile_{ip}", timestamp)
             if twid:
@@ -281,21 +241,276 @@ class LeakDetector(IModule):
                     number=int(twid[0].replace("timewindow", ""))
                 )
             if time.monotonic() >= deadline or self.termination_event.wait(
-                0.1
+                SECONDS_BETWEEN_TIMEWINDOW_LOOKUPS
             ):
                 return None
 
-    def set_evidence_yara_match(self, info: dict) -> None:
-        """Attach one YARA packet finding to its real connection when available.
+    def find_flow_of_packet(
+        self, matched_packet: dict
+    ) -> tuple[list[str], str]:
+        """
+        looks up the zeek flow that this packet belongs to
 
         Parameters:
-            info: Rule, packet byte offset and matched coordinate text.
+            matched_packet: saddr, daddr, sport, dport, proto and timestamp.
+
+        Return:
+            the evidence's uid list (empty if no flow was found) and
+            interface (the pcap path if unknown).
         """
-        packet_info = self.get_packet_info(info["offset"])
+        stored_flow = self.db.get_flow_for_packet(matched_packet)
+        if not isinstance(stored_flow, dict):
+            stored_flow = {}
+
+        uids = []
+        if stored_flow.get("uid"):
+            uids.append(stored_flow["uid"])
+        interface = stored_flow.get("flow", {}).get("interface", self.pcap)
+        return uids, interface
+
+    def build_ip_geolocation_evidence(
+        self,
+        matched_packet: dict,
+        timewindow: TimeWindow,
+        uids: list[str],
+        interface: str,
+        detection_details: dict,
+    ) -> Evidence:
+        """
+        builds the evidence of a geolocation reply. the host that asked for
+        the location is the one we set it on.
+
+        Parameters:
+            matched_packet: the reply packet, sent by the geolocation service.
+            timewindow: time window of the packet.
+            uids: uid of the packet's flow, if found.
+            interface: interface of the packet's flow.
+            detection_details: what yara matched, we add the location to it.
+
+        Return:
+            the evidence, not saved yet.
+        """
+        server_ip = matched_packet["saddr"]
+        client_ip = matched_packet["daddr"]
+        server_port = matched_packet["sport"]
+        client_port = matched_packet["dport"]
+
+        geolocation = self.matched_packet_geolocation
+        detection_details["geolocation"] = geolocation
+        description = (
+            f"IP geolocation response from {server_ip}:{server_port} to "
+            f"{client_ip}:{client_port} via {geolocation['host']}. "
+            f"Queried IP: {geolocation['query_ip']}; "
+            f"latitude: {geolocation['latitude']}, "
+            f"longitude: {geolocation['longitude']}."
+        )
+        return Evidence(
+            evidence_type=EvidenceType.IP_GEOLOCATION_RESPONSE,
+            attacker=Attacker(
+                direction=Direction.SRC,
+                ioc_type=IoCType.IP,
+                value=client_ip,
+            ),
+            victim=Victim(
+                direction=Direction.DST,
+                ioc_type=IoCType.IP,
+                value=server_ip,
+            ),
+            threat_level=ThreatLevel.INFO,
+            confidence=0.9,
+            description=description,
+            profile=ProfileID(ip=client_ip),
+            timewindow=timewindow,
+            uid=uids,
+            timestamp=utils.convert_ts_format(
+                matched_packet["timestamp"], utils.alerts_format
+            ),
+            proto=Proto(matched_packet["proto"]),
+            src_port=client_port,
+            dst_port=server_port,
+            interface=interface,
+            evidence_signal=EvidenceSignal.DAMP,
+            detection_details=detection_details,
+        )
+
+    def set_evidence_ip_geolocation_response(
+        self,
+        matched_packet: dict,
+        uids: list[str],
+        interface: str,
+        detection_details: dict,
+    ) -> None:
+        """
+        sets the geolocation reply evidence. latitude and longitude match
+        yara separately, so each reply packet is only reported once.
+
+        Parameters:
+            matched_packet: the reply packet, sent by the geolocation service.
+            uids: uid of the packet's flow, if found.
+            interface: interface of the packet's flow.
+            detection_details: what yara matched.
+        """
+        packet_endpoints_and_time = (
+            matched_packet["saddr"],
+            matched_packet["daddr"],
+            matched_packet["sport"],
+            matched_packet["dport"],
+            matched_packet["timestamp"],
+        )
+        if packet_endpoints_and_time in self.reported_geolocation_packets:
+            return
+
+        timewindow = self.wait_for_timewindow_of_packet(
+            matched_packet["daddr"], matched_packet["timestamp"]
+        )
+        if timewindow is None:
+            return
+
+        self.db.set_evidence(
+            self.build_ip_geolocation_evidence(
+                matched_packet,
+                timewindow,
+                uids,
+                interface,
+                detection_details,
+            )
+        )
+        self.reported_geolocation_packets.append(packet_endpoints_and_time)
+
+    def get_shared_gps_leak_fields(
+        self,
+        matched_packet: dict,
+        matched_text: str,
+        timewindow: TimeWindow,
+        uids: list[str],
+        interface: str,
+        detection_details: dict,
+    ) -> dict:
+        """
+        gets the evidence fields that are the same for the sender's and the
+        receiver's leaked location evidence
+
+        Parameters:
+            matched_packet: the packet that has the coordinates.
+            matched_text: the string that yara matched.
+            timewindow: time window of the packet.
+            uids: uid of the packet's flow, if found.
+            interface: interface of the packet's flow.
+            detection_details: what yara matched.
+
+        Return:
+            keyword arguments for Evidence().
+        """
+        srcip = matched_packet["saddr"]
+        dstip = matched_packet["daddr"]
+        sport = matched_packet["sport"]
+        dport = matched_packet["dport"]
+        proto = matched_packet["proto"]
+
+        port_service = self.db.get_port_info(f"{dport}/{proto}")
+        description = (
+            f"Coordinates observed in a packet from {srcip}:{sport} to "
+            f"{dstip}:{dport} using {proto.upper()} {port_service or ''}. "
+            f"Matched: {matched_text}"
+        )
+        return {
+            "evidence_type": EvidenceType.NETWORK_GPS_LOCATION_LEAKED,
+            "confidence": 0.9,
+            "description": description,
+            "timewindow": timewindow,
+            "uid": uids,
+            "timestamp": utils.convert_ts_format(
+                matched_packet["timestamp"], utils.alerts_format
+            ),
+            "proto": Proto(proto),
+            "src_port": sport,
+            "dst_port": dport,
+            "interface": interface,
+            "detection_details": detection_details,
+        }
+
+    def set_evidence_gps_location_leaked(
+        self,
+        matched_packet: dict,
+        matched_text: str,
+        uids: list[str],
+        interface: str,
+        detection_details: dict,
+    ) -> None:
+        """
+        sets two related evidence for coordinates seen in a packet, one on
+        the sender and one on the receiver
+
+        Parameters:
+            matched_packet: the packet that has the coordinates.
+            matched_text: the string that yara matched.
+            uids: uid of the packet's flow, if found.
+            interface: interface of the packet's flow.
+            detection_details: what yara matched.
+        """
+        srcip = matched_packet["saddr"]
+        dstip = matched_packet["daddr"]
+        timewindow = self.wait_for_timewindow_of_packet(
+            srcip, matched_packet["timestamp"]
+        )
+        if timewindow is None:
+            return
+
+        shared_fields = self.get_shared_gps_leak_fields(
+            matched_packet,
+            matched_text,
+            timewindow,
+            uids,
+            interface,
+            detection_details,
+        )
+        # each evidence points to the other one
+        sender_evidence_id = str(uuid4())
+        receiver_evidence_id = str(uuid4())
+        self.db.set_evidence(
+            Evidence(
+                id=sender_evidence_id,
+                rel_id=[receiver_evidence_id],
+                attacker=Attacker(
+                    direction=Direction.SRC, ioc_type=IoCType.IP, value=srcip
+                ),
+                victim=Victim(
+                    direction=Direction.DST, ioc_type=IoCType.IP, value=dstip
+                ),
+                threat_level=ThreatLevel.LOW,
+                profile=ProfileID(ip=srcip),
+                **shared_fields,
+            )
+        )
+        self.db.set_evidence(
+            Evidence(
+                id=receiver_evidence_id,
+                rel_id=[sender_evidence_id],
+                attacker=Attacker(
+                    direction=Direction.DST, ioc_type=IoCType.IP, value=dstip
+                ),
+                victim=Victim(
+                    direction=Direction.SRC, ioc_type=IoCType.IP, value=srcip
+                ),
+                threat_level=ThreatLevel.HIGH,
+                profile=ProfileID(ip=dstip),
+                **shared_fields,
+            )
+        )
+
+    def set_evidence_yara_match(self, yara_match: dict) -> None:
+        """
+        finds the packet and flow of a yara match, then sets the geolocation
+        reply evidence or the leaked location evidence
+
+        Parameters:
+            yara_match: rule, offset in the pcap and strings_matched.
+        """
+        packet_info = self.get_packet_info(yara_match["offset"])
         if not packet_info:
             return
         srcip, dstip, proto, sport, dport, ts = packet_info
-        packet = {
+        matched_packet = {
             "saddr": srcip,
             "daddr": dstip,
             "proto": proto,
@@ -303,109 +518,27 @@ class LeakDetector(IModule):
             "dport": int(dport),
             "timestamp": float(ts),
         }
-        context = self.db.get_flow_for_packet(packet)
-        context = context if isinstance(context, dict) else {}
-        uid = [context["uid"]] if context.get("uid") else []
-        details = {
-            "packet": packet,
-            "pcap_offset": int(info["offset"]),
-            "frame_number": self.packet_details.get("frame_number"),
-            "rule": info["rule"],
-            "matched_text": info.get("strings_matched", ""),
+        uids, interface = self.find_flow_of_packet(matched_packet)
+        matched_text = yara_match.get("strings_matched", "")
+        detection_details = {
+            "packet": matched_packet,
+            "pcap_offset": int(yara_match["offset"]),
+            "frame_number": self.matched_frame_number,
+            "rule": yara_match["rule"],
+            "matched_text": matched_text,
         }
-        interface = context.get("flow", {}).get("interface", self.pcap)
-        geolocation = self.packet_details.get("geolocation")
-        if geolocation:
-            identity = (srcip, dstip, sport, dport, float(ts))
-            if identity in self._geolocation_packets:
-                return
-            window = self.packet_timewindow(dstip, float(ts))
-            if window is None:
-                return
-            details["geolocation"] = geolocation
-            description = (
-                f"IP geolocation response from {srcip}:{sport} to {dstip}:{dport} "
-                f"via {geolocation['host']}. Queried IP: {geolocation['query_ip']}; "
-                f"latitude: {geolocation['latitude']}, longitude: {geolocation['longitude']}."
+
+        if self.matched_packet_geolocation:
+            self.set_evidence_ip_geolocation_response(
+                matched_packet, uids, interface, detection_details
             )
-            self.db.set_evidence(
-                Evidence(
-                    evidence_type=EvidenceType.IP_GEOLOCATION_RESPONSE,
-                    attacker=Attacker(
-                        direction=Direction.SRC,
-                        ioc_type=IoCType.IP,
-                        value=dstip,
-                    ),
-                    victim=Victim(
-                        direction=Direction.DST,
-                        ioc_type=IoCType.IP,
-                        value=srcip,
-                    ),
-                    threat_level=ThreatLevel.INFO,
-                    confidence=0.9,
-                    description=description,
-                    profile=ProfileID(ip=dstip),
-                    timewindow=window,
-                    uid=uid,
-                    timestamp=utils.convert_ts_format(ts, utils.alerts_format),
-                    proto=Proto(proto.lower()),
-                    src_port=int(dport),
-                    dst_port=int(sport),
-                    interface=interface,
-                    evidence_signal=EvidenceSignal.DAMP,
-                    detection_details=details,
-                )
-            )
-            self._geolocation_packets.append(identity)
-            return
-        window = self.packet_timewindow(srcip, float(ts))
-        if window is None:
-            return
-        portproto = f"{dport}/{proto}"
-        port_info = self.db.get_port_info(portproto)
-        description = (
-            f"Coordinates observed in a packet from {srcip}:{sport} to {dstip}:{dport} "
-            f"using {proto.upper()} {port_info or ''}. Matched: {info.get('strings_matched', '')}"
-        )
-        ids = [str(uuid4()), str(uuid4())]
-        for index, (
-            ip,
-            direction,
-            opposite,
-            opposite_direction,
-            level,
-        ) in enumerate(
-            (
-                (srcip, Direction.SRC, dstip, Direction.DST, ThreatLevel.LOW),
-                (dstip, Direction.DST, srcip, Direction.SRC, ThreatLevel.HIGH),
-            )
-        ):
-            self.db.set_evidence(
-                Evidence(
-                    id=ids[index],
-                    rel_id=[ids[1 - index]],
-                    evidence_type=EvidenceType.NETWORK_GPS_LOCATION_LEAKED,
-                    attacker=Attacker(
-                        direction=direction, ioc_type=IoCType.IP, value=ip
-                    ),
-                    victim=Victim(
-                        direction=opposite_direction,
-                        ioc_type=IoCType.IP,
-                        value=opposite,
-                    ),
-                    threat_level=level,
-                    confidence=0.9,
-                    description=description,
-                    profile=ProfileID(ip=ip),
-                    timewindow=window,
-                    uid=uid,
-                    timestamp=utils.convert_ts_format(ts, utils.alerts_format),
-                    proto=Proto(proto.lower()),
-                    src_port=int(sport),
-                    dst_port=int(dport),
-                    interface=interface,
-                    detection_details=details,
-                )
+        else:
+            self.set_evidence_gps_location_leaked(
+                matched_packet,
+                matched_text,
+                uids,
+                interface,
+                detection_details,
             )
 
     def compile_and_save_rules(self):

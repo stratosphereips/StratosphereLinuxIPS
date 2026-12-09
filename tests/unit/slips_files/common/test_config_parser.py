@@ -10,6 +10,7 @@ import pytest
 from modules.supported_module_names import Modules
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.input_type import InputType
+from slips_files.core.structures.evidence import EvidenceType
 from tests.module_factory import ModuleFactory
 from slips_files.common.parsers.arg_parser import (ArgumentParser, get_web_port_override)
 
@@ -73,9 +74,7 @@ def test_detection_archive_retention_is_configurable(
     _factory = ModuleFactory()
     parser = ConfigParser.__new__(ConfigParser)
     parser.config = {"detection_history": {"archive_retention_days": value}}
-    assert (
-        parser.detection_history_policy()["archive_retention_days"] == expected
-    )
+    assert parser.detection_history_policy()["archive_retention_days"] == expected
     assert (
         parser.detection_history_policy({"archive_retention_days": value})[
             "archive_retention_days"
@@ -275,9 +274,7 @@ def test_web_interface_enabled(configured: object, expected: bool) -> None:
     parser.read_configuration = Mock(return_value=configured)
 
     assert parser.web_interface_enabled() is expected
-    parser.read_configuration.assert_called_once_with(
-        "web_interface", "enabled", False
-    )
+    parser.read_configuration.assert_called_once_with("web_interface", "enabled", False)
 
 
 @pytest.mark.parametrize(
@@ -317,9 +314,7 @@ def test_web_interface_bind(configured: object, expected: str) -> None:
         (None, False),
     ],
 )
-def test_web_interface_require_password(
-    configured: object, expected: bool
-) -> None:
+def test_web_interface_require_password(configured: object, expected: bool) -> None:
     parser = object.__new__(ConfigParser)
     parser.read_configuration = Mock(return_value=configured)
 
@@ -398,49 +393,73 @@ def test_flow_retention_policy_bounds_settings(
         )
         == expected
     )
-@pytest.mark.parametrize("value,expected", [(True, True), (False, False), ("false", False), (None, False)])
-def test_service_anomaly_feature_flag_is_boolean(value: object, expected: bool) -> None:
-    """Respect explicit boolean settings for the service anomaly detector.
-
-    Parameters:
-        value: Configured feature value or missing-section default.
-        expected: Whether the optional module should start.
-    """
-    _factory = ModuleFactory()
-    parser = object.__new__(ConfigParser)
-    with patch.object(parser, "read_configuration", return_value=value):
-        assert parser.service_anomaly_enabled() is expected
 
 
 @pytest.mark.parametrize(
     "configured_value,expected",
     [(True, True), (False, False), ("true", False), (None, False)],
 )
-def test_is_beaconing_enabled_accepts_only_a_real_boolean(
+def test_is_beacon_detector_enabled_accepts_only_a_real_boolean(
     configured_value: object, expected: bool
 ) -> None:
-    """beaconing.enabled: "true" (a string) must not turn the module on."""
+    """beacon_detector.enabled: "true" (a string) must not turn the module on."""
     parser = object.__new__(ConfigParser)
-    with patch.object(
-        parser, "read_configuration", return_value=configured_value
-    ):
-        assert parser.is_beaconing_enabled() is expected
+    with patch.object(parser, "read_configuration", return_value=configured_value):
+        assert parser.is_beacon_detector_enabled() is expected
 
 
-@pytest.mark.parametrize("enabled", [None, True, False])
-def test_packet_and_service_anomaly_defaults(enabled: bool | None) -> None:
-    """Enable both detectors by default while respecting an explicit opt-out.
+@pytest.mark.parametrize(
+    "config,expected",
+    [
+        ({"beaconing": {"enabled": False}}, False),
+        ({"beaconing": {"enabled": True}}, True),
+        ({}, True),
+        # the new section wins over the old one
+        (
+            {
+                "beacon_detector": {"enabled": True},
+                "beaconing": {"enabled": False},
+            },
+            True,
+        ),
+        (
+            {
+                "beacon_detector": {"enabled": False},
+                "beaconing": {"enabled": True},
+            },
+            False,
+        ),
+    ],
+)
+def test_is_beacon_detector_enabled_reads_the_old_beaconing_section(
+    config: dict, expected: bool
+) -> None:
+    """slips.yaml files written before the rename must keep working."""
+    parser = object.__new__(ConfigParser)
+    parser.config = config
+    assert parser.is_beacon_detector_enabled() is expected
 
-    Parameters:
-        enabled: Explicit configuration, or None for a missing section.
-    """
+
+@pytest.mark.parametrize(
+    "configured_names,expected_types",
+    [
+        (["HTTP_IP_HOST"], [EvidenceType.HTTP_IP_HOST]),
+        # old spelling used in older configs
+        (["ConnectionWithoutDNS"], [EvidenceType.CONNECTION_WITHOUT_DNS]),
+        # old name of an evidence type
+        (["INCOMPATIBLE_CN"], [EvidenceType.TLS_PROVIDER_IMPERSONATION]),
+        (["NOT_AN_EVIDENCE_TYPE"], []),
+        ("[]", []),
+    ],
+)
+def test_disabled_detections_returns_evidence_types(
+    configured_names: object, expected_types: list
+) -> None:
+    """slips compares evidence types, so names from the config must match."""
     _factory = ModuleFactory()
-    from modules.beaconing.settings import PacketTimingSettings
-
-    parser = object.__new__(ConfigParser)
-    parser.config = {} if enabled is None else {
-        "beaconing": {"packet_timing": {"enabled": enabled}},
-        Modules.ANOMALY_DETECTION_SERVICES.value: {"enabled": enabled},
+    parser = ConfigParser.__new__(ConfigParser)
+    parser.config = {
+        "DisabledAlerts": {"disabled_detections": configured_names}
     }
-    assert parser.service_anomaly_enabled() is (enabled is not False)
-    assert PacketTimingSettings.from_config(parser).enabled is (enabled is not False)
+
+    assert parser.disabled_detections() == expected_types

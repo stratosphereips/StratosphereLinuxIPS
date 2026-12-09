@@ -2959,8 +2959,8 @@ function alertTypeName(type) {
     SUSPICIOUS_PACKET_HEARTBEAT: "Suspicious application heartbeat",
     SMB_SUSPECTED_PROPAGATION: "Suspected SMB propagation",
     SMB_EXTERNAL_CONNECTION: "External SMB communication",
-    SMB_LARGE_TRANSFER: "Large SMB session", SMB_LARGE_FILE: "Large file accessed over SMB",
-    SMB_SUSPICIOUS_TRANSFER: "Suspicious SMB data transfer",
+    SMB_LARGE_CONNECTION: "Large SMB connection", SMB_LARGE_FILE: "Large file accessed over SMB",
+    SMB_SUSPICIOUS_UPLOAD: "Suspicious SMB upload",
     SMB_REMOTE_EXECUTION: "SMB executable write followed by remote service request",
     SMB_PASSWORD_GUESSING: "SMB authentication failures", // pragma: allowlist secret
     SMB_PASSWORD_SPRAYING: "Possible SMB password spraying", // pragma: allowlist secret

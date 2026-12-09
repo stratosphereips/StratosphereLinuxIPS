@@ -67,7 +67,7 @@ This documentation gives an overview how Slips works, how to use it and how to h
    horizontal_port_scans
    scan_progress
    arp_scans
-   beaconing
+   beacon_detector
    cc_detection_strategy
    brute_force_detector
    llm_module
@@ -82,6 +82,8 @@ This documentation gives an overview how Slips works, how to use it and how to h
    exporting
    evidence_signals
    P2P
+   p2p_catchup
+   p2p_catchup_plan
    fides
    create_new_module
    datasets

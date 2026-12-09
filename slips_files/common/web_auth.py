@@ -11,6 +11,7 @@ This is deliberately not a full user-accounts system: Slips is a
 single-user tool, so one shared password behind a signed, persistent
 session cookie is the right amount of protection.
 """
+
 from collections.abc import Mapping
 import hmac
 import json

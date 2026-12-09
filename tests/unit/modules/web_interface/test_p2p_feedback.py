@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from modules.p2p_trust.trust.report_validation import ReportValidator
+from modules.p2p_trust.trust.report_validator import ReportValidator
 from modules.supported_module_names import Modules
 from modules.web_interface.server import RunDataReader
 from tests.module_factory import ModuleFactory
@@ -104,7 +104,9 @@ def test_web_reviews_update_peer_accuracy(
     )
     assert result["p2p_feedback"] == "applied"
     validator = ReportValidator(reader._report_validation_path())
-    adjustment = validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")
+    adjustment = validator.get_detector_trust_adjustment_of_peer(
+        "peer-A", "ARP_SCAN", "rule-v1"
+    )
     assert adjustment["confirmed"] - adjustment["false_positive"] == expected
     reader.save_review(
         "evidence",
@@ -116,9 +118,9 @@ def test_web_reviews_update_peer_accuracy(
         },
     )
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
-            "adjustment"
-        ]
+        validator.get_detector_trust_adjustment_of_peer(
+            "peer-A", "ARP_SCAN", "rule-v1"
+        )["adjustment"]
         == 0
     )
     assert factory is not None
@@ -145,9 +147,9 @@ def test_web_alert_and_evidence_conflicts_suspend_and_restore_learning(
     )
     validator = ReportValidator(reader._report_validation_path())
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
-            "adjustment"
-        ]
+        validator.get_detector_trust_adjustment_of_peer(
+            "peer-A", "ARP_SCAN", "rule-v1"
+        )["adjustment"]
         == 0
     )
     reader.save_review(
@@ -161,9 +163,9 @@ def test_web_alert_and_evidence_conflicts_suspend_and_restore_learning(
         },
     )
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
-            "confirmed"
-        ]
+        validator.get_detector_trust_adjustment_of_peer(
+            "peer-A", "ARP_SCAN", "rule-v1"
+        )["confirmed"]
         == 1
     )
     assert factory is not None
@@ -194,9 +196,9 @@ def test_shared_evidence_is_not_withdrawn_when_deleting_an_alert(
     validator = ReportValidator(reader._report_validation_path())
     assert result["shared_preserved"] == 1
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
-            "confirmed"
-        ]
+        validator.get_detector_trust_adjustment_of_peer(
+            "peer-A", "ARP_SCAN", "rule-v1"
+        )["confirmed"]
         == 1
     )
     reader.save_review(
@@ -209,9 +211,9 @@ def test_shared_evidence_is_not_withdrawn_when_deleting_an_alert(
         },
     )
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
-            "adjustment"
-        ]
+        validator.get_detector_trust_adjustment_of_peer(
+            "peer-A", "ARP_SCAN", "rule-v1"
+        )["adjustment"]
         == 0
     )
     assert factory is not None
@@ -239,11 +241,11 @@ def test_review_commit_survives_unavailable_validation_database(
             == "false_positive"
         )
     validator = ReportValidator(reader._report_validation_path())
-    assert validator.drain_reviews(reader.sqlite_path) == 1
+    assert validator.apply_queued_web_reviews(reader.sqlite_path) == 1
     assert (
-        validator.report_adjustment("peer-A", "ARP_SCAN", "rule-v1")[
-            "false_positive"
-        ]
+        validator.get_detector_trust_adjustment_of_peer(
+            "peer-A", "ARP_SCAN", "rule-v1"
+        )["false_positive"]
         == 1
     )
     assert factory is not None

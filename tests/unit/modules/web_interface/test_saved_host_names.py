@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from modules.web_interface.history import connect_history
-from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
 from tests.module_factory import ModuleFactory
 from tests.unit.modules.web_interface.test_server import _network_scope_reader
 
@@ -32,20 +31,20 @@ def test_expired_names_are_restored_in_labels_inventory_details_and_search(
         "local_network": "192.168.1.0/24",
         "gateway_mac": "aa:bb:cc:dd:ee:01",
     }
-    store = HostProfileStore(
+    store = ModuleFactory().create_host_profile_store_obj(
         reader.host_profiles_path, "first-run", lambda _: state, ["en0"]
     )
-    store._save(
+    store._save_host_facts(
         "192.168.1.128",
         "en0",
         now - 14 * 86400,
         [("mac", "00:08:9b:d1:04:d2"), ("mdns_hostname", "elhuevito.local")],
         observed_traffic=True,
     )
-    returned = HostProfileStore(
+    returned = ModuleFactory().create_host_profile_store_obj(
         reader.host_profiles_path, "returned-run", lambda _: state, ["en0"]
     )
-    returned._save(
+    returned._save_host_facts(
         "192.168.1.128",
         "en0",
         now - 60,
@@ -103,17 +102,17 @@ def test_reassigned_ip_does_not_use_stale_snapshot_or_dns_cache(
         "local_network": "192.168.1.0/24",
         "gateway_mac": "aa:bb:cc:dd:ee:01",
     }
-    store = HostProfileStore(
+    store = ModuleFactory().create_host_profile_store_obj(
         reader.host_profiles_path, "old", lambda _: state, ["en0"]
     )
-    store._save(
+    store._save_host_facts(
         "192.168.1.128",
         "en0",
         100,
         [("mac", "00:08:9b:d1:04:d2"), ("hostname", "elhuevito")],
         observed_traffic=True,
     )
-    store._save(
+    store._save_host_facts(
         "192.168.1.128",
         "en0",
         300,

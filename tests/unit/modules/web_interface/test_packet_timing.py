@@ -7,7 +7,9 @@ from urllib.parse import urlparse
 import pytest
 
 from tests.module_factory import ModuleFactory
-from tests.unit.modules.beaconing.test_packet_timing import summary
+from tests.unit.modules.beacon_detector.test_repeating_packet_finder import (
+    summary,
+)
 
 
 @pytest.mark.parametrize("theme,width", [("light", 360), ("dark", 360), ("light", 800), ("dark", 800)])

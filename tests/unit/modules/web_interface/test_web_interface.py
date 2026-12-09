@@ -1,5 +1,4 @@
 import inspect
-import os
 import socket
 from pathlib import Path
 from unittest.mock import Mock, mock_open, patch

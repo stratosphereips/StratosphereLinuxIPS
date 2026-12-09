@@ -59,16 +59,20 @@ from slips_files.core.structures.evidence import (
     is_icmp_protocol,
 )
 from modules.supported_module_names import Modules
-from modules.smb_analyzer.settings import RULES as SMB_RULES
+from modules.smb_analyzer.detection_settings_reader import (
+    DEFAULT_THREAT_LEVELS_AND_CONFIDENCES as SMB_EVIDENCE_DEFAULTS,
+)
 from modules.arp.scan_settings import ARP_SCAN_EXPLANATIONS
 from modules.p2p_trust.trust.base_model import (
-    peer_trust_details,
+    compute_peer_trust_details,
 )
-from modules.p2p_trust.trust.report_validation import (
-    ReportValidator,
-    observation_record,
-    queue_review_event,
-    local_reputation_half_life,
+from modules.p2p_trust.trust.report_validator import ReportValidator
+from modules.p2p_trust.trust.observation_record_builder import (
+    build_observation_record,
+)
+from modules.p2p_trust.trust.web_reviews_importer import queue_review_event
+from modules.p2p_trust.trust.report_validation_settings import (
+    LOCAL_REPUTATION_HALF_LIFE_SECONDS,
 )
 from slips_files.core.helpers.whitelist.whitelist_parser import WhitelistParser
 from slips_files.core.helpers.whitelist.whitelist_backup import WhitelistBackup
@@ -90,7 +94,8 @@ from modules.web_interface.history import (
     initialize_history,
     network_connection_scope,
 )
-from modules.p2p_trust.catchup import CatchupStore, network_scope
+from modules.p2p_trust.catchup_exchanger import build_network_id_from_gateway
+from modules.p2p_trust.catchup_incidents_keeper import CatchupIncidentsKeeper
 from slips_files.core.database.redis_db.redis_auth import (
     ensure_web_password_matches_redis_password,
     try_connect_with_and_without_password,
@@ -168,13 +173,17 @@ METRIC_RANGES = {
 }
 # pragma: allowlist secret
 EVIDENCE_MODULE = {
-    **{name: Modules.SMB_ANALYZER for name in SMB_RULES},
+    **{name: Modules.SMB_ANALYZER for name in SMB_EVIDENCE_DEFAULTS},
     "ARP_SCAN": Modules.ARP,
     "ARP_OUTSIDE_LOCALNET": Modules.ARP,
     "UNSOLICITED_ARP": Modules.ARP,
     "MITM_ARP_ATTACK": Modules.ARP,
     "PASSWORD_GUESSING": Modules.BRUTE_FORCE_DETECTOR,
-    "ANOMALOUS_FLOW": Modules.ANOMALY_DETECTION_HTTPS,
+    "ANOMALOUS_FLOW": Modules.HTTPS_ANOMALY_DETECTOR,
+    "ANOMALOUS_FLOW_NEW_SERVICE": Modules.SERVICE_ANOMALY_DETECTOR,
+    "ANOMALOUS_FLOW_UNKNOWN_CLIENT": Modules.SERVICE_ANOMALY_DETECTOR,
+    "ANOMALOUS_FLOW_UNUSUAL_HOUR": Modules.SERVICE_ANOMALY_DETECTOR,
+    "ANOMALOUS_FLOW_UNUSUAL_LENGTH": Modules.SERVICE_ANOMALY_DETECTOR,
     "SUSPICIOUS_USER_AGENT": Modules.HTTP_ANALYZER,
     "EMPTY_CONNECTIONS": Modules.HTTP_ANALYZER,
     "INCOMPATIBLE_USER_AGENT": Modules.HTTP_ANALYZER,
@@ -194,8 +203,8 @@ EVIDENCE_MODULE = {
     "ICMP_ADDRESS_MASK_SCAN": Modules.NETWORK_DISCOVERY,
     "DHCP_SCAN": Modules.NETWORK_DISCOVERY,
     "COMMAND_AND_CONTROL_CHANNEL": Modules.RNN_CC_DETECTION,
-    "PERIODIC_CONNECTION": Modules.BEACONING,
-    "SUSPECTED_C2_CHANNEL": Modules.BEACONING,
+    "PERIODIC_CONNECTION": Modules.BEACON_DETECTOR,
+    "SUSPECTED_C2_CHANNEL": Modules.BEACON_DETECTOR,
     "MALICIOUS_IP_FROM_P2P_NETWORK": Modules.P2P_TRUST,
     "P2P_REPORT": Modules.P2P_TRUST,
 }  # pragma: allowlist secret
@@ -422,31 +431,6 @@ class RunDataReader:
                 "Learn a small trust increase when our own detection and reports "
                 "from distinct peers match. Disabling removes this contribution "
                 "without deleting its once-per-peer-and-target ledger."
-            ),
-            "local_p2p.report_agreement.min_peers": (
-                "Distinct authenticated peer IDs required, including the reporter. "
-                "Default 2, range 2–50. Our own first-hand detection is always "
-                "required too. Higher values need broader agreement."
-            ),
-            "local_p2p.report_agreement.min_confidence": (
-                "Minimum confidence in every matching local detection and peer "
-                "report, from 0 to 1. Default 0.8; higher avoids credit for weak detections."
-            ),
-            "local_p2p.report_agreement.window_seconds": (
-                "Maximum time span covering the local detection and matching peer "
-                "reports. Default 3600 seconds; shorter requires closer observations."
-            ),
-            "local_p2p.report_agreement.trust_credit": (
-                "Trust added once per peer ID and target IP. Default 0.025, maximum "
-                "0.05. Repetition, new versions and changing networks cannot "
-                "renew it. Total increase is capped at 0.20 and halves over 30 days."
-            ),
-            "local_p2p.local_reputation_half_life_hours": (
-                "Hours needed to halve the confidence of an old local detection "
-                "when weighting a peer's reports. The first hour keeps full "
-                "confidence; the default then halves it every 24 hours. Larger "
-                "values keep penalties longer. Recovery approaches the "
-                "communication baseline; it does not mark the peer benign."
             ),
             "parameters.time_window_width": (
                 "How long evidence is accumulated together before Slips starts "
@@ -2668,7 +2652,7 @@ class RunDataReader:
             if not isinstance(raw, dict):
                 continue
             raw.setdefault("id", row["evidence_id"])
-            observed = observation_record(
+            observed = build_observation_record(
                 raw, f"run:{getattr(self, 'output_dir', self.sqlite_path)}"
             )
             if observed:
@@ -3022,7 +3006,7 @@ class RunDataReader:
                         self._report_validation_path(),
                         self._report_agreement_settings(),
                     )
-                    validator.drain_reviews(self.sqlite_path)
+                    validator.apply_queued_web_reviews(self.sqlite_path)
                     result["p2p_feedback"] = "applied"
                     if (
                         feedback_verdict == "inconclusive"
@@ -11434,7 +11418,11 @@ class RunDataReader:
         state = self._loads(
             self.redis.hget("network_states", interface or ""), {}
         )
-        return network_scope(state) if isinstance(state, dict) else ""
+        return (
+            build_network_id_from_gateway(state)
+            if isinstance(state, dict)
+            else ""
+        )
 
     @network_filtered
     def p2p(
@@ -11698,12 +11686,6 @@ class RunDataReader:
             else ""
         )
         peers = []
-        config, _ = self._run_config()
-        reputation_half_life = local_reputation_half_life(
-            (config.get("local_p2p") or {}).get(
-                "local_reputation_half_life_hours", 24
-            )
-        )
         for peer_id in peer_ids:
             info = peer_info.get(peer_id, {})
             pairing = peer_ips.get(peer_id, {})
@@ -11720,7 +11702,11 @@ class RunDataReader:
             agreement = {"adjustment": 0.0, "targets": 0}
             if validator is not None:
                 try:
-                    agreement = validator.peer_agreement(peer_id)
+                    agreement = (
+                        validator.get_agreement_trust_adjustment_of_peer(
+                            peer_id
+                        )
+                    )
                 except sqlite3.Error:
                     pass
             if reliability_value is not None and ip:
@@ -11728,10 +11714,10 @@ class RunDataReader:
                 if validator is not None and validation_network:
                     try:
                         reviewed_score, reviewed_confidence, _ = (
-                            validator.local_report(
+                            validator.get_local_opinion_of_target(
                                 f"{validation_network}|{ip}",
                                 max_age=None,
-                                decay_half_life=reputation_half_life,
+                                decay_half_life=LOCAL_REPUTATION_HALF_LIFE_SECONDS,
                             )
                         )
                         score, confidence = (
@@ -11741,7 +11727,7 @@ class RunDataReader:
                         )
                     except sqlite3.Error:
                         pass
-                trust_details = peer_trust_details(
+                trust_details = compute_peer_trust_details(
                     reliability_value,
                     score,
                     confidence,
@@ -11751,7 +11737,9 @@ class RunDataReader:
             accuracy = []
             if validator is not None:
                 try:
-                    accuracy = validator.peer_feedback(peer_id)
+                    accuracy = validator.get_detector_adjustments_of_peer(
+                        peer_id
+                    )
                 except sqlite3.Error:
                     pass
             peers.append(
@@ -11824,7 +11812,7 @@ class RunDataReader:
         )
         trust_history = self._scoped_p2p_events(trust_history)
         try:
-            catchup = CatchupStore.view(
+            catchup = CatchupIncidentsKeeper.read_incidents_for_web(
                 validation_path.with_name("catchup.sqlite"),
                 self._catchup_network_identity(),
             )

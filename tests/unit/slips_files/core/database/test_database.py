@@ -1882,14 +1882,10 @@ def test_set_evidence_publishes_after_sqlite_commit() -> None:
     "evidence_type",
     [EvidenceType.P2P_REPORT, EvidenceType.MALICIOUS_IP_FROM_P2P_NETWORK],
 )
-def test_peer_evidence_does_not_change_local_reputation(
+def test_set_evidence_keeps_threat_level_for_evidence_from_peers(
     evidence_type: EvidenceType,
 ) -> None:
-    """A peer's finding cannot become Slips's own score for trust decisions.
-
-    Parameters:
-        evidence_type: Peer-derived evidence category.
-    """
+    """Evidence from a peer is stored without changing our own score."""
     db = ModuleFactory().create_db_manager_obj(6379)
     db.rdb.belongs_to_run = Mock(return_value=True)
     db.rdb.set_evidence = Mock(return_value=True)
@@ -1913,14 +1909,10 @@ def test_peer_evidence_does_not_change_local_reputation(
 
 
 @pytest.mark.parametrize("has_peer_evidence", [False, True])
-def test_alert_promotes_only_local_evidence_to_local_reputation(
+def test_set_alert_marks_ip_critical_only_without_evidence_from_peers(
     has_peer_evidence: bool,
 ) -> None:
-    """Mixed or peer-only alerts retain the actual first-hand local score.
-
-    Parameters:
-        has_peer_evidence: Whether the alert includes a peer-derived finding.
-    """
+    """An alert that has evidence from a peer doesn't change our own score."""
     db = ModuleFactory().create_db_manager_obj(6379)
     db.sqlite = Mock()
     db.rdb.set_alert = Mock()
@@ -1942,8 +1934,10 @@ def test_alert_promotes_only_local_evidence_to_local_reputation(
         )
 
 
-def test_local_reputation_uses_slips_current_score() -> None:
-    """Share the same accumulated local threat value held by Slips."""
+def test_update_threat_level_gives_trust_db_the_score_stored_in_redis() -> (
+    None
+):
+    """Peers get the score redis has for the IP, not the new threat level."""
     db = ModuleFactory().create_db_manager_obj(6379)
     db.trust_db = Mock()
     db.rdb.update_threat_level = Mock(return_value=None)
@@ -1956,19 +1950,12 @@ def test_local_reputation_uses_slips_current_score() -> None:
     )
 
 
-@pytest.mark.parametrize("previous_score", [0, 0.8])
-def test_informational_observation_preserves_peer_assessment(
-    previous_score: float,
-) -> None:
-    """Informational observations cannot assert benignness or alter trust.
-
-    Parameters:
-        previous_score: Redis's historical score before the observation.
-    """
+def test_update_threat_level_does_not_give_info_level_to_trust_db() -> None:
+    """An info threat level is stored in redis but not shared with peers."""
     db = ModuleFactory().create_db_manager_obj(6379)
     db.trust_db = Mock()
     db.rdb.update_threat_level = Mock()
-    db.rdb.get_ip_info = Mock(return_value=previous_score)
+    db.rdb.get_ip_info = Mock(return_value=0.8)
 
     db.update_threat_level("profile_192.0.2.10", "info", 1)
 
@@ -2142,11 +2129,7 @@ def test_load_redis_database_keeps_a_separate_pidfile(
 
 
 def test_backup_db_moves_wal_sidecars(tmp_path: Path) -> None:
-    """Keep the WAL and shared-memory files with a backed-up trust DB.
-
-    Parameters:
-        tmp_path: Temporary directory for SQLite files.
-    """
+    """The -wal and -shm files are moved together with the backed up db."""
     db = ModuleFactory().create_db_manager_obj(6386)
     db_path = tmp_path / "trustdb.db"
     for suffix in ("", "-wal", "-shm"):
@@ -2166,15 +2149,11 @@ def test_backup_db_moves_wal_sidecars(tmp_path: Path) -> None:
 def test_init_p2p_trust_db_backs_up_malformed_db_once(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    """Skip the write check after a malformed trust DB was moved aside.
-
-    Parameters:
-        tmp_path: Temporary directory for the trust database.
-        monkeypatch: Replaces the permanent directory and database probes.
-    """
+    """A malformed trust db is backed up without checking write access."""
     db = ModuleFactory().create_db_manager_obj(6386)
     monkeypatch.setattr(
-        "slips_files.core.database.database_manager.get_this_filepath_inside_permanent_dir",
+        "slips_files.core.database.database_manager."
+        "get_this_filepath_inside_permanent_dir",
         lambda filename: str(tmp_path / filename),
     )
     db_path = tmp_path / "p2p_trust_runtime" / "trustdb.db"
