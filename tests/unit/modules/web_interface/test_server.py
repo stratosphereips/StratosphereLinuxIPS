@@ -20,7 +20,7 @@ import psutil
 from pytest_mock import MockerFixture
 
 from modules.web_interface.history import connect_history, initialize_history, RUNTIME_RESOURCES_KEY, HistoryCollector
-from modules.web_interface.network_scope import NetworkScope
+from modules.web_interface.network_filter import InterfaceNetworkFilter
 from modules.supported_module_names import Modules
 from modules.web_interface.server import (
     RequestHandler,
@@ -34,7 +34,7 @@ from slips_files.common import web_auth
 from slips_files.common.slips_utils import utils
 from slips_files.common.mac import classify_mac
 from slips_files.common.sqlite_flock import SQLiteFlock
-from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore, read_host_profiles
+from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore, run_read_only_host_profiles_query
 from tests.module_factory import ModuleFactory
 from redis.exceptions import ConnectionError as RedisConnectionError
 from slips_files.core.database.sqlite_db.database import SQLiteDB
@@ -72,7 +72,7 @@ def test_threat_intelligence_lists_feeds_without_url_secrets(failed: bool) -> No
     reader.cache.pipeline.return_value.execute.return_value = [10, 20, 30, 40, 50, 60, 70]
     if failed:
         reader.cache.hgetall.side_effect = RedisConnectionError("offline")
-    result = reader.threat_intelligence()
+    result = reader.get_threat_intelligence_status()
     assert result["available"] is not failed
     if failed:
         assert result["items"] == []
@@ -110,7 +110,7 @@ def test_review_write_takes_the_db_lock_of_the_running_slips(
     reader.redis = Mock()
     reader.redis.hget.return_value = main_pid
     probe = SQLiteFlock("sqlite_db", 12345)
-    with reader._writer_lock():
+    with reader._get_sqlite_writer_lock():
         with probe.try_acquire() as acquired:
             assert acquired is (main_pid is None)
     with probe.try_acquire() as acquired:
@@ -173,7 +173,7 @@ def test_grouped_evidence_is_the_same_after_hourly_summaries_are_built(
     reader.redis.hgetall.side_effect = lambda key: (
         {"input_type": "interface"} if key == "analysis" else {}
     )
-    reader._device_key_map = Mock(
+    reader._map_ips_to_device_keys = Mock(
         return_value={"192.0.2.1": "device-1", "fe80::1": "device-1"}
     )
     query = {
@@ -235,21 +235,21 @@ def test_archived_alert_shows_evidence_from_other_archives_and_the_live_db(
     reader.host_profiles_path = tmp_path / "hosts.sqlite"
     reader.redis = Mock()
     reader.redis.hgetall.return_value = {}
-    files = reader.archives()["items"]
+    files = reader.list_archives()["items"]
     assert len(files) == 2
     assert {(item["start_time"], item["end_time"]) for item in files} == {(1.0, 1.0), (2.0, 2.0)}
     assert all("1970-01-01" in item["label"] for item in files)
-    archived = reader.with_archive(files[0]["id"], context=True)
+    archived = reader.get_reader_for_archive(files[0]["id"], context=True)
     with archived._connect_sqlite() as connection:
         items = archived._alert_evidence(connection, {"alert_id": "alert"})
     assert {item["id"] for item in items} == {"old", "recent"}
     assert reader.sqlite_path == Path(db.get_db_path())
     with pytest.raises(KeyError):
-        reader.with_archive("../flows.sqlite")
+        reader.get_reader_for_archive("../flows.sqlite")
     with pytest.raises(ValueError, match="read-only"):
-        archived.save_review("alert", {"id": "alert", "action": "review"})
+        archived.save_review_action("alert", {"id": "alert", "action": "review"})
     assert (
-        len(archived.flow_details("retained-uid", {})["protocol_flows"]) == 1
+        len(archived.get_flow_details("retained-uid", {})["protocol_flows"]) == 1
     )
     db.close()
 
@@ -321,7 +321,7 @@ def test_host_list_score_and_threat_match_the_evidence_of_the_host(
     _module_factory = ModuleFactory()
     now = 2_000_000_000.0
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: now)
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     ip = "192.168.1.249"
     alias = "fe80::249"
     with connect_history(reader.history_path) as connection:
@@ -366,7 +366,7 @@ def test_host_list_counts_evidence_of_a_pcap_by_capture_time(
         device: whether IPs with the same MAC are shown as one host.
     """
     _module_factory = ModuleFactory()
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     previous_hget = reader.redis.hget.side_effect
     reader.redis.hget.side_effect = lambda key, field: (
         "pcap" if (key, field) == ("analysis", "input_type") else previous_hget(key, field)
@@ -401,7 +401,7 @@ def test_hosts_list_and_host_page_show_the_mac_address_type(tmp_path: Path, monk
     """
     _module_factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     ip = "192.168.1.20"
     with connect_history(reader.history_path) as connection:
         connection.execute("UPDATE host_snapshots SET data=? WHERE ip=?",
@@ -431,7 +431,7 @@ def test_mdns_name_shared_by_two_hosts_is_not_shown_but_user_name_is(
     _module_factory = ModuleFactory()
     now = 2_000_000_000.0
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: now)
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     reader.redis.pipeline.return_value.execute.return_value = [None] * 6
     network = {
         "gateway_mac": "aa:bb:cc:dd:ee:01",
@@ -471,7 +471,7 @@ def test_mdns_name_shared_by_two_hosts_is_not_shown_but_user_name_is(
             "INSERT INTO hosts VALUES ('run:past-network','192.168.1.112','Unknown network',?,?)",
             (now, now + 1),
         )
-    names = reader.host_names(
+    names = reader.get_host_names(
         {"ip": ["192.168.1.1", "192.168.1.112"], "network": ["current"]}
     )["names"]
     assert names["192.168.1.1"]["name"] == ""
@@ -491,7 +491,7 @@ def test_mdns_name_shared_by_two_hosts_is_not_shown_but_user_name_is(
     assert reader.host("192.168.1.112", query)["user_name"] == "iPad-Storm"
 
 
-def _network_scope_reader(tmp_path: Path) -> RunDataReader:
+def _create_reader_of_a_run_that_changed_network(tmp_path: Path) -> RunDataReader:
     """Builds a reader over test databases of a live run on interface en0, with
     hosts, flows, evidence and one alert. Some of them are from before the
     current network connection started, 10 minutes ago.
@@ -657,7 +657,7 @@ def test_current_network_hosts_list_excludes_hosts_of_older_networks(
     monkeypatch.setattr(
         "modules.web_interface.server.time.time", lambda: 2_000_000_000.0
     )
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     query = {
         "network": ["current"],
         "range": [range_name],
@@ -689,7 +689,7 @@ def test_current_network_hosts_list_excludes_hosts_of_older_networks(
     all_networks = reader.hosts({"range": ["all"]})
     assert "192.168.12.1" in {row["ip"] for row in all_networks["items"]}
     assert (
-        reader.live_counts(
+        reader.count_live_alerts_and_hosts(
             {"network": ["current"], "device": ["1" if device else "0"]}
         )["hosts"]
         == page["total"]
@@ -712,7 +712,7 @@ def test_current_network_hosts_sort_by_traffic_of_the_current_network(
     monkeypatch.setattr(
         "modules.web_interface.server.time.time", lambda: 2_000_000_000.0
     )
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     page = reader.hosts(
         {
             "network": ["current"],
@@ -750,7 +750,7 @@ def test_alerts_only_hosts_filter_hides_host_when_its_alert_is_resolved(
     monkeypatch.setattr(
         "modules.web_interface.server.time.time", lambda: 2_000_000_000.0
     )
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     query = {
         "network": ["current"],
         "range": ["all"],
@@ -779,11 +779,11 @@ def test_host_page_of_current_network_excludes_traffic_from_before_the_connectio
     monkeypatch.setattr(
         "modules.web_interface.server.time.time", lambda: 2_000_000_000.0
     )
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     query = {"network": ["current"], "range": ["all"]}
     load = reader._host_load("192.168.1.20", query)
     assert (load["flows"], load["bytes"]) == (1, 20)
-    page_load = reader._host_page_loads(["192.168.1.20"], 1_999_999_400)
+    page_load = reader._get_traffic_totals_of_ips(["192.168.1.20"], 1_999_999_400)
     assert page_load["192.168.1.20"]["flows"] == 1
     assert [
         row["uid"]
@@ -830,8 +830,8 @@ def test_current_network_views_are_empty_when_the_interface_is_disconnected(
     monkeypatch.setattr(
         "modules.web_interface.server.time.time", lambda: 2_000_000_000.0
     )
-    reader = _network_scope_reader(tmp_path)
-    reader._current_network_start = Mock(return_value=None)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
+    reader._get_current_connection_start = Mock(return_value=None)
     original_hget = reader.redis.hget.side_effect
     reader.redis.hget.side_effect = lambda key, field: (
         json.dumps({"connected": False, "changed_at": 2_000_000_000})
@@ -843,7 +843,7 @@ def test_current_network_views_are_empty_when_the_interface_is_disconnected(
         "device": ["1" if device else "0"],
     }
     assert reader.hosts(query)["total"] == 0
-    assert reader.live_counts(query)["hosts"] == 0
+    assert reader.count_live_alerts_and_hosts(query)["hosts"] == 0
     assert reader.flows_for_host("192.168.1.20", query)["total"] == 0
     assert reader.traffic_summary("192.168.1.20", query)["timeline"] == []
     assert reader.score_history("192.168.1.20", query)["timeline"] == []
@@ -877,7 +877,7 @@ def test_host_threat_filter_uses_only_evidence_of_the_current_network(
     reader.redis.hgetall.return_value = {}
     reader._attach_current_host_scores = Mock()
     reader._current_profile_threats = Mock(return_value={"10.0.0.1": "critical"})
-    reader._scoped_start = Mock(return_value=100.0)
+    reader._get_start_time_for_network_filter = Mock(return_value=100.0)
     reader._host_load = Mock(return_value={})
     reader._ip_context_for_ip = Mock(return_value={})
     initialize_history(reader.history_path)
@@ -900,7 +900,7 @@ def test_host_threat_filter_uses_only_evidence_of_the_current_network(
                          "threat": [threat], "device": ["1" if device else "0"]})
     assert {row["ip"] for row in page["items"]} == expected
     for row in page["items"]:
-        assert row["has_findings"] == (row["ip"] != "10.0.0.1")
+        assert row["has_evidence"] == (row["ip"] != "10.0.0.1")
         assert row["max_threat_level"] == {"10.0.0.1": "", "10.0.0.2": "info", "10.0.0.3": "high"}[row["ip"]]
 
 
@@ -1048,7 +1048,7 @@ def test_host_page_of_own_ip_shows_mac_of_the_monitored_interface(tmp_path: Path
     reader._host_load = Mock(return_value={})
     reader._ti_for_ip = Mock(return_value={})
     reader.alerts = Mock(return_value={"items": [], "total": 0})
-    reader._host_finding_stats = Mock(return_value={
+    reader._get_evidence_stats_of_ips = Mock(return_value={
         "192.168.1.163": {"evidence": 0, "peak": None, "threat_rank": -1},
     })
     with patch("modules.web_interface.server.psutil.net_if_addrs", return_value={"en0": [
@@ -1069,12 +1069,12 @@ def test_review_can_be_saved_for_seen_host_without_saved_profile(tmp_path: Path)
     reader.output_dir = Path("fixture-run")
     reader.redis = Mock()
     reader._live_host = Mock(return_value={"observed_at": 100, "ip": "192.168.1.20"})
-    fallback = reader._host_annotation_profile("192.168.1.20")
+    fallback = reader._build_placeholder_host_profile("192.168.1.20")
     assert fallback["network_id"] == "run:fixture-run"
     reader.save_host_annotation("192.168.1.20", fallback["network_id"], "Printer", "Check tomorrow",
                                 "to_analyze", ["office"])
-    assert read_host_profiles(HostProfileStore.get_host_profiles, reader.host_profiles_path, "192.168.1.20")[0]["user_note"] == "Check tomorrow"
-    assert read_host_profiles(HostProfileStore.get_triage_of_ips, reader.host_profiles_path, ["192.168.1.20"])["192.168.1.20"] == {
+    assert run_read_only_host_profiles_query(HostProfileStore.get_host_profiles, reader.host_profiles_path, "192.168.1.20")[0]["user_note"] == "Check tomorrow"
+    assert run_read_only_host_profiles_query(HostProfileStore.get_triage_of_ips, reader.host_profiles_path, ["192.168.1.20"])["192.168.1.20"] == {
         "status": "to_analyze", "labels": ["office"]}
     reader._live_host.return_value = {"ip": "192.168.1.21"}
     with pytest.raises(ValueError, match="unavailable"):
@@ -1116,15 +1116,15 @@ def test_flow_export_adds_human_review_and_keeps_slips_label(tmp_path: Path) -> 
             "INSERT INTO altflows VALUES "
             "('u-alt','{}','malicious','p','tw',1,'normal');"
         )
-    reader.save_review("alert", {
+    reader.save_review_action("alert", {
         "id": "a-false", "action": "review", "status": "resolved",
         "verdict": "false_positive", "note": "Checked this alert",
     })
-    reader.save_review("evidence", {
+    reader.save_review_action("evidence", {
         "id": "e-true", "action": "review", "status": "true_positive",
         "note": "Confirmed this evidence",
     })
-    rows = {row["uid"]: row for row in reader.iter_reviewed_flows()}
+    rows = {row["uid"]: row for row in reader.iterate_flows_with_review_labels()}
     assert {uid: row["human_review"] for uid, row in rows.items()} == {
         "u-benign": "benign", "u-malicious": "malicious",
         "u-conflict": "conflict", "u-unreviewed": "", "u-alt": "benign",
@@ -1138,7 +1138,7 @@ def test_flow_export_endpoint_downloads_tab_separated_flows() -> None:
     has both the Slips label and the human review of each flow."""
     _module_factory = ModuleFactory()
     reader = Mock()
-    reader.iter_reviewed_flows.return_value = iter([{
+    reader.iterate_flows_with_review_labels.return_value = iter([{
         "uid": "u-1", "flow": "{}", "label": "malicious",
         "profileid": "p", "twid": "tw", "aid": "a",
         "event_time": 1, "retention_class": "normal",
@@ -1176,16 +1176,16 @@ def test_resolving_alert_requires_note_and_alert_can_be_reopened(tmp_path: Path)
         connection.execute("CREATE TABLE alerts(alert_id TEXT PRIMARY KEY)")
         connection.execute("INSERT INTO alerts VALUES ('alert-1')")
     with pytest.raises(ValueError, match="note"):
-        reader.save_review("alert", {
+        reader.save_review_action("alert", {
             "id": "alert-1", "action": "review", "status": "resolved", "note": ""
         })
-    reader.save_review("alert", {
+    reader.save_review_action("alert", {
         "id": "alert-1", "action": "review", "status": "resolved",
         "note": "Checked the connection against the router log."
     })
     with sqlite3.connect(reader.sqlite_path) as connection:
-        open_clause = reader._review_clause(connection, "alert", "open", "alerts")
-        resolved_clause = reader._review_clause(
+        open_clause = reader._build_review_filter_sql(connection, "alert", "open", "alerts")
+        resolved_clause = reader._build_review_filter_sql(
             connection, "alert", "resolved", "alerts"
         )
         assert connection.execute(
@@ -1194,7 +1194,7 @@ def test_resolving_alert_requires_note_and_alert_can_be_reopened(tmp_path: Path)
         assert connection.execute(
             f"SELECT COUNT(*) FROM alerts WHERE {resolved_clause}"
         ).fetchone()[0] == 1
-    reader.save_review("alert", {
+    reader.save_review_action("alert", {
         "id": "alert-1", "action": "review", "status": "active", "note": "Reopened"
     })
     with sqlite3.connect(reader.sqlite_path) as connection:
@@ -1224,7 +1224,7 @@ def test_alerts_grouped_by_host_count_only_alerts_matching_the_review_filter(
     reader.redis.hget.return_value = "pcap"
     reader.score_mode = "ratl"
     reader._ip_context_for_ip = Mock(return_value={})
-    reader._annotate_detection_networks = Mock()
+    reader._add_network_to_detections = Mock()
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.executescript(
             "CREATE TABLE alerts(alert_id TEXT PRIMARY KEY, ip_alerted TEXT, "
@@ -1237,7 +1237,7 @@ def test_alerts_grouped_by_host_count_only_alerts_matching_the_review_filter(
             "INSERT INTO evidence VALUES ('e1','high'),('e2','critical');"
             "INSERT INTO alert_evidence VALUES ('open','e1'),('closed','e2');"
         )
-    reader.save_review("alert", {
+    reader.save_review_action("alert", {
         "id": "closed", "action": "review", "status": "resolved",
         "note": "Reviewed and closed"
     })
@@ -1293,7 +1293,7 @@ def test_deleting_alert_keeps_evidence_and_flows_used_by_other_alerts(
             "CREATE TABLE flow_index(uid TEXT PRIMARY KEY);"
             "INSERT INTO flow_index VALUES ('shared-uid'), ('unique-uid');"
         )
-    result = reader.save_review("alert", {
+    result = reader.save_review_action("alert", {
         "id": "first", "action": "delete", "depth": depth,
         "note": "Duplicate alert after investigation"
     })
@@ -1344,7 +1344,7 @@ def test_request_is_logged_in_only_with_valid_session_cookie_of_this_slips(
     auth.write_text(json.dumps({"hash": "ab" * 32}))
     monkeypatch.setattr(web_auth, "get_web_auth_path", lambda: str(auth))
     monkeypatch.setattr(web_auth, "ensure_web_password_matches_redis_password", Mock())
-    name = web_auth.session_cookie_name()
+    name = web_auth.get_session_cookie_name()
     token = issue_token()
     values = {name: token}
     if case == "legacy":
@@ -1387,12 +1387,12 @@ def test_login_sets_http_only_same_site_session_cookie(
     verifier.assert_called_once_with("test-password")
     headers = handler._send_html.call_args.kwargs["headers"]
     cookie = SimpleCookie(headers["Set-Cookie"])
-    assert list(cookie) == [web_auth.session_cookie_name()]
-    morsel = cookie[web_auth.session_cookie_name()]
+    assert list(cookie) == [web_auth.get_session_cookie_name()]
+    morsel = cookie[web_auth.get_session_cookie_name()]
     assert morsel["httponly"] and morsel["samesite"] == "Strict"
     assert morsel["path"] == "/"
     assert int(morsel["max-age"]) == web_auth.SESSION_TTL_SECONDS
-    assert web_auth.validate_session_cookies({morsel.key: morsel.value})
+    assert web_auth.is_session_cookie_valid({morsel.key: morsel.value})
 
 
 def test_logs_sorted_by_module_include_logs_older_than_the_newest_100(tmp_path: Path) -> None:
@@ -1614,7 +1614,7 @@ def test_host_profile_of_current_network_is_listed_first() -> None:
         },
     ]
 
-    ordered = reader._current_network_profile_first("192.168.1.185", profiles)
+    ordered = reader._sort_current_network_profile_first("192.168.1.185", profiles)
 
     assert ordered[0]["user_name"] == "homeassistant"
     assert profiles[0]["user_name"] == ""
@@ -1771,17 +1771,17 @@ def test_primary_tables_render_real_slips_score_column(tab: str) -> None:
             "function renderAlertDetailPane(record)", 1
         )[1].split("async function selectAlertDetailPane", 1)[0]
         assert '"Score / threshold", slipsScore(record)' in section
-        assert '"Network", networkContext(record)' in section
+        assert '"Network", buildNetworkLabel(record)' in section
         assert 'id="alerts-detail-pane"' in index_source
     elif tab == "evidence":
         section = app_source.split("function renderEvidenceTable(payload)", 1)[
             1
-        ].split("function evidenceClock(timestamp)", 1)[0]
+        ].split("function formatEvidenceTime(timestamp)", 1)[0]
         assert '["Score", "score"]' in section
         assert "(row) => slipsScore(row)" in section
         assert 'id="evidence-right"' in index_source
         assert (
-            '["Network", group.profile_ip ? networkContext(group)'
+            '["Network", group.profile_ip ? buildNetworkLabel(group)'
             in app_source
         )
     else:
@@ -1799,7 +1799,7 @@ def test_primary_tables_render_real_slips_score_column(tab: str) -> None:
         assert (
             'data-sort="peak_score">Threat · Peak score</th>' in index_source
         )
-        assert "(row) => hostPeakScoreCell(row)" in section
+        assert "(row) => buildHostPeakScoreCell(row)" in section
         assert (
             'id="host-score-chart" class="line-chart" viewBox="0 0 1200 180"'
             in index_source
@@ -2030,7 +2030,7 @@ def test_ip_port_whitelist_rule_is_saved_to_file_and_redis_then_removed(tmp_path
         return_value={"backend_status": {"connected": True}}
     )
 
-    saved = reader.save_whitelist_rule("add", "192.0.2.4:443", "dst", "alerts")
+    saved = reader.add_or_remove_whitelist_rule("add", "192.0.2.4:443", "dst", "alerts")
 
     assert saved["value"] == "192.0.2.4:443"
     managed = configured
@@ -2051,7 +2051,7 @@ def test_ip_port_whitelist_rule_is_saved_to_file_and_redis_then_removed(tmp_path
         "what_to_ignore": "alerts",
     }
 
-    reader.save_whitelist_rule("remove", "192.0.2.4:443", "dst", "alerts")
+    reader.add_or_remove_whitelist_rule("remove", "192.0.2.4:443", "dst", "alerts")
     assert "192.0.2.4:443" not in managed.read_text(encoding="utf-8")
     reader.redis.hdel.assert_called_once_with("whitelist_IPs", "192.0.2.4:443")
 
@@ -2080,7 +2080,7 @@ def test_blocking_whitelist_rule_is_saved_and_stops_blocking_of_the_ip(tmp_path:
     reader.redis.hexists.return_value = False
     reader.response_metadata = Mock(return_value={"backend_status": {"connected": True}})
 
-    reader.save_whitelist_rule("add", value, "both", "blocking")
+    reader.add_or_remove_whitelist_rule("add", value, "both", "blocking")
 
     assert f"ip,{value},both,blocking\n" in path.read_text()
     policy = factory.create_blocking_whitelist_obj(str(path))
@@ -2089,7 +2089,7 @@ def test_blocking_whitelist_rule_is_saved_and_stops_blocking_of_the_ip(tmp_path:
         "whitelist_IPs", value,
         json.dumps({"from": "both", "what_to_ignore": "blocking"}),
     )
-    reader.save_whitelist_rule("remove", value, "both", "blocking")
+    reader.add_or_remove_whitelist_rule("remove", value, "both", "blocking")
     assert f"ip,{value},both,blocking" not in path.read_text()
     policy._next_file_check = 0
     assert not policy.is_whitelisted_from_blocking(value)
@@ -2120,7 +2120,7 @@ def test_blocking_whitelist_rule_is_rejected_unless_one_ip_on_both_sides(
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     with pytest.raises(ValueError):
-        reader.save_whitelist_rule(
+        reader.add_or_remove_whitelist_rule(
             "add", value, direction, "blocking", evidence_type, rule_type
         )
 
@@ -2148,7 +2148,7 @@ def test_whitelist_rule_is_not_saved_when_the_whitelist_file_is_missing(tmp_path
     )
 
     with pytest.raises(FileNotFoundError, match="will not start"):
-        reader.save_whitelist_rule(
+        reader.add_or_remove_whitelist_rule(
             "add", "192.0.2.4", "src", "alerts", "ARP_SCAN"
         )
     assert not configured.exists()
@@ -2180,7 +2180,7 @@ def test_missing_whitelist_file_is_restored_from_backup_before_adding_rule(
         return_value={"backend_status": {"connected": True}}
     )
 
-    reader.save_whitelist_rule(
+    reader.add_or_remove_whitelist_rule(
         "add", "192.0.2.4", "src", "alerts", "ARP_SCAN"
     )
 
@@ -2215,7 +2215,7 @@ def test_uri_whitelist_rule_is_saved_to_file_and_redis_then_removed(tmp_path) ->
     )
     uri = "/info?txtAirPlay&txtRAOP RTSP/1."
 
-    saved = reader.save_whitelist_rule("add", uri, "both", "flows", None, "uri")
+    saved = reader.add_or_remove_whitelist_rule("add", uri, "both", "flows", None, "uri")
 
     assert saved["rule_type"] == "uri"
     assert f"uri,{uri},both,flows" in configured.read_text(encoding="utf-8")
@@ -2229,7 +2229,7 @@ def test_uri_whitelist_rule_is_saved_to_file_and_redis_then_removed(tmp_path) ->
     reader.redis.hset.assert_called_once()
     assert reader.redis.hset.call_args.args[0] == "whitelist_uris"
 
-    reader.save_whitelist_rule("remove", uri, "both", "flows", None, "uri")
+    reader.add_or_remove_whitelist_rule("remove", uri, "both", "flows", None, "uri")
     assert uri not in configured.read_text(encoding="utf-8")
     reader.redis.hdel.assert_called_once_with("whitelist_uris", uri)
 
@@ -2257,7 +2257,7 @@ def test_ip_whitelist_rule_for_one_evidence_type_is_saved_and_removed(tmp_path) 
         return_value={"backend_status": {"connected": True}}
     )
 
-    saved = reader.save_whitelist_rule(
+    saved = reader.add_or_remove_whitelist_rule(
         "add", "192.0.2.4", "src", "alerts", "ARP_SCAN"
     )
 
@@ -2274,7 +2274,7 @@ def test_ip_whitelist_rule_for_one_evidence_type_is_saved_and_removed(tmp_path) 
         == "ARP_SCAN"
     )
 
-    reader.save_whitelist_rule(
+    reader.add_or_remove_whitelist_rule(
         "remove", "192.0.2.4", "src", "alerts", "ARP_SCAN"
     )
     assert "ip,192.0.2.4,src,alerts,ARP_SCAN" not in managed.read_text(
@@ -2309,7 +2309,7 @@ def test_old_web_whitelist_file_is_merged_into_the_configured_file(tmp_path: Pat
         return_value={"backend_status": {"connected": True}}
     )
 
-    reader.save_whitelist_rule("add", "192.0.2.6", "src", "alerts")
+    reader.add_or_remove_whitelist_rule("add", "192.0.2.6", "src", "alerts")
 
     content = configured.read_text(encoding="utf-8")
     assert "ip,192.0.2.5,src,alerts,ARP_SCAN" in content
@@ -2335,7 +2335,7 @@ def test_whitelist_rule_with_bad_evidence_type_is_rejected(
     reader = RunDataReader.__new__(RunDataReader)
 
     with pytest.raises(ValueError):
-        reader.save_whitelist_rule(
+        reader.add_or_remove_whitelist_rule(
             "add", "192.0.2.4", "src", ignored, evidence_type
         )
 
@@ -2355,7 +2355,7 @@ def test_whitelist_post_saves_rule_with_the_fields_of_the_request(
     """
     _module_factory = ModuleFactory()
     reader = Mock()
-    reader.save_whitelist_rule.return_value = {
+    reader.add_or_remove_whitelist_rule.return_value = {
         "action": "add",
         "value": "192.0.2.4:443",
         "direction": "dst",
@@ -2386,7 +2386,7 @@ def test_whitelist_post_saves_rule_with_the_fields_of_the_request(
         with urlopen(request, timeout=5) as response:
             assert response.status == 200
             assert json.load(response)["value"] == "192.0.2.4:443"
-        reader.save_whitelist_rule.assert_called_once_with(
+        reader.add_or_remove_whitelist_rule.assert_called_once_with(
             "add", "192.0.2.4:443", "dst", "alerts",
             *((None, rule_type) if rule_type else ()),
             **({"dst_port": dst_port} if dst_port is not None else {}),
@@ -2418,7 +2418,7 @@ def test_whitelist_post_from_another_computer_needs_password_protection(
         }
     ).encode()
     reader = Mock()
-    reader.save_whitelist_rule.return_value = {"value": "192.0.2.4:443"}
+    reader.add_or_remove_whitelist_rule.return_value = {"value": "192.0.2.4:443"}
     handler = RequestHandler.__new__(RequestHandler)
     handler.path = "/api/whitelists"
     handler.client_address = ("192.168.1.20", 54321)
@@ -2437,14 +2437,14 @@ def test_whitelist_post_from_another_computer_needs_password_protection(
     handler.do_POST()
 
     if requires_password:
-        reader.save_whitelist_rule.assert_called_once_with(
+        reader.add_or_remove_whitelist_rule.assert_called_once_with(
             "add", "192.0.2.4:443", "dst", "alerts"
         )
         handler._send_json.assert_called_once_with(
-            reader.save_whitelist_rule.return_value
+            reader.add_or_remove_whitelist_rule.return_value
         )
     else:
-        reader.save_whitelist_rule.assert_not_called()
+        reader.add_or_remove_whitelist_rule.assert_not_called()
         handler._send_json.assert_called_once_with(
             {"error": "Remote whitelist changes require web login"},
             HTTPStatus.FORBIDDEN,
@@ -2657,8 +2657,8 @@ def test_live_counts_include_only_alerts_and_hosts_of_the_last_hour(
             ],
         )
 
-    assert reader.live_counts() == {"alerts": 1, "hosts": 2}
-    assert reader.live_counts({"counts": ["alerts"]}) == {"alerts": 1}
+    assert reader.count_live_alerts_and_hosts() == {"alerts": 1, "hosts": 2}
+    assert reader.count_live_alerts_and_hosts({"counts": ["alerts"]}) == {"alerts": 1}
 
 
 @pytest.mark.parametrize("name,count,expected", [
@@ -2724,12 +2724,12 @@ def test_title_alert_count_matches_alerts_list_for_every_filter(
     _factory = ModuleFactory()
     now = 2_000_000_000.0
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: now)
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     current = "gateway:aa:bb:cc:dd:ee:01"
-    reader._active_network_scope = NetworkScope(current, ((now - 7200, current),), now - 7200)
+    reader._active_network_filter = InterfaceNetworkFilter(current, ((now - 7200, current),), now - 7200)
     reader._connection_only = True
-    reader._current_header_network = Mock(return_value={})
-    reader._current_network_start = Mock(return_value=now - 7200)
+    reader._get_header_networks = Mock(return_value={})
+    reader._get_current_connection_start = Mock(return_value=now - 7200)
     reader.validate_run_identity = Mock(return_value={})
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.executescript("DELETE FROM alerts; DELETE FROM evidence; DELETE FROM alert_evidence;"
@@ -2886,14 +2886,14 @@ const context = {Date: class extends Date {
   static now() { throw new Error('Must not validate against today'); }
 }};
 vm.createContext(context);
-for (const name of ['flowValue', 'tlsValidationStatus', 'protocolOutcome']) {
+for (const name of ['flowValue', 'getTlsValidationStatus', 'protocolOutcome']) {
   const definition = source.match(new RegExp('function ' + name + '\\([^]*?\\n\\}'));
   assert.ok(definition, name);
   vm.runInContext(definition[0], context);
 }
 const flow = FIXTURE;
 const original = JSON.stringify(flow);
-const result = context.tlsValidationStatus(flow);
+const result = context.getTlsValidationStatus(flow);
 assert.equal(result.uncertain, UNCERTAIN);
 assert.equal(result.text, UNCERTAIN ? 'Certificate dates unknown' : flow.validation_status);
 assert.equal(context.protocolOutcome('ssl', flow), result.text);
@@ -2974,8 +2974,8 @@ def test_overview_uses_counter_without_scanning_retained_evidence(
         connection.execute("CREATE TABLE evidence (evidence_id TEXT)")
 
     if scoped:
-        reader._active_network_scope = NetworkScope("gateway:test", ((0, "gateway:test"),), 0)
-    reader._overview_evidence_total = Mock(side_effect=AssertionError("Overview must not evaluate network counts"))
+        reader._active_network_filter = InterfaceNetworkFilter("gateway:test", ((0, "gateway:test"),), 0)
+    reader._count_overview_evidence = Mock(side_effect=AssertionError("Overview must not evaluate network counts"))
     result = reader.overview()
     assert result["evidence_scope"] == "run"
 
@@ -3039,7 +3039,7 @@ def test_network_card_shows_current_ip_when_saved_network_state_is_outdated(
         "modules.web_interface.server.collect_network_state",
         return_value=current,
     ):
-        result = RunDataReader._current_network_states(
+        result = RunDataReader._refresh_outdated_network_states(
             analysis,
             [saved],
             {"ipv4": [live_ip], "ipv6": []},
@@ -3098,14 +3098,14 @@ def test_saved_network_name_is_stored_for_the_router_and_the_current_run(
         "network_id": "gateway:aa:bb:cc:dd:ee:01",
         "name": "Home Wi-Fi",
     }
-    assert read_host_profiles(HostProfileStore.get_network_names,
+    assert run_read_only_host_profiles_query(HostProfileStore.get_network_names,
         reader.host_profiles_path,
         ["gateway:aa:bb:cc:dd:ee:01", "run:output/test-run:123"],
     ) == {
         "gateway:aa:bb:cc:dd:ee:01": "Home Wi-Fi",
         "run:output/test-run:123": "Home Wi-Fi",
     }
-    assert reader._named_network_states([current])[0]["name"] == ("Home Wi-Fi")
+    assert reader._add_names_to_network_states([current])[0]["name"] == ("Home Wi-Fi")
 
 
 def test_network_name_without_router_mac_is_saved_for_this_run_only(
@@ -3136,10 +3136,10 @@ def test_network_name_without_router_mac_is_saved_for_this_run_only(
         )
 
     assert result["name"] == "Hotel Ethernet"
-    assert reader._named_network_states([current])[0]["name"] == (
+    assert reader._add_names_to_network_states([current])[0]["name"] == (
         "Hotel Ethernet"
     )
-    assert read_host_profiles(HostProfileStore.get_network_names,
+    assert run_read_only_host_profiles_query(HostProfileStore.get_network_names,
         reader.host_profiles_path,
         ["run:output/test-run:123", "run:output/another-run:456"],
     ) == {"run:output/test-run:123": "Hotel Ethernet"}
@@ -3165,7 +3165,7 @@ def test_network_of_older_host_profile_can_be_named(
 
     assert saved["name"] == "Previous home Wi-Fi"
     assert (
-        read_host_profiles(HostProfileStore.get_host_profiles, path, "192.168.1.20")[0]["network_label"]
+        run_read_only_host_profiles_query(HostProfileStore.get_host_profiles, path, "192.168.1.20")[0]["network_label"]
         == "Previous home Wi-Fi"
     )
     with pytest.raises(ValueError, match="unavailable"):
@@ -3215,14 +3215,14 @@ def test_detection_network_is_the_one_the_host_was_on_at_that_time(tmp_path: Pat
             "SELECT network_id,ip,first_seen,last_seen FROM hosts"
         )
 
-    assert read_host_profiles(HostProfileStore.get_network_of_observation,
+    assert run_read_only_host_profiles_query(HostProfileStore.get_network_of_observation,
         path, "192.168.1.20", 150
     ) == {
         "network_id": "gateway:aa:aa:aa:aa:aa:aa",
         "network_name": "",
         "network_label": "Old Wi-Fi",
     }
-    assert read_host_profiles(HostProfileStore.get_network_of_observation,
+    assert run_read_only_host_profiles_query(HostProfileStore.get_network_of_observation,
         path, "192.168.1.20", 350
     ) == {
         "network_id": "gateway:bb:bb:bb:bb:bb:bb",
@@ -3230,7 +3230,7 @@ def test_detection_network_is_the_one_the_host_was_on_at_that_time(tmp_path: Pat
         "network_label": "Current Wi-Fi",
     }
     assert (
-        read_host_profiles(HostProfileStore.get_network_of_observation, path, "192.168.1.20", 250)[
+        run_read_only_host_profiles_query(HostProfileStore.get_network_of_observation, path, "192.168.1.20", 250)[
             "network_label"
         ]
         == "Unknown network (not recorded)"
@@ -3242,7 +3242,7 @@ def test_detection_network_is_the_one_the_host_was_on_at_that_time(tmp_path: Pat
         "first_timestamp": 150,
         "timestamp": 350,
     }
-    reader._annotate_detection_networks(
+    reader._add_network_to_detections(
         [grouped_item], "profile_ip", "timestamp", "first_timestamp"
     )
     assert grouped_item["network_label"] == "Multiple networks"
@@ -3302,7 +3302,7 @@ def test_detection_network_comes_from_interface_history_when_host_was_not_seen(
         {"profile_ip": "10.0.0.20", "timestamp": 175},
     ]
 
-    reader._annotate_detection_networks(
+    reader._add_network_to_detections(
         items, "profile_ip", "timestamp", "first_timestamp"
     )
 
@@ -3486,7 +3486,7 @@ def test_host_page_includes_names_saved_in_older_runs(
     reader._host_load = Mock(return_value={})
     reader._ti_for_ip = Mock(return_value={})
     reader.alerts = Mock(return_value={"total": 0, "items": []})
-    reader._host_finding_stats = Mock(return_value={
+    reader._get_evidence_stats_of_ips = Mock(return_value={
         "8.8.8.8": {"evidence": 0, "peak": None, "threat_rank": -1},
     })
 
@@ -3805,7 +3805,7 @@ def test_flow_details_return_the_flow_and_pages_of_its_protocol_records(
             connection.execute("INSERT INTO altflows VALUES (?,?,'dns')", (uid, json.dumps({"query":f"query-{index}.local"})))
         connection.execute("INSERT INTO altflows VALUES ('unrelated','{}','http')")
 
-    page = reader.flow_details(uid, {})
+    page = reader.get_flow_details(uid, {})
     assert page["uid"] == uid
     assert bool(page["network_flow"]) is primary
     if primary:
@@ -3815,12 +3815,12 @@ def test_flow_details_return_the_flow_and_pages_of_its_protocol_records(
     assert len(page["protocol_flows"]) == min(protocol_count, 20)
     assert all(record["uid"] == uid and record["table"] == "altflows" for record in page["protocol_flows"])
     if protocol_count:
-        second = reader.flow_details(uid, {"cursor":[page["next_cursor"]]})
+        second = reader.get_flow_details(uid, {"cursor":[page["next_cursor"]]})
         assert [row["flow"]["query"] for row in second["protocol_flows"]] == [f"query-{index}.local" for index in range(20, protocol_count)]
         assert second["next_cursor"] is None
     else:
         assert page["next_cursor"] is None
-    assert reader.flow_details("missing", {})["protocol_flows"] == []
+    assert reader.get_flow_details("missing", {})["protocol_flows"] == []
 
 
 @pytest.mark.parametrize("limit,expected", [("bad",20),("0",1),("999",100)])
@@ -3840,7 +3840,7 @@ def test_flow_details_page_size_stays_between_1_and_100(
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.execute("CREATE TABLE altflows(uid TEXT,flow TEXT,flow_type TEXT)")
         connection.executemany("INSERT INTO altflows VALUES ('u','{}','dns')", [()] * 105)
-    result = reader.flow_details("u", {"limit":[limit]})
+    result = reader.get_flow_details("u", {"limit":[limit]})
     assert result["network_flow"] is None
     assert len(result["protocol_flows"]) == expected
     assert result["next_cursor"] == str(expected)
@@ -3852,11 +3852,11 @@ def test_flow_details_route_decodes_uid_from_the_url() -> None:
     _module_factory = ModuleFactory()
     handler = RequestHandler.__new__(RequestHandler)
     handler.server = Mock()
-    handler.server.reader.flow_details.return_value = {"uid":"C/unsafe+%"}
+    handler.server.reader.get_flow_details.return_value = {"uid":"C/unsafe+%"}
     handler.server.reader.response_metadata.return_value = {}
     query = {"limit":["20"],"cursor":["40"]}
     assert handler._api_response("/api/flows/C%2Funsafe%2B%25", query)["uid"] == "C/unsafe+%"
-    handler.server.reader.flow_details.assert_called_once_with("C/unsafe+%", query)
+    handler.server.reader.get_flow_details.assert_called_once_with("C/unsafe+%", query)
 
 
 def test_flows_for_evidence_reads_durable_conn_and_altflows(tmp_path) -> None:
@@ -4023,7 +4023,7 @@ def test_flow_details_read_missing_conn_row_from_zeek_log(
     logs = tmp_path / "zeek_files"
     logs.mkdir()
     (logs / "conn.log").write_text(json.dumps({"uid": "uid", "ts": 100, "service": protocol}) + "\n")
-    group = reader.flow_details("uid", {})
+    group = reader.get_flow_details("uid", {})
     assert bool(group["network_flow"]) is needs_connection
     assert group["protocol_flow_total"] == 1
     evidence = reader.flows_for_evidence("evidence")
@@ -4251,9 +4251,9 @@ def test_evidence_threat_filter_returns_exact_level_or_level_and_above(
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.sqlite_path = tmp_path / "flows.sqlite"
-    reader._annotate_detection_networks = Mock()
+    reader._add_network_to_detections = Mock()
     reader._annotate_whitelisted_evidence = Mock()
-    reader._annotate_p2p_reporters = Mock()
+    reader._add_reporting_peers_to_evidence = Mock()
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.execute(
             "CREATE TABLE evidence (evidence_id TEXT, evidence_time REAL, "
@@ -4294,9 +4294,9 @@ def test_evidence_review_filter_returns_only_evidence_with_that_verdict(
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     reader.sqlite_path = tmp_path / "flows.sqlite"
-    reader._annotate_detection_networks = Mock()
+    reader._add_network_to_detections = Mock()
     reader._annotate_whitelisted_evidence = Mock()
-    reader._annotate_p2p_reporters = Mock()
+    reader._add_reporting_peers_to_evidence = Mock()
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.executescript(
             "CREATE TABLE evidence(evidence_id TEXT PRIMARY KEY, "
@@ -4309,7 +4309,7 @@ def test_evidence_review_filter_returns_only_evidence_with_that_verdict(
             "('reviewed',1,'10.0.0.1','timewindow1','low','ARP_SCAN','arp','scan',1,'{}'),"
             "('other',2,'10.0.0.1','timewindow1','low','ARP_SCAN','arp','scan',1,'{}');"
         )
-    reader.save_review("evidence", {
+    reader.save_review_action("evidence", {
         "id": "reviewed", "action": "review", "status": "false_positive",
         "note": "Router discovery"
     })
@@ -4338,14 +4338,14 @@ def test_ignored_evidence_is_hidden_until_restored_and_keeps_its_review(
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
     identifier = "record-006"
-    reader.save_review("evidence", {"id": identifier, "action": "review",
+    reader.save_review_action("evidence", {"id": identifier, "action": "review",
                                    "status": "false_positive", "note": "Checked router traffic"})
     with sqlite3.connect(reader.sqlite_path) as connection:
         original = connection.execute("SELECT * FROM evidence WHERE evidence_id=?", (identifier,)).fetchone()
         connection.execute("INSERT INTO evidence_flows VALUES (?, 'kept-flow')", (identifier,))
         connection.execute("INSERT INTO alert_evidence VALUES ('kept-alert', ?)", (identifier,))
     with patch("modules.web_interface.server.queue_review_event") as feedback:
-        assert reader.save_review("evidence", {"id": identifier, "action": "ignore", "ignored": True}) == {
+        assert reader.save_review_action("evidence", {"id": identifier, "action": "ignore", "ignored": True}) == {
             "id": identifier, "ignored": True}
         feedback.assert_not_called()
     query = {"range": ["all"], "limit": ["200"], "compact": ["1"]}
@@ -4365,8 +4365,8 @@ def test_ignored_evidence_is_hidden_until_restored_and_keeps_its_review(
     assert ignored_evidence["id"] == identifier and ignored_evidence["ignored"] is True
     assert ignored_evidence["review_status"] == "false_positive"
     assert ignored_evidence["review_note"] == "Checked router traffic"
-    second_reader.save_review("evidence", {"id": identifier, "action": "review", "status": "true_positive"})
-    second_reader.save_review("evidence", {"id": identifier, "action": "ignore", "ignored": False})
+    second_reader.save_review_action("evidence", {"id": identifier, "action": "review", "status": "true_positive"})
+    second_reader.save_review_action("evidence", {"id": identifier, "action": "ignore", "ignored": False})
     restored = second_reader.evidence({"range": ["all"], "review": ["true_positive"]})["items"][0]
     assert restored["ignored"] is False and restored["review_note"] == "Checked router traffic"
     assert second_reader.evidence(query)["matching_total" if group else "total"] == 123
@@ -4385,7 +4385,7 @@ def test_ignore_request_is_rejected_when_ignored_is_not_true_or_false(tmp_path: 
     _factory = ModuleFactory()
     reader = _group_records_reader(tmp_path)
     with pytest.raises(ValueError, match="whether to ignore"):
-        reader.save_review("evidence", {"id": "record-006", "action": "ignore", "ignored": ignored})
+        reader.save_review_action("evidence", {"id": "record-006", "action": "ignore", "ignored": ignored})
 
 
 @pytest.mark.parametrize("filters", [{}, {"origin": ["local"]}, {"origin": ["p2p"]},
@@ -4446,7 +4446,7 @@ def test_evidence_type_counts_of_a_host_leave_out_ignored_evidence(
     _factory = ModuleFactory()
     reader = _record_types_reader(tmp_path)
     for index in [0, 80, *range(110, 122)]:
-        reader.save_review("evidence", {"id": f"record-{index:03}", "action": "ignore", "ignored": True})
+        reader.save_review_action("evidence", {"id": f"record-{index:03}", "action": "ignore", "ignored": True})
     with sqlite3.connect(reader.sqlite_path) as connection:
         # the flows database that slips creates has this index
         connection.execute("CREATE INDEX evidence_group_cover_idx ON evidence("
@@ -4520,7 +4520,7 @@ def test_host_names_come_from_redis_then_saved_history_then_rdns(
     reader.cache = Mock()
     reader.cache.hget.return_value = "cached.example"
 
-    result = reader.host_names(
+    result = reader.get_host_names(
         {
             "ip": [
                 "10.0.0.1",
@@ -4595,7 +4595,7 @@ def test_host_names_use_the_name_the_user_saved_then_the_mac_vendor(tmp_path: Pa
         "My tablet",
         "Kitchen iPad",
     )
-    names = reader.host_names({"ip": ["192.168.1.20", "192.168.1.21"]})
+    names = reader.get_host_names({"ip": ["192.168.1.20", "192.168.1.21"]})
 
     assert saved["note"] == "Kitchen iPad"
     assert names["names"]["192.168.1.20"] == {
@@ -5239,7 +5239,7 @@ def test_host_flows_traffic_chart_and_totals_cover_the_same_addresses(tmp_path: 
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     ip = "192.168.12.1"
     query = {"range": ["all"], "network": ["current"], "limit": ["1"]}
     if device:
@@ -5565,8 +5565,8 @@ def test_current_network_starts_when_this_router_was_last_joined(
         else json.dumps(network_state)
     )
 
-    assert reader._current_network_start() == expected
-    assert reader._scoped_start({"network": ["current"]}, 180) == (
+    assert reader._get_current_connection_start() == expected
+    assert reader._get_start_time_for_network_filter({"network": ["current"]}, 180) == (
         max(expected, 180) if expected is not None else float("inf")
     )
 
@@ -5585,7 +5585,7 @@ def test_current_network_keeps_older_detections_after_reconnecting_to_the_same_r
         group: the evidence grouping asked for.
     """
     _factory = ModuleFactory()
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     state = {
         "connected": True,
         "changed_at": 2_000_000_000 - 50,
@@ -5648,7 +5648,7 @@ def test_current_network_filter_leaves_out_detections_from_before_it_was_joined(
     )
     reader.score_mode = "ratl"
     reader._ip_context_for_ip = Mock(return_value={})
-    reader._annotate_detection_networks = Mock()
+    reader._add_network_to_detections = Mock()
     reader._annotate_whitelisted_evidence = Mock()
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.executescript(
@@ -5675,7 +5675,7 @@ def test_current_network_filter_leaves_out_detections_from_before_it_was_joined(
     evidence = reader.evidence(query)
     grouped_evidence = reader.evidence({**query, "group": ["host_type"]})
     all_alerts = reader.alerts({"range": ["all"], "group": ["host"]})
-    scoped_host_counts = reader._host_page_counts(["192.0.2.5"], 20)
+    scoped_host_counts = reader._count_evidence_and_alerts_of_ips(["192.0.2.5"], 20)
 
     assert grouped["matching_total"] == 1
     assert grouped["items"][0]["alert_count"] == 1
@@ -5704,7 +5704,7 @@ def test_device_view_groups_only_the_addresses_the_monitored_interface_has_now(
     _module_factory = ModuleFactory()
     now = 2_000_000_000.0
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: now)
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     reader.cache = None
     mac = "50:ed:3c:39:bc:d9"
     own = ["192.168.1.247", "fe80::4d6:6ff0:6f58:42b7", "2001:4860:1::247"]
@@ -5732,7 +5732,7 @@ def test_device_view_groups_only_the_addresses_the_monitored_interface_has_now(
                          address=ip+"%en0" if ip.startswith("fe80:") else ip) for ip in own]]
     monkeypatch.setattr("modules.web_interface.server.psutil.net_if_addrs",
         lambda: {"en0":addresses,"en1":[SimpleNamespace(family=socket.AF_INET,address="192.168.1.1")]})
-    keys = reader._device_key_map()
+    keys = reader._map_ips_to_device_keys()
     if not active:
         assert not any(ip in keys for ip in own)
         return
@@ -5766,7 +5766,7 @@ def test_device_search_on_one_address_returns_the_whole_device(
     """
     _module_factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     page = reader.hosts({"range": ["all"], "device": ["1"],
                          "search": ["fe80::20"], "scope": [scope]})
 
@@ -5784,7 +5784,7 @@ def test_device_search_does_not_return_a_device_older_than_the_live_range(tmp_pa
     long before it is not returned.
     """
     _module_factory = ModuleFactory()
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     reader.redis.hget.side_effect = None
     reader.redis.hget.return_value = "pcap"
     with connect_history(reader.history_path) as connection:
@@ -5817,7 +5817,7 @@ def test_device_view_groups_local_addresses_with_the_same_mac(
     reader.redis = Mock()
     reader._attach_current_host_scores = Mock()
     reader._ip_context_for_ip = Mock(return_value={})
-    reader._annotate_detection_networks = Mock()
+    reader._add_network_to_detections = Mock()
     reader._annotate_whitelisted_evidence = Mock()
     initialize_history(reader.history_path)
     mac = "aa:bb:cc:dd:ee:ff"
@@ -6084,9 +6084,9 @@ def _group_records_reader(tmp_path: Path) -> RunDataReader:
     reader = RunDataReader.__new__(RunDataReader)
     reader.sqlite_path = tmp_path / "flows.sqlite"
     reader.redis = Mock()
-    reader._annotate_detection_networks = Mock()
+    reader._add_network_to_detections = Mock()
     reader._annotate_whitelisted_evidence = Mock()
-    reader._annotate_p2p_reporters = Mock()
+    reader._add_reporting_peers_to_evidence = Mock()
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.executescript(
             "CREATE TABLE evidence (evidence_id TEXT PRIMARY KEY, evidence_time REAL, "
@@ -6151,7 +6151,7 @@ def test_evidence_page_leaves_out_full_total_only_when_asked_to(
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     query = {"range":["all"], "profile":["192.168.1.22"], "type":["ARP_SCAN"], "limit":["1"]}
     if network:
         query["network"] = [network]
@@ -6536,7 +6536,7 @@ def test_p2p_evidence_lists_the_peers_named_in_its_description(tmp_path) -> None
         {"evidence_type": "DNS_WITHOUT_CONNECTION", "profile_ip": "8.8.8.8"},
     ]
 
-    reader._annotate_p2p_reporters(items)
+    reader._add_reporting_peers_to_evidence(items)
 
     assert items[0]["reporting_peers"] == ["peer-a", "peer-b"]
     assert items[1]["reporting_peers"] == []
@@ -6595,7 +6595,7 @@ def test_old_p2p_report_description_is_reworded_to_name_the_sender_and_the_ip(
         "profile_ip": "198.51.100.7",
     }
 
-    RunDataReader._clarify_legacy_p2p_report(item)
+    RunDataReader._rewrite_old_p2p_report_description(item)
 
     assert item["description"] == expected
 
@@ -6981,8 +6981,8 @@ def test_compact_evidence_groups_have_the_same_counts_as_full_groups(
     _module_factory = ModuleFactory()
     now = 2_000_000_000.0
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: now)
-    reader = _network_scope_reader(tmp_path)
-    reader._device_key_map = Mock(
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
+    reader._map_ips_to_device_keys = Mock(
         return_value={
             "192.168.1.20": "mac:aa:bb:cc:dd:ee:ff",
             "fe80::20": "mac:aa:bb:cc:dd:ee:ff",
@@ -7237,7 +7237,7 @@ def test_alert_threat_filter_returns_exact_level_or_level_and_above(
     reader.sqlite_path = tmp_path / "flows.sqlite"
     reader.score_mode = "ratl"
     reader._ip_context_for_ip = Mock(return_value={})
-    reader._annotate_detection_networks = Mock()
+    reader._add_network_to_detections = Mock()
     with sqlite3.connect(reader.sqlite_path) as connection:
         connection.executescript(
             "CREATE TABLE alerts(alert_id TEXT PRIMARY KEY, alert_time REAL, "
@@ -7809,10 +7809,10 @@ def test_header_network_lists_each_monitored_interface_with_its_name_and_address
     reader.redis.hget.return_value = json.dumps(
         {"interface": "en0", "connected": connected, "host_ip": "192.0.2.4"}
     )
-    reader._named_network_states = Mock(side_effect=lambda states: [
+    reader._add_names_to_network_states = Mock(side_effect=lambda states: [
         {**state, "name": "Office", "network_id": "router-1"} for state in states
     ])
-    reader._network_members = Mock(return_value=())
+    reader._get_network_filter_of_each_interface = Mock(return_value=())
 
 
     current_addresses = {
@@ -7829,7 +7829,7 @@ def test_header_network_lists_each_monitored_interface_with_its_name_and_address
             "interface": interface, "connected": connected, "host_ip": "192.0.2.4" if interface == "en0" else "198.51.100.4",
         }),
     ):
-        result = reader._current_header_network(refresh=True)
+        result = reader._get_header_networks(refresh=True)
         assert result["interface"] == interfaces
         assert result["connected"] is connected
         assert [item["interface"] for item in result["networks"]] == interfaces.split(",")
@@ -7837,7 +7837,7 @@ def test_header_network_lists_each_monitored_interface_with_its_name_and_address
         assert all(item["name"] == ("Office" if connected else "") for item in result["networks"])
         assert result["networks"][0]["host_addresses"]["ipv4"] == ["192.0.2.4"]
         current_addresses["en0"][4].address = "2001:db8::6"
-        assert reader._current_header_network(refresh=True)["host_addresses"]["ipv6"][-1] == "2001:db8::6"
+        assert reader._get_header_networks(refresh=True)["host_addresses"]["ipv6"][-1] == "2001:db8::6"
     reader.redis.hset.assert_not_called()
 
 
@@ -7861,12 +7861,12 @@ def test_header_network_follows_the_network_the_computer_is_on_now(connected: bo
     current = {"interface":"en0","connected":connected,"host_ip":"10.0.0.20" if connected else "",
         "gateway_mac":"aa:bb:cc:dd:ee:02" if connected else ""}
     reader._interface_addresses = Mock(return_value={"ipv4":["10.0.0.20"] if connected else [],"ipv6":[]})
-    reader._named_network_states = Mock(side_effect=lambda states: [
+    reader._add_names_to_network_states = Mock(side_effect=lambda states: [
         {**state,"name":"Office" if state.get("gateway_mac")==current["gateway_mac"] else "Home"}
         for state in states])
     with patch("modules.web_interface.server.collect_network_state", return_value=current):
-        result = reader._current_header_network(refresh=True)
-        assert reader._current_header_network(refresh=True) == result
+        result = reader._get_header_networks(refresh=True)
+        assert reader._get_header_networks(refresh=True) == result
     assert result["connected"] is connected
     assert result.get("name", "") == ("Office" if connected else "")
     reader.redis.hset.assert_not_called()
@@ -7892,11 +7892,11 @@ def test_header_network_name_follows_the_router_and_its_saved_name(tmp_path: Pat
     for suffix, name in [("01","Home"),("02","Guest")]:
         ModuleFactory().create_host_profile_store_obj(reader.host_profiles_path).set_network_name(f"gateway:aa:bb:cc:dd:ee:{suffix}",name)
     with patch("modules.web_interface.server.collect_network_state"):
-        assert reader._current_header_network(refresh=True)["name"] == "Home"
+        assert reader._get_header_networks(refresh=True)["name"] == "Home"
         state["gateway_mac"] = "aa:bb:cc:dd:ee:02"
-        assert reader._current_header_network(refresh=True)["name"] == "Guest"
+        assert reader._get_header_networks(refresh=True)["name"] == "Guest"
         ModuleFactory().create_host_profile_store_obj(reader.host_profiles_path).set_network_name("gateway:aa:bb:cc:dd:ee:02","Guest renamed")
-        assert reader._current_header_network(refresh=True)["name"] == "Guest renamed"
+        assert reader._get_header_networks(refresh=True)["name"] == "Guest renamed"
 
 
 def test_p2p_catchup_activity_lists_only_this_network_and_this_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -7916,7 +7916,7 @@ def test_p2p_catchup_activity_lists_only_this_network_and_this_run(tmp_path: Pat
     now = time.time()
     reader.redis.hgetall.side_effect = lambda key: {"analysis_start": str(now - 60)} if key == "analysis" else {}
     reader.redis.zrange.return_value = []
-    reader._catchup_network_identity = Mock(return_value="gateway:current")
+    reader._get_current_catchup_network_id = Mock(return_value="gateway:current")
     base = {"timestamp": now, "network": "gateway:current", "message_type": "catchup_request", "direction": "sent", "peer": "remote"}
     excluded = [
         {**base, "network": "gateway:other"},
@@ -8014,7 +8014,7 @@ def test_old_pigeon_peer_is_connected_only_when_both_redis_records_say_so(
     reader.redis = Mock()
     reader.redis.get.return_value = connected_peers
 
-    result = reader._legacy_connected_p2p_peers({"QmPeer": peer_state})
+    result = reader._get_connected_peers_of_old_pigeon({"QmPeer": peer_state})
 
     assert result == expected
 
@@ -8258,7 +8258,7 @@ def test_host_workspace_range_is_used_for_evidence_and_reset() -> None:
         1
     ].split("bindTableSort", 1)[0]
 
-    assert "const params = hostRangeParams();" in evidence_loader
+    assert "const params = buildHostRangeParams();" in evidence_loader
     assert 'range: "all"' not in evidence_loader
     assert 'resetPage("host-evidence");' in host_binding
 
@@ -8651,9 +8651,9 @@ def test_p2p_trust_history_returns_the_saved_values_in_the_time_range(
     reader = RunDataReader.__new__(RunDataReader)
     reader.redis = Mock()
     reader.redis.hget.return_value = "pcap"
-    result = reader._p2p_calculated_trust_history(path, {"range": [selected_range]})
+    result = reader._get_p2p_calculated_trust_history(path, {"range": [selected_range]})
     assert [row["trust"] for row in result] == expected
-    assert reader._p2p_calculated_trust_history(tmp_path / "missing.db", {}) == []
+    assert reader._get_p2p_calculated_trust_history(tmp_path / "missing.db", {}) == []
     assert not (tmp_path / "missing.db").exists()
 
 
@@ -8678,7 +8678,7 @@ def test_p2p_reliability_of_a_peer_is_the_last_one_saved_in_the_same_second(
         connection.execute("CREATE INDEX peer_time ON go_reliability(peerid, update_time DESC, reliability)")
         connection.executemany("INSERT INTO go_reliability(peerid,reliability,update_time) VALUES ('peer',?,100)",
                                [(value,) for value in values])
-        history, latest, _ = reader._p2p_metric_history(
+        history, latest, _ = reader._get_p2p_metric_history(
             connection, "go_reliability", "reliability", {"range": ["all"]})
 
     assert latest["peer"]["reliability"] == values[-1]
@@ -8714,7 +8714,7 @@ def test_evidence_without_a_saved_score_has_no_score_instead_of_zero(tmp_path: P
         group: the evidence grouping asked for, empty for the single list.
     """
     _factory = ModuleFactory()
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     reader.score_mode = 'atl'
     monkeypatch.setattr('modules.web_interface.server.time.time', lambda: 2_000_000_000.)
     with sqlite3.connect(reader.sqlite_path) as connection:
@@ -8785,10 +8785,10 @@ def test_whitelist_rule_for_one_destination_port_is_saved_listed_and_removed(tmp
     reader.redis.hexists.side_effect = lambda name, key: key in hashes.get(name, {})
     reader.redis.hdel.side_effect = lambda name, key: hashes.get(name, {}).pop(key, None)
     reader.response_metadata = Mock(return_value={"backend_status": {"connected": True}})
-    saved = reader.save_whitelist_rule("add", source, "src", "alerts", "UNKNOWN_PORT", dst_port=902)
+    saved = reader.add_or_remove_whitelist_rule("add", source, "src", "alerts", "UNKNOWN_PORT", dst_port=902)
     assert saved["value"] == value
     assert saved["dst_port"] == "902"
-    reader.save_whitelist_rule("add", source, "src", "alerts", "UNKNOWN_PORT", dst_port=903)
+    reader.add_or_remove_whitelist_rule("add", source, "src", "alerts", "UNKNOWN_PORT", dst_port=903)
     payload = reader.whitelists()
     assert payload["supports_dst_port_rules"]
     rule = next(row for row in payload["rules"] if row["value"] == value)
@@ -8799,7 +8799,7 @@ def test_whitelist_rule_for_one_destination_port_is_saved_listed_and_removed(tmp
     whitelist.parser.local_whitelist_path = str(configured)
     assert whitelist.parser.parse()
     assert whitelist.parser.whitelisted_ips[f"{value}|UNKNOWN_PORT"]["dst_port"] == "902"
-    reader.save_whitelist_rule("remove", value, "src", "alerts", "UNKNOWN_PORT")
+    reader.add_or_remove_whitelist_rule("remove", value, "src", "alerts", "UNKNOWN_PORT")
     assert f"ip,{value}," not in configured.read_text()
     assert f"ip,{source},src,alerts,ARP_SCAN" in configured.read_text()
     remaining = reader._runtime_whitelist_rules()
@@ -8842,7 +8842,7 @@ def test_whitelist_rule_with_an_invalid_destination_port_is_rejected(
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
     with pytest.raises(ValueError):
-        reader.save_whitelist_rule("add", value, direction, ignored, rule_type=kind, dst_port=port)
+        reader.add_or_remove_whitelist_rule("add", value, direction, ignored, rule_type=kind, dst_port=port)
 
 
 @pytest.mark.parametrize("source,side,port,kind,proto,indicator,expected", [
@@ -8936,7 +8936,7 @@ def test_p2p_graph_returns_only_the_reports_and_messages_of_this_run(tmp_path: P
         {**valid, "direction": "unknown"}, {**valid, "timestamp": now+1000}, [],
     ]] + ["not-json"]
     validation_path = tmp_path / "report_validation.sqlite"
-    reader._report_validation_path = Mock(return_value=validation_path)
+    reader._get_report_validation_db_path = Mock(return_value=validation_path)
     if stored:
         with sqlite3.connect(tmp_path / "trustdb.db") as connection:
             connection.executescript("""
@@ -8948,7 +8948,7 @@ def test_p2p_graph_returns_only_the_reports_and_messages_of_this_run(tmp_path: P
             connection.executemany("INSERT INTO reports VALUES (?, ?, .8, 1, ?)", [
                 ("peer-B", f"198.51.100.{index % 250 + 1}", now + index) for index in range(250)
             ] + [("old-peer", "203.0.113.1", 1)])
-    result = reader.p2p_graph()
+    result = reader.get_p2p_graph()
     assert result["local_peer_id"] == "local-id"
     assert result["enabled"] is True
     assert result["activity"] == [valid, sent] + ([] if ended else [{**valid, "timestamp": now+1000}])
@@ -8994,7 +8994,7 @@ def test_overview_shows_cpu_and_memory_only_from_a_fresh_sample_of_this_run(case
     elif case == "not_object":
         metadata[RUNTIME_RESOURCES_KEY] = "[]"
     with patch("modules.web_interface.server.psutil.Process"):
-        result = reader._current_run_resources(metadata, 1000, case != "disconnected")
+        result = reader._get_current_run_resources(metadata, 1000, case != "disconnected")
     assert result == (sample if case in {"current", "partial"} else None)
 
 
@@ -9011,7 +9011,7 @@ def test_host_with_a_recent_detection_is_listed_after_its_flows_are_deleted(tmp_
         detection: which kind of detection the host has in the range.
     """
     _factory = ModuleFactory()
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     now = 2_000_000_000.0
     ip = "192.168.1.22"
     with connect_history(reader.history_path) as connection:
@@ -9044,11 +9044,11 @@ def test_hosts_restored_from_evidence_are_listed_with_their_counts(tmp_path: Pat
         network: True to filter by the current network.
     """
     _factory = ModuleFactory()
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     with connect_history(reader.history_path) as connection:
         connection.execute("DELETE FROM host_snapshots")
         connection.execute("DELETE FROM flow_index")
-    HistoryCollector.restore_host_inventory(reader.history_path, reader.sqlite_path, complete=True)
+    HistoryCollector.restore_hosts_from_detections(reader.history_path, reader.sqlite_path, complete=True)
     query = {"range":["7d"], **({"device":["1"]} if device else {}), **({"network":["current"]} if network else {})}
     with patch("modules.web_interface.server.time.time", return_value=2_000_000_000):
         result = reader.hosts(query)
@@ -9069,7 +9069,7 @@ def test_saved_run_live_range_ends_at_evidence_newer_than_the_flows(tmp_path: Pa
         device: True to group the addresses of one device together.
     """
     _factory = ModuleFactory()
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     reader.saved_view = True
     with connect_history(reader.history_path) as connection:
         connection.execute("UPDATE host_snapshots SET observed_at=1")
@@ -9077,7 +9077,7 @@ def test_saved_run_live_range_ends_at_evidence_newer_than_the_flows(tmp_path: Pa
     query = {"range":["live"], **({"device":["1"]} if device else {})}
     result = reader.hosts(query)
     assert "192.168.1.22" in {row["ip"] for row in result["items"]}
-    assert reader.live_counts()["hosts"] >= 1
+    assert reader.count_live_alerts_and_hosts()["hosts"] >= 1
 
 
 @pytest.mark.parametrize("saved_view", [False, True])
@@ -9132,7 +9132,7 @@ def test_public_ip_without_rdns_is_named_by_its_asn_organization(tmp_path: Path,
     reader.redis.pipeline.return_value.execute.return_value = [None]*4
     reader.cache = Mock()
     reader.cache.hget.side_effect = lambda key, ip: hostname if key == "IPsInfo:reverse_dns" else json.dumps({"org":organization,"number":"AS15169"})
-    assert reader.host_names({"ip":["142.250.82.212"]})["names"]["142.250.82.212"] == expected
+    assert reader.get_host_names({"ip":["142.250.82.212"]})["names"]["142.250.82.212"] == expected
 
 
 @pytest.mark.parametrize("ip,ranges,owner", [
@@ -9172,7 +9172,7 @@ def test_public_ip_is_named_by_the_organization_whose_range_contains_it(
         for call in pipeline.hget.call_args_list
     ]
     expected = {"name": owner, "source": "Organization IP range" if owner else ""}
-    assert reader.host_names({"ip": [ip]})["names"][ip] == expected
+    assert reader.get_host_names({"ip": [ip]})["names"][ip] == expected
 
 
 @pytest.mark.parametrize("kind", ["NETWORK_GPS_LOCATION_LEAKED", "IP_GEOLOCATION_RESPONSE"])
@@ -9250,7 +9250,7 @@ def test_domain_mac_and_organization_whitelist_rules_are_saved_listed_and_remove
     reader.redis = Mock()
     reader.redis.hexists.return_value = False
     reader.response_metadata = Mock(return_value={"backend_status": {"connected": True}})
-    saved = reader.save_whitelist_rule("add", value, "dst", "alerts", scope, rule_type=kind)
+    saved = reader.add_or_remove_whitelist_rule("add", value, "dst", "alerts", scope, rule_type=kind)
     assert saved["value"] == normalized
     suffix = f",{scope}" if scope else ""
     key = f"{normalized}|{scope}" if scope else normalized
@@ -9270,7 +9270,7 @@ def test_domain_mac_and_organization_whitelist_rules_are_saved_listed_and_remove
     assert len(rules) == 1
     assert rules[0]["rule_type"] == kind
     assert rules[0]["managed"] is True
-    reader.save_whitelist_rule("remove", normalized, "dst", "alerts", scope, rule_type=kind)
+    reader.add_or_remove_whitelist_rule("remove", normalized, "dst", "alerts", scope, rule_type=kind)
     reader.redis.hdel.assert_called_once_with(f"whitelist_{category}", key)
     assert f"{kind},{normalized}," not in path.read_text()
 
@@ -9304,5 +9304,5 @@ def test_invalid_domain_mac_and_organization_whitelist_rules_are_rejected(
     reader = RunDataReader.__new__(RunDataReader)
     reader.redis = Mock()
     with pytest.raises(ValueError):
-        reader.save_whitelist_rule("add", value, "dst", "alerts", rule_type=kind, **options)
+        reader.add_or_remove_whitelist_rule("add", value, "dst", "alerts", rule_type=kind, **options)
     reader.redis.hset.assert_not_called()

@@ -58,7 +58,7 @@ class WebInterface(IModule):
         """
         return Path(self.conf.permanent_dir()) / HOST_PROFILES_DB_SUBPATH
 
-    def _start_server(self, bind_address: str, port: int) -> None:
+    def _start_web_server(self, bind_address: str, port: int) -> None:
         """
         Starts the web server of this run as a separate process and stores
         its PID in the db. The server writes its output to server.log, and
@@ -97,7 +97,7 @@ class WebInterface(IModule):
         self.bound_address = bind_address
         self.db.store_pid("Web Interface", self.server_process.pid)
 
-    def _stop_owned_server(self) -> bool:
+    def _stop_own_web_server(self) -> bool:
         """
         Stops the web server that this module started, so it can be started
         again on another IP. Asks it to stop first, and kills it if it is
@@ -220,7 +220,8 @@ class WebInterface(IModule):
             mode: ``localhost`` or ``interface`` configuration value.
 
         Returns:
-            Exact IPv4 listen address, or None when no monitored address exists.
+            Exact IPv4 listen address, or None when no monitored address
+            exists.
         """
         if mode != "interface":
             return self.LOOPBACK_ADDRESS
@@ -427,7 +428,7 @@ class WebInterface(IModule):
         utils.start_thread(self.history_thread, self.db)
         log_path = self.get_module_specific_output_path("server.log")
         self.server_log = open(log_path, "a", encoding="utf-8")
-        self._start_server(bind_address, port)
+        self._start_web_server(bind_address, port)
         self.backfill_thread = threading.Thread(
             target=self._backfill_history,
             daemon=True,
@@ -453,14 +454,14 @@ class WebInterface(IModule):
         new_address = self._bind_address("interface")
         if not new_address or new_address == self.bound_address:
             return
-        if not self._stop_owned_server():
+        if not self._stop_own_web_server():
             self.print(
                 "Could not move the web interface to its new IP.",
                 0,
                 1,
             )
             return
-        self._start_server(new_address, self.conf.web_interface_port)
+        self._start_web_server(new_address, self.conf.web_interface_port)
         self.print(
             f"Web interface moved to http://{new_address}:"
             f"{self.conf.web_interface_port}/ after network change."

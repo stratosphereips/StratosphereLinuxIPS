@@ -42,7 +42,7 @@ from slips_files.common.slips_utils import utils
 from managers.network_state_manager import collect_network_state
 from slips_files.core.database.sqlite_db.host_profiles import (
     HostProfileStore,
-    read_host_profiles,
+    run_read_only_host_profiles_query,
 )
 from slips_files.core.database.redis_db.constants import Constants
 from slips_files.core.database.sqlite_db.detection_queries import (
@@ -77,12 +77,12 @@ from modules.p2p_trust.trust.report_validation_settings import (
 from slips_files.core.helpers.whitelist.whitelist_parser import WhitelistParser
 from slips_files.core.helpers.whitelist.whitelist_backup import WhitelistBackup
 
-from modules.web_interface.network_scope import (
-    NetworkScope,
-    network_filtered,
-    NetworkSelection,
-    network_visits,
-    record_network_visits,
+from modules.web_interface.network_filter import (
+    InterfaceNetworkFilter,
+    filter_by_selected_network,
+    SelectedNetworksFilter,
+    get_network_changes,
+    save_network_changes,
 )
 from modules.web_interface.history import (
     BACKEND_DISCONNECTED_KEY,
@@ -92,7 +92,7 @@ from modules.web_interface.history import (
     RUNTIME_RESOURCES_KEY,
     connect_history,
     initialize_history,
-    network_connection_scope,
+    find_current_connection_of_interface,
 )
 from modules.p2p_trust.catchup_exchanger import build_network_id_from_gateway
 from modules.p2p_trust.catchup_incidents_keeper import CatchupIncidentsKeeper
@@ -117,8 +117,8 @@ from slips_files.common.web_auth import (
     login_page_html,
     record_failed_login,
     record_successful_login,
-    session_cookie_name,
-    validate_session_cookies,
+    get_session_cookie_name,
+    is_session_cookie_valid,
 )
 
 LOOPBACK_ADDRESS = "127.0.0.1"
@@ -374,7 +374,7 @@ class RunDataReader:
         self._overview_counts_cache: Dict[Any, Any] = {}
         self._overview_counts_lock = threading.Lock()
         initialize_history(self.history_path)
-        HistoryCollector.restore_host_inventory(
+        HistoryCollector.restore_hosts_from_detections(
             self.history_path, self.sqlite_path, complete=True
         )
         self.score_mode, self.alert_threshold = self._detector_score_settings()
@@ -614,7 +614,7 @@ class RunDataReader:
         # secrets are hidden in the default too
         shown_default = None
         if has_default:
-            shown_default = cls._redact_config(
+            shown_default = cls._hide_config_secrets(
                 default_value, full_setting_path
             )
         return [
@@ -684,7 +684,7 @@ class RunDataReader:
             "secret_total": secret_total,
             "sections": sections,
             "redacted_yaml": yaml.safe_dump(
-                self._redact_config(config),
+                self._hide_config_secrets(config),
                 sort_keys=False,
                 allow_unicode=True,
             ),
@@ -711,7 +711,7 @@ class RunDataReader:
         return default_config
 
     @classmethod
-    def _redact_config(cls, value: Any, path: str = "") -> Any:
+    def _hide_config_secrets(cls, value: Any, path: str = "") -> Any:
         """
         Returns a copy of the given part of the run's config with every
         secret replaced by "Configured — hidden", so it is safe to send
@@ -733,13 +733,14 @@ class RunDataReader:
             redacted_settings = {}
             for key, nested in value.items():
                 nested_path = f"{path}.{key}" if path else str(key)
-                redacted_settings[key] = cls._redact_config(
+                redacted_settings[key] = cls._hide_config_secrets(
                     nested, nested_path
                 )
             return redacted_settings
         if isinstance(value, list):
             return [
-                cls._redact_config(list_entry, path) for list_entry in value
+                cls._hide_config_secrets(list_entry, path)
+                for list_entry in value
             ]
         return value
 
@@ -1121,7 +1122,9 @@ class RunDataReader:
         return value
 
     @staticmethod
-    def _normalize_whitelist_value(value: Any, rule_type: str) -> str:
+    def _normalize_whitelist_domain_org_or_mac(
+        value: Any, rule_type: str
+    ) -> str:
         """
         Checks the value of a domain, organization or mac whitelist rule
         sent by the browser and returns it written the way the slips
@@ -1278,7 +1281,9 @@ class RunDataReader:
         elif rule_type == "ip":
             rule_value = self._normalize_whitelist_ip(value)
         else:
-            rule_value = self._normalize_whitelist_value(value, rule_type)
+            rule_value = self._normalize_whitelist_domain_org_or_mac(
+                value, rule_type
+            )
         source_ip, port_in_value = rule_value, ""
         if rule_type == "ip":
             source_ip, port_in_value = (
@@ -1313,7 +1318,7 @@ class RunDataReader:
         Raises a ValueError with a message for the user otherwise.
 
         Parameters:
-            rule: the rule dict built by save_whitelist_rule().
+            rule: the rule dict built by add_or_remove_whitelist_rule().
         """
         if rule.get("dst_port"):
             is_source_ip_alert_rule = (
@@ -1479,7 +1484,7 @@ class RunDataReader:
         rule that was not added from the web interface.
 
         Parameters:
-            rule: the rule dict built by save_whitelist_rule().
+            rule: the rule dict built by add_or_remove_whitelist_rule().
             web_rule_lines: the lines added from the web so far.
             redis_key: redis hash that has the rules of this rule type.
             redis_field: name of this rule inside that hash.
@@ -1552,7 +1557,7 @@ class RunDataReader:
         right away.
 
         Parameters:
-            rule: the rule dict built by save_whitelist_rule().
+            rule: the rule dict built by add_or_remove_whitelist_rule().
             redis_key: redis hash that has the rules of this rule type.
             redis_field: name of this rule inside that hash.
         """
@@ -1569,7 +1574,7 @@ class RunDataReader:
             rule_details["dst_port"] = rule["dst_port"]
         self.redis.hset(redis_key, redis_field, json.dumps(rule_details))
 
-    def save_whitelist_rule(
+    def add_or_remove_whitelist_rule(
         self,
         action: Any,
         value: Any,
@@ -1890,7 +1895,7 @@ class RunDataReader:
                 else []
             )
 
-    def _annotate_p2p_reporters(
+    def _add_reporting_peers_to_evidence(
         self, evidence_records: List[Dict[str, Any]]
     ) -> None:
         """
@@ -1957,7 +1962,7 @@ class RunDataReader:
         )
 
     @classmethod
-    def _annotate_peer_detection(cls, evidence: Dict[str, Any]) -> None:
+    def _show_what_peer_report_detected(cls, evidence: Dict[str, Any]) -> None:
         """
         Makes a report received from a p2p peer show what the peer
         detected. Evidence that did not come from a peer is left alone.
@@ -1998,7 +2003,7 @@ class RunDataReader:
             evidence["reporting_peers"] = [str(peer_report["peer_id"])]
 
     @staticmethod
-    def _clarify_legacy_p2p_report(evidence: Dict[str, Any]) -> None:
+    def _rewrite_old_p2p_report_description(evidence: Dict[str, Any]) -> None:
         """
         Rewrites the description of p2p reports saved by older slips
         versions. They said "attacking another peer: <ip> (<peer id>)",
@@ -2419,7 +2424,7 @@ class RunDataReader:
         except ValueError:
             return default
 
-    def _live_clock(self) -> bool:
+    def _is_using_live_clock(self) -> bool:
         """
         Returns True if "now" for this run is the current time of this
         machine. That is the case when slips is reading traffic as it
@@ -2446,7 +2451,7 @@ class RunDataReader:
         )
         return not is_showing_old_data
 
-    def _latest_detection_time(
+    def _get_newest_detection_time(
         self, connection: sqlite3.Connection, table: str
     ) -> float:
         """
@@ -2468,7 +2473,7 @@ class RunDataReader:
         """
         if table not in {"evidence", "alerts"}:
             raise ValueError("Unsupported detection table")
-        if self._live_clock():
+        if self._is_using_live_clock():
             return 0.0
         if table == "evidence":
             time_column = "evidence_time"
@@ -2498,13 +2503,13 @@ class RunDataReader:
         """
         range_name = self._query_value(query, "range", "live")
         now = float(latest_event or time.time())
-        if self._live_clock():
+        if self._is_using_live_clock():
             now = time.time()
         if range_name in TIME_RANGES:
             return now - TIME_RANGES[range_name], now, range_name
         if range_name == "connection":
             # everything since slips connected to the current network.
-            # _scoped_start() sets the start later.
+            # _get_start_time_for_network_filter() sets the start later.
             return None, now, "connection"
         if range_name in {"all", "full"}:
             return None, now, "all"
@@ -2567,7 +2572,7 @@ class RunDataReader:
             f"({expression} = ? AND {stable_id} {operator} ?))"
         )
 
-    def _capture_interfaces(
+    def _get_capture_interface_names(
         self, analysis: Optional[Dict[str, Any]] = None
     ) -> List[str]:
         """
@@ -2617,7 +2622,7 @@ class RunDataReader:
         """
         analysis = self.redis.hgetall("analysis")
         interface_states = []
-        for interface_name in self._capture_interfaces(analysis):
+        for interface_name in self._get_capture_interface_names(analysis):
             network_state = self._loads(
                 self.redis.hget("network_states", interface_name), {}
             )
@@ -2632,13 +2637,13 @@ class RunDataReader:
     ) -> tuple[str, str]:
         """
         Builds a value that only changes when an interface connects to
-        or leaves a network. _network_members() compares it to know if
-        its cached answer is still correct.
+        or leaves a network. _get_network_filter_of_each_interface() compares
+        it to know if its cached answer is still correct.
 
         Parameters:
             interface_states: what _read_interface_network_states()
                 returned.
-            run_name: name of this slips run from _network_run_name().
+            run_name: name of this slips run from _get_network_run_name().
 
         Returns:
             tuple of the json text of the network state fields that
@@ -2696,7 +2701,7 @@ class RunDataReader:
         saved_connection: Optional[Dict[str, Any]],
         run_name: str,
         history_path: Optional[Path],
-    ) -> NetworkScope:
+    ) -> InterfaceNetworkFilter:
         """
         Works out which network one interface is on, since when, and
         which networks it was on before. The networks the interface was
@@ -2714,16 +2719,16 @@ class RunDataReader:
                 not save anything.
 
         Returns:
-            NetworkScope of the interface. its network_id is
+            InterfaceNetworkFilter of the interface. its network_id is
             "unavailable" and its connection_start is None when the
             interface is not connected now.
         """
-        current_connection = network_connection_scope(
+        current_connection = find_current_connection_of_interface(
             network_state, saved_connection
         )
         try:
             if history_path is not None:
-                visits = record_network_visits(
+                visits = save_network_changes(
                     history_path,
                     interface_name,
                     network_state,
@@ -2731,21 +2736,25 @@ class RunDataReader:
                     saved_connection,
                 )
             else:
-                visits = network_visits(
+                visits = get_network_changes(
                     network_state, run_name, saved_connection
                 )
         except (OSError, sqlite3.Error):
             # the db can't be written now, use what redis has
-            visits = network_visits(network_state, run_name, saved_connection)
+            visits = get_network_changes(
+                network_state, run_name, saved_connection
+            )
         connection_start = current_connection.get("start")
         network_id = "unavailable"
         if connection_start is not None:
             network_id = HostProfileStore.build_network_id(
                 network_state, run_name
             )
-        return NetworkScope(network_id, visits, connection_start)
+        return InterfaceNetworkFilter(network_id, visits, connection_start)
 
-    def _network_members(self) -> tuple[tuple[str, NetworkScope], ...]:
+    def _get_network_filter_of_each_interface(
+        self,
+    ) -> tuple[tuple[str, InterfaceNetworkFilter], ...]:
         """
         Returns, for every capture interface, the network it is on now
         and the networks it was on before. This is what the "current
@@ -2755,12 +2764,12 @@ class RunDataReader:
         of an interface changes, because every request asks for it.
 
         Returns:
-            tuple of (interface name, NetworkScope), one per capture
+            tuple of (interface name, InterfaceNetworkFilter), one per capture
             interface. interfaces that are not connected are included
             too, so the page can show them.
         """
         interface_states = self._read_interface_network_states()
-        run_name = self._network_run_name()
+        run_name = self._get_network_run_name()
         states_version = self._build_network_states_version(
             interface_states, run_name
         )
@@ -2789,7 +2798,7 @@ class RunDataReader:
             self._network_scope_cache = (states_version, members)
             return members
 
-    def _for_network_scope(
+    def _get_reader_for_requested_networks(
         self, query: Dict[str, List[str]]
     ) -> "RunDataReader":
         """
@@ -2823,7 +2832,7 @@ class RunDataReader:
         analysis = self.redis.hgetall("analysis")
         if analysis.get("input_type") != "interface":
             return self
-        all_members = self._network_members()
+        all_members = self._get_network_filter_of_each_interface()
         wanted_interface = self._query_value(query, "interface")
         wanted_network_id = self._query_value(query, "network_id")
         wanted_network = self._query_value(query, "network")
@@ -2837,22 +2846,22 @@ class RunDataReader:
             or connection_only
         )
         members = tuple(
-            (interface_name, network_scope)
-            for interface_name, network_scope in all_members
+            (interface_name, interface_network_filter)
+            for interface_name, interface_network_filter in all_members
             if self._is_selected_network_member(
                 interface_name,
-                network_scope,
+                interface_network_filter,
                 wanted_interface,
                 wanted_network_id,
                 all_networks,
             )
         )
         connection_starts = [
-            network_scope.connection_start
-            for _, network_scope in members
-            if network_scope.connection_start is not None
+            interface_network_filter.connection_start
+            for _, interface_network_filter in members
+            if interface_network_filter.connection_start is not None
         ]
-        network_selection = NetworkSelection(
+        network_selection = SelectedNetworksFilter(
             network_id=self._get_selected_network_id(members, all_networks),
             visits=(),
             connection_start=min(connection_starts, default=None),
@@ -2871,7 +2880,7 @@ class RunDataReader:
     @staticmethod
     def _is_selected_network_member(
         interface_name: str,
-        network_scope: NetworkScope,
+        interface_network_filter: InterfaceNetworkFilter,
         wanted_interface: str,
         wanted_network_id: str,
         all_networks: bool,
@@ -2882,7 +2891,7 @@ class RunDataReader:
 
         Parameters:
             interface_name: a capture interface.
-            network_scope: the network that interface is on.
+            interface_network_filter: the network that interface is on.
             wanted_interface: the only interface the page wants, or "".
             wanted_network_id: the only network the page wants, or "".
             all_networks: True when the page is not limited to the
@@ -2893,23 +2902,31 @@ class RunDataReader:
             page wants the current networks, and for an interface or a
             network the page did not ask for.
         """
-        if not all_networks and network_scope.connection_start is None:
+        if (
+            not all_networks
+            and interface_network_filter.connection_start is None
+        ):
             return False
         if wanted_interface and interface_name != wanted_interface:
             return False
-        if wanted_network_id and network_scope.network_id != wanted_network_id:
+        if (
+            wanted_network_id
+            and interface_network_filter.network_id != wanted_network_id
+        ):
             return False
         return True
 
     @staticmethod
     def _get_selected_network_id(
-        members: tuple[tuple[str, NetworkScope], ...], all_networks: bool
+        members: tuple[tuple[str, InterfaceNetworkFilter], ...],
+        all_networks: bool,
     ) -> str:
         """
         Returns one id that describes the networks a request selected.
 
         Parameters:
-            members: the selected (interface name, NetworkScope) pairs.
+            members: the selected (interface name, InterfaceNetworkFilter)
+            pairs.
             all_networks: True when the page is not limited to the
                 current networks.
 
@@ -2922,7 +2939,8 @@ class RunDataReader:
         if all_networks and members:
             return "all"
         network_ids = {
-            network_scope.network_id for _, network_scope in members
+            interface_network_filter.network_id
+            for _, interface_network_filter in members
         }
         if len(network_ids) == 1:
             return next(iter(network_ids))
@@ -2931,7 +2949,7 @@ class RunDataReader:
         return "unavailable"
 
     def _copy_reader_for_network(
-        self, network_selection: NetworkSelection, connection_only: bool
+        self, network_selection: SelectedNetworksFilter, connection_only: bool
     ) -> "RunDataReader":
         """
         Copies this reader for one request and sets the networks that
@@ -2957,11 +2975,13 @@ class RunDataReader:
         reader._overview_counts_lock = self.__dict__.setdefault(
             "_overview_counts_lock", threading.Lock()
         )
-        reader._active_network_scope = network_selection
+        reader._active_network_filter = network_selection
         reader._connection_only = connection_only
         return reader
 
-    def _attach_run_database(self, connection: sqlite3.Connection) -> None:
+    def _attach_run_db_to_history(
+        self, connection: sqlite3.Connection
+    ) -> None:
         """
         Attaches the sqlite db of this run (flows.sqlite or the selected
         archive) read-only to a web history connection as "run_db", so a
@@ -2988,9 +3008,9 @@ class RunDataReader:
             "ATTACH DATABASE ? AS run_db",
             (f"file:{self.sqlite_path}?mode=ro",),
         )
-        network_selection = getattr(self, "_active_network_scope", None)
+        network_selection = getattr(self, "_active_network_filter", None)
         if network_selection:
-            network_selection.install_detections(
+            network_selection.create_filtered_detection_views(
                 connection, "run_db", "scoped_"
             )
             return
@@ -3004,7 +3024,7 @@ class RunDataReader:
                     f"SELECT * FROM run_db.{table}"
                 )
 
-    def _connect_history(self) -> sqlite3.Connection:
+    def _connect_to_history_db(self) -> sqlite3.Connection:
         """
         Opens the web history db read-only. When this request selected
         networks, the flows the queries see are limited to those
@@ -3014,10 +3034,10 @@ class RunDataReader:
             read-only connection to the web history db.
         """
         connection = connect_history(self.history_path, read_only=True)
-        network_selection = getattr(self, "_active_network_scope", None)
+        network_selection = getattr(self, "_active_network_filter", None)
         if network_selection:
-            self._attach_run_database(connection)
-            network_selection.install_flows(connection)
+            self._attach_run_db_to_history(connection)
+            network_selection.create_filtered_flow_view(connection)
             connection.commit()
         return connection
 
@@ -3239,11 +3259,11 @@ class RunDataReader:
                 connection, self._list_archive_context_databases()
             )
             self._create_archive_context_views(connection, database_names)
-        network_selection = getattr(self, "_active_network_scope", None)
+        network_selection = getattr(self, "_active_network_filter", None)
         if network_selection:
             # replaces evidence and alerts with views that only have
             # the rows of the networks this request selected
-            network_selection.install_detections(connection)
+            network_selection.create_filtered_detection_views(connection)
             connection.commit()
         return connection
 
@@ -3368,7 +3388,7 @@ class RunDataReader:
                     maintenance_status = self._loads(status_row[0], {})
         return maintenance_status
 
-    def archives(self) -> Dict[str, Any]:
+    def list_archives(self) -> Dict[str, Any]:
         """
         Lists the monthly detection archives of this run for the archive
         picker of the web interface. Slips moves old evidence and alerts
@@ -3403,7 +3423,7 @@ class RunDataReader:
             ),
         }
 
-    def with_archive(
+    def get_reader_for_archive(
         self, filename: str, context: bool = False
     ) -> "RunDataReader":
         """
@@ -3417,7 +3437,7 @@ class RunDataReader:
 
         Parameters:
             filename: file name of the archive, one of the ids that
-                archives() returned. it comes from the browser, so it is
+                list_archives() returned. it comes from the browser, so it is
                 checked before it is used as a path.
             context: True to also look in the live db and in the other
                 archives for the flows and evidence related to what is
@@ -3537,7 +3557,7 @@ class RunDataReader:
                 table with its verdict column.
 
         Returns:
-            iterator of flow dicts, see iter_reviewed_flows().
+            iterator of flow dicts, see iterate_flows_with_review_labels().
         """
         # altflows has no aid column
         aid_column = "aid" if table == "flows" else "NULL AS aid"
@@ -3571,7 +3591,7 @@ class RunDataReader:
                 )
                 yield flow
 
-    def iter_reviewed_flows(self) -> Iterator[Dict[str, Any]]:
+    def iterate_flows_with_review_labels(self) -> Iterator[Dict[str, Any]]:
         """
         Yields every flow stored for this run together with the label
         the analyst gave it in the web interface. This is what the
@@ -3606,7 +3626,7 @@ class RunDataReader:
                 )
 
     @staticmethod
-    def _review_clause(
+    def _build_review_filter_sql(
         connection: sqlite3.Connection, entity: str, status: str, alias: str
     ) -> str:
         """
@@ -3652,7 +3672,7 @@ class RunDataReader:
             f"'{status_without_review}') = '{status}'"
         )
 
-    def _report_validation_path(self) -> Path:
+    def _get_report_validation_db_path(self) -> Path:
         """
         Returns where the p2p module keeps the db it uses to compare
         peer reports with our own detections and with the reviews of
@@ -3697,7 +3717,7 @@ class RunDataReader:
         return bool(ignored_evidence)
 
     @classmethod
-    def _evidence_visibility_clause(
+    def _build_ignored_evidence_filter_sql(
         cls, connection: sqlite3.Connection, ignored_only: bool = False
     ) -> str:
         """
@@ -3725,7 +3745,7 @@ class RunDataReader:
             "(SELECT evidence_id FROM evidence_reviews WHERE ignored = 1)"
         )
 
-    def _report_agreement_settings(self) -> dict[str, Any]:
+    def _get_report_agreement_settings(self) -> dict[str, Any]:
         """
         Reads local_p2p.report_agreement from the config of this run.
         These settings say how much slips trusts a peer more when its
@@ -3745,7 +3765,7 @@ class RunDataReader:
             return {}
         return agreement_settings
 
-    def _review_feedback_records(
+    def _build_p2p_feedback_records(
         self,
         connection: sqlite3.Connection,
         entity: str,
@@ -3843,7 +3863,7 @@ class RunDataReader:
             "profile_ip": feedback_record["target"],
             "evidence_time": feedback_record["observed_at"],
         }
-        self._annotate_detection_networks(
+        self._add_network_to_detections(
             [detection], "profile_ip", "evidence_time"
         )
         network_id = detection.get("network_id")
@@ -3853,7 +3873,7 @@ class RunDataReader:
                 f"{network_id}|{feedback_record['target']}"
             )
 
-    def _writer_lock(self) -> AbstractContextManager:
+    def _get_sqlite_writer_lock(self) -> AbstractContextManager:
         """
         Returns the lock slips takes before it writes to the sqlite db
         of this run. A review holds it while it writes, so it does not
@@ -3994,7 +4014,7 @@ class RunDataReader:
     ) -> Dict[str, Any]:
         """
         Checks a review request of the browser before anything is
-        written. See save_review() for what the payload can have.
+        written. See save_review_action() for what the payload can have.
         Raises a ValueError with a message for the user on the first
         problem found.
 
@@ -4415,7 +4435,7 @@ class RunDataReader:
             review_request: the checked request from
                 _check_review_request().
             feedback_records: records of the reviewed evidence from
-                _review_feedback_records().
+                _build_p2p_feedback_records().
 
         Returns:
             the verdict of the alert or the status of the evidence.
@@ -4482,7 +4502,7 @@ class RunDataReader:
             review_request: the checked request from
                 _check_review_request().
             feedback_records: records of the reviewed evidence from
-                _review_feedback_records().
+                _build_p2p_feedback_records().
             keep_saved_note: True when the browser sent no note, see
                 _save_review_status().
             is_history_attached: True if _attach_web_history() attached
@@ -4543,8 +4563,8 @@ class RunDataReader:
         """
         try:
             validator = ReportValidator(
-                self._report_validation_path(),
-                self._report_agreement_settings(),
+                self._get_report_validation_db_path(),
+                self._get_report_agreement_settings(),
             )
             validator.apply_queued_web_reviews(self.sqlite_path)
             saved_review["p2p_feedback"] = "applied"
@@ -4562,7 +4582,7 @@ class RunDataReader:
         except (sqlite3.Error, OSError):
             saved_review["p2p_feedback"] = "pending"
 
-    def save_review(
+    def save_review_action(
         self, entity: str, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
         """
@@ -4623,7 +4643,7 @@ class RunDataReader:
         connection.row_factory = sqlite3.Row
         writer_lock = ExitStack()
         try:
-            writer_lock.enter_context(self._writer_lock())
+            writer_lock.enter_context(self._get_sqlite_writer_lock())
             connection.execute("PRAGMA busy_timeout=100")
             is_history_attached = self._attach_web_history(connection)
             connection.execute("BEGIN IMMEDIATE")
@@ -4637,7 +4657,7 @@ class RunDataReader:
             # evidence they are made from
             feedback_records: List[Dict[str, Any]] = []
             if action != "ignore":
-                feedback_records = self._review_feedback_records(
+                feedback_records = self._build_p2p_feedback_records(
                     connection, entity, record_id
                 )
             self._create_review_tables(connection)
@@ -4663,7 +4683,7 @@ class RunDataReader:
                 )
             if action == "delete" and review_request["depth"] == "flows":
                 # give the space of the deleted flows back to the disk
-                with self._writer_lock():
+                with self._get_sqlite_writer_lock():
                     connection.execute("PRAGMA incremental_vacuum(1000)")
             return saved_review
         except Exception:
@@ -4736,7 +4756,7 @@ class RunDataReader:
             return False
         return not analysis.get("analysis_end")
 
-    def _current_network_start(self) -> Optional[float]:
+    def _get_current_connection_start(self) -> Optional[float]:
         """
         Returns when the current network connection of slips started.
         The browser uses it to know from when "this connection" counts.
@@ -4757,9 +4777,9 @@ class RunDataReader:
             return None
         return min(
             (
-                network_scope.connection_start
-                for _, network_scope in self._network_members()
-                if network_scope.connection_start is not None
+                interface_network_filter.connection_start
+                for _, interface_network_filter in self._get_network_filter_of_each_interface()
+                if interface_network_filter.connection_start is not None
             ),
             default=None,
         )
@@ -4774,8 +4794,8 @@ class RunDataReader:
 
         Returns:
             True if this reader was made for a network selection by
-            _for_network_scope(), or the query asks for the current
-            network or connection. always False for archives and saved
+            _get_reader_for_requested_networks(), or the query asks for the
+            current network or connection. always False for archives and saved
             runs, they are never filtered by network.
         """
         is_showing_old_data = getattr(self, "archive_mode", False) or getattr(
@@ -4783,11 +4803,11 @@ class RunDataReader:
         )
         if is_showing_old_data:
             return False
-        if getattr(self, "_active_network_scope", None):
+        if getattr(self, "_active_network_filter", None):
             return True
         return self._query_value(query, "network") in {"current", "connection"}
 
-    def _scoped_start(
+    def _get_start_time_for_network_filter(
         self, query: Dict[str, List[str]], start: Optional[float]
     ) -> Optional[float]:
         """
@@ -4814,7 +4834,7 @@ class RunDataReader:
         """
         if not self._has_network_filter(query):
             return start
-        network_selection = getattr(self, "_active_network_scope", None)
+        network_selection = getattr(self, "_active_network_filter", None)
         if network_selection is None:
             input_type = self.redis.hget("analysis", "input_type")
             is_other_input_type = (
@@ -4832,7 +4852,7 @@ class RunDataReader:
         if network_selection:
             network_start = network_selection.connection_start
         else:
-            network_start = self._current_network_start()
+            network_start = self._get_current_connection_start()
         if network_start is None:
             return float("inf")
         return max(start or 0.0, network_start)
@@ -4858,7 +4878,7 @@ class RunDataReader:
             and what validate_run_identity() returns. alert_count is
             added when it was asked for.
         """
-        header_network = self._current_header_network(refresh=True)
+        header_network = self._get_header_networks(refresh=True)
         run_identity = {
             "service": "slips-web-interface",
             "pid": os.getpid(),
@@ -4867,7 +4887,7 @@ class RunDataReader:
             "network_scope_version": 3,
             "current_networks": header_network.get("networks", []),
             "device_view_supported": True,
-            "current_network_start": self._current_network_start(),
+            "current_network_start": self._get_current_connection_start(),
             "current_network": header_network,
             **self.validate_run_identity(),
         }
@@ -4911,7 +4931,9 @@ class RunDataReader:
             count_reader = self
             archive_name = self._query_value(count_query, "alert_archive")
             if archive_name:
-                count_reader = self.with_archive(archive_name, context=True)
+                count_reader = self.get_reader_for_archive(
+                    archive_name, context=True
+                )
                 for network_filter in ("network", "network_id", "interface"):
                     count_query.pop(network_filter, None)
             return count_reader.alerts(count_query)["matching_total"]
@@ -4953,7 +4975,7 @@ class RunDataReader:
         """
         Replaces the network states saved in redis with what the
         computer reports now, for the interfaces whose ips changed
-        since slips saved them. See _current_network_states().
+        since slips saved them. See _refresh_outdated_network_states().
 
         Asking the computer is slow and the pages ask all the time, so
         the answer is reused for 5 seconds while the saved states and
@@ -4985,7 +5007,7 @@ class RunDataReader:
             )
             if is_cache_usable:
                 return cached_states[2]
-            refreshed_states = self._current_network_states(
+            refreshed_states = self._refresh_outdated_network_states(
                 {**analysis, "interface": ",".join(interface_names)},
                 network_states,
                 host_addresses,
@@ -5016,13 +5038,13 @@ class RunDataReader:
             has on the interface now).
         """
         try:
-            network_states = self._named_network_states(network_states)
+            network_states = self._add_names_to_network_states(network_states)
         except sqlite3.Error:
             # show the networks without the names the user gave them
             pass
         connection_starts = {
-            interface_name: network_scope.connection_start
-            for interface_name, network_scope in self._network_members()
+            interface_name: interface_network_filter.connection_start
+            for interface_name, interface_network_filter in self._get_network_filter_of_each_interface()
         }
         networks = []
         for network_state in network_states:
@@ -5082,7 +5104,7 @@ class RunDataReader:
             "networks": networks,
         }
 
-    def _current_header_network(self, refresh: bool = False) -> Dict[str, Any]:
+    def _get_header_networks(self, refresh: bool = False) -> Dict[str, Any]:
         """
         Returns the networks slips is capturing from right now. The
         header of every page and the network selectors show them.
@@ -5104,7 +5126,7 @@ class RunDataReader:
         analysis = self.redis.hgetall("analysis")
         if not self._is_running_interface_capture(analysis):
             return {}
-        interface_names = self._capture_interfaces(analysis)
+        interface_names = self._get_capture_interface_names(analysis)
         if not interface_names:
             return {}
         network_states = self._read_header_network_states(interface_names)
@@ -5118,8 +5140,8 @@ class RunDataReader:
             interface_names, networks, host_addresses
         )
 
-    @network_filtered
-    def live_counts(
+    @filter_by_selected_network
+    def count_live_alerts_and_hosts(
         self, query: Optional[Dict[str, List[str]]] = None
     ) -> Dict[str, int]:
         """
@@ -5192,8 +5214,10 @@ class RunDataReader:
             range_start, range_end, _ = self._time_bounds(
                 live_query, newest_alert_time
             )
-            range_start = self._scoped_start(live_query, range_start)
-            open_alerts_filter = self._review_clause(
+            range_start = self._get_start_time_for_network_filter(
+                live_query, range_start
+            )
+            open_alerts_filter = self._build_review_filter_sql(
                 connection, "alert", "open", "alerts"
             )
             alerts_count = connection.execute(
@@ -5224,10 +5248,10 @@ class RunDataReader:
         Returns:
             number of hosts, or of devices.
         """
-        with self._connect_history() as history:
+        with self._connect_to_history_db() as history:
             newest_host_time = None
             if not uses_current_time:
-                newest_host_time = self._host_latest_event(history)
+                newest_host_time = self._get_latest_host_event_time(history)
                 if not newest_host_time:
                     newest_host_time = history.execute(
                         "SELECT MAX(observed_at) FROM host_snapshots"
@@ -5235,16 +5259,18 @@ class RunDataReader:
             range_start, range_end, _ = self._time_bounds(
                 live_query, newest_host_time
             )
-            range_start = self._scoped_start(live_query, range_start)
+            range_start = self._get_start_time_for_network_filter(
+                live_query, range_start
+            )
             is_limited_to_network = self._query_value(
                 live_query, "network"
             ) in {"current", "connection"}
             if is_limited_to_network:
-                self._attach_run_database(history)
-            last_seen_sql = self._host_last_seen_expression(
+                self._attach_run_db_to_history(history)
+            last_seen_sql = self._build_host_last_seen_sql(
                 history, is_limited_to_network
             )
-            active_ips_sql = self._live_host_candidates(
+            active_ips_sql = self._build_live_host_candidates_sql(
                 history, is_limited_to_network
             )
             host_rows = history.execute(
@@ -5255,14 +5281,14 @@ class RunDataReader:
             ).fetchall()
             if not count_devices:
                 return len(host_rows)
-            device_keys = self._device_key_map()
+            device_keys = self._map_ips_to_device_keys()
             devices = {
                 device_keys.get(str(host_row["ip"]), str(host_row["ip"]))
                 for host_row in host_rows
             }
             return len(devices)
 
-    def _live_host_candidates(
+    def _build_live_host_candidates_sql(
         self,
         connection: sqlite3.Connection,
         limited_to_network: bool,
@@ -5326,7 +5352,7 @@ class RunDataReader:
 
     def response_metadata(self) -> Dict[str, Any]:
         """Return bounded source freshness and indexing checkpoints."""
-        with self._connect_history() as connection:
+        with self._connect_to_history_db() as connection:
             values = {
                 str(row["key"]): str(row["value"])
                 for row in connection.execute(
@@ -5419,8 +5445,8 @@ class RunDataReader:
                 evidence["timestamp"] = self._event_timestamp(
                     evidence.get("timestamp")
                 )
-                self._clarify_legacy_p2p_report(evidence)
-                self._annotate_peer_detection(evidence)
+                self._rewrite_old_p2p_report_description(evidence)
+                self._show_what_peer_report_detected(evidence)
                 normalize_icmp_evidence(evidence)
                 records.append(evidence)
         records.sort(
@@ -5515,8 +5541,8 @@ class RunDataReader:
                 )
         record.setdefault("review_status", "unreviewed")
         record.setdefault("ignored", False)
-        self._clarify_legacy_p2p_report(record)
-        self._annotate_peer_detection(record)
+        self._rewrite_old_p2p_report_description(record)
+        self._show_what_peer_report_detected(record)
         normalize_icmp_evidence(record)
         return record
 
@@ -5538,7 +5564,7 @@ class RunDataReader:
             return "info"
 
     @staticmethod
-    def _type_alert_counts_from_stream(
+    def _count_alert_links_per_evidence_group(
         connection: sqlite3.Connection,
         page_ids: set[str],
         hide_excluded: bool,
@@ -5678,10 +5704,12 @@ class RunDataReader:
         )
         with self._connect_sqlite() as connection:
             connection.execute("BEGIN")
-            network_scope = getattr(self, "_active_network_scope", None)
-            if network_scope:
-                network_scope.materialize_evidence(connection)
-            self._register_device_key(connection, device_view)
+            interface_network_filter = getattr(
+                self, "_active_network_filter", None
+            )
+            if interface_network_filter:
+                interface_network_filter.save_filtered_evidence_ids(connection)
+            self._register_device_key_sql_function(connection, device_view)
             score_expression = self._detector_score_expression(
                 connection, "evidence"
             )
@@ -5701,24 +5729,26 @@ class RunDataReader:
             )
             module_expression = self._evidence_module_expression(connection)
             latest_row = {
-                "latest": self._latest_detection_time(connection, "evidence")
+                "latest": self._get_newest_detection_time(
+                    connection, "evidence"
+                )
             }
             latest = float(latest_row["latest"] or 0)
             start, end, range_name = self._time_bounds(query, latest)
-            start = self._scoped_start(query, start)
+            start = self._get_start_time_for_network_filter(query, start)
             full_total = (
                 int(
                     connection.execute(
                         "SELECT COUNT(*) FROM scope_evidence_ids"
                     ).fetchone()[0]
                 )
-                if network_scope
+                if interface_network_filter
                 else count_active_detection_records(connection, "evidence")
             )
             clauses = ["1 = 1"]
             params: List[Any] = []
             review_status = self._query_value(query, "review", "all")
-            visibility_clause = self._evidence_visibility_clause(
+            visibility_clause = self._build_ignored_evidence_filter_sql(
                 connection, review_status == "ignored"
             )
             clauses.append(visibility_clause)
@@ -5731,7 +5761,7 @@ class RunDataReader:
                 "inconclusive",
             }:
                 clauses.append(
-                    self._review_clause(
+                    self._build_review_filter_sql(
                         connection, "evidence", review_status, "evidence"
                     )
                 )
@@ -5802,7 +5832,7 @@ class RunDataReader:
             # list, and not together with these filters
             can_use_cover_index = bool(
                 compact_groups
-                and not getattr(self, "_active_network_scope", None)
+                and not getattr(self, "_active_network_filter", None)
                 and not search
                 and not association
                 and review_status == "all"
@@ -5814,13 +5844,13 @@ class RunDataReader:
             elif can_use_cover_index and cover_index_available:
                 group_source = "evidence INDEXED BY evidence_group_cover_idx"
             else:
-                group_source = self._evidence_page_source(
+                group_source = self._get_evidence_table_with_index_hint(
                     connection,
                     start is not None,
                     bool(profile or evidence_type),
                 )
             has_time_cover_index = bool(
-                not getattr(self, "_active_network_scope", None)
+                not getattr(self, "_active_network_filter", None)
                 and start is not None
                 and connection.execute(
                     "SELECT 1 FROM sqlite_master "
@@ -5975,7 +6005,7 @@ class RunDataReader:
                 )
                 page_placeholders = ",".join("?" for _ in page_ids)
                 has_time_index = bool(
-                    not getattr(self, "_active_network_scope", None)
+                    not getattr(self, "_active_network_filter", None)
                     and start is not None
                     and connection.execute(
                         "SELECT 1 FROM sqlite_master WHERE type = 'index' "
@@ -5983,14 +6013,15 @@ class RunDataReader:
                     ).fetchone()
                 )
                 has_alert_group_index = bool(
-                    not getattr(self, "_active_network_scope", None)
+                    not getattr(self, "_active_network_filter", None)
                     and connection.execute(
                         "SELECT 1 FROM sqlite_master WHERE type = 'index' "
                         "AND name = 'evidence_alert_group_idx'"
                     ).fetchone()
                 )
                 # without filters the links can be counted by reading the
-                # two indexes in order, see _type_alert_counts_from_stream
+                # two indexes in order, see
+                # _count_alert_links_per_evidence_group
                 can_count_from_indexes = bool(
                     has_alert_group_index
                     and not page_has_null
@@ -6008,7 +6039,7 @@ class RunDataReader:
                     ).fetchone()
                 )
                 if can_count_from_indexes:
-                    alert_counts = self._type_alert_counts_from_stream(
+                    alert_counts = self._count_alert_links_per_evidence_group(
                         connection,
                         set(page_ids),
                         self._query_value(query, "hide_excluded") == "1",
@@ -6100,11 +6131,11 @@ class RunDataReader:
             )
             items.append(item)
         if group_mode != "type":
-            self._annotate_detection_networks(
+            self._add_network_to_detections(
                 items, "profile_ip", "timestamp", "first_timestamp"
             )
         self._annotate_whitelisted_evidence(items)
-        self._annotate_p2p_reporters(items)
+        self._add_reporting_peers_to_evidence(items)
         next_cursor = (
             self._encode_cursor(rows[-1]["sort_value"], str(items[-1]["id"]))
             if has_more and items
@@ -6124,7 +6155,7 @@ class RunDataReader:
         }
 
     @staticmethod
-    def _evidence_page_source(
+    def _get_evidence_table_with_index_hint(
         connection: sqlite3.Connection,
         has_start_time: bool,
         has_host_or_type_filter: bool,
@@ -6158,7 +6189,7 @@ class RunDataReader:
             return "evidence INDEXED BY evidence_time_cover_idx"
         return "evidence"
 
-    def _record_type_groups(
+    def _get_evidence_type_counts_page(
         self,
         connection: sqlite3.Connection,
         source: str,
@@ -6233,8 +6264,8 @@ class RunDataReader:
     @staticmethod
     def _build_ignored_type_counts_sql(type_key: str, where: str) -> str:
         """
-        Builds the part of the query of _record_type_groups that leaves
-        out the evidence that the user ignored.
+        Builds the part of the query of _get_evidence_type_counts_page that
+        leaves out the evidence that the user ignored.
 
         It adds two named sub-queries after "types": "ignored" counts the
         ignored evidence per type, and "visible" subtracts these counts
@@ -6265,8 +6296,8 @@ class RunDataReader:
         self, type_rows: List[sqlite3.Row], limit: int
     ) -> Dict[str, Any]:
         """
-        Turns the rows read by _record_type_groups into the page that is
-        sent to the browser.
+        Turns the rows read by _get_evidence_type_counts_page into the page
+        that is sent to the browser.
 
         Parameters:
             type_rows: at most limit + 1 rows, each with evidence_type,
@@ -6274,7 +6305,7 @@ class RunDataReader:
             limit: the most types to return in one page.
 
         Returns:
-            the dict described in _record_type_groups.
+            the dict described in _get_evidence_type_counts_page.
         """
         has_more = len(type_rows) > limit
         type_rows = type_rows[:limit]
@@ -6303,7 +6334,7 @@ class RunDataReader:
             "group": "type",
         }
 
-    @network_filtered
+    @filter_by_selected_network
     def evidence(self, query: Dict[str, List[str]]) -> Dict[str, Any]:
         """Return one filtered, cursor-bounded evidence page."""
         if self._query_value(query, "group") in {"host_type", "type", "host"}:
@@ -6358,7 +6389,9 @@ class RunDataReader:
         try:
             with self._connect_sqlite() as connection:
                 connection.execute("BEGIN")
-                self._register_device_key(connection, bool(device_id))
+                self._register_device_key_sql_function(
+                    connection, bool(device_id)
+                )
                 if not self._table_exists(connection, "evidence"):
                     raise sqlite3.OperationalError("no durable evidence")
                 score_expression = self._detector_score_expression(
@@ -6393,7 +6426,7 @@ class RunDataReader:
                     "ELSE '' END)"
                 )
                 latest_row = {
-                    "latest": self._latest_detection_time(
+                    "latest": self._get_newest_detection_time(
                         connection, "evidence"
                     )
                 }
@@ -6404,8 +6437,8 @@ class RunDataReader:
                 )
                 latest = float(latest_row["latest"] or 0)
                 start, end, range_name = self._time_bounds(query, latest)
-                start = self._scoped_start(query, start)
-                source = self._evidence_page_source(
+                start = self._get_start_time_for_network_filter(query, start)
+                source = self._get_evidence_table_with_index_hint(
                     connection,
                     start is not None,
                     bool(profiles or device_id or evidence_type),
@@ -6440,7 +6473,7 @@ class RunDataReader:
                 clauses = ["1 = 1"]
                 params: List[Any] = []
                 review_status = self._query_value(query, "review", "all")
-                visibility_clause = self._evidence_visibility_clause(
+                visibility_clause = self._build_ignored_evidence_filter_sql(
                     connection, review_status == "ignored"
                 )
                 clauses.append(visibility_clause)
@@ -6453,7 +6486,7 @@ class RunDataReader:
                     "inconclusive",
                 }:
                     clauses.append(
-                        self._review_clause(
+                        self._build_review_filter_sql(
                             connection, "evidence", review_status, "evidence"
                         )
                     )
@@ -6603,11 +6636,11 @@ class RunDataReader:
                         ).fetchone():
                             source = (
                                 "evidence"
-                                + self._host_evidence_index_hint(
+                                + self._pick_evidence_index_hint(
                                     connection, start is not None
                                 )
                             )
-                    type_groups_page = self._record_type_groups(
+                    type_groups_page = self._get_evidence_type_counts_page(
                         connection,
                         source,
                         count_where,
@@ -6756,11 +6789,11 @@ class RunDataReader:
                 self._event_timestamp(item.get("timestamp")) for item in items
             ]
             has_more = len(records) > limit
-        self._annotate_detection_networks(items, "profile_ip", "timestamp")
+        self._add_network_to_detections(items, "profile_ip", "timestamp")
         if self._query_value(query, "device") == "1":
-            self._annotate_devices(items, "profile_ip")
+            self._add_device_to_detections(items, "profile_ip")
         self._annotate_whitelisted_evidence(items)
-        self._annotate_p2p_reporters(items)
+        self._add_reporting_peers_to_evidence(items)
         next_cursor = (
             self._encode_cursor(
                 sort_values[-1],
@@ -6793,7 +6826,7 @@ class RunDataReader:
         """Load bounded durable or live evidence for one alert."""
         alert_id = str(alert["alert_id"])
         if getattr(self, "archive_mode", False):
-            return self._archive_alert_evidence(alert_id, maximum)
+            return self._get_evidence_of_archived_alert(alert_id, maximum)
         rows: List[sqlite3.Row] = []
         if self._table_exists(connection, "alert_evidence"):
             rows = connection.execute(
@@ -6808,7 +6841,7 @@ class RunDataReader:
             items = [
                 self._durable_evidence_row(connection, row) for row in rows
             ]
-            self._annotate_detection_networks(items, "profile_ip", "timestamp")
+            self._add_network_to_detections(items, "profile_ip", "timestamp")
             self._annotate_whitelisted_evidence(items)
             return items
         profile_id = f"profile_{alert.get('ip_alerted', '')}"
@@ -6823,11 +6856,11 @@ class RunDataReader:
         )
         by_id = {item["id"]: item for item in self._redis_evidence()}
         items = [by_id[item] for item in ids if item in by_id][:maximum]
-        self._annotate_detection_networks(items, "profile_ip", "timestamp")
+        self._add_network_to_detections(items, "profile_ip", "timestamp")
         self._annotate_whitelisted_evidence(items)
         return items
 
-    def _archive_alert_evidence(
+    def _get_evidence_of_archived_alert(
         self, alert_id: str, maximum: int
     ) -> List[Dict[str, Any]]:
         """
@@ -6858,7 +6891,7 @@ class RunDataReader:
                 # this file is gone, locked or has no evidence table
                 continue
         alert_evidence = list(evidence_by_id.values())
-        self._annotate_detection_networks(
+        self._add_network_to_detections(
             alert_evidence, "profile_ip", "timestamp"
         )
         self._annotate_whitelisted_evidence(alert_evidence)
@@ -6999,8 +7032,8 @@ class RunDataReader:
         end: Optional[float],
     ) -> tuple[str, List[Any]]:
         """
-        Builds the WHERE conditions that _grouped_alerts_fast uses to
-        choose the alerts, from the filters of the request.
+        Builds the WHERE conditions that _get_alerts_grouped_by_host_fast uses
+        to choose the alerts, from the filters of the request.
 
         Parameters:
             connection: connection to the db of this run.
@@ -7027,7 +7060,9 @@ class RunDataReader:
             review_status = "open"
         if review_status != "all":
             clauses.append(
-                self._review_clause(connection, "alert", review_status, "a")
+                self._build_review_filter_sql(
+                    connection, "alert", review_status, "a"
+                )
             )
         if start is not None:
             clauses.append("CAST(a.alert_time AS REAL) >= ?")
@@ -7244,7 +7279,7 @@ class RunDataReader:
     ) -> tuple[Any, str]:
         """
         Returns the pair that decides where a host goes in the sorted list
-        of _grouped_alerts_fast.
+        of _get_alerts_grouped_by_host_fast.
 
         Parameters:
             host_group: a host read by _read_alert_host_groups, with its
@@ -7374,7 +7409,7 @@ class RunDataReader:
         items = [
             self._build_alert_host_item(host_group) for host_group in page
         ]
-        self._annotate_detection_networks(
+        self._add_network_to_detections(
             items, "ip_alerted", "alert_time", "first_alert_time"
         )
         next_cursor = None
@@ -7385,7 +7420,7 @@ class RunDataReader:
             next_cursor = self._encode_cursor(last_sort_value, last_host_ip)
         return items, next_cursor
 
-    def _grouped_alerts_fast(
+    def _get_alerts_grouped_by_host_fast(
         self, query: Dict[str, List[str]]
     ) -> Dict[str, Any]:
         """
@@ -7430,9 +7465,9 @@ class RunDataReader:
             score_expression = self._detector_score_expression(
                 connection, "alerts"
             )
-            latest = self._latest_detection_time(connection, "alerts")
+            latest = self._get_newest_detection_time(connection, "alerts")
             start, end, range_name = self._time_bounds(query, latest)
-            start = self._scoped_start(query, start)
+            start = self._get_start_time_for_network_filter(query, start)
             where, params = self._build_alert_host_filter(
                 connection, query, start, end
             )
@@ -7491,7 +7526,7 @@ class RunDataReader:
             "",
             "info_or_more",
         }:
-            return self._grouped_alerts_fast(query)
+            return self._get_alerts_grouped_by_host_fast(query)
         count_only = self._query_value(query, "count_only") == "1"
         limit = self._limit(query)
         search = self._query_value(query, "search").lower()
@@ -7512,18 +7547,18 @@ class RunDataReader:
         )
         with self._connect_sqlite() as connection:
             connection.execute("BEGIN")
-            self._register_device_key(
+            self._register_device_key_sql_function(
                 connection, device_view and (not count_only or bool(profile))
             )
             score_expression = self._detector_score_expression(
                 connection, "alerts"
             )
             latest_row = {
-                "latest": self._latest_detection_time(connection, "alerts")
+                "latest": self._get_newest_detection_time(connection, "alerts")
             }
             latest = float(latest_row["latest"] or 0)
             start, end, range_name = self._time_bounds(query, latest)
-            start = self._scoped_start(query, start)
+            start = self._get_start_time_for_network_filter(query, start)
             clauses = ["1 = 1"]
             params: List[Any] = []
             review_status = self._query_value(query, "review", "open")
@@ -7537,7 +7572,7 @@ class RunDataReader:
                 review_status = "open"
             if review_status != "all":
                 clauses.append(
-                    self._review_clause(
+                    self._build_review_filter_sql(
                         connection, "alert", review_status, "alerts"
                     )
                 )
@@ -7695,7 +7730,7 @@ class RunDataReader:
             )
             item.update(self._ip_context_for_ip(str(item["ip_alerted"])))
             items.append(item)
-        self._annotate_detection_networks(
+        self._add_network_to_detections(
             items, "ip_alerted", "alert_time", "first_alert_time"
         )
         next_cursor = (
@@ -7747,7 +7782,7 @@ class RunDataReader:
         )
         return bool(re.fullmatch(alert_id_format, search))
 
-    @network_filtered
+    @filter_by_selected_network
     def alerts(self, query: Dict[str, List[str]]) -> Dict[str, Any]:
         """Return one filtered, cursor-bounded alert page."""
         if self._query_value(query, "group") == "host":
@@ -7781,18 +7816,18 @@ class RunDataReader:
         )
         with self._connect_sqlite() as connection:
             connection.execute("BEGIN")
-            self._register_device_key(connection, bool(device_id))
+            self._register_device_key_sql_function(connection, bool(device_id))
             score_expression = self._detector_score_expression(
                 connection, "alerts"
             )
             latest_row = {
-                "latest": self._latest_detection_time(connection, "alerts")
+                "latest": self._get_newest_detection_time(connection, "alerts")
             }
             full_total = count_active_detection_records(connection, "alerts")
             open_total = full_total - self._count_resolved_alerts(connection)
             latest = float(latest_row["latest"] or 0)
             start, end, range_name = self._time_bounds(query, latest)
-            start = self._scoped_start(query, start)
+            start = self._get_start_time_for_network_filter(query, start)
             sort_key, sort_expression, direction = self._sort_spec(
                 query,
                 {
@@ -7825,7 +7860,7 @@ class RunDataReader:
                 review_status = "open"
             if review_status != "all":
                 clauses.append(
-                    self._review_clause(
+                    self._build_review_filter_sql(
                         connection, "alert", review_status, "alerts"
                     )
                 )
@@ -8019,11 +8054,9 @@ class RunDataReader:
                                 modules_by_alert[str(alert["alert_id"])]
                             )
                         ]
-            self._annotate_detection_networks(
-                items, "ip_alerted", "alert_time"
-            )
+            self._add_network_to_detections(items, "ip_alerted", "alert_time")
             if self._query_value(query, "device") == "1":
-                self._annotate_devices(items, "ip_alerted")
+                self._add_device_to_detections(items, "ip_alerted")
         next_cursor = (
             self._encode_cursor(
                 sort_values[-1],
@@ -8067,7 +8100,7 @@ class RunDataReader:
         )
 
     @staticmethod
-    def _needs_connection_record(group: Dict[str, Any]) -> bool:
+    def _is_connection_record_missing(group: Dict[str, Any]) -> bool:
         """
         Returns True if the connection of this uid is not in the db and
         it is worth looking for it in the zeek logs.
@@ -8112,7 +8145,9 @@ class RunDataReader:
             or ""
         ).lower()
 
-    def _recover_zeek_flows(self, grouped: Dict[str, Dict[str, Any]]) -> int:
+    def _recover_flows_from_zeek_logs(
+        self, grouped: Dict[str, Dict[str, Any]]
+    ) -> int:
         """
         Looks in the zeek logs for the flows that are not in the db
         anymore, and adds what it finds to their groups.
@@ -8164,7 +8199,7 @@ class RunDataReader:
         Parameters:
             log_path: the zeek log, with one JSON object per line.
             log_type: name of the log without ".log", for example "conn".
-            grouped: uid -> its records, see _recover_zeek_flows.
+            grouped: uid -> its records, see _recover_flows_from_zeek_logs.
             bytes_left: how many bytes we are still allowed to read.
             recovered_uids: the uids that get a record are added to it.
 
@@ -8230,7 +8265,7 @@ class RunDataReader:
         other log is added to protocol_flows, one per log type.
 
         Parameters:
-            group: the records of the uid, see _recover_zeek_flows.
+            group: the records of the uid, see _recover_flows_from_zeek_logs.
             uid: the uid of the line.
             flow: the line as a dict.
             log_type: the log the line comes from, for example "conn".
@@ -8264,8 +8299,8 @@ class RunDataReader:
         group["protocol_flows"].append(record)
         return True
 
-    @network_filtered
-    def flow_details(
+    @filter_by_selected_network
+    def get_flow_details(
         self, uid: str, query: Dict[str, List[str]]
     ) -> Dict[str, Any]:
         """
@@ -8308,8 +8343,8 @@ class RunDataReader:
                         connection, uid, after_rowid, limit
                     )
                 )
-        if self._needs_connection_record(details):
-            self._recover_zeek_flows({uid: details})
+        if self._is_connection_record_missing(details):
+            self._recover_flows_from_zeek_logs({uid: details})
             # the zeek logs may have added protocol records too
             details["protocol_flow_total"] = max(
                 details["protocol_flow_total"], len(details["protocol_flows"])
@@ -8320,7 +8355,7 @@ class RunDataReader:
         self, query: Dict[str, List[str]]
     ) -> tuple[int, int]:
         """
-        Reads which page of protocol records flow_details was asked for.
+        Reads which page of protocol records get_flow_details was asked for.
 
         Parameters:
             query: the request, with the optional "limit" and "cursor".
@@ -8386,7 +8421,7 @@ class RunDataReader:
 
         Returns:
             dict with protocol_flow_total, protocol_flows and next_cursor,
-            as described in flow_details.
+            as described in get_flow_details.
         """
         # "uid>=X:smb: AND uid<X:smb;" matches every uid that starts with
         # "X:smb:", because ";" is the character after ":"
@@ -8426,7 +8461,7 @@ class RunDataReader:
             "next_cursor": next_cursor,
         }
 
-    @network_filtered
+    @filter_by_selected_network
     def flows_for_evidence(
         self, evidence_id: str, query: Optional[Dict[str, List[str]]] = None
     ) -> Dict[str, Any]:
@@ -8620,10 +8655,12 @@ class RunDataReader:
             uid: group
             for uid, group in grouped.items()
             if not any(marker in uid for marker in (":smb:", ":packet:"))
-            and self._needs_connection_record(group)
+            and self._is_connection_record_missing(group)
         }
         if groups_to_recover:
-            recovered_flow_count = self._recover_zeek_flows(groups_to_recover)
+            recovered_flow_count = self._recover_flows_from_zeek_logs(
+                groups_to_recover
+            )
         items = [
             group
             for group in grouped.values()
@@ -8659,7 +8696,7 @@ class RunDataReader:
 
     def _snapshot(self, ip: str) -> Dict[str, Any]:
         """Read last-known host identity from the history database."""
-        with self._connect_history() as connection:
+        with self._connect_to_history_db() as connection:
             row = connection.execute(
                 "SELECT observed_at, data FROM host_snapshots WHERE ip = ?",
                 (ip,),
@@ -8721,7 +8758,7 @@ class RunDataReader:
                 IP has right now.
         """
         live_identity = live_identity or {}
-        saved_identities = read_host_profiles(
+        saved_identities = run_read_only_host_profiles_query(
             HostProfileStore.get_identities_of_ips,
             getattr(
                 self,
@@ -8729,7 +8766,7 @@ class RunDataReader:
                 Path("permanent/host_profiles/hosts.sqlite"),
             ),
             [host["ip"] for host in hosts],
-            self._annotation_networks(query),
+            self._get_networks_of_saved_host_names(query),
             {
                 ip: (live_record.get("fields") or {}).get("MAC", "")
                 for ip, live_record in live_identity.items()
@@ -8774,7 +8811,9 @@ class RunDataReader:
             return False
         return saved_mac != HostProfileStore._normalize_unicast_mac(shown_mac)
 
-    def _annotation_networks(self, query: Dict[str, List[str]]) -> List[str]:
+    def _get_networks_of_saved_host_names(
+        self, query: Dict[str, List[str]]
+    ) -> List[str]:
         """
         Returns the ids of the networks whose saved host names should be
         used for this request.
@@ -8786,19 +8825,23 @@ class RunDataReader:
         Parameters:
             query: the request. Its "network" value is only read when no
                 network filter was set up for this request yet
-                (self._active_network_scope).
+                (self._active_network_filter).
 
         Returns:
             the network ids, sorted. An empty list means the names of all
             networks can be used.
         """
-        network_scope = getattr(self, "_active_network_scope", None)
-        if network_scope is not None:
-            if getattr(network_scope, "all_networks", False):
+        interface_network_filter = getattr(
+            self, "_active_network_filter", None
+        )
+        if interface_network_filter is not None:
+            if getattr(interface_network_filter, "all_networks", False):
                 return []
             return sorted(
                 getattr(
-                    network_scope, "network_ids", {network_scope.network_id}
+                    interface_network_filter,
+                    "selected_network_ids",
+                    {interface_network_filter.network_id},
                 )
             )
         network_filter = self._query_value(query, "network")
@@ -8808,18 +8851,18 @@ class RunDataReader:
         return sorted(
             {
                 interface_scope.network_id
-                for _, interface_scope in self._network_members()
+                for _, interface_scope in self._get_network_filter_of_each_interface()
                 if interface_scope.connection_start is not None
             }
         )
 
-    def _organization_range_names(
+    def _get_organization_names_of_ips(
         self, ips: List[str]
     ) -> Dict[str, Dict[str, str]]:
         """
         Names public IPs after the organization that owns them (google,
         microsoft ...), using the IP ranges of these organizations that
-        slips keeps in its cache db. host_names uses it for the IPs that
+        slips keeps in its cache db. get_host_names uses it for the IPs that
         have no other name.
 
         Parameters:
@@ -8947,8 +8990,8 @@ class RunDataReader:
             return None
         return owners.pop()
 
-    @network_filtered
-    def host_names(self, query: Dict[str, List[str]]) -> Dict[str, Any]:
+    @filter_by_selected_network
+    def get_host_names(self, query: Dict[str, List[str]]) -> Dict[str, Any]:
         """
         Returns the name to show next to each of the given IPs, and where
         that name comes from. The pages ask for the IPs they show.
@@ -8972,19 +9015,19 @@ class RunDataReader:
             "host_profiles_path",
             Path("permanent/host_profiles/hosts.sqlite"),
         )
-        user_annotations = read_host_profiles(
+        user_annotations = run_read_only_host_profiles_query(
             HostProfileStore.get_annotations_of_ips,
             host_profiles_path,
             ips,
-            self._annotation_networks(query),
+            self._get_networks_of_saved_host_names(query),
         )
         snapshots = self._read_host_snapshots(ips)
         live_fields = self._read_live_host_fields(ips)
-        saved_identities = read_host_profiles(
+        saved_identities = run_read_only_host_profiles_query(
             HostProfileStore.get_identities_of_ips,
             host_profiles_path,
             ips,
-            self._annotation_networks(query),
+            self._get_networks_of_saved_host_names(query),
             {
                 ip: fields_of_ip["mac"]
                 for ip, fields_of_ip in live_fields.items()
@@ -9001,7 +9044,7 @@ class RunDataReader:
                 live_fields[ip],
             )
         names.update(
-            self._organization_range_names(
+            self._get_organization_names_of_ips(
                 [ip for ip in ips if not names[ip]["name"]]
             )
         )
@@ -9015,7 +9058,7 @@ class RunDataReader:
     @staticmethod
     def _parse_requested_ips(query: Dict[str, List[str]]) -> Dict[str, str]:
         """
-        Reads the IPs that host_names was asked to name.
+        Reads the IPs that get_host_names was asked to name.
 
         Parameters:
             query: the request, with its "ip" values.
@@ -9250,7 +9293,8 @@ class RunDataReader:
 
     def _current_profile_threats(self) -> Dict[str, str]:
         """
-        Read current maximum threat levels for live Redis profiles in one batch.
+        Read current maximum threat levels for live Redis profiles in one
+        batch.
 
         Returns:
             Live profile IPs mapped to canonical lowercase threat levels.
@@ -9292,7 +9336,7 @@ class RunDataReader:
             were not seen on it are left out.
         """
         if self._query_value(query or {}, "device") == "1":
-            device_keys = self._device_key_map()
+            device_keys = self._map_ips_to_device_keys()
             device_key = device_keys.get(ip)
             if device_key:
                 device_ips = [
@@ -9303,10 +9347,14 @@ class RunDataReader:
                         if other_device_key == device_key and other_ip != ip
                     ),
                 ]
-                network_start = self._scoped_start(query or {}, None)
+                network_start = self._get_start_time_for_network_filter(
+                    query or {}, None
+                )
                 if network_start is not None:
                     # keep only the IPs that were seen on the selected network
-                    last_seen_times = self._host_activity_times(device_ips)
+                    last_seen_times = self._get_last_seen_time_of_ips(
+                        device_ips
+                    )
                     device_ips = [
                         device_ip
                         for device_ip in device_ips
@@ -9316,7 +9364,7 @@ class RunDataReader:
                 return device_ips or [ip]
         return [ip]
 
-    def _device_key_map(self) -> Dict[str, str]:
+    def _map_ips_to_device_keys(self) -> Dict[str, str]:
         """
         Maps each local IP to the device it belongs to, so the Hosts page
         can show the IPs of 1 machine (for example its IPv4 and IPv6) as 1
@@ -9443,7 +9491,7 @@ class RunDataReader:
             if not self._is_capturing_from_interface(analysis):
                 return
             os_interfaces = psutil.net_if_addrs()
-            for interface_name in self._capture_interfaces(analysis):
+            for interface_name in self._get_capture_interface_names(analysis):
                 interface_addresses = os_interfaces.get(
                     interface_name.strip(), []
                 )
@@ -9469,7 +9517,7 @@ class RunDataReader:
         except (AttributeError, OSError, ValueError, redis.RedisError):
             pass
 
-    def _register_device_key(
+    def _register_device_key_sql_function(
         self, connection: sqlite3.Connection, enabled: bool
     ) -> Dict[str, str]:
         """
@@ -9483,10 +9531,10 @@ class RunDataReader:
             enabled: True if this request groups hosts by device.
 
         Returns:
-            dict of IP -> device key (see _device_key_map()), empty when
-            grouping is off.
+            dict of IP -> device key (see _map_ips_to_device_keys()), empty
+            when grouping is off.
         """
-        device_keys = self._device_key_map() if enabled else {}
+        device_keys = self._map_ips_to_device_keys() if enabled else {}
         connection.create_function(
             "device_key",
             1,
@@ -9495,7 +9543,7 @@ class RunDataReader:
         )
         return device_keys
 
-    def _annotate_devices(
+    def _add_device_to_detections(
         self, items: List[Dict[str, Any]], ip_field: str
     ) -> None:
         """
@@ -9508,7 +9556,7 @@ class RunDataReader:
             items: the alerts or evidence of 1 page, changed in place.
             ip_field: name of the field that has the profile IP.
         """
-        device_keys = self._device_key_map()
+        device_keys = self._map_ips_to_device_keys()
         ips_of_device: Dict[str, List[str]] = defaultdict(list)
         for ip, device_key in device_keys.items():
             ips_of_device[device_key].append(ip)
@@ -9546,7 +9594,9 @@ class RunDataReader:
             )
         }
 
-    def _host_latest_event(self, connection: sqlite3.Connection) -> float:
+    def _get_latest_host_event_time(
+        self, connection: sqlite3.Connection
+    ) -> float:
         """
         Returns the time the Hosts page uses as "now" when it filters hosts
         by a time range, like the last hour.
@@ -9569,7 +9619,7 @@ class RunDataReader:
         )
         if is_live_input and not is_viewing_old_data:
             return time.time()
-        self._attach_run_database(connection)
+        self._attach_run_db_to_history(connection)
         latest_event_time = float(
             connection.execute(
                 "SELECT MAX(event_time) FROM flow_index"
@@ -9607,7 +9657,7 @@ class RunDataReader:
     # into NULL after.
     NEVER_SEEN_SQL_TIME = "-1e300"
 
-    def _host_last_seen_expression(
+    def _build_host_last_seen_sql(
         self, connection: sqlite3.Connection, current_network: bool
     ) -> str:
         """
@@ -9633,10 +9683,10 @@ class RunDataReader:
             seen it gives NULL when current_network is True, and
             hs.observed_at when it is False.
         """
-        selected_networks = getattr(self, "_active_network_scope", None)
+        selected_networks = getattr(self, "_active_network_filter", None)
         if selected_networks:
-            self._attach_run_database(connection)
-            selected_networks.materialize_evidence(
+            self._attach_run_db_to_history(connection)
+            selected_networks.save_filtered_evidence_ids(
                 connection, "run_db", "scoped_"
             )
         newest_flow_sql = self._build_newest_flow_time_sql(selected_networks)
@@ -9644,7 +9694,7 @@ class RunDataReader:
         if current_network:
             last_seen_sqls.append(self._register_host_observed_at(connection))
         elif getattr(self, "sqlite_path", None) is not None:
-            self._attach_run_database(connection)
+            self._attach_run_db_to_history(connection)
         last_seen_sqls.extend(
             self._build_newest_detection_time_sqls(connection)
         )
@@ -9666,7 +9716,8 @@ class RunDataReader:
         interface last connected to its network, and we know when that was.
 
         Parameters:
-            selected_networks: the NetworkSelection of this request, or None
+            selected_networks: the SelectedNetworksFilter of this request, or
+            None
                 when no network is selected.
         """
         return bool(
@@ -9683,7 +9734,8 @@ class RunDataReader:
         "hs" row sent or received.
 
         Parameters:
-            selected_networks: the NetworkSelection of this request, or None
+            selected_networks: the SelectedNetworksFilter of this request, or
+            None
                 when no network is selected.
 
         Returns:
@@ -9719,8 +9771,8 @@ class RunDataReader:
             SQL expression that calls the function for the "hs" row and
             gives NEVER_SEEN_SQL_TIME instead of NULL.
         """
-        capture_network = self._current_header_network()
-        last_seen_on_network = read_host_profiles(
+        capture_network = self._get_header_networks()
+        last_seen_on_network = run_read_only_host_profiles_query(
             HostProfileStore.get_last_observation_times,
             getattr(
                 self,
@@ -9770,10 +9822,12 @@ class RunDataReader:
             )
         return newest_detection_sqls
 
-    def _host_activity_times(self, ips: Sequence[str]) -> Dict[str, float]:
+    def _get_last_seen_time_of_ips(
+        self, ips: Sequence[str]
+    ) -> Dict[str, float]:
         """
         Returns the last time each of the given IPs was really seen on the
-        selected network (see _host_last_seen_expression()).
+        selected network (see _build_host_last_seen_sql()).
 
         Parameters:
             ips: IPs of 1 host or 1 device.
@@ -9784,9 +9838,9 @@ class RunDataReader:
         """
         if not ips:
             return {}
-        with self._connect_history() as connection:
-            self._attach_run_database(connection)
-            last_seen_sql = self._host_last_seen_expression(connection, True)
+        with self._connect_to_history_db() as connection:
+            self._attach_run_db_to_history(connection)
+            last_seen_sql = self._build_host_last_seen_sql(connection, True)
             placeholders = ",".join("?" for _ in ips)
             return {
                 str(row["ip"]): float(row["seen"] or 0)
@@ -9817,7 +9871,9 @@ class RunDataReader:
         """
         ips = self._host_ips(ip, query)
         predicate, params = self._ip_predicate(ips)
-        network_start = self._scoped_start(query or {}, None)
+        network_start = self._get_start_time_for_network_filter(
+            query or {}, None
+        )
         if network_start is not None:
             # count only the flows seen since the selected network connected
             predicate += " AND event_time >= ?"
@@ -9825,7 +9881,7 @@ class RunDataReader:
         placeholders = ",".join("?" for _ in ips)
         src_in = f"src_ip IN ({placeholders})"
         dst_in = f"dst_ip IN ({placeholders})"
-        with self._connect_history() as connection:
+        with self._connect_to_history_db() as connection:
             row = connection.execute(
                 "SELECT COUNT(*) AS flows, COALESCE(SUM(bytes), 0) AS bytes, "
                 "COALESCE(SUM(packets), 0) AS packets, "
@@ -9866,7 +9922,7 @@ class RunDataReader:
             }
         )
 
-    def _host_page_loads(
+    def _get_traffic_totals_of_ips(
         self, ips: List[str], network_start: Optional[float] = None
     ) -> Dict[str, Dict[str, Any]]:
         """
@@ -9893,7 +9949,7 @@ class RunDataReader:
         if network_start is not None:
             network_start_filter = " AND event_time >= ?"
             filter_arguments.append(network_start)
-        with self._connect_history() as connection:
+        with self._connect_to_history_db() as connection:
             traffic_rows = connection.execute(
                 "SELECT ip, COUNT(*) AS flows, SUM(bytes) AS bytes, "
                 "SUM(packets) AS packets, "
@@ -9920,7 +9976,7 @@ class RunDataReader:
             ).fetchall()
         return {str(row["ip"]): dict(row) for row in traffic_rows}
 
-    def _host_page_counts(
+    def _count_evidence_and_alerts_of_ips(
         self,
         ips: List[str],
         network_start: Optional[float] = None,
@@ -9940,7 +9996,7 @@ class RunDataReader:
                 selected network limit what is counted, and
                 hide_excluded=1 leaves out whitelisted evidence.
             include_evidence: False to count alerts only, for callers that
-                take the evidence count from _host_finding_stats().
+                take the evidence count from _get_evidence_stats_of_ips().
 
         Returns:
             dict of IP -> {"evidence": count, "alerts": count}. counts that
@@ -9979,8 +10035,8 @@ class RunDataReader:
             connection: connection to the db of the run.
             table: "evidence" or "alerts".
             ips: profile IPs to count for.
-            network_start: see _host_page_counts().
-            query: see _host_page_counts().
+            network_start: see _count_evidence_and_alerts_of_ips().
+            query: see _count_evidence_and_alerts_of_ips().
 
         Returns:
             dict of IP -> number of rows. IPs with no rows are not in it.
@@ -10011,7 +10067,7 @@ class RunDataReader:
         if table == "evidence":
             if self._should_hide_excluded_evidence(query, table_columns):
                 filters_sql += " AND COALESCE(whitelisted, 0)=0"
-            index_hint = self._host_evidence_index_hint(
+            index_hint = self._pick_evidence_index_hint(
                 connection, start is not None
             )
         elif self._table_exists(connection, "alert_reviews"):
@@ -10052,7 +10108,7 @@ class RunDataReader:
             (start, end) unix timestamps in seconds. None means no limit
             on that side.
         """
-        if self._live_clock():
+        if self._is_using_live_clock():
             # the range ends now, no need to look for the newest row
             newest_time = None
         else:
@@ -10060,7 +10116,7 @@ class RunDataReader:
                 f"SELECT MAX({time_expression}) FROM {table}"
             ).fetchone()[0]
         start, end, _ = self._time_bounds(query, newest_time)
-        return self._scoped_start(query, start), end
+        return self._get_start_time_for_network_filter(query, start), end
 
     def _should_hide_excluded_evidence(
         self,
@@ -10082,7 +10138,7 @@ class RunDataReader:
         )
 
     @staticmethod
-    def _host_evidence_index_hint(
+    def _pick_evidence_index_hint(
         connection: sqlite3.Connection,
         has_start_time: bool = False,
         schema: str = "",
@@ -10121,7 +10177,7 @@ class RunDataReader:
             return ""
         return f" INDEXED BY {index_name}"
 
-    def _host_finding_stats(
+    def _get_evidence_stats_of_ips(
         self,
         ips: List[str],
         query: Dict[str, List[str]],
@@ -10171,7 +10227,7 @@ class RunDataReader:
         """
         Reads the evidence stats of the given IPs from the db of the run
         and puts them in evidence_stats. does the work of
-        _host_finding_stats().
+        _get_evidence_stats_of_ips().
 
         Parameters:
             connection: connection to the db of the run.
@@ -10180,9 +10236,9 @@ class RunDataReader:
             evidence_stats: dict of IP -> stats, changed in place. only
                 the IPs that have evidence are changed.
         """
-        selected_networks = getattr(self, "_active_network_scope", None)
+        selected_networks = getattr(self, "_active_network_filter", None)
         if selected_networks:
-            selected_networks.materialize_evidence(connection)
+            selected_networks.save_filtered_evidence_ids(connection)
         evidence_columns = self._get_table_columns(connection, "evidence")
         if "profile_ip" not in evidence_columns:
             return
@@ -10197,7 +10253,7 @@ class RunDataReader:
         else:
             evidence_table = "evidence"
             index_schema = ""
-        index_hint = self._host_evidence_index_hint(
+        index_hint = self._pick_evidence_index_hint(
             connection, start is not None, index_schema
         )
         filters_sql, filter_arguments = self._build_evidence_stats_filters(
@@ -10233,7 +10289,7 @@ class RunDataReader:
         evidence_columns: set[str],
     ) -> tuple[Optional[float], Optional[float]]:
         """
-        Returns the time range that _host_finding_stats() should count
+        Returns the time range that _get_evidence_stats_of_ips() should count
         evidence in. the whole run is used when the request has no range.
 
         Parameters:
@@ -10246,14 +10302,17 @@ class RunDataReader:
             on that side.
         """
         newest_evidence_time = 0
-        if "evidence_time" in evidence_columns and not self._live_clock():
+        if (
+            "evidence_time" in evidence_columns
+            and not self._is_using_live_clock()
+        ):
             newest_evidence_time = connection.execute(
                 "SELECT MAX(evidence_time) FROM evidence"
             ).fetchone()[0]
         start, end, _ = self._time_bounds(
             {"range": ["all"], **query}, newest_evidence_time
         )
-        return self._scoped_start(query, start), end
+        return self._get_start_time_for_network_filter(query, start), end
 
     def _build_evidence_stats_filters(
         self,
@@ -10265,7 +10324,7 @@ class RunDataReader:
     ) -> tuple[str, List[Any]]:
         """
         Builds the SQL filters that choose which evidence
-        _host_finding_stats() counts.
+        _get_evidence_stats_of_ips() counts.
 
         Parameters:
             query: query string values of the request.
@@ -10276,7 +10335,7 @@ class RunDataReader:
                 limit.
             only_selected_networks: True to count only the evidence whose
                 id is in scope_evidence_ids, the temp table that
-                materialize_evidence() fills with the evidence of the
+                save_filtered_evidence_ids() fills with the evidence of the
                 selected networks.
 
         Returns:
@@ -10307,7 +10366,7 @@ class RunDataReader:
     ) -> tuple[str, str]:
         """
         Builds the SQL that reads the score and the threat level of an
-        evidence row for _host_finding_stats().
+        evidence row for _get_evidence_stats_of_ips().
 
         Parameters:
             evidence_columns: column names of the evidence table.
@@ -10335,7 +10394,9 @@ class RunDataReader:
             threat_rank_sql = "-1"
         return score_sql, threat_rank_sql
 
-    def _host_page_identity(self, ips: List[str]) -> Dict[str, Dict[str, Any]]:
+    def _read_identities_of_ips(
+        self, ips: List[str]
+    ) -> Dict[str, Dict[str, Any]]:
         """
         Reads from redis what identifies each host of 1 Hosts page: its
         profile, its DNS names and the TI feeds that have it. uses 2 redis
@@ -10405,7 +10466,7 @@ class RunDataReader:
 
         Returns:
             dict with fields, dns, dns_name, dns_name_source and ti_feeds,
-            see _host_page_identity().
+            see _read_identities_of_ips().
         """
         reverse_dns = ip_info.get("reverse_dns") or ""
         if isinstance(reverse_dns, (list, tuple)):
@@ -10467,11 +10528,13 @@ class RunDataReader:
         alerts_start, alerts_end, _ = self._time_bounds(
             query, newest_alert_time
         )
-        alerts_start = self._scoped_start(query, alerts_start)
+        alerts_start = self._get_start_time_for_network_filter(
+            query, alerts_start
+        )
         alert_time_filter = ""
         if alerts_start is not None:
-            # _scoped_start() gives infinity when no network is connected,
-            # and infinity can't be written in SQL
+            # _get_start_time_for_network_filter() gives infinity when no
+            # network is connected, and infinity can't be written in SQL
             capped_alerts_start = min(alerts_start, 1e300)
             alert_time_filter += (
                 f" AND CAST(a.alert_time AS REAL) >= {capped_alerts_start}"
@@ -10494,7 +10557,7 @@ class RunDataReader:
 
         Parameters:
             connection: connection to the web history db.
-            evidence_stats: what _host_finding_stats() returned. an IP
+            evidence_stats: what _get_evidence_stats_of_ips() returned. an IP
                 that is not in it has 0 evidence, no peak score and
                 threat rank -1.
         """
@@ -10539,7 +10602,7 @@ class RunDataReader:
             ips: IPs of all the hosts that have a snapshot.
             search_text: text of the search box. the names, notes and
                 identities are read only when it is not empty.
-            annotation_networks: see _annotation_networks().
+            annotation_networks: see _get_networks_of_saved_host_names().
 
         Returns:
             dict of IP -> {"status": ..., "labels": [...]} with the review
@@ -10550,19 +10613,19 @@ class RunDataReader:
             "host_profiles_path",
             Path("permanent/host_profiles/hosts.sqlite"),
         )
-        triage = read_host_profiles(
+        triage = run_read_only_host_profiles_query(
             HostProfileStore.get_triage_of_ips, host_profiles_path, ips
         )
         saved_annotations = {}
         saved_identities = {}
         if search_text:
-            saved_annotations = read_host_profiles(
+            saved_annotations = run_read_only_host_profiles_query(
                 HostProfileStore.get_annotations_of_ips,
                 host_profiles_path,
                 ips,
                 annotation_networks,
             )
-            saved_identities = read_host_profiles(
+            saved_identities = run_read_only_host_profiles_query(
                 HostProfileStore.get_identities_of_ips,
                 host_profiles_path,
                 ips,
@@ -10642,19 +10705,19 @@ class RunDataReader:
             "ti_feed_sort", 1, lambda ip: feed_names_of_ip.get(str(ip), "")
         )
 
-    @network_filtered
+    @filter_by_selected_network
     def hosts(self, query: Dict[str, List[str]]) -> Dict[str, Any]:
         """Return one filtered, cursor-bounded historical host page."""
         if self._query_value(query, "device") == "1":
-            return self._devices(query)
+            return self._get_devices_page(query)
         limit = self._limit(query)
         search = self._query_value(query, "search").lower()
         scope = self._query_value(query, "scope")
         threat = self._query_value(query, "threat").lower()
         alerts_only = self._query_value(query, "alerts_only") == "1"
         hide_excluded = self._query_value(query, "hide_excluded") == "1"
-        network_start = self._scoped_start(query, None)
-        annotation_networks = self._annotation_networks(query)
+        network_start = self._get_start_time_for_network_filter(query, None)
+        annotation_networks = self._get_networks_of_saved_host_names(query)
         network_start_sql = (
             str(min(network_start, 1e300)) if network_start is not None else ""
         )
@@ -10670,10 +10733,10 @@ class RunDataReader:
             query, "sort"
         ) in {"threat", "evidence", "peak_score"}
         cursor = self._decode_cursor(self._query_value(query, "cursor"))
-        with self._connect_history() as connection:
+        with self._connect_to_history_db() as connection:
             connection.execute("BEGIN")
-            self._attach_run_database(connection)
-            latest = self._host_latest_event(connection)
+            self._attach_run_db_to_history(connection)
+            latest = self._get_latest_host_event_time(connection)
             full_total = int(
                 connection.execute(
                     "SELECT COUNT(*) AS count FROM host_snapshots"
@@ -10686,7 +10749,7 @@ class RunDataReader:
                 ).fetchall()
             }
             start, end, range_name = self._time_bounds(query, latest)
-            start = self._scoped_start(query, start)
+            start = self._get_start_time_for_network_filter(query, start)
             alert_network_clause = self._build_host_alert_time_filter(
                 connection, query, evidence_columns
             )
@@ -10716,7 +10779,9 @@ class RunDataReader:
                 **query,
             }
             evidence_stats = (
-                self._host_finding_stats(candidate_ips, evidence_stats_query)
+                self._get_evidence_stats_of_ips(
+                    candidate_ips, evidence_stats_query
+                )
                 if needs_stats_before_paging
                 else {}
             )
@@ -10739,7 +10804,7 @@ class RunDataReader:
                 )
                 + ")"
             )
-            last_seen_expression = self._host_last_seen_expression(
+            last_seen_expression = self._build_host_last_seen_sql(
                 connection, network_start is not None
             )
             threat_expression = (
@@ -10800,7 +10865,7 @@ class RunDataReader:
                 # look for the last seen time only of the hosts that were
                 # active in the time range, it is slow to do for all hosts
                 active_hosts_sql = (
-                    self._live_host_candidates(
+                    self._build_live_host_candidates_sql(
                         connection, network_start is not None
                     )
                     .replace(":live_start", repr(min(start, 1e300)))
@@ -10900,7 +10965,7 @@ class RunDataReader:
         page_rows = rows[:limit]
         page_ips = [str(row["ip"]) for row in page_rows]
         if not needs_stats_before_paging:
-            evidence_stats = self._host_finding_stats(
+            evidence_stats = self._get_evidence_stats_of_ips(
                 page_ips, evidence_stats_query
             )
         # with the cache db, what the page needs is read for all its hosts
@@ -10908,16 +10973,16 @@ class RunDataReader:
         has_cache_db = getattr(self, "cache", None) is not None
         if has_cache_db:
             loads = (
-                self._host_page_loads(page_ips, network_start)
+                self._get_traffic_totals_of_ips(page_ips, network_start)
                 if network_start is not None
-                else self._host_page_loads(page_ips)
+                else self._get_traffic_totals_of_ips(page_ips)
             )
-            counts = self._host_page_counts(
+            counts = self._count_evidence_and_alerts_of_ips(
                 page_ips, query=query, include_evidence=False
             )
-            identities = self._host_page_identity(page_ips)
+            identities = self._read_identities_of_ips(page_ips)
         items: List[Dict[str, Any]] = []
-        annotations = read_host_profiles(
+        annotations = run_read_only_host_profiles_query(
             HostProfileStore.get_annotations_of_ips,
             getattr(
                 self,
@@ -10961,10 +11026,10 @@ class RunDataReader:
             host["last_seen"] = float(row["activity_time"] or 0)
             if "threat_level" in evidence_columns:
                 threat_rank = evidence_stats[ip]["threat_rank"]
-                host["has_findings"] = threat_rank >= 0
+                host["has_evidence"] = threat_rank >= 0
                 host["max_threat_level"] = (
                     self._threat_from_rank(threat_rank)
-                    if host["has_findings"]
+                    if host["has_evidence"]
                     else ""
                 )
             host["user_status"] = triage.get(ip, {}).get("status", "")
@@ -11028,7 +11093,9 @@ class RunDataReader:
                     host["evidence_count"] = self._profile_evidence_count(ip)
                     host["alert_count"] = self._profile_alert_count(ip)
                 else:
-                    counts_in_range = self._host_page_counts([ip], query=query)
+                    counts_in_range = self._count_evidence_and_alerts_of_ips(
+                        [ip], query=query
+                    )
                     host["evidence_count"] = counts_in_range[ip]["evidence"]
                     host["alert_count"] = counts_in_range[ip]["alerts"]
             annotation = annotations.get(ip, {})
@@ -11078,7 +11145,7 @@ class RunDataReader:
         "labels",
     )
 
-    def _devices(self, query: Dict[str, List[str]]) -> Dict[str, Any]:
+    def _get_devices_page(self, query: Dict[str, List[str]]) -> Dict[str, Any]:
         """
         Returns 1 page of the Hosts page when the hosts are grouped by
         device (device=1): the local IPs that have the same MAC are shown
@@ -11106,13 +11173,13 @@ class RunDataReader:
                     were used.
                 view: always "device".
         """
-        device_keys = self._device_key_map()
-        network_start = self._scoped_start(query, None)
-        annotation_networks = self._annotation_networks(query)
+        device_keys = self._map_ips_to_device_keys()
+        network_start = self._get_start_time_for_network_filter(query, None)
+        annotation_networks = self._get_networks_of_saved_host_names(query)
         snapshot_rows, full_total, latest_event_time = (
             self._read_device_snapshots(query, device_keys, network_start)
         )
-        triage = read_host_profiles(
+        triage = run_read_only_host_profiles_query(
             HostProfileStore.get_triage_of_ips,
             getattr(
                 self,
@@ -11175,7 +11242,8 @@ class RunDataReader:
 
         Parameters:
             query: query string values of the request.
-            device_keys: dict of IP -> device key, see _device_key_map().
+            device_keys: dict of IP -> device key, see
+            _map_ips_to_device_keys().
             network_start: unix timestamp of when the selected network was
                 connected, None when no network is selected.
 
@@ -11188,9 +11256,9 @@ class RunDataReader:
                     out.
                 full_total: number of devices in the history db, before
                     any filter.
-                latest_event_time: see _host_latest_event().
+                latest_event_time: see _get_latest_host_event_time().
         """
-        with self._connect_history() as connection:
+        with self._connect_to_history_db() as connection:
             full_total = len(
                 {
                     device_keys.get(str(row[0]), str(row[0]))
@@ -11199,19 +11267,21 @@ class RunDataReader:
                     )
                 }
             )
-            latest_event_time = self._host_latest_event(connection)
+            latest_event_time = self._get_latest_host_event_time(connection)
             range_start, _, _ = self._time_bounds(query, latest_event_time)
-            earliest_last_seen = self._scoped_start(query, range_start)
+            earliest_last_seen = self._get_start_time_for_network_filter(
+                query, range_start
+            )
             is_network_selected = network_start is not None
             if is_network_selected:
-                self._attach_run_database(connection)
-            last_seen_sql = self._host_last_seen_expression(
+                self._attach_run_db_to_history(connection)
+            last_seen_sql = self._build_host_last_seen_sql(
                 connection, is_network_selected
             )
             if earliest_last_seen is not None:
                 # look only at the hosts that were active since then, the
                 # last seen time is slow to compute for all the hosts
-                active_hosts_sql = self._live_host_candidates(
+                active_hosts_sql = self._build_live_host_candidates_sql(
                     connection, is_network_selected
                 )
                 snapshot_rows = connection.execute(
@@ -11243,10 +11313,11 @@ class RunDataReader:
 
         Parameters:
             snapshot_rows: rows returned by _read_device_snapshots().
-            device_keys: dict of IP -> device key, see _device_key_map().
+            device_keys: dict of IP -> device key, see
+            _map_ips_to_device_keys().
             query: query string values of the request, "search" and
                 "scope" are used.
-            annotation_networks: see _annotation_networks().
+            annotation_networks: see _get_networks_of_saved_host_names().
             triage: dict of IP -> the review status and labels that the
                 user gave the host.
 
@@ -11301,9 +11372,10 @@ class RunDataReader:
 
         Parameters:
             snapshot_of_ip: dict of IP -> snapshot of the host as a dict.
-            device_keys: dict of IP -> device key, see _device_key_map().
+            device_keys: dict of IP -> device key, see
+            _map_ips_to_device_keys().
             search_text: lowercase text of the search box, may be empty.
-            annotation_networks: see _annotation_networks().
+            annotation_networks: see _get_networks_of_saved_host_names().
             triage: dict of IP -> the review status and labels that the
                 user gave the host.
 
@@ -11316,7 +11388,7 @@ class RunDataReader:
             "host_profiles_path",
             Path("permanent/host_profiles/hosts.sqlite"),
         )
-        saved_annotations = read_host_profiles(
+        saved_annotations = run_read_only_host_profiles_query(
             HostProfileStore.get_annotations_of_ips,
             host_profiles_path,
             ips,
@@ -11324,7 +11396,7 @@ class RunDataReader:
         )
         if not search_text:
             return set()
-        saved_identities = read_host_profiles(
+        saved_identities = run_read_only_host_profiles_query(
             HostProfileStore.get_identities_of_ips,
             host_profiles_path,
             ips,
@@ -11415,7 +11487,7 @@ class RunDataReader:
         loads, counts = self._read_traffic_and_counts_in_batches(
             ips, query, network_start, not has_time_range
         )
-        evidence_stats = self._host_finding_stats(ips, query)
+        evidence_stats = self._get_evidence_stats_of_ips(ips, query)
         has_threat_level_column = self._has_evidence_threat_level_column()
         stats_of_ip: Dict[str, Dict[str, Any]] = {}
         for ip in ips:
@@ -11466,19 +11538,22 @@ class RunDataReader:
             include_evidence: False to count alerts only.
 
         Returns:
-            (loads, counts). loads is what _host_page_loads() returns and
-            counts is what _host_page_counts() returns, for all the IPs.
+            (loads, counts). loads is what _get_traffic_totals_of_ips() returns
+            and counts is what _count_evidence_and_alerts_of_ips() returns, for
+            all the IPs.
         """
         loads: Dict[str, Dict[str, Any]] = {}
         counts: Dict[str, Dict[str, int]] = {}
         for offset in range(0, len(ips), 300):
             ips_batch = ips[offset : offset + 300]
             if network_start is not None:
-                loads.update(self._host_page_loads(ips_batch, network_start))
+                loads.update(
+                    self._get_traffic_totals_of_ips(ips_batch, network_start)
+                )
             else:
-                loads.update(self._host_page_loads(ips_batch))
+                loads.update(self._get_traffic_totals_of_ips(ips_batch))
             counts.update(
-                self._host_page_counts(
+                self._count_evidence_and_alerts_of_ips(
                     ips_batch,
                     query=query,
                     include_evidence=include_evidence,
@@ -11518,7 +11593,8 @@ class RunDataReader:
             snapshot_rows: rows of the hosts to group, with ip and
                 observed_at (the last time the host was seen).
             snapshot_of_ip: dict of IP -> snapshot of the host as a dict.
-            device_keys: dict of IP -> device key, see _device_key_map().
+            device_keys: dict of IP -> device key, see
+            _map_ips_to_device_keys().
             stats_of_ip: see _read_stats_of_device_ips().
             triage: dict of IP -> the review status and labels that the
                 user gave the host.
@@ -11599,7 +11675,7 @@ class RunDataReader:
         if network_start is not None:
             network_start_filter = " AND event_time >= ?"
             network_start_arguments = [network_start]
-        with self._connect_history() as connection:
+        with self._connect_to_history_db() as connection:
             for device in devices.values():
                 device_ips = [member[0] for member in device["members"]]
                 if len(device_ips) < 2:
@@ -11630,7 +11706,7 @@ class RunDataReader:
         Parameters:
             devices: device dicts made by _group_hosts_by_device().
             query: query string values of the request.
-            latest_event_time: see _host_latest_event().
+            latest_event_time: see _get_latest_host_event_time().
             network_start: unix timestamp of when the selected network was
                 connected, None when no network is selected.
 
@@ -11639,7 +11715,7 @@ class RunDataReader:
             time range that was used, like "live" or "all".
         """
         start, end, range_name = self._time_bounds(query, latest_event_time)
-        start = self._scoped_start(query, start)
+        start = self._get_start_time_for_network_filter(query, start)
         # the "all" range has no end, unless a network is selected
         has_end_time = range_name != "all" or network_start is not None
         threat_filter = self._query_value(query, "threat").lower()
@@ -11849,7 +11925,7 @@ class RunDataReader:
             page_devices: device dicts of the page, see
                 _group_hosts_by_device().
             query: query string values of the request.
-            annotation_networks: see _annotation_networks().
+            annotation_networks: see _get_networks_of_saved_host_names().
 
         Returns:
             list with 1 host dict per device, see _build_device_item().
@@ -11859,7 +11935,7 @@ class RunDataReader:
         page_ips = [
             ip for device in page_devices for ip, _, _ in device["members"]
         ]
-        annotations = read_host_profiles(
+        annotations = run_read_only_host_profiles_query(
             HostProfileStore.get_annotations_of_ips,
             getattr(
                 self,
@@ -11871,7 +11947,7 @@ class RunDataReader:
         )
         identities = {}
         if getattr(self, "cache", None):
-            identities = self._host_page_identity(page_ips)
+            identities = self._read_identities_of_ips(page_ips)
         items = [
             self._build_device_item(device, annotations, identities)
             for device in page_devices
@@ -11894,7 +11970,7 @@ class RunDataReader:
         Parameters:
             device: device dict made by _group_hosts_by_device().
             annotations: dict of IP -> name and note the user gave it.
-            identities: see _host_page_identity().
+            identities: see _read_identities_of_ips().
 
         Returns:
             the snapshot of the last seen IP of the device as a dict, plus
@@ -11923,7 +11999,7 @@ class RunDataReader:
                 "alert_count": device["alerts"],
                 "evidence_count": device["evidence"],
                 "max_threat_level": max_threat_level,
-                "has_findings": has_evidence,
+                "has_evidence": has_evidence,
                 "user_status": device["user_status"],
                 "user_labels": device["user_labels"],
                 "load": {
@@ -11973,7 +12049,7 @@ class RunDataReader:
                         "SELECT COUNT(*) AS count FROM alerts "
                         f"WHERE ip_alerted IN ({placeholders}) AND "
                         # alerts that the user resolved are not counted
-                        + self._review_clause(
+                        + self._build_review_filter_sql(
                             connection, "alert", "open", "alerts"
                         ),
                         ips,
@@ -11982,7 +12058,7 @@ class RunDataReader:
         except sqlite3.Error:
             return 0
 
-    def threat_intelligence(self) -> Dict[str, Any]:
+    def get_threat_intelligence_status(self) -> Dict[str, Any]:
         """
         Returns what the Threat Intelligence page shows: the state of each
         TI feed and local TI file, and how many IoCs of each type slips
@@ -12280,7 +12356,7 @@ class RunDataReader:
             "ti_feeds": ti_feeds,
         }
 
-    def _network_context_at(
+    def _find_network_of_ip_at(
         self,
         host_profiles_path: Path,
         ip: str,
@@ -12314,7 +12390,7 @@ class RunDataReader:
             dict with network_id, network_name (the name the user gave it,
             can be "") and network_label (the text to show).
         """
-        network_in_profiles_db = read_host_profiles(
+        network_in_profiles_db = run_read_only_host_profiles_query(
             HostProfileStore.get_network_of_observation,
             host_profiles_path,
             ip,
@@ -12425,7 +12501,7 @@ class RunDataReader:
                 continue
         return False
 
-    def _annotate_detection_networks(
+    def _add_network_to_detections(
         self,
         items: List[Dict[str, Any]],
         ip_field: str,
@@ -12438,7 +12514,7 @@ class RunDataReader:
 
         When the user selected 1 network, all the records get that
         network. otherwise the network is found from the IP and the time
-        of each record, see _network_context_at().
+        of each record, see _find_network_of_ip_at().
 
         Parameters:
             items: alerts or evidence that are sent to the web interface,
@@ -12457,8 +12533,8 @@ class RunDataReader:
             Path("permanent") / "host_profiles" / "hosts.sqlite",
         )
         states_of_interface = self._read_network_states_of_interfaces()
-        run_name = self._network_run_name() if states_of_interface else ""
-        network_names = read_host_profiles(
+        run_name = self._get_network_run_name() if states_of_interface else ""
+        network_names = run_read_only_host_profiles_query(
             HostProfileStore.get_network_names,
             host_profiles_path,
             (
@@ -12479,7 +12555,7 @@ class RunDataReader:
                 )
                 continue
             ip = str(detection.get(ip_field) or "")
-            network = self._network_context_at(
+            network = self._find_network_of_ip_at(
                 host_profiles_path,
                 ip,
                 detection.get(time_field) or 0,
@@ -12488,7 +12564,7 @@ class RunDataReader:
                 run_name,
             )
             if start_field and detection.get(start_field):
-                first_network = self._network_context_at(
+                first_network = self._find_network_of_ip_at(
                     host_profiles_path,
                     ip,
                     detection[start_field],
@@ -12544,7 +12620,7 @@ class RunDataReader:
         request, or None when no network, all the networks or several
         networks are selected.
         """
-        selected_networks = getattr(self, "_active_network_scope", None)
+        selected_networks = getattr(self, "_active_network_filter", None)
         if not selected_networks:
             return None
         if selected_networks.network_id in {"all", "multiple", "unavailable"}:
@@ -12583,7 +12659,7 @@ class RunDataReader:
             "network_label": "Multiple networks",
         }
 
-    def _current_network_profile_first(
+    def _sort_current_network_profile_first(
         self, ip: str, profiles: List[Dict[str, Any]]
     ) -> List[Dict[str, Any]]:
         """
@@ -12608,7 +12684,7 @@ class RunDataReader:
         except ValueError:
             return profiles
         current_network_ids = set()
-        run_name = self._network_run_name()
+        run_name = self._get_network_run_name()
         saved_network_states = self.redis.hgetall("network_states")
         for network_state_json in saved_network_states.values():
             network_state = self._loads(network_state_json, {})
@@ -12635,7 +12711,7 @@ class RunDataReader:
             not in current_network_ids,
         )
 
-    def _host_annotation_profile(
+    def _build_placeholder_host_profile(
         self, ip: str, host: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """
@@ -12667,7 +12743,7 @@ class RunDataReader:
             return {}
         run_name = ""
         if getattr(self, "redis", None):
-            run_name = self._network_run_name()
+            run_name = self._get_network_run_name()
         run_name = run_name or str(getattr(self, "output_dir", ""))
         is_public_ip = ipaddress.ip_address(ip).is_global
         if not is_public_ip and not run_name:
@@ -12709,7 +12785,7 @@ class RunDataReader:
             return
         if not self._is_capturing_from_interface(analysis):
             return
-        for interface in self._capture_interfaces(analysis):
+        for interface in self._get_capture_interface_names(analysis):
             interface = interface.strip()
             if not interface:
                 continue
@@ -12734,12 +12810,14 @@ class RunDataReader:
                 host["mac"] = interface_mac
                 host["mac_source"] = f"Monitored interface {interface}"
 
-    @network_filtered
+    @filter_by_selected_network
     def host(
         self, ip: str, query: Optional[Dict[str, List[str]]] = None
     ) -> Dict[str, Any]:
         """Return complete bounded context for one current or historical host."""
-        network_start = self._scoped_start(query or {}, None)
+        network_start = self._get_start_time_for_network_filter(
+            query or {}, None
+        )
         host = self._live_host(ip)
         if not host.get("observed_at") and not host.get("live"):
             raise KeyError(ip)
@@ -12747,11 +12825,11 @@ class RunDataReader:
         host_ips = self._host_ips(ip, query)
         host["all_ips"] = host_ips
         if self._query_value(query or {}, "device") == "1":
-            host["device_id"] = self._device_key_map().get(ip, ip)
+            host["device_id"] = self._map_ips_to_device_keys().get(ip, ip)
             host["device_ips"] = host_ips
         host["load"] = self._host_load(ip, query)
         host["ti"] = self._ti_for_ip(ip)
-        host["permanent_profiles"] = read_host_profiles(
+        host["permanent_profiles"] = run_read_only_host_profiles_query(
             HostProfileStore.get_host_profiles,
             getattr(
                 self,
@@ -12760,14 +12838,16 @@ class RunDataReader:
             ),
             ip,
         )
-        host["permanent_profiles"] = self._current_network_profile_first(
+        host["permanent_profiles"] = self._sort_current_network_profile_first(
             ip, host["permanent_profiles"]
         )
         if network_start is not None:
             # a network is selected: keep only the profiles of that network
             # and say if the host was seen on it
-            capture_network = self._current_header_network()
-            network_ids = set(self._annotation_networks(query or {}))
+            capture_network = self._get_header_networks()
+            network_ids = set(
+                self._get_networks_of_saved_host_names(query or {})
+            )
             if ipaddress.ip_address(ip).is_global:
                 network_ids.add("public")
             host["current_network_profiles"] = [
@@ -12776,7 +12856,7 @@ class RunDataReader:
                 if profile.get("network_id") in network_ids
                 and float(profile.get("last_seen") or 0) >= network_start
             ]
-            last_seen_times = self._host_activity_times(host_ips)
+            last_seen_times = self._get_last_seen_time_of_ips(host_ips)
             host["last_seen"] = max(last_seen_times.values(), default=0)
             host["seen_on_current_network"] = (
                 host["last_seen"] > 0 and host["last_seen"] >= network_start
@@ -12785,7 +12865,7 @@ class RunDataReader:
         host["annotation_profile"] = (
             {}
             if host["permanent_profiles"]
-            else self._host_annotation_profile(ip, host)
+            else self._build_placeholder_host_profile(ip, host)
         )
         identity_profiles = host.get(
             "current_network_profiles", host["permanent_profiles"]
@@ -12815,7 +12895,7 @@ class RunDataReader:
                 )
         self._restore_host_identities([host], query or {})
         self._use_mac_of_own_interface(host, ip)
-        triage = read_host_profiles(
+        triage = run_read_only_host_profiles_query(
             HostProfileStore.get_triage_of_profiles,
             getattr(
                 self,
@@ -12865,7 +12945,9 @@ class RunDataReader:
         # the IPs of the host (several when it is shown as a device)
         evidence_stats_query = {"range": ["all"], **(query or {})}
         stats_of_host_ips = list(
-            self._host_finding_stats(host_ips, evidence_stats_query).values()
+            self._get_evidence_stats_of_ips(
+                host_ips, evidence_stats_query
+            ).values()
         )
         host["evidence_count"] = sum(
             ip_stats["evidence"] for ip_stats in stats_of_host_ips
@@ -12880,17 +12962,17 @@ class RunDataReader:
             (ip_stats["threat_rank"] for ip_stats in stats_of_host_ips),
             default=-1,
         )
-        host["has_findings"] = threat_rank >= 0
+        host["has_evidence"] = threat_rank >= 0
         host["max_threat_level"] = (
             self._threat_from_rank(threat_rank) if threat_rank >= 0 else ""
         )
-        host["findings_range"] = self._query_value(
+        host["evidence_range"] = self._query_value(
             evidence_stats_query, "range", "all"
         )
         host["mac_address_type"] = classify_mac(host.get("mac"))
         return host
 
-    @network_filtered
+    @filter_by_selected_network
     def evidence_for_host(
         self, ip: str, query: Dict[str, List[str]]
     ) -> Dict[str, Any]:
@@ -12965,7 +13047,7 @@ class RunDataReader:
             for threat_row in threat_rows
         }
 
-    @network_filtered
+    @filter_by_selected_network
     def flows_for_host(
         self, ip: str, query: Dict[str, List[str]]
     ) -> Dict[str, Any]:
@@ -13011,13 +13093,13 @@ class RunDataReader:
             return dst if src in host_ips else src
 
         predicate, params = self._ip_predicate(ips)
-        with self._connect_history() as history:
+        with self._connect_to_history_db() as history:
             latest_row = history.execute(
                 "SELECT MAX(event_time) AS latest FROM flow_index"
             ).fetchone()
         latest = float(latest_row["latest"] or 0)
         start, end, range_name = self._time_bounds(query, latest)
-        start = self._scoped_start(query, start)
+        start = self._get_start_time_for_network_filter(query, start)
         clauses = [predicate]
         if start is not None:
             clauses.append("event_time >= ?")
@@ -13025,7 +13107,7 @@ class RunDataReader:
         if end is not None:
             clauses.append("event_time <= ?")
             params.append(end)
-        with self._connect_history() as history:
+        with self._connect_to_history_db() as history:
             history.create_function(
                 "flow_direction_sort", 2, get_flow_direction
             )
@@ -13039,7 +13121,7 @@ class RunDataReader:
             sorts_by_raw_flow = requested_sort in raw_flow_sort_columns
             needs_threat = requested_sort == "threat" or bool(threat_filter)
             if hide_excluded or sorts_by_raw_flow or needs_threat:
-                self._attach_run_database(history)
+                self._attach_run_db_to_history(history)
             evidence_has_threat_level = False
             skip_whitelisted_sql = ""
             if needs_threat:
@@ -13231,7 +13313,7 @@ class RunDataReader:
             "host_ips": ips,
         }
 
-    @network_filtered
+    @filter_by_selected_network
     def traffic_summary(
         self, ip: str, query: Dict[str, List[str]]
     ) -> Dict[str, Any]:
@@ -13243,13 +13325,13 @@ class RunDataReader:
         max_points = max(10, min(max_points, MAX_CHART_POINTS))
         ips = self._host_ips(ip, query)
         predicate, params = self._ip_predicate(ips)
-        with self._connect_history() as connection:
+        with self._connect_to_history_db() as connection:
             latest_row = connection.execute(
                 "SELECT MAX(event_time) AS latest FROM flow_index"
             ).fetchone()
         latest = float(latest_row["latest"] or 0)
         start, end, range_name = self._time_bounds(query, latest)
-        start = self._scoped_start(query, start)
+        start = self._get_start_time_for_network_filter(query, start)
         clauses = [predicate]
         if start is not None:
             clauses.append("event_time >= ?")
@@ -13258,7 +13340,7 @@ class RunDataReader:
             clauses.append("event_time <= ?")
             params.append(end)
         where = " AND ".join(clauses)
-        with self._connect_history() as connection:
+        with self._connect_to_history_db() as connection:
             bounds = connection.execute(
                 f"SELECT MIN(event_time) AS first, MAX(event_time) AS last "
                 f"FROM flow_index WHERE {where}",
@@ -13311,7 +13393,7 @@ class RunDataReader:
             "host_ips": ips,
         }
 
-    @network_filtered
+    @filter_by_selected_network
     def score_history(
         self, ip: str, query: Dict[str, List[str]]
     ) -> Dict[str, Any]:
@@ -13348,11 +13430,13 @@ class RunDataReader:
                 ).fetchall()
             }
             latest_row = {
-                "latest": self._latest_detection_time(connection, "evidence")
+                "latest": self._get_newest_detection_time(
+                    connection, "evidence"
+                )
             }
             latest = float(latest_row["latest"] or 0)
             start, end, range_name = self._time_bounds(query, latest)
-            start = self._scoped_start(query, start)
+            start = self._get_start_time_for_network_filter(query, start)
             clauses = [f"profile_ip IN ({placeholders})"]
             params: List[Any] = list(ips)
             hide_excluded = self._query_value(query, "hide_excluded") == "1"
@@ -13428,7 +13512,9 @@ class RunDataReader:
         if network_filter in {"current", "connection"} and current_in_range:
             # only draw the current score if the host was active since the
             # current network started
-            last_activity_time = self._host_activity_times(ips).get(ip, 0)
+            last_activity_time = self._get_last_seen_time_of_ips(ips).get(
+                ip, 0
+            )
             current_in_range = last_activity_time >= (start or float("inf"))
         if current_host.get("live") and current_in_range:
             self._attach_current_host_scores([current_host])
@@ -13499,7 +13585,7 @@ class RunDataReader:
         except ValueError:
             max_points = 600
         max_points = max(10, min(max_points, MAX_CHART_POINTS))
-        with self._connect_history() as connection:
+        with self._connect_to_history_db() as connection:
             if start is None:
                 first_rows = [
                     connection.execute(
@@ -13733,7 +13819,7 @@ class RunDataReader:
         """
         return {"items": self._run_metadata(), "updated_at": time.time()}
 
-    def _log_scope(
+    def _build_log_time_filter_sql(
         self,
         requested_logs: str = "current",
         analysis: Optional[Dict[str, Any]] = None,
@@ -13862,8 +13948,10 @@ class RunDataReader:
         """
         query = query or {}
         requested_logs = query.get("scope", ["current"])[0]
-        where, parameters, run_start, run_end = self._log_scope(requested_logs)
-        with self._connect_history() as history:
+        where, parameters, run_start, run_end = (
+            self._build_log_time_filter_sql(requested_logs)
+        )
+        with self._connect_to_history_db() as history:
             history.create_function("log_level", 3, self._get_log_level)
             _, sort_expression, direction = self._sort_spec(
                 query,
@@ -13961,7 +14049,7 @@ class RunDataReader:
         return ips_by_version
 
     @staticmethod
-    def _current_network_states(
+    def _refresh_outdated_network_states(
         analysis: Dict[str, str],
         saved_states: List[Dict[str, Any]],
         host_addresses: Dict[str, List[str]],
@@ -14027,7 +14115,7 @@ class RunDataReader:
             network_states.append(fresh_state)
         return network_states
 
-    def _network_run_name(self) -> str:
+    def _get_network_run_name(self) -> str:
         """
         Returns the name that identifies this run of slips. It is built the
         same way the host profiles module builds it, so both give the same
@@ -14042,7 +14130,7 @@ class RunDataReader:
             return ""
         return f"{self.output_dir}:{main_pid}"
 
-    def _named_network_states(
+    def _add_names_to_network_states(
         self, states: List[Dict[str, Any]]
     ) -> List[Dict[str, Any]]:
         """
@@ -14062,7 +14150,7 @@ class RunDataReader:
         """
         if not states:
             return []
-        run_name = self._network_run_name()
+        run_name = self._get_network_run_name()
         named_states = [
             {
                 **state,
@@ -14072,7 +14160,7 @@ class RunDataReader:
             }
             for state in states
         ]
-        names_by_network_id = read_host_profiles(
+        names_by_network_id = run_read_only_host_profiles_query(
             HostProfileStore.get_network_names,
             getattr(
                 self,
@@ -14113,9 +14201,9 @@ class RunDataReader:
         """
         if not isinstance(interface, str) or not isinstance(network_id, str):
             raise ValueError("Network name request must contain text values")
-        name = self._validated_network_name(name)
+        name = self._validate_network_name(name)
         analysis = self.redis.hgetall("analysis")
-        monitored_interfaces = self._capture_interfaces(analysis)
+        monitored_interfaces = self._get_capture_interface_names(analysis)
         is_capturing = self._is_capturing_from_interface(analysis)
         if not is_capturing or interface not in monitored_interfaces:
             raise ValueError("Select a currently monitored interface")
@@ -14124,7 +14212,7 @@ class RunDataReader:
         )
         if not current_state.get("connected"):
             raise ValueError("The selected interface is disconnected")
-        run_name = self._network_run_name()
+        run_name = self._get_network_run_name()
         current_network_id = HostProfileStore.build_network_id(
             current_state, run_name
         )
@@ -14174,7 +14262,7 @@ class RunDataReader:
         return saved_gateway_mac == current_gateway_mac
 
     @staticmethod
-    def _validated_network_name(name: str) -> str:
+    def _validate_network_name(name: str) -> str:
         """
         Checks a network name typed by the user before we save it.
 
@@ -14219,8 +14307,8 @@ class RunDataReader:
         """
         if not isinstance(ip, str) or not isinstance(network_id, str):
             raise ValueError("Select a visible host network profile")
-        name = self._validated_network_name(name)
-        host_was_seen_on_network = read_host_profiles(
+        name = self._validate_network_name(name)
+        host_was_seen_on_network = run_read_only_host_profiles_query(
             HostProfileStore.has_network_profile,
             self.host_profiles_path,
             ip,
@@ -14427,13 +14515,13 @@ class RunDataReader:
         Raises ValueError if this run did not see the host, or the host
         does not belong to the given network.
         """
-        run_profile = self._host_annotation_profile(ip)
+        run_profile = self._build_placeholder_host_profile(ip)
         if not run_profile or run_profile["network_id"] != network_id:
             raise ValueError("The selected host profile is unavailable")
         store.run_name = network_id.removeprefix("run:")
         store._save_host_facts(ip, "", run_profile["last_seen"], [])
 
-    def _overview_evidence_total(
+    def _count_overview_evidence(
         self, connection: sqlite3.Connection, start: Optional[float]
     ) -> int:
         """
@@ -14456,7 +14544,7 @@ class RunDataReader:
         """
         if not self._table_exists(connection, "evidence"):
             return 0
-        selected_networks = getattr(self, "_active_network_scope", None)
+        selected_networks = getattr(self, "_active_network_filter", None)
         if selected_networks is None and start is None:
             return count_active_detection_records(connection, "evidence")
         # the device and inode are in the key so a count of an older
@@ -14494,7 +14582,7 @@ class RunDataReader:
                 del count_cache[next(iter(count_cache))]
             return evidence_count
 
-    def _current_run_resources(
+    def _get_current_run_resources(
         self, metadata: Dict[str, str], now: float, connected: bool
     ) -> Optional[Dict[str, Any]]:
         """
@@ -14536,7 +14624,7 @@ class RunDataReader:
             return None
         return resources
 
-    @network_filtered
+    @filter_by_selected_network
     def overview(
         self, query: Optional[Dict[str, List[str]]] = None
     ) -> Dict[str, Any]:
@@ -14551,7 +14639,7 @@ class RunDataReader:
                     connection.execute(
                         "SELECT COUNT(*) AS count "
                         "FROM main.alerts AS alerts WHERE "
-                        + self._review_clause(
+                        + self._build_review_filter_sql(
                             connection, "alert", "open", "alerts"
                         ),
                     ).fetchone()["count"]
@@ -14569,8 +14657,8 @@ class RunDataReader:
         except (TypeError, ValueError, redis.RedisError):
             redis_evidence_count = 0
         evidence_count = durable_evidence or redis_evidence_count
-        with self._connect_history() as history:
-            log_where, log_parameters, _, _ = self._log_scope(
+        with self._connect_to_history_db() as history:
+            log_where, log_parameters, _, _ = self._build_log_time_filter_sql(
                 analysis=analysis
             )
             error_rows = history.execute(
@@ -14649,10 +14737,10 @@ class RunDataReader:
         )
         firewall = self._firewall_overview()
         host_addresses = self._interface_addresses(
-            ",".join(self._capture_interfaces(analysis))
+            ",".join(self._get_capture_interface_names(analysis))
             or str(run_metadata.get("File", ""))
         )
-        capture_interfaces = self._capture_interfaces(analysis)
+        capture_interfaces = self._get_capture_interface_names(analysis)
         analysis = dict(analysis)
         if capture_interfaces:
             analysis["interface"] = ",".join(capture_interfaces)
@@ -14673,8 +14761,8 @@ class RunDataReader:
                     self._loads(state_json, {})
                     for state_json in states_in_redis.values()
                 ]
-        current_network_states = self._named_network_states(
-            self._current_network_states(
+        current_network_states = self._add_names_to_network_states(
+            self._refresh_outdated_network_states(
                 analysis, saved_network_states, host_addresses
             )
         )
@@ -14685,7 +14773,7 @@ class RunDataReader:
             score_field = "accumulated_threat_level"
             if getattr(self, "score_mode", "ratl") == "ratl":
                 score_field = "accumulated_ratl"
-            with self._connect_history() as history:
+            with self._connect_to_history_db() as history:
                 top_host = history.execute(
                     "SELECT ip, CAST(json_extract(data, ?) AS REAL) AS score "
                     "FROM host_snapshots ORDER BY score DESC LIMIT 1",
@@ -14735,7 +14823,7 @@ class RunDataReader:
                 ),
             },
             "system": {
-                "run_resources": self._current_run_resources(
+                "run_resources": self._get_current_run_resources(
                     metadata, now, backend_status["connected"]
                 ),
                 "cpu_percent": psutil.cpu_percent(interval=None),
@@ -14772,7 +14860,7 @@ class RunDataReader:
             "updated_at": now,
         }
 
-    @network_filtered
+    @filter_by_selected_network
     def overview_evidence_counts(
         self, query: Optional[Dict[str, List[str]]] = None
     ) -> Dict[str, Any]:
@@ -14782,7 +14870,9 @@ class RunDataReader:
             Exact overall and per-module evidence counts from durable storage,
             or from the retained Redis compatibility data when necessary.
         """
-        network_start = self._scoped_start(query or {}, None)
+        network_start = self._get_start_time_for_network_filter(
+            query or {}, None
+        )
         time_filter_sql = ""
         time_filter_values: tuple = ()
         if network_start is not None:
@@ -15612,7 +15702,7 @@ class RunDataReader:
             return False
         return connection.get("connected") is True
 
-    def _legacy_connected_p2p_peers(
+    def _get_connected_peers_of_old_pigeon(
         self, peer_info: Dict[str, Dict[str, Any]]
     ) -> set[str]:
         """
@@ -15656,7 +15746,7 @@ class RunDataReader:
         return active_peers
 
     @staticmethod
-    def _usable_peer_ip(value: Any) -> bool:
+    def _is_usable_peer_ip(value: Any) -> bool:
         """
         Returns True if the given value is an ip that a remote peer can
         really have. Loopback, unspecified (0.0.0.0) and multicast ips are
@@ -15675,7 +15765,7 @@ class RunDataReader:
         return not peer_ip.is_multicast
 
     @staticmethod
-    def _p2p_history_peers(
+    def _get_peers_in_p2p_table(
         connection: sqlite3.Connection, table: str
     ) -> List[str]:
         """
@@ -15705,7 +15795,7 @@ class RunDataReader:
         )
         return [str(peer_row[0]) for peer_row in peer_rows if peer_row[0]]
 
-    def _p2p_metric_history(
+    def _get_p2p_metric_history(
         self,
         connection: sqlite3.Connection,
         table: str,
@@ -15741,7 +15831,7 @@ class RunDataReader:
         }
         if (table, metric) not in supported_metrics:
             raise ValueError("Unsupported peer metric")
-        peers = self._p2p_history_peers(connection, table)
+        peers = self._get_peers_in_p2p_table(connection, table)
         latest = self._get_latest_p2p_metric_of_peers(
             connection, table, metric, peers
         )
@@ -15882,7 +15972,7 @@ class RunDataReader:
             picked_rows.append(last_row)
         return picked_rows
 
-    def _p2p_calculated_trust_history(
+    def _get_p2p_calculated_trust_history(
         self, path: Path, query: Dict[str, List[str]]
     ) -> List[Dict[str, Any]]:
         """
@@ -15904,13 +15994,13 @@ class RunDataReader:
             with sqlite3.connect(
                 f"file:{path}?mode=ro", uri=True, timeout=5
             ) as connection:
-                return self._p2p_metric_history(
+                return self._get_p2p_metric_history(
                     connection, "peer_trust_history", "trust", query
                 )[0]
         except sqlite3.Error:
             return []
 
-    def _scoped_p2p_events(
+    def _filter_p2p_records_by_selected_networks(
         self, items: List[Dict[str, Any]]
     ) -> List[Dict[str, Any]]:
         """
@@ -15926,7 +16016,7 @@ class RunDataReader:
             the records that belong to the selected networks, or all of
             them when the request is not limited to some networks.
         """
-        selected_networks = getattr(self, "_active_network_scope", None)
+        selected_networks = getattr(self, "_active_network_filter", None)
         if selected_networks is None:
             return items
         matching_records = []
@@ -15935,7 +16025,7 @@ class RunDataReader:
             if p2p_record.get("interface") == "default":
                 # "default" doesn't tell us which interface it was
                 interface = ""
-            is_on_selected_network = selected_networks.matches(
+            is_on_selected_network = selected_networks.is_seen_on_network(
                 self._event_timestamp(p2p_record.get("timestamp")),
                 str(p2p_record.get("network_id") or ""),
                 interface,
@@ -15944,8 +16034,8 @@ class RunDataReader:
                 matching_records.append(p2p_record)
         return matching_records
 
-    @network_filtered
-    def p2p_graph(
+    @filter_by_selected_network
+    def get_p2p_graph(
         self, query: Optional[Dict[str, List[str]]] = None
     ) -> Dict[str, Any]:
         """
@@ -15956,8 +16046,8 @@ class RunDataReader:
 
         Parameters:
             query: the request's query string. Not read here, the
-                network_filtered decorator uses it to know the selected
-                networks.
+                filter_by_selected_network decorator uses it to know the
+                selected networks.
 
         Returns:
             dict with:
@@ -15981,7 +16071,9 @@ class RunDataReader:
                 messages.append(message)
         peers = self._get_p2p_peers_from_redis()
         reports: List[Dict[str, Any]] = []
-        trust_db_path = self._report_validation_path().with_name("trustdb.db")
+        trust_db_path = self._get_report_validation_db_path().with_name(
+            "trustdb.db"
+        )
         if trust_db_path.exists():
             try:
                 with sqlite3.connect(
@@ -15997,8 +16089,8 @@ class RunDataReader:
             except sqlite3.Error:
                 # show what we managed to read
                 pass
-        messages = self._scoped_p2p_events(messages)
-        reports = self._scoped_p2p_events(reports)
+        messages = self._filter_p2p_records_by_selected_networks(messages)
+        reports = self._filter_p2p_records_by_selected_networks(reports)
         multiaddress = str(self.redis.get("multiAddress") or "")
         local_peer_id = ""
         peer_id_in_multiaddress = re.search(r"/p2p/([^/\s]+)", multiaddress)
@@ -16047,7 +16139,7 @@ class RunDataReader:
         Returns:
             dict of peer id -> {"peer_id", "ip"}. The ip is "" when redis
             has no ip for the peer, or has one that a remote peer can't
-            have (see _usable_peer_ip()).
+            have (see _is_usable_peer_ip()).
         """
         peers = {}
         peer_info_in_redis = self.redis.hgetall("peer_info")
@@ -16056,7 +16148,7 @@ class RunDataReader:
             if not isinstance(peer_info, dict):
                 continue
             peer_ip = peer_info.get("ip") or peer_info.get("ipaddress")
-            if not self._usable_peer_ip(peer_ip):
+            if not self._is_usable_peer_ip(peer_ip):
                 peer_ip = ""
             peers[str(peer_id)] = {
                 "peer_id": str(peer_id),
@@ -16140,7 +16232,7 @@ class RunDataReader:
                 "ORDER BY update_time DESC LIMIT 1",
                 (peer_id,),
             ).fetchone()
-            if ip_row and self._usable_peer_ip(ip_row[0]):
+            if ip_row and self._is_usable_peer_ip(ip_row[0]):
                 peers[peer_id] = {
                     "peer_id": peer_id,
                     "ip": str(ip_row[0]),
@@ -16167,10 +16259,10 @@ class RunDataReader:
         """
         if not self.redis.hget("PIDs", Modules.P2P_TRUST):
             raise ValueError("P2P is not running")
-        catchup_db_path = self._report_validation_path().with_name(
+        catchup_db_path = self._get_report_validation_db_path().with_name(
             "catchup.sqlite"
         )
-        network_id = self._catchup_network_identity()
+        network_id = self._get_current_catchup_network_id()
         if not isinstance(peer, str) or not catchup_db_path.exists():
             raise ValueError("Unknown peer transfer")
         with sqlite3.connect(catchup_db_path, timeout=0.2) as connection:
@@ -16193,7 +16285,7 @@ class RunDataReader:
             )
         return {"status": "pending"}
 
-    def _catchup_network_identity(self) -> str:
+    def _get_current_catchup_network_id(self) -> str:
         """
         Returns the id that catch-up uses for the network slips is
         monitoring now, "gateway:<mac of the router>|<subnet>".
@@ -16289,13 +16381,13 @@ class RunDataReader:
                 float(last_address_in_trust_db.get("timestamp") or 0),
             ),
         ):
-            if self._usable_peer_ip(saved_ip):
+            if self._is_usable_peer_ip(saved_ip):
                 saved_ips.append((saved_at, str(saved_ip)))
         ips_of_live_connections = [
             str(connection["remote_ip"])
             for connection in live_connections
             if str(connection.get("peer_id")) == peer_id
-            and self._usable_peer_ip(connection.get("remote_ip"))
+            and self._is_usable_peer_ip(connection.get("remote_ip"))
         ]
         if ips_of_live_connections:
             return min(ips_of_live_connections)
@@ -16303,7 +16395,7 @@ class RunDataReader:
             return max(saved_ips)[1]
         return ""
 
-    @network_filtered
+    @filter_by_selected_network
     def p2p(
         self, query: Optional[Dict[str, List[str]]] = None
     ) -> Dict[str, Any]:
@@ -16319,7 +16411,7 @@ class RunDataReader:
             peer_id: self._loads(raw, {})
             for peer_id, raw in self.redis.hgetall("peer_info").items()
         }
-        connected.update(self._legacy_connected_p2p_peers(peer_info))
+        connected.update(self._get_connected_peers_of_old_pigeon(peer_info))
         peer_seen = dict(
             self.redis.zrange("peers_strust", 0, -1, withscores=True)
         )
@@ -16354,7 +16446,7 @@ class RunDataReader:
                 continue
             if last_activity >= recent_activity_cutoff:
                 connected.add(peer_id)
-        validation_path = self._report_validation_path()
+        validation_path = self._get_report_validation_db_path()
         trust_path = validation_path.with_name("trustdb.db")
         trust_range = "all"
         trust_history: List[Dict[str, Any]] = []
@@ -16372,11 +16464,11 @@ class RunDataReader:
                 ) as connection:
                     connection.row_factory = sqlite3.Row
                     trust_history, latest_reliability, trust_range = (
-                        self._p2p_metric_history(
+                        self._get_p2p_metric_history(
                             connection, "go_reliability", "reliability", query
                         )
                     )
-                    for peer in self._p2p_history_peers(
+                    for peer in self._get_peers_in_p2p_table(
                         connection, "peer_ips"
                     ):
                         first_seen_row = connection.execute(
@@ -16396,7 +16488,7 @@ class RunDataReader:
                             "ORDER BY update_time DESC LIMIT 16",
                             (peer,),
                         ):
-                            if self._usable_peer_ip(row[0]):
+                            if self._is_usable_peer_ip(row[0]):
                                 peer_ips[peer] = {
                                     "ip": str(row[0]),
                                     "timestamp": self._event_timestamp(row[1]),
@@ -16413,7 +16505,7 @@ class RunDataReader:
                             "FROM peer_addresses ORDER BY update_time DESC "
                             "LIMIT 1000"
                         ):
-                            if not self._usable_peer_ip(row["ipaddress"]):
+                            if not self._is_usable_peer_ip(row["ipaddress"]):
                                 continue
                             peer_addresses.setdefault(
                                 str(row["peerid"]),
@@ -16515,7 +16607,7 @@ class RunDataReader:
         if validation_path.exists():
             try:
                 validator = ReportValidator(
-                    validation_path, self._report_agreement_settings()
+                    validation_path, self._get_report_agreement_settings()
                 )
             except (sqlite3.Error, OSError):
                 pass
@@ -16531,7 +16623,7 @@ class RunDataReader:
         current_network_id = ""
         if isinstance(current_state, dict) and current_state:
             current_network_id = HostProfileStore.build_network_id(
-                current_state, self._network_run_name()
+                current_state, self._get_network_run_name()
             )
         peers = []
         for peer_id in peer_ids:
@@ -16655,21 +16747,23 @@ class RunDataReader:
                     listener, local_peer_id = matches[-1]
             except OSError:
                 pass
-        current_reports = self._scoped_p2p_events(
+        current_reports = self._filter_p2p_records_by_selected_networks(
             [report for report in reports if report["this_run"]]
         )
-        activity = self._scoped_p2p_events(
+        activity = self._filter_p2p_records_by_selected_networks(
             [message for message in activity if isinstance(message, dict)]
         )
-        trust_history = self._scoped_p2p_events(trust_history)
+        trust_history = self._filter_p2p_records_by_selected_networks(
+            trust_history
+        )
         try:
             catchup = CatchupIncidentsKeeper.read_incidents_for_web(
                 validation_path.with_name("catchup.sqlite"),
-                self._catchup_network_identity(),
+                self._get_current_catchup_network_id(),
             )
         except (sqlite3.Error, OSError, ValueError):
             catchup = {"transfers": [], "incidents": [], "total": 0}
-        catchup["network"] = self._catchup_network_identity()
+        catchup["network"] = self._get_current_catchup_network_id()
         # the last 100 catch-up messages of this run on this network
         catchup["activity"] = [
             message
@@ -16690,8 +16784,8 @@ class RunDataReader:
             "local_peer_id": local_peer_id,
             "peers": peers,
             "trust_history": trust_history,
-            "calculated_trust_history": self._scoped_p2p_events(
-                self._p2p_calculated_trust_history(trust_path, query)
+            "calculated_trust_history": self._filter_p2p_records_by_selected_networks(
+                self._get_p2p_calculated_trust_history(trust_path, query)
             ),
             "trust_range": trust_range,
             "reports": current_reports[:200],
@@ -16736,7 +16830,8 @@ class SlipsHTTPServer(ThreadingHTTPServer):
 
     def get_request(self) -> tuple[socket.socket, Any]:
         """
-        Accept a client without letting an idle connection occupy a worker forever.
+        Accept a client without letting an idle connection occupy a worker
+        forever.
 
         Returns:
             Connected client socket and its address.
@@ -16834,7 +16929,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         tsv_writer.writerow(columns)
         try:
             for flow_number, flow in enumerate(
-                self.server.reader.iter_reviewed_flows(), 1
+                self.server.reader.iterate_flows_with_review_labels(), 1
             ):
                 tsv_writer.writerow(
                     [flow.get(column, "") for column in columns]
@@ -16873,7 +16968,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             jar.load(header)
         except cookies.CookieError:
             return False
-        return validate_session_cookies(
+        return is_session_cookie_valid(
             {name: morsel.value for name, morsel in jar.items()}
         )
 
@@ -16927,7 +17022,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             needs_related_flows = path.startswith(
                 ("/api/alerts", "/api/flows/")
             ) or path.endswith("/flows")
-            reader = reader.with_archive(
+            reader = reader.get_reader_for_archive(
                 archive_name, context=needs_related_flows
             )
             if path.startswith("/api/evidence/") and path.endswith("/flows"):
@@ -16937,9 +17032,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         if path == "/api/identity":
             payload = reader.identity(query)
         elif path == "/api/archives":
-            payload = reader.archives()
+            payload = reader.list_archives()
         elif path == "/api/live-counts":
-            payload = reader.live_counts(query)
+            payload = reader.count_live_alerts_and_hosts(query)
         elif path == "/api/overview":
             payload = reader.overview(query)
         elif path == "/api/overview/evidence-counts":
@@ -16947,7 +17042,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         elif path == "/api/metadata":
             payload = reader.metadata()
         elif path == "/api/threat-intelligence":
-            payload = reader.threat_intelligence()
+            payload = reader.get_threat_intelligence_status()
         elif path == "/api/logs":
             payload = reader.logs(query)
         elif path == "/api/metrics":
@@ -16958,11 +17053,11 @@ class RequestHandler(BaseHTTPRequestHandler):
             payload = reader.evidence(query)
         elif path.startswith("/api/flows/"):
             uid = unquote(path[len("/api/flows/") :])
-            payload = reader.flow_details(uid, query)
+            payload = reader.get_flow_details(uid, query)
         elif path == "/api/hosts":
             payload = reader.hosts(query)
         elif path == "/api/host-names":
-            payload = reader.host_names(query)
+            payload = reader.get_host_names(query)
         elif path == "/api/firewall":
             payload = reader.firewall(query)
         elif path == "/api/arp-poisoning":
@@ -16970,7 +17065,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         elif path == "/api/p2p":
             payload = reader.p2p(query)
         elif path == "/api/p2p-graph":
-            payload = reader.p2p_graph(query)
+            payload = reader.get_p2p_graph(query)
         elif path == "/api/configuration":
             payload = reader.configuration()
         elif path == "/api/whitelists":
@@ -17115,7 +17210,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     HTTPStatus.BAD_REQUEST,
                 )
                 return
-            self._post_annotation(parsed.path)
+            self._handle_save_request(parsed.path)
             return
 
         ensure_web_password_matches_redis_password()
@@ -17148,7 +17243,7 @@ class RequestHandler(BaseHTTPRequestHandler):
 
         record_successful_login(client_ip)
         cookie_header = (
-            f"{session_cookie_name()}={issue_token()}; HttpOnly; "
+            f"{get_session_cookie_name()}={issue_token()}; HttpOnly; "
             f"SameSite=Strict; Max-Age={SESSION_TTL_SECONDS}; Path=/"
         )
         self._send_html(
@@ -17157,7 +17252,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             headers={"Location": "/", "Set-Cookie": cookie_header},
         )
 
-    def _post_annotation(self, path: str) -> None:
+    def _handle_save_request(self, path: str) -> None:
         """
         Handles a POST request that saves something the user did in the
         web interface: the name of a network, the name and note of a host,
@@ -17311,9 +17406,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         if path == "/api/whitelists":
             return self._save_requested_whitelist_rule(requested_change)
         if path == "/api/alert-review":
-            return reader.save_review("alert", requested_change)
+            return reader.save_review_action("alert", requested_change)
         if path == "/api/evidence-review":
-            return reader.save_review("evidence", requested_change)
+            return reader.save_review_action("evidence", requested_change)
         if path == "/api/host-annotation":
             return self._save_requested_host_annotation(requested_change)
         # only /api/network-name is left
@@ -17336,14 +17431,14 @@ class RequestHandler(BaseHTTPRequestHandler):
         """
         Adds or removes the whitelist rule that the browser sent. The
         evidence type, the rule type and the destination port are only
-        given to save_whitelist_rule() when the browser sent them, so it
-        uses its defaults for the others.
+        given to add_or_remove_whitelist_rule() when the browser sent them, so
+        it uses its defaults for the others.
 
         Parameters:
             requested_rule: the json object that the browser sent.
 
         Returns:
-            what save_whitelist_rule() returned.
+            what add_or_remove_whitelist_rule() returned.
         """
         arguments = (
             requested_rule.get("action"),
@@ -17362,7 +17457,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         options = {}
         if requested_rule.get("dst_port") not in (None, ""):
             options["dst_port"] = requested_rule["dst_port"]
-        return self.server.reader.save_whitelist_rule(*arguments, **options)
+        return self.server.reader.add_or_remove_whitelist_rule(
+            *arguments, **options
+        )
 
     def _save_requested_host_annotation(
         self, annotation: Dict[str, Any]

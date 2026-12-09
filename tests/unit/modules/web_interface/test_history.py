@@ -12,7 +12,7 @@ from modules.web_interface.history import (
     HistoryCollector,
     connect_history,
     initialize_history,
-    network_connection_scope,
+    find_current_connection_of_interface,
     NETWORK_SCOPES_KEY,
     RUNTIME_RESOURCES_KEY,
 )
@@ -55,7 +55,7 @@ def test_flow_interfaces_are_rebuilt_after_upgrade_and_removed_with_their_flows(
         )
     with sqlite3.connect(source) as connection:
         connection.execute("DELETE FROM flows")
-    assert collector.reconcile_flow_index() == 1
+    assert collector.delete_index_of_deleted_flows() == 1
     with connect_history(history, read_only=True) as connection:
         assert connection.execute("SELECT COUNT(*) FROM flow_interfaces").fetchone()[0] == 0
 
@@ -157,7 +157,7 @@ def test_connection_start_is_not_computed_from_a_bad_timestamp(
     connection start, instead of a start that hides or shows wrong evidence.
     """
     _factory = ModuleFactory()
-    assert network_connection_scope({"changed_at": changed_at}) == {}
+    assert find_current_connection_of_interface({"changed_at": changed_at}) == {}
 
 
 def test_connection_start_is_kept_after_many_changes_on_the_same_router(
@@ -254,7 +254,7 @@ def test_old_errors_metrics_and_hosts_are_deleted_only_in_interface_runs(
         connection.execute(
             "INSERT INTO runtime_metrics_1m VALUES (1,0,0,0,0,0,0,0,1)"
         )
-    assert collector.prune_operational_history(2_000_000_000.0) == expected
+    assert collector.delete_old_logs_metrics_and_hosts(2_000_000_000.0) == expected
 
 
 def create_flow_database(path) -> None:
@@ -438,11 +438,11 @@ def test_routine_slips_log_lines_are_skipped_and_useful_ones_are_stored(
     path.write_text(f"{prefix}[main] Network settings changed on en0\n"
                     f"{prefix}[worker] {message}\n  ignored continuation\n")
     collector = HistoryCollector(str(tmp_path), tmp_path / "history.sqlite", Mock(), 999999)
-    assert collector.tail_slips() == 1
+    assert collector.save_new_slips_log_events() == 1
     with path.open("a") as handle:
         handle.write("  later ignored continuation\n[worker] Warning: evidence database unavailable\n")
-    assert collector.tail_slips() == 1
-    assert collector.tail_slips() == 0
+    assert collector.save_new_slips_log_events() == 1
+    assert collector.save_new_slips_log_events() == 0
     with connect_history(collector.history_path) as connection:
         rows = connection.execute("SELECT message,line,source FROM error_events ORDER BY id").fetchall()
     assert [row["message"] for row in rows] == ["Network settings changed on en0", "Warning: evidence database unavailable"]
@@ -472,18 +472,18 @@ def test_log_reading_continues_after_a_restart_and_a_truncated_log(
     error.write_text("2026/11/04 14:05:04.123456 [main] Traceback (most recent call last):\n  File error.py\n")
     collector = HistoryCollector(str(tmp_path), tmp_path / "history.sqlite", Mock(), 999999)
     assert collector.tail_errors() == 1
-    assert collector.tail_slips() == 2
+    assert collector.save_new_slips_log_events() == 2
     collector = HistoryCollector(str(tmp_path), collector.history_path, Mock(), 999999)
-    assert collector.tail_slips() == 1
+    assert collector.save_new_slips_log_events() == 1
     with path.open("a") as handle:
         handle.write("[main] Current network change\n  live detail\n")
-    assert collector.tail_slips() == 1
+    assert collector.save_new_slips_log_events() == 1
     with error.open("a") as handle:
         handle.write("ValueError: error detail\n")
     assert collector.tail_errors() == 0
     path.write_text("[main] Rotated event\n")
-    assert collector.tail_slips() == 1
-    assert collector.tail_slips() == 0
+    assert collector.save_new_slips_log_events() == 1
+    assert collector.save_new_slips_log_events() == 0
     with connect_history(collector.history_path) as connection:
         rows = [dict(row) for row in connection.execute("SELECT * FROM error_events ORDER BY id")]
     errors = [row for row in rows if row["source"] == "errors.log"]
@@ -495,7 +495,7 @@ def test_log_reading_continues_after_a_restart_and_a_truncated_log(
     assert slips[3]["line"].endswith("  live detail")
     assert "error detail" not in slips[3]["line"]
     collector.redis.hget.return_value = "interface"
-    assert collector.prune_operational_history(2_000_000_000.0) == 1
+    assert collector.delete_old_logs_metrics_and_hosts(2_000_000_000.0) == 1
     with connect_history(collector.history_path) as connection:
         assert connection.execute("SELECT COUNT(*) FROM error_events WHERE source='slips.log'").fetchone()[0] == 5
 
@@ -605,7 +605,7 @@ def test_flows_deleted_from_the_flows_db_are_removed_from_the_flow_index(
     with sqlite3.connect(flows_path) as connection:
         connection.execute("DELETE FROM flows WHERE uid = 'expire'")
 
-    assert collector.reconcile_flow_index() == 1
+    assert collector.delete_index_of_deleted_flows() == 1
     with connect_history(history_path, read_only=True) as connection:
         assert [
             row[0] for row in connection.execute("SELECT uid FROM flow_index")
@@ -650,7 +650,7 @@ def test_new_flows_are_indexed_after_all_old_flows_were_deleted(
         )
 
     assert collector.index_new_flows() == 1
-    assert collector.reconcile_flow_index() == 3
+    assert collector.delete_index_of_deleted_flows() == 3
     with connect_history(history_path, read_only=True) as connection:
         assert [
             row[0] for row in connection.execute("SELECT uid FROM flow_index")
@@ -694,7 +694,7 @@ def test_new_flow_that_reuses_the_last_indexed_rowid_is_indexed(
         )
 
     assert collector.index_new_flows() == 2
-    assert collector.reconcile_flow_index() == 1
+    assert collector.delete_index_of_deleted_flows() == 1
     with connect_history(history_path, read_only=True) as connection:
         assert {
             row[0] for row in connection.execute("SELECT uid FROM flow_index")
@@ -959,7 +959,7 @@ def test_collect_once_snapshots_hosts_before_detection_backfill(
     collector.index_new_flows = Mock()
     collector.sample_metrics = Mock()
     collector.tail_errors = Mock()
-    collector.tail_slips = Mock()
+    collector.save_new_slips_log_events = Mock()
     collector.backfill_detections = Mock()
     collector.rollup_metrics = Mock()
 
@@ -1279,10 +1279,10 @@ def test_hosts_missing_from_the_inventory_are_restored_from_evidence_and_alerts(
         connection.executemany("INSERT INTO evidence VALUES (?,?,?)", [("known","192.0.2.1",100),("invalid","not-an-ip",101),("new","10.0.0.2",102)])
         connection.execute("INSERT INTO alerts VALUES ('alert','2001:db8::1','103')")
     with patch("modules.web_interface.history.FLOW_INDEX_BATCH_SIZE", 2):
-        processed = HistoryCollector.restore_host_inventory(history_path, source_path, complete=complete)
+        processed = HistoryCollector.restore_hosts_from_detections(history_path, source_path, complete=complete)
     assert processed == (4 if complete else 3)
-    assert HistoryCollector.restore_host_inventory(history_path, source_path) == (0 if complete else 1)
-    assert HistoryCollector.restore_host_inventory(history_path, source_path) == 0
+    assert HistoryCollector.restore_hosts_from_detections(history_path, source_path) == (0 if complete else 1)
+    assert HistoryCollector.restore_hosts_from_detections(history_path, source_path) == 0
     with connect_history(history_path, read_only=True) as connection:
         rows = {row["ip"]:row for row in connection.execute("SELECT * FROM host_snapshots")}
     assert set(rows) == {"192.0.2.1","10.0.0.2","2001:db8::1"}
@@ -1291,8 +1291,8 @@ def test_hosts_missing_from_the_inventory_are_restored_from_evidence_and_alerts(
     assert rows["10.0.0.2"]["observed_at"] == 102
     with sqlite3.connect(source_path) as connection:
         connection.execute("INSERT INTO evidence VALUES ('later','10.0.0.3',104)")
-    assert HistoryCollector.restore_host_inventory(history_path, source_path) == 1
-    assert HistoryCollector.restore_host_inventory(history_path, source_path) == 0
+    assert HistoryCollector.restore_hosts_from_detections(history_path, source_path) == 1
+    assert HistoryCollector.restore_hosts_from_detections(history_path, source_path) == 0
 
 
 @pytest.mark.parametrize("change", ["empty_inventory", "reused_rowid", "replaced_database"])
@@ -1314,7 +1314,7 @@ def test_hosts_are_restored_again_after_the_inventory_or_the_run_db_changed(
     with sqlite3.connect(source_path) as connection:
         connection.execute("CREATE TABLE evidence(evidence_id TEXT PRIMARY KEY,profile_ip TEXT,evidence_time REAL)")
         connection.execute("INSERT INTO evidence VALUES ('one','10.0.0.1',100)")
-    assert HistoryCollector.restore_host_inventory(history_path, source_path, complete=True) == 1
+    assert HistoryCollector.restore_hosts_from_detections(history_path, source_path, complete=True) == 1
     if change == "empty_inventory":
         with connect_history(history_path) as connection:
             connection.execute("DELETE FROM host_snapshots")
@@ -1328,7 +1328,7 @@ def test_hosts_are_restored_again_after_the_inventory_or_the_run_db_changed(
             else:
                 connection.execute("DELETE FROM evidence")
             connection.execute("INSERT INTO evidence VALUES ('two','10.0.0.2',200)")
-    assert HistoryCollector.restore_host_inventory(history_path, source_path, complete=True) == 1
+    assert HistoryCollector.restore_hosts_from_detections(history_path, source_path, complete=True) == 1
     with connect_history(history_path, read_only=True) as connection:
         ips = {row[0] for row in connection.execute("SELECT ip FROM host_snapshots")}
     assert ("10.0.0.1" if change == "empty_inventory" else "10.0.0.2") in ips
@@ -1350,7 +1350,7 @@ def test_restored_host_keeps_its_ip_written_as_the_evidence_has_it(
     with sqlite3.connect(source) as connection:
         connection.execute("CREATE TABLE evidence(evidence_id TEXT PRIMARY KEY,profile_ip TEXT,evidence_time REAL)")
         connection.execute("INSERT INTO evidence VALUES ('saved',?,100)", (ip,))
-    assert HistoryCollector.restore_host_inventory(history, source, complete=True) == 1
+    assert HistoryCollector.restore_hosts_from_detections(history, source, complete=True) == 1
     with connect_history(history, read_only=True) as connection:
         row = connection.execute("SELECT ip,data FROM host_snapshots").fetchone()
     assert row["ip"] == ip

@@ -177,5 +177,5 @@ def test_host_name_is_still_shown_after_its_redis_profile_expires(
     reader.output_dir = Path(db.output_dir)
     reader.host_profiles_path = host_profiles_path
     reader.history_path = history_path
-    host_names = reader.host_names({"ip": ["192.168.1.128"]})["names"]
+    host_names = reader.get_host_names({"ip": ["192.168.1.128"]})["names"]
     assert host_names["192.168.1.128"]["name"] == "elhuevito.local"

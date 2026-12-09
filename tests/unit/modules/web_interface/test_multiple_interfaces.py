@@ -10,7 +10,7 @@ from modules.web_interface.history import connect_history
 from modules.web_interface.server import RunDataReader
 from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
 from tests.module_factory import ModuleFactory
-from tests.unit.modules.web_interface.test_server import _network_scope_reader
+from tests.unit.modules.web_interface.test_server import _create_reader_of_a_run_that_changed_network
 
 NOW = 2_000_000_000.0
 HOST = "192.168.1.22"
@@ -35,7 +35,7 @@ def create_reader_of_two_interfaces(tmp_path: Path, legacy: bool = False, shared
         (the reader, the network state of each interface). Changing a state
         changes what the reader sees.
     """
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     states = {
         "eth0": {"interface": "eth0", "connected": True, "changed_at": NOW - 600,
                  "gateway_mac": "aa:bb:cc:dd:ee:01", "local_network": "192.168.1.0/24"},
@@ -154,7 +154,7 @@ def test_reconnecting_one_interface_keeps_the_connection_of_the_other(tmp_path: 
     assert reader.evidence(query)["total"] == 2
     states["wlan_ap0"].update(connected=True, changed_at=NOW-10)
     assert reader.evidence(query)["total"] == 2
-    assert reader._current_network_start() == NOW-600
+    assert reader._get_current_connection_start() == NOW-600
 
 
 @pytest.mark.parametrize("is_ap_connected", [True, False])
@@ -298,9 +298,9 @@ def test_p2p_message_is_shown_only_in_the_connection_of_its_own_interface(tmp_pa
     """
     _factory = ModuleFactory()
     reader, _ = create_reader_of_two_interfaces(tmp_path)
-    scoped = reader._for_network_scope({"network": ["connection"]})
+    scoped = reader._get_reader_for_requested_networks({"network": ["connection"]})
     events = [{"timestamp": timestamp, "interface": iface, "network_id": identity}]
-    assert bool(scoped._scoped_p2p_events(events)) is expected
+    assert bool(scoped._filter_p2p_records_by_selected_networks(events)) is expected
 
 
 @pytest.mark.parametrize(

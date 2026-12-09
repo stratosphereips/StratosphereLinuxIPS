@@ -10,11 +10,11 @@ from pathlib import Path
 import pytest
 
 from modules.web_interface.history import connect_history
-from modules.web_interface.network_scope import NetworkScope, network_visits, record_network_visits
+from modules.web_interface.network_filter import InterfaceNetworkFilter, get_network_changes, save_network_changes
 from modules.web_interface.server import RunDataReader
 from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
 from tests.module_factory import ModuleFactory
-from tests.unit.modules.web_interface.test_server import _network_scope_reader
+from tests.unit.modules.web_interface.test_server import _create_reader_of_a_run_that_changed_network
 
 
 def repeated_visits(tmp_path: Path) -> RunDataReader:
@@ -29,7 +29,7 @@ def repeated_visits(tmp_path: Path) -> RunDataReader:
     Parameters:
         tmp_path: where the sqlite files of the test are created.
     """
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     state = json.loads(reader.redis.hget("network_states", "en0"))
     home = HostProfileStore.build_network_id(state, "")
     guest_state = {**state, "gateway_mac": "aa:bb:cc:dd:ee:02"}
@@ -171,8 +171,8 @@ def test_event_belongs_to_the_network_saved_in_it_or_connected_at_its_time(
         expected: whether the event belongs to the home network.
     """
     _factory = ModuleFactory()
-    scope = NetworkScope("home", ((10, "home"), (20, "guest"), (30, "home")), 30)
-    assert scope.matches(timestamp, identity) is expected
+    scope = InterfaceNetworkFilter("home", ((10, "home"), (20, "guest"), (30, "home")), 30)
+    assert scope.is_seen_on_network(timestamp, identity) is expected
 
 
 def test_only_the_newest_network_visits_are_kept_and_they_survive_a_restart(
@@ -184,14 +184,14 @@ def test_only_the_newest_network_visits_are_kept_and_they_survive_a_restart(
     network keeps the id it had.
     """
     _factory = ModuleFactory()
-    monkeypatch.setattr("modules.web_interface.network_scope.MAX_NETWORK_VISITS", 3)
+    monkeypatch.setattr("modules.web_interface.network_filter.MAX_SAVED_NETWORK_CHANGES", 3)
     path = tmp_path / "history.sqlite"
     state = {"connected": True, "gateway_mac": "aa:bb:cc:dd:ee:01", "changed_at": 50}
     state["history"] = [{**state, "changed_at": stamp} for stamp in range(10, 50, 10)]
-    visits = record_network_visits(path, "en0", state, "test")
+    visits = save_network_changes(path, "en0", state, "test")
     assert [stamp for stamp, _ in visits] == [30, 40, 50]
     saved = {"connected": True, "gateway_mac": state["gateway_mac"], "changed_at": 50, "start": 10}
-    restarted = record_network_visits(path, "en0", {**state, "changed_at": 60}, "test2", saved)
+    restarted = save_network_changes(path, "en0", {**state, "changed_at": 60}, "test2", saved)
     assert [stamp for stamp, _ in restarted] == [40, 50, 60]
     assert len({identity for _, identity in restarted}) == 1
 
@@ -205,7 +205,7 @@ def test_malformed_network_history_adds_no_visits(history: object) -> None:
     """
     _factory = ModuleFactory()
     state = {"connected": True, "changed_at": 50, "gateway_mac": "aa", "history": history}
-    assert network_visits(state, "test") == ((50.0, "gateway:aa"),)
+    assert get_network_changes(state, "test") == ((50.0, "gateway:aa"),)
 
 
 @pytest.mark.parametrize("mode", ["saved_view", "archive_mode", "pcap"])

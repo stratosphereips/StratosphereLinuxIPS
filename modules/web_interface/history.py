@@ -20,7 +20,7 @@ from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.sqlite_flock import SQLiteFlock
 from slips_files.core.database.sqlite_db.host_profiles import (
     HostProfileStore,
-    read_host_profiles,
+    run_read_only_host_profiles_query,
 )
 
 ERROR_LINE = re.compile(
@@ -58,7 +58,7 @@ NETWORK_SCOPES_KEY = "current_network_scopes"
 RUNTIME_RESOURCES_KEY = "runtime_resources"
 # how often we ask redis for the pid of its server
 REDIS_PROCESS_CHECK_SECONDS = 30
-# the tables of flows.sqlite that restore_host_inventory() reads hosts
+# the tables of flows.sqlite that restore_hosts_from_detections() reads hosts
 # from: (table, id column, column with the IP of the host, time column)
 HOST_INVENTORY_SOURCES = (
     ("evidence", "evidence_id", "profile_ip", "evidence_time"),
@@ -138,7 +138,8 @@ def _get_start_of_saved_connection(
     connection is that same one still going on.
 
     Parameters:
-        saved: what network_connection_scope() returned for this interface
+        saved: what find_current_connection_of_interface() returned for this
+        interface
             last time, or None.
         gateway_mac: MAC of the router the interface is connected to now,
             in lowercase. "" if unknown.
@@ -174,7 +175,7 @@ def _get_start_of_saved_connection(
     return saved_start
 
 
-def network_connection_scope(
+def find_current_connection_of_interface(
     state: Dict[str, Any],
     saved: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
@@ -392,8 +393,8 @@ class UnfinishedLogEvent:
           in a later read.
 
     How we use it:
-        - HistoryCollector._tail_log() creates one for each line that
-          starts a new event, or loads the last saved event of the log to
+        - HistoryCollector._save_new_log_events() creates one for each line
+          that starts a new event, or loads the last saved event of the log to
           continue it.
         - _add_continuation_line() adds the next lines to it.
         - _save_unfinished_event() writes it to error_events when the
@@ -534,8 +535,11 @@ class HistoryCollector:
                 for interface, state_json in network_states.items():
                     interface_state = self._json_value(state_json, {})
                     if isinstance(interface_state, dict):
-                        connections[interface] = network_connection_scope(
-                            interface_state, saved_connections.get(interface)
+                        connections[interface] = (
+                            find_current_connection_of_interface(
+                                interface_state,
+                                saved_connections.get(interface),
+                            )
                         )
                 connections_json = json.dumps(connections, sort_keys=True)
                 if connections_json != saved_connections_json:
@@ -544,15 +548,15 @@ class HistoryCollector:
                         connection, NETWORK_SCOPES_KEY, connections_json
                     )
         if should_save_visits and has_network_states:
-            # imported here because network_scope.py imports this file
-            from modules.web_interface.network_scope import (
-                record_network_visits,
+            # imported here because network_filter.py imports this file
+            from modules.web_interface.network_filter import (
+                save_network_changes,
             )
 
             for interface, state_json in network_states.items():
                 interface_state = self._json_value(state_json, {})
                 if isinstance(interface_state, dict):
-                    record_network_visits(
+                    save_network_changes(
                         self.history_path,
                         interface,
                         interface_state,
@@ -731,7 +735,7 @@ class HistoryCollector:
             ],
         )
 
-    def reconcile_flow_index(self) -> int:
+    def delete_index_of_deleted_flows(self) -> int:
         """
         Deletes from flow_index the flows that are no longer in the
         flows.sqlite of the run, because slips deleted them there. Checks
@@ -962,7 +966,7 @@ class HistoryCollector:
             return 0.0
 
     @staticmethod
-    def _store_error_event(
+    def _save_log_event(
         connection: sqlite3.Connection,
         event_id: Optional[int],
         event_time: float,
@@ -1071,7 +1075,7 @@ class HistoryCollector:
         return 1
 
     @staticmethod
-    def _backfill_error_continuations(
+    def _add_missing_lines_to_old_error_events(
         connection: sqlite3.Connection, error_path: Path
     ) -> int:
         """
@@ -1143,9 +1147,9 @@ class HistoryCollector:
         canonical = self.output_dir / "errors.log"
         legacy = self.output_dir / "error.log"
         error_path = canonical if canonical.exists() else legacy
-        return self._tail_log(error_path)
+        return self._save_new_log_events(error_path)
 
-    def tail_slips(self) -> int:
+    def save_new_slips_log_events(self) -> int:
         """
         Saves the new lines of slips.log as events in the web history db.
         The lines the web interface doesn't need are skipped, see
@@ -1154,9 +1158,9 @@ class HistoryCollector:
         Returns:
             number of new events found in this call.
         """
-        return self._tail_log(self.output_dir / "slips.log")
+        return self._save_new_log_events(self.output_dir / "slips.log")
 
-    def _tail_log(self, log_path: Path) -> int:
+    def _save_new_log_events(self, log_path: Path) -> int:
         """
         Reads the new lines of a log file and saves them as events in the
         error_events table of the web history db. A line that starts with
@@ -1181,7 +1185,9 @@ class HistoryCollector:
         is_slips_log = log_name == "slips.log"
         with connect_history(self.history_path) as connection:
             if not is_slips_log:
-                self._backfill_error_continuations_once(connection, log_path)
+                self._add_missing_lines_to_old_error_events_once(
+                    connection, log_path
+                )
             try:
                 offset, initial_size = self._get_log_read_position(
                     connection, log_path
@@ -1219,12 +1225,12 @@ class HistoryCollector:
                 self._metadata_set(connection, "error_log_name", log_name)
             return new_event_count
 
-    def _backfill_error_continuations_once(
+    def _add_missing_lines_to_old_error_events_once(
         self, connection: sqlite3.Connection, error_path: Path
     ) -> None:
         """
-        Calls _backfill_error_continuations() the first time an error log
-        is read, and marks it as done in the metadata table so it never
+        Calls _add_missing_lines_to_old_error_events() the first time an error
+        log is read, and marks it as done in the metadata table so it never
         runs again for that log.
 
         Parameters:
@@ -1234,7 +1240,7 @@ class HistoryCollector:
         done_key = f"error_multiline_backfilled:{error_path.name}"
         if self._metadata_get(connection, done_key, "0") == "1":
             return
-        self._backfill_error_continuations(connection, error_path)
+        self._add_missing_lines_to_old_error_events(connection, error_path)
         self._metadata_set(connection, done_key, 1)
 
     def _get_log_read_position(
@@ -1551,7 +1557,7 @@ class HistoryCollector:
             return
         if not unfinished_event.has_unsaved_lines:
             return
-        unfinished_event.event_id = self._store_error_event(
+        unfinished_event.event_id = self._save_log_event(
             connection,
             unfinished_event.event_id,
             unfinished_event.event_time,
@@ -1667,7 +1673,7 @@ class HistoryCollector:
                     "(ip, observed_at, data) VALUES (?, ?, ?)",
                     rows,
                 )
-        self.restore_host_inventory(self.history_path, self.flows_path)
+        self.restore_hosts_from_detections(self.history_path, self.flows_path)
         self._last_host_snapshot = observed_at
         return len(rows)
 
@@ -1707,7 +1713,7 @@ class HistoryCollector:
         # hosts seen when the router was unknown are saved under the run
         network_ids.append(f"run:{run_name}")
         try:
-            return read_host_profiles(
+            return run_read_only_host_profiles_query(
                 HostProfileStore.get_identities_of_ips,
                 self.host_profiles_path,
                 [ip for ip, _, _, _ in profile_data],
@@ -1721,7 +1727,7 @@ class HistoryCollector:
             return {}
 
     @classmethod
-    def restore_host_inventory(
+    def restore_hosts_from_detections(
         cls, history_path: Path, sqlite_path: Path, complete: bool = False
     ) -> int:
         """
@@ -1852,7 +1858,7 @@ class HistoryCollector:
     ) -> tuple[int, int]:
         """
         Finds which rows of the evidence or alerts table still have to be
-        read by restore_host_inventory().
+        read by restore_hosts_from_detections().
 
         Parameters:
             flows_db: read-only connection to the flows.sqlite of the run.
@@ -2099,7 +2105,7 @@ class HistoryCollector:
             Number of evidence records observed.
         """
         count = 0
-        deleted_records = self._deleted_record_ids(connection)
+        deleted_records = self._get_deleted_record_ids(connection)
         try:
             evidence_keys = list(
                 self.redis.scan_iter(match="profile_*_timewindow*_evidence")
@@ -2199,7 +2205,7 @@ class HistoryCollector:
         return count
 
     @staticmethod
-    def _deleted_record_ids(
+    def _get_deleted_record_ids(
         connection: sqlite3.Connection,
     ) -> set[tuple[str, str]]:
         """
@@ -2303,14 +2309,14 @@ class HistoryCollector:
             connection: Writable flows.sqlite connection.
             record: Parsed alerts.json line.
             deleted_records: the (entity, record id) pairs the user
-                deleted, from _deleted_record_ids(). they are read from
+                deleted, from _get_deleted_record_ids(). they are read from
                 the db when not given.
         """
         record_id = str(record.get("ID", ""))
         if not record_id:
             return
         if deleted_records is None:
-            deleted_records = self._deleted_record_ids(connection)
+            deleted_records = self._get_deleted_record_ids(connection)
         entity = "alert" if record.get("Status") == "Incident" else "evidence"
         # alerts.json can still have records that slips moved to an
         # archive, that are too old to keep, or that the user deleted.
@@ -2444,7 +2450,7 @@ class HistoryCollector:
                 # alerts.json is a new file now, read it from the start
                 offset = 0
             self._metadata_set(history, "alerts_json_inode", alerts_file_id)
-        deleted_records = self._deleted_record_ids(connection)
+        deleted_records = self._get_deleted_record_ids(connection)
         try:
             if alerts_path.stat().st_size < offset:
                 offset = 0
@@ -2622,7 +2628,7 @@ class HistoryCollector:
         input_type = self.redis.hget("analysis", "input_type")
         return input_type in {"interface", "stdin", "cyst"}
 
-    def prune_operational_history(self, now: float) -> int:
+    def delete_old_logs_metrics_and_hosts(self, now: float) -> int:
         """
         Deletes the log events, the per-minute metrics and the host
         snapshots of the web history db that are older than the
@@ -2666,12 +2672,12 @@ class HistoryCollector:
             self._last_host_snapshot = now
         self.index_new_flows()
         if now - self._last_flow_reconcile >= 60:
-            self.reconcile_flow_index()
+            self.delete_index_of_deleted_flows()
             self._last_flow_reconcile = now
         self.sample_metrics()
         self.tail_errors()
-        self.tail_slips()
+        self.save_new_slips_log_events()
         if now - self._last_rollup >= 60:
             self.rollup_metrics()
-            self.prune_operational_history(now)
+            self.delete_old_logs_metrics_and_hosts(now)
             self._last_rollup = now

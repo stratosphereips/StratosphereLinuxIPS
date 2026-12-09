@@ -1,5 +1,5 @@
-# SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-FileCopyrightText: 2021 Sebastian Garcia
+# <sebastian.garcia@agents.fel.cvut.cz> SPDX-License-Identifier: GPL-2.0-only
 import secrets
 from pathlib import Path
 from typing import Set, Tuple
@@ -32,8 +32,8 @@ from slips_files.common.web_auth import (
     login_page_html,
     record_failed_login,
     record_successful_login,
-    session_cookie_name,
-    validate_session_cookies,
+    get_session_cookie_name,
+    is_session_cookie_valid,
 )
 from .database.database import db, db_obj
 from .database.signals import message_sent
@@ -86,7 +86,7 @@ def _require_login():
         return None
     if _is_unauthenticated_path(request.path):
         return None
-    if validate_session_cookies(request.cookies):
+    if is_session_cookie_valid(request.cookies):
         return None
     if request.path.startswith(
         ("/redis", "/db/", "/info", "/analysis/", "/general/")
@@ -118,7 +118,7 @@ def login():
     record_successful_login(client_ip)
     resp = make_response(redirect("/"))
     resp.set_cookie(
-        session_cookie_name(),
+        get_session_cookie_name(),
         issue_token(),
         httponly=True,
         samesite="Strict",

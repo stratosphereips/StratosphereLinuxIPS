@@ -147,7 +147,7 @@ const VIEW_CONTROL_DEFAULTS = Object.fromEntries(VIEW_CONTROL_IDS.map((id) => {
 }));
 
 /** Update the "Show/Hide Whitelisted Evidence" buttons to match the current setting. */
-function syncExcludedVisibility() {
+function updateWhitelistedEvidenceButtons() {
   document.querySelectorAll(".excluded-visibility-toggle").forEach((button) => {
     const label = state.hideExcluded ? "Show Whitelisted Evidence" : "Hide Whitelisted Evidence";
     button.textContent = label;
@@ -172,7 +172,7 @@ function positionFilterPopup(popup) {
 
 /** Show on each filter button how many filters are active, plus the selected range and network. */
 function syncFilterPopups() {
-  mountNetworkFilters();
+  moveNetworkFiltersToActiveTab();
   document.querySelectorAll(".filter-popup").forEach((popup) => {
     if (popup.dataset.recordFilters) { positionFilterPopup(popup); return; }
     const tab = popup.dataset.filterTab;
@@ -214,7 +214,7 @@ function syncFilterPopups() {
 }
 
 /** Move the network filter controls into the filter popup of the tab that is open now. */
-function mountNetworkFilters() {
+function moveNetworkFiltersToActiveTab() {
   const tab = state.activeTab === "hosts" && !byId("host-detail-view").hidden
     ? "host" : state.activeTab;
   const fields = byId(`${tab}-filter-popup`)?.querySelector(".filter-popup-fields");
@@ -407,7 +407,7 @@ function restoreViewPreferences(key = VIEW_PREFERENCES_KEY) {
     });
   });
   state.hideExcluded = saved.hideExcluded !== false;
-  syncExcludedVisibility();
+  updateWhitelistedEvidenceButtons();
   state.alertsWorkspace.severity = String(saved.alertSeverity || "");
   state.alertsWorkspace.severity = state.alertsWorkspace.severity.replace(/^(critical|high|medium|low|info)$/, "$1_or_more");
   state.alertsWorkspace.grouping = byId("alerts-group").value;
@@ -541,7 +541,7 @@ const formatTime = (value) => {
  * @param {number|string|Date|null} value Unix seconds, milliseconds or an ISO date.
  * @returns {number} Timestamp in seconds, or NaN when there is no usable value.
  */
-function timeSeconds(value) {
+function convertToSeconds(value) {
   if (value === null || value === undefined || value === "") return NaN;
   if (value instanceof Date) return value.getTime() / 1000;
   let seconds = Number(value);
@@ -560,8 +560,8 @@ const fullTimeFormat = new Intl.DateTimeFormat(undefined, {
  * @param {number|string|Date|null} value Timestamp to describe.
  * @returns {string} Full date, or a note that only the time relative to the capture is known.
  */
-function timeTitle(value) {
-  const seconds = timeSeconds(value);
+function buildTimeTooltip(value) {
+  const seconds = convertToSeconds(value);
   if (!Number.isFinite(seconds) || seconds <= 0) return "";
   if (seconds < 946684800) return `${formatTime(seconds)} · Relative capture time; original calendar date unavailable`;
   const date = new Date(seconds * 1000);
@@ -574,11 +574,11 @@ function timeTitle(value) {
  * @param {string} className Optional CSS class.
  * @returns {HTMLTimeElement} The <time> element.
  */
-function timeValue(value, formatter = formatTime, className = "") {
-  const seconds = timeSeconds(value);
+function buildTimeElement(value, formatter = formatTime, className = "") {
+  const seconds = convertToSeconds(value);
   const element = document.createElement("time");
   element.textContent = Number.isFinite(seconds) ? formatter(seconds) : "—";
-  const title = timeTitle(value);
+  const title = buildTimeTooltip(value);
   if (title) element.title = title;
   if (seconds >= 946684800 && title) element.dateTime = new Date(seconds * 1000).toISOString();
   if (className) element.className = className;
@@ -632,7 +632,7 @@ const text = (tag, value, className = "") => {
   else {
     element.textContent = displayValue(value);
     if ((element.textContent !== String(value) || typeof value === "string" && /^\d{4}-\d{2}-\d{2}[T ]/.test(value))
-      && timeSeconds(value) >= 946684800) element.title = timeTitle(value);
+      && convertToSeconds(value) >= 946684800) element.title = buildTimeTooltip(value);
   }
   if (className) element.className = className;
   return element;
@@ -643,7 +643,7 @@ const cell = (value, className = "") => {
   else {
     td.textContent = displayValue(value);
     if ((td.textContent !== String(value) || typeof value === "string" && /^\d{4}-\d{2}-\d{2}[T ]/.test(value))
-      && timeSeconds(value) >= 946684800) td.title = timeTitle(value);
+      && convertToSeconds(value) >= 946684800) td.title = buildTimeTooltip(value);
   }
   if (className) td.className = className;
   return td;
@@ -683,12 +683,12 @@ function refreshHostLabels() {
 function rememberHostName(ip, name, source) {
   if (!ip || !name) return;
   const existing = state.hostNames.get(ip);
-  if (existing?.name && hostNamePriority(existing.source) > hostNamePriority(source)) return;
+  if (existing?.name && getHostNamePriority(existing.source) > getHostNamePriority(source)) return;
   state.hostNames.set(ip, { name, source, checkedAt: Date.now() });
 }
 
 /** Returns how much we trust a name source: names set by the user first, MAC vendor last. */
-function hostNamePriority(source) {
+function getHostNamePriority(source) {
   return { "User name": 4, Hostname: 3, mDNS: 2, DNS: 2, rDNS: 2, "MAC vendor": 1 }[source] || 0;
 }
 
@@ -743,7 +743,7 @@ async function loadHostNames() {
 }
 
 /** Build a label with an IP and its name, and ask the server for the name if we don't have a recent one. */
-function hostIdentity(ip) {
+function buildHostIdentityNode(ip) {
   const element = document.createElement("span");
   element.className = "host-label";
   if (!ip) {
@@ -769,10 +769,10 @@ function hostIdentity(ip) {
 }
 
 /** Build a host label that also lists the other IPs of the same device (same MAC). */
-function deviceIdentity(row, field = "ip") {
+function buildDeviceIdentityNode(row, field = "ip") {
   const element = document.createElement("span");
   element.className = "device-identity";
-  element.append(hostIdentity(row[field]));
+  element.append(buildHostIdentityNode(row[field]));
   if (state.deviceView && Array.isArray(row.device_ips) && row.device_ips.length > 1) {
     const addresses = text("small", `${row.device_ips.length} addresses · ${row.device_ips.join(" · ")}`, "device-addresses");
     addresses.title = "Addresses grouped by their recorded MAC identity. Each record keeps its original IP address.";
@@ -786,7 +786,7 @@ function deviceIdentity(row, field = "ip") {
  * @param {object} record Evidence, or a copy of it used for display.
  * @returns {string} Readable description, or the original one when the format is not recognized.
  */
-function readableEvidenceDescription(record) {
+function getReadableEvidenceDescription(record) {
   const description = String(record.description || "");
   if (record.evidence_type !== "ANOMALOUS_FLOW") return description;
   const match = description.match(/^HTTPS anomaly: type=flow; confidence=(?:low|medium|high) \([\d.]+\); reason=New Server; value=([^;\r\n]+); why=not seen before in this host baseline\.?$/);
@@ -798,8 +798,8 @@ function readableEvidenceDescription(record) {
 }
 
 /** Build the evidence description with host names next to the IPs and a type badge next to the MACs. */
-function hostDescription(record, className = "") {
-  const description = readableEvidenceDescription(record) || "—";
+function buildEvidenceDescriptionNode(record, className = "") {
+  const description = getReadableEvidenceDescription(record) || "—";
   const addresses = new Set(description.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) || []);
   const macs = new Set(description.match(/(?<![\w:])(?:[0-9a-f]{1,2}:){5}[0-9a-f]{1,2}(?![\w:])/gi) || []);
   [record.attacker, record.victim].forEach((entity) => {
@@ -816,21 +816,21 @@ function hostDescription(record, className = "") {
     .map((ip) => ip.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const matcher = new RegExp(`(${escaped.join("|")})`, "g");
   description.split(matcher).forEach((part) => {
-    if (macs.has(part)) element.append(macIdentity(part));
-    else if (addresses.has(part)) element.append(hostIdentity(part));
+    if (macs.has(part)) element.append(buildMacIdentityNode(part));
+    else if (addresses.has(part)) element.append(buildHostIdentityNode(part));
     else element.append(part);
   });
   return element;
 }
 
 /** Show a value as a host label when it is an IP, a MAC label when it is a MAC, and plain text otherwise. */
-function hostOrText(value) {
+function buildHostOrTextNode(value) {
   const candidate = String(value || "");
-  if (normalizeMac(candidate)) return macIdentity(candidate);
+  if (normalizeMac(candidate)) return buildMacIdentityNode(candidate);
   const ipv4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(candidate);
   const ipv6 = /^[0-9a-fA-F:.]+$/.test(candidate)
     && (candidate.includes("::") || candidate.split(":").length === 8);
-  return ipv4 || ipv6 ? hostIdentity(candidate) : text("code", value || "—");
+  return ipv4 || ipv6 ? buildHostIdentityNode(candidate) : text("code", value || "—");
 }
 const threat = (value) => {
   const level = String(value || "info").toLowerCase();
@@ -885,7 +885,7 @@ function classifyMac(value) {
  * @param {string|null} value MAC address to show.
  * @returns {HTMLElement} The MAC and its badge.
  */
-function macIdentity(value) {
+function buildMacIdentityNode(value) {
   const kind = classifyMac(value);
   const [label, description] = MAC_ADDRESS_TYPES[kind];
   const marker = { locally_administered: "L", universally_administered: "U",
@@ -957,16 +957,16 @@ const whitelistHandling = (record) => {
  * @param {Object} record Evidence or grouped evidence row.
  * @returns {Node|string} The reporting peers, or a placeholder when there are none.
  */
-function reportingPeers(record) {
+function buildReportingPeersLabel(record) {
   if (isPeerReport(record)) {
-    const label = text("span", evidenceReporter(record));
+    const label = text("span", getEvidenceReporter(record));
     label.title = record.peer_report?.peer_id || "";
     return label;
   }
   if (record.evidence_type !== "MALICIOUS_IP_FROM_P2P_NETWORK") return "—";
   const peers = record.reporting_peers || [];
   if (!peers.length) return "Unavailable";
-  const label = text("code", peers.map(shortPeerId).join(", "));
+  const label = text("code", peers.map(shortenPeerId).join(", "));
   label.title = peers.join(", ");
   return label;
 }
@@ -993,7 +993,7 @@ function isIcmpProtocol(protocol) {
  * @param {object} row Flow or evidence record.
  * @returns {string} "sport → dport" for TCP/UDP, or "type X · code Y" for ICMP.
  */
-function transportFields(row) {
+function formatTransportFields(row) {
   return isIcmpProtocol(row.proto)
     ? `type ${row.icmp_type ?? row.src_port ?? "—"} · code ${row.icmp_code ?? row.dst_port ?? "—"}`
     : `${row.src_port ?? "—"} → ${row.dst_port ?? "—"}`;
@@ -1004,7 +1004,7 @@ function transportFields(row) {
  * @param {object} record Evidence or P2P activity record.
  * @returns {object[]} The reported detections, 16 at most.
  */
-function peerDetections(record) {
+function getPeerDetections(record) {
   const values = record.reported_detections || record.peer_report?.provenance
     || record.message?.evaluation?.provenance || record.evaluation?.provenance || [];
   return Array.isArray(values) ? values.slice(0, 16).filter((item) =>
@@ -1026,7 +1026,7 @@ function peerDetections(record) {
  * @param {unknown} value Address to check.
  * @returns {string} The IP address, or "" when it is not a valid IP.
  */
-function peerAddress(value) {
+function validatePeerAddress(value) {
   if (typeof value !== "string" || value.length > 45 || !/^[\da-f:.]+$/i.test(value)) return "";
   try {
     const host = new URL(`http://${value.includes(":") ? `[${value}]` : value}`).hostname.replace(/^\[|\]$/g, "");
@@ -1040,14 +1040,14 @@ function peerAddress(value) {
  * @param {object} record Evidence or P2P activity that has this reported evidence.
  * @returns {object} IPs, ports and protocol, with reconstructed=true when they came from the text.
  */
-function peerConnection(detection, record) {
-  const connection = { ...detection, src_ip: peerAddress(detection.src_ip), dst_ip: peerAddress(detection.dst_ip), reconstructed: false };
+function getPeerConnection(detection, record) {
+  const connection = { ...detection, src_ip: validatePeerAddress(detection.src_ip), dst_ip: validatePeerAddress(detection.dst_ip), reconstructed: false };
   if (connection.src_ip || connection.dst_ip) return connection;
   if (detection.evidence_type !== "UNKNOWN_PORT" || detection.module !== "conn_analyzer") return connection;
   const match = detection.description.match(/^Connection to unknown destination port (\d+)\/(TCP|UDP) destination IP ([\da-f:.]+)\.$/i);
   if (!match) return connection;
-  const source = peerAddress(record.profile_ip || record.target || record.message?.key);
-  const destination = peerAddress(match[3]);
+  const source = validatePeerAddress(record.profile_ip || record.target || record.message?.key);
+  const destination = validatePeerAddress(match[3]);
   if (!source || !destination || Number(match[1]) < 1 || Number(match[1]) > 65535) return connection;
   return { ...connection, src_ip: source, dst_ip: destination, proto: match[2].toLowerCase(),
     dst_port: Number(match[1]), reconstructed: true };
@@ -1058,9 +1058,9 @@ function peerConnection(detection, record) {
  * @param {object} record P2P evidence received from a peer.
  * @returns {HTMLElement} The description element.
  */
-function peerEvidenceDescription(record) {
-  const detections = peerDetections(record);
-  const connection = peerConnection(detections[0] || {}, record);
+function buildPeerEvidenceDescription(record) {
+  const detections = getPeerDetections(record);
+  const connection = getPeerConnection(detections[0] || {}, record);
   const summary = text("div", "", "evidence-detail-description peer-evidence-summary");
   const endpoints = text("p", "");
   if (connection.src_ip || connection.dst_ip) {
@@ -1073,14 +1073,14 @@ function peerEvidenceDescription(record) {
       endpoints.append(endpoint);
     });
   } else {
-    const subject = peerAddress(record.profile_ip || record.attacker?.value);
+    const subject = validatePeerAddress(record.profile_ip || record.attacker?.value);
     endpoints.append(text("strong", "Reported host: "), subject ? hostLink(subject) : text("span", "Not supplied"),
       text("span", ". The peer did not supply connection endpoints."));
   }
   const reporter = text("p", "Reported by ");
   const peer = record.peer_report || {};
-  const peerIp = peerAddress(peer.peer_ip);
-  reporter.append(peerIp ? hostLink(peerIp) : text("span", peer.peer_id ? shortPeerId(peer.peer_id) : "an unidentified peer"),
+  const peerIp = validatePeerAddress(peer.peer_ip);
+  reporter.append(peerIp ? hostLink(peerIp) : text("span", peer.peer_id ? shortenPeerId(peer.peer_id) : "an unidentified peer"),
     text("span", " via P2P to this Slips."));
   summary.append(endpoints, reporter);
   if (detections.length > 1) summary.append(text("p", `First of ${detections.length} reported evidence; all of them are shown below.`));
@@ -1094,7 +1094,7 @@ function peerEvidenceDescription(record) {
  * @param {string} detail Optional port or peer ID.
  * @returns {HTMLElement} The box.
  */
-function peerRoleNode(role, ip, fallback, detail = "") {
+function buildPeerRoleNode(role, ip, fallback, detail = "") {
   const node = document.createElement("div");
   node.className = "peer-role-node";
   node.append(text("small", role), ip ? hostLink(ip) : text("strong", fallback));
@@ -1108,8 +1108,8 @@ function peerRoleNode(role, ip, fallback, detail = "") {
  * @param {object} record Evidence or P2P activity that has this reported evidence.
  * @returns {HTMLElement} The diagram. Missing parts are labeled as not supplied.
  */
-function peerConnectionDiagram(detection, record) {
-  const connection = peerConnection(detection, record);
+function buildPeerConnectionDiagram(detection, record) {
+  const connection = getPeerConnection(detection, record);
   const figure = document.createElement("figure");
   figure.className = "peer-relationship peer-connection";
   figure.append(text("figcaption", "Network activity reported"));
@@ -1120,8 +1120,8 @@ function peerConnectionDiagram(detection, record) {
   arrow.append(text("span", "→"), text("small", connection.proto ? connection.proto.toUpperCase() : "Protocol not supplied"));
   /** Format a port as "Port N", or "" for ICMP and missing ports. */
   const port = (value) => Number.isInteger(value) && !isIcmpProtocol(connection.proto) ? `Port ${value}` : "";
-  row.append(peerRoleNode("Source", connection.src_ip, "Source not supplied", port(connection.src_port)), arrow,
-    peerRoleNode("Destination", connection.dst_ip, "Destination not supplied", port(connection.dst_port)));
+  row.append(buildPeerRoleNode("Source", connection.src_ip, "Source not supplied", port(connection.src_port)), arrow,
+    buildPeerRoleNode("Destination", connection.dst_ip, "Destination not supplied", port(connection.dst_port)));
   figure.append(row);
   if (connection.reconstructed) figure.append(text("p", "Older report: this detector flags the connecting host. Its saved description identifies the destination and protocol; the peer did not send flow records.", "muted peer-context-note"));
   return figure;
@@ -1131,9 +1131,9 @@ function peerConnectionDiagram(detection, record) {
  * @param {object} record Evidence, or a sent/received P2P message.
  * @returns {HTMLElement} The diagram.
  */
-function peerDeliveryDiagram(record) {
+function buildPeerDeliveryDiagram(record) {
   const peerId = record.peer_report?.peer_id || record.peer || "";
-  const peerIp = peerAddress(record.peer_report?.peer_ip || record.peer_ip
+  const peerIp = validatePeerAddress(record.peer_report?.peer_ip || record.peer_ip
     || state.p2p?.peers?.find((peer) => peer.peer_id === peerId)?.ip);
   const sent = record.direction === "sent";
   const local = state.computerName ? `This Slips · ${state.computerName}` : "This Slips";
@@ -1142,21 +1142,21 @@ function peerDeliveryDiagram(record) {
   figure.append(text("figcaption", "Report delivery"));
   const row = document.createElement("div");
   row.className = "peer-role-row";
-  const sender = sent ? peerRoleNode("Reporting Slips", "", local) : peerRoleNode("Reporting Slips", peerIp, "Peer IP not supplied", shortPeerId(peerId));
-  const receiver = sent ? peerRoleNode("Report receiver", peerIp, peerId === "*" ? "All peers" : "Peer IP not supplied", shortPeerId(peerId)) : peerRoleNode("Report receiver", "", local);
+  const sender = sent ? buildPeerRoleNode("Reporting Slips", "", local) : buildPeerRoleNode("Reporting Slips", peerIp, "Peer IP not supplied", shortenPeerId(peerId));
+  const receiver = sent ? buildPeerRoleNode("Report receiver", peerIp, peerId === "*" ? "All peers" : "Peer IP not supplied", shortenPeerId(peerId)) : buildPeerRoleNode("Report receiver", "", local);
   const arrow = document.createElement("div");
   arrow.className = "peer-role-arrow";
   arrow.append(text("span", "⇢"), text("small", "P2P report"));
   row.append(sender, arrow, receiver);
   figure.append(row);
   const subject = record.profile_ip || record.target || record.message?.key;
-  if (peerAddress(subject)) {
+  if (validatePeerAddress(subject)) {
     const about = text("p", "Report about ", "peer-context-note");
     about.append(hostLink(subject));
     figure.append(about);
   }
   figure.append(text("p", "The reporting Slips sent this report. The receiver may not have observed the reported activity.", "muted peer-context-note"));
-  if (record.timestamp) figure.append(text("p", [`${sent ? "Sent" : "Received"}: `, timeValue(record.timestamp)], "muted peer-context-note"));
+  if (record.timestamp) figure.append(text("p", [`${sent ? "Sent" : "Received"}: `, buildTimeElement(record.timestamp)], "muted peer-context-note"));
   return figure;
 }
 
@@ -1165,23 +1165,23 @@ function peerDeliveryDiagram(record) {
  * @param {object} record Evidence, evidence group, or P2P message.
  * @returns {string} Readable type names, or a label saying the type is missing.
  */
-function evidenceTypeLabel(record) {
-  const types = [...new Set(peerDetections(record).map((item) => item.evidence_type))];
-  if (types.length) return types.map(alertTypeName).join(" + ");
+function getEvidenceTypeLabel(record) {
+  const types = [...new Set(getPeerDetections(record).map((item) => item.evidence_type))];
+  if (types.length) return types.map(formatEvidenceTypeName).join(" + ");
   if (record.archived_report || record.evidence_type === "P2P_REPORT") return "Type unavailable";
   if (["report", "blame"].includes(record.message_type)) return "Type not supplied";
-  return record.evidence_type ? alertTypeName(record.evidence_type) : record.message_type || "All types";
+  return record.evidence_type ? formatEvidenceTypeName(record.evidence_type) : record.message_type || "All types";
 }
 
 /** Build the evidence type label, with a "From P2P" badge when it came from a peer.
  * @param {object} record Evidence, evidence group, or P2P message.
  * @returns {HTMLElement} The type label and the badge, used in tables and cards.
  */
-function evidenceTypeCell(record) {
+function buildEvidenceTypeCell(record) {
   const cell = document.createElement("span");
-  const chip = text("span", evidenceTypeLabel(record), "type-chip");
+  const chip = text("span", getEvidenceTypeLabel(record), "type-chip");
   const explanations = [...new Set([record.evidence_type,
-    ...peerDetections(record).map((item) => item.evidence_type)])]
+    ...getPeerDetections(record).map((item) => item.evidence_type)])]
     .map((type) => MACHINE_LEARNING_EVIDENCE[type]?.explanation).filter(Boolean);
   if (explanations.length) {
     chip.title = explanations.join("\n");
@@ -1201,28 +1201,28 @@ function evidenceTypeCell(record) {
  * @param {object} record Evidence or P2P activity record.
  * @returns {HTMLElement} The panel. Fields the peer did not send are left out.
  */
-function peerDetectionPanel(record) {
+function buildPeerDetectionPanel(record) {
   const panel = document.createElement("div");
   panel.className = "peer-detection-details";
-  const detections = peerDetections(record);
+  const detections = getPeerDetections(record);
   if (!detections.length) {
     const missing = record.archived_report || record.evidence_type === "P2P_REPORT"
       ? "The original detection type and description are not available in this saved report."
       : "This report did not supply an evidence type or detection description.";
     panel.append(text("p", missing, "muted"));
-    panel.append(peerDeliveryDiagram(record));
+    panel.append(buildPeerDeliveryDiagram(record));
     return panel;
   }
   detections.forEach((item) => {
     const card = document.createElement("section");
     card.className = "surface p2p-reported-detection";
-    card.append(text("h3", alertTypeName(item.evidence_type)),
+    card.append(text("h3", formatEvidenceTypeName(item.evidence_type)),
       text("p", item.description || "The peer supplied the type but no detection description."));
-    card.append(peerConnectionDiagram(item, record));
+    card.append(buildPeerConnectionDiagram(item, record));
     const facts = document.createElement("dl");
     facts.className = "p2p-message-facts";
-    const values = [["Reported type", alertTypeName(item.evidence_type)], ["Reported detector", item.module]];
-    if (item.observed_at) values.push([record.direction === "sent" ? "Detected locally at" : "Detected by peer at", timeValue(item.observed_at)]);
+    const values = [["Reported type", formatEvidenceTypeName(item.evidence_type)], ["Reported detector", item.module]];
+    if (item.observed_at) values.push([record.direction === "sent" ? "Detected locally at" : "Detected by peer at", buildTimeElement(item.observed_at)]);
     if (item.proto) values.push(["Reported protocol", item.proto.toUpperCase()]);
     if (isIcmpProtocol(item.proto)) {
       if (item.icmp_type !== undefined || item.src_port !== undefined) values.push(["Reported ICMP type", String(item.icmp_type ?? item.src_port)]);
@@ -1235,14 +1235,14 @@ function peerDetectionPanel(record) {
     card.append(facts);
     panel.append(card);
   });
-  panel.append(peerDeliveryDiagram(record));
+  panel.append(buildPeerDeliveryDiagram(record));
   return panel;
 }
 /** Shorten a peer ID so it fits in tables and plots.
  * @param {string} value Full peer ID.
  * @returns {string} The first 8 and the last 6 characters of the ID.
  */
-function shortPeerId(value) {
+function shortenPeerId(value) {
   const id = String(value || "");
   if (/\s/.test(id)) return id;
   return id.length > 20 ? `${id.slice(0, 8)}…${id.slice(-6)}` : id || "—";
@@ -1252,9 +1252,9 @@ function shortPeerId(value) {
  * @param {string} value Multiaddress, or any other text.
  * @returns {string} The same text with a short peer ID.
  */
-function shortP2PAddress(value) {
+function shortenP2PAddress(value) {
   return String(value || "").replace(/(\/p2p\/)([^\s/]+)/g,
-    (_match, prefix, peerId) => `${prefix}${shortPeerId(peerId)}`);
+    (_match, prefix, peerId) => `${prefix}${shortenPeerId(peerId)}`);
 }
 const escapePath = (value) => encodeURIComponent(String(value));
 
@@ -1286,7 +1286,7 @@ function renderConnectionState(connected, savedView = false) {
   const dot = byId("state-dot");
   const label = byId("run-state");
   const updated = byId("updated-at");
-  updated.title = timeTitle(state.lastSuccessfulRequest);
+  updated.title = buildTimeTooltip(state.lastSuccessfulRequest);
   if (savedView) {
     state.runUptimeRunning = false;
     dot.className = "state-dot";
@@ -1435,7 +1435,7 @@ function applyNetworkSelection(params) {
 /** Add the network and interface filters to the API paths that return traffic data.
  * Other paths, like the settings ones, are returned as they are.
  */
-function scopedRequestPath(path) {
+function addNetworkSelectionToPath(path) {
   if (!/^\/api\/(?:overview|alerts|evidence|hosts|host-names|flows|p2p|p2p-graph)(?:[/?]|$)/.test(path)) return path;
   const url = new URL(path, window.location.origin);
   applyNetworkSelection(url.searchParams);
@@ -1452,7 +1452,7 @@ function scopedRequestPath(path) {
  * @returns {Promise<object|null>} The response, or null when the request was cancelled.
  */
 async function api(key, path, trackFailures = true, allowNotFound = false, timeoutMs = 0) {
-  path = scopedRequestPath(path);
+  path = addNetworkSelectionToPath(path);
   state.requests.get(key)?.abort();
   const controller = new AbortController();
   controller.activityLabel = ["backendStatus", "archiveCatalog"].includes(key)
@@ -1655,7 +1655,7 @@ function rangeQuery(prefix) {
 /** Build a string of the Alerts filters, used to tell if the open alert details need a reload.
  * The 5m and 15m ranges give the same string while their time window moves.
  */
-function alertRangeSignature() {
+function buildAlertRangeSignature() {
   const range = byId("alerts-range").value;
   const custom = range === "custom"
     ? `${byId("alerts-from").value}|${byId("alerts-to").value}` : "";
@@ -1703,7 +1703,7 @@ function formatChartTime(value, span) {
  * @param {number} timestamp - Time under the mouse, in unix seconds.
  * @returns {object} The closest sample.
  */
-function nearestChartPoint(points, timestamp) {
+function findNearestChartPoint(points, timestamp) {
   let low = 0;
   let high = points.length;
   while (low < high) {
@@ -1722,7 +1722,7 @@ function nearestChartPoint(points, timestamp) {
  * @param {SVGElement} svg - The chart. The label is added to its parent.
  * @returns {HTMLElement} The chart's hover label.
  */
-function chartTooltip(svg) {
+function getChartTooltip(svg) {
   const container = svg.parentElement;
   let tooltip = container.querySelector(".chart-tooltip");
   if (!tooltip) {
@@ -1747,17 +1747,17 @@ function chartTooltip(svg) {
  * @param {number} span - Seconds between the first and the last timestamp.
  */
 function bindChartHover(svg, target, points, series, formatValue, maximum, left, plotWidth, minimumTime, span) {
-  const tooltip = chartTooltip(svg);
+  const tooltip = getChartTooltip(svg);
   target.addEventListener("pointermove", (event) => {
     const bounds = svg.getBoundingClientRect();
     if (!bounds.width) return;
     const x = (event.clientX - bounds.left) * svg.viewBox.baseVal.width / bounds.width;
     const timestamp = minimumTime + Math.max(0, Math.min(1, (x - left) / plotWidth)) * span;
-    const point = nearestChartPoint(points, timestamp);
+    const point = findNearestChartPoint(points, timestamp);
     const values = series.filter((item) => point[item.key] !== null
       && point[item.key] !== undefined && Number.isFinite(Number(point[item.key])))
       .map((item) => `${item.label || item.key.replaceAll("_", " ")}: ${formatValue(point[item.key], maximum)}`);
-    tooltip.textContent = `${timeTitle(point.ts) || formatTime(point.ts)}\n${values.join("\n")}`;
+    tooltip.textContent = `${buildTimeTooltip(point.ts) || formatTime(point.ts)}\n${values.join("\n")}`;
     tooltip.hidden = false;
     const containerBounds = svg.parentElement.getBoundingClientRect();
     tooltip.style.left = `${Math.max(4, Math.min(event.clientX - containerBounds.left + 12,
@@ -1780,7 +1780,7 @@ function bindChartHover(svg, target, points, series, formatValue, maximum, left,
 function renderLineChart(id, points, series, formatValue = formatChartValue, minimumValue = 0, maximumValue = 1, timeBounds = null) {
   const svg = byId(id);
   svg.replaceChildren();
-  chartTooltip(svg).hidden = true;
+  getChartTooltip(svg).hidden = true;
   const height = numeric(svg.viewBox?.baseVal?.height) || 180;
   const renderedWidth = numeric(svg.clientWidth);
   const renderedHeight = numeric(svg.clientHeight);
@@ -1856,7 +1856,7 @@ function renderLineChart(id, points, series, formatValue = formatChartValue, min
     label.setAttribute("class", "chart-label chart-time-label");
     label.textContent = formatChartTime(timestamp, span);
     const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
-    title.textContent = timeTitle(timestamp);
+    title.textContent = buildTimeTooltip(timestamp);
     label.append(title);
     svg.append(label);
   });
@@ -1902,7 +1902,7 @@ function renderLineChart(id, points, series, formatValue = formatChartValue, min
     marker.setAttribute("y2", String(height - bottom));
     marker.setAttribute("class", "chart-reset-line");
     const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
-    title.textContent = `${timeTitle(point.ts) || formatTime(point.ts)} · ${point.reset_reason === "time window changed" ? "Score reset" : point.reset_reason}`;
+    title.textContent = `${buildTimeTooltip(point.ts) || formatTime(point.ts)} · ${point.reset_reason === "time window changed" ? "Score reset" : point.reset_reason}`;
     marker.append(title);
     svg.append(marker);
   });
@@ -1922,7 +1922,7 @@ function renderBars(id, rows) {
     const meter = document.createElement("span");
     meter.className = "bar-meter";
     meter.style.width = `${numeric(row.value) / maximum * 100}%`;
-    item.append(id === "host-peers" ? hostIdentity(row.name) : text("code", row.name || "unknown"),
+    item.append(id === "host-peers" ? buildHostIdentityNode(row.name) : text("code", row.name || "unknown"),
       meter, text("strong", compact(row.value)));
     container.append(item);
   });
@@ -1955,7 +1955,7 @@ function updatePageTitle() {
  * Grouping, sorting and paging are not part of it.
  * @returns {string} String used to drop alert counts that were requested with older filters.
  */
-function titleAlertScope() {
+function buildTitleAlertScope() {
   const range = byId("alerts-range").value;
   return JSON.stringify([state.runIdentity, state.archiveSource, range,
     range === "custom" ? [byId("alerts-from").value, byId("alerts-to").value] : null,
@@ -1969,11 +1969,11 @@ function titleAlertScope() {
 
 /** Use an alert count in the tab title, unless the filters changed or a newer request already set it.
  * @param {number} count - Number of alerts that match the filters.
- * @param {string} scope - Value of titleAlertScope() when the request started.
+ * @param {string} scope - Value of buildTitleAlertScope() when the request started.
  * @param {number} request - Number of the count request, a higher number is a newer request.
  */
 function acceptTitleAlertCount(count, scope, request) {
-  if (!Number.isInteger(count) || count < 0 || scope !== titleAlertScope()
+  if (!Number.isInteger(count) || count < 0 || scope !== buildTitleAlertScope()
       || request < state.titleAlertApplied) return;
   state.titleAlertApplied = request;
   state.titleAlertCount = count;
@@ -2050,7 +2050,7 @@ function renderHeaderAddresses(data, network) {
     group.append(text("span", `${kind}: `, "run-address-kind"));
     ips.forEach((ip, index) => {
       if (index) group.append(", ");
-      group.append(hostIdentity(ip));
+      group.append(buildHostIdentityNode(ip));
     });
     addressLine.append(group);
   });
@@ -2110,9 +2110,9 @@ function renderOverview() {
   const system = data.system;
   const resources = system.run_resources;
   /** Get one resource usage number of this slips run, or null when it is not known. */
-  const runValue = (key) => resources ? numeric(resources[key]) : null;
+  const getRunResourceValue = (key) => resources ? numeric(resources[key]) : null;
   /** Format one resource usage of this slips run as a percentage, with "≥" when not all processes were counted. */
-  const runPercent = (key) => resources
+  const formatRunResourcePercent = (key) => resources
     ? `${resources.complete === false ? "≥ " : ""}${numeric(resources[key]).toFixed(1)}%` : "—";
   const cpuHelp = "CPU usage for the whole machine, averaged across all logical CPU cores.";
   const memoryHelp = "Physical RAM usage for the whole machine. Swap is excluded.";
@@ -2122,10 +2122,10 @@ function renderOverview() {
   const runMemoryHelp = "Resident physical RAM (RSS) used by this run's Slips, Redis, Zeek and child processes, as a percentage of total physical RAM. Swap is excluded." + partialHelp;
   const metrics = [
     ["Host CPU", numeric(system.cpu_percent), `${numeric(system.cpu_percent).toFixed(1)}%`, cpuHelp],
-    ["Slips CPU", runValue("cpu_percent"), runPercent("cpu_percent"), runCpuHelp],
+    ["Slips CPU", getRunResourceValue("cpu_percent"), formatRunResourcePercent("cpu_percent"), runCpuHelp],
     ["Host memory", numeric(system.memory_percent), `${numeric(system.memory_percent).toFixed(1)}%`, memoryHelp],
-    ["Slips memory", runValue("memory_percent"), resources
-      ? `${runPercent("memory_percent")} · ${formatBytes(resources.memory_bytes)}` : "—", runMemoryHelp],
+    ["Slips memory", getRunResourceValue("memory_percent"), resources
+      ? `${formatRunResourcePercent("memory_percent")} · ${formatBytes(resources.memory_bytes)}` : "—", runMemoryHelp],
     ["Output disk", numeric(system.output_disk_percent),
       `${numeric(system.output_disk_percent).toFixed(1)}% · ${formatBytes(system.output_disk_free)} free`, ""],
   ];
@@ -2225,11 +2225,11 @@ function renderOverviewStatus(data) {
     row.className = "overview-alert-row";
     const level = host.threat_level || "info";
     row.append(text("span", level, `overview-alert-severity threat-${level}`),
-      hostIdentity(host.ip_alerted),
+      buildHostIdentityNode(host.ip_alerted),
       text("span", `${compact(host.alert_count)} alerts`, "overview-alert-count"),
       text("span", host.alert_score == null ? "—" : numeric(host.alert_score).toFixed(2), "overview-alert-score"),
-      text("span", timeValue(host.alert_time, formatAge), "overview-alert-time"));
-    row.title = `Last alert ${timeTitle(host.alert_time)}`;
+      text("span", buildTimeElement(host.alert_time, formatAge), "overview-alert-time"));
+    row.title = `Last alert ${buildTimeTooltip(host.alert_time)}`;
     row.addEventListener("click", () => inspectHost(host.ip_alerted).catch(() => {}));
     list.append(row);
   });
@@ -2376,23 +2376,23 @@ function renderNetworkStates(networkStates) {
     card.append(form);
     const facts = text("div", "", "network-facts");
     const computer = text("div", "", "network-fact");
-    computer.append(text("span", "This computer"), hostIdentity(network.host_ip));
+    computer.append(text("span", "This computer"), buildHostIdentityNode(network.host_ip));
     facts.append(computer);
     const local = text("div", "", "network-fact");
     local.append(text("span", "Local network"), text("code", network.local_network || "Unknown"));
     facts.append(local);
     const router = text("div", "", "network-fact");
-    router.append(text("span", "Router"), hostIdentity(network.gateway_ip));
+    router.append(text("span", "Router"), buildHostIdentityNode(network.gateway_ip));
     facts.append(router);
     const mac = text("div", "", "network-fact");
-    mac.append(text("span", "Router MAC"), macIdentity(network.gateway_mac));
+    mac.append(text("span", "Router MAC"), buildMacIdentityNode(network.gateway_mac));
     facts.append(mac);
     const dns = text("div", "", "network-fact");
     dns.append(text("span", "DNS"));
     const servers = text("span", "");
     (network.dns_servers || []).forEach((ip, index) => {
       if (index) servers.append(", ");
-      servers.append(hostIdentity(ip));
+      servers.append(buildHostIdentityNode(ip));
     });
     if (!(network.dns_servers || []).length) servers.append("Unknown");
     dns.append(servers);
@@ -2418,9 +2418,9 @@ function renderMetadata(metadata, overview = null) {
   }
   const version = metadata["Slips version"] || overview?.run_metadata?.["Slips version"] || "";
   primary.replaceChildren(
-    metadataRow("Version", version ? (/^slips\b/i.test(version) ? version : `Slips ${version}`) : "Unavailable"),
-    metadataRow("Branch", metadata.Branch || overview?.run_metadata?.Branch || "Unavailable"),
-    metadataRow("Commit", metadata.Commit || overview?.run_metadata?.Commit || "Unavailable"),
+    buildMetadataRow("Version", version ? (/^slips\b/i.test(version) ? version : `Slips ${version}`) : "Unavailable"),
+    buildMetadataRow("Branch", metadata.Branch || overview?.run_metadata?.Branch || "Unavailable"),
+    buildMetadataRow("Commit", metadata.Commit || overview?.run_metadata?.Commit || "Unavailable"),
   );
   const extras = ["File", "Command", "Slips start date", "Zeek version"]
     .filter((label) => metadata[label] !== undefined);
@@ -2436,16 +2436,16 @@ function renderMetadata(metadata, overview = null) {
   if (details) {
     details.hidden = !extras.length;
     details.querySelector(".metadata-more-fields").replaceChildren(
-      ...extras.map((label) => metadataRow(label, metadata[label] || "Unavailable")));
+      ...extras.map((label) => buildMetadataRow(label, metadata[label] || "Unavailable")));
   }
   const device = byId("metadata-device");
   device.replaceChildren();
   const addresses = overview?.host_addresses || {};
   const name = overview?.computer_name || "This device";
   byId("metadata-device-title").textContent = `This device · ${name}`;
-  device.append(metadataRow("Interface", overview?.run?.interface || "Unavailable"));
+  device.append(buildMetadataRow("Interface", overview?.run?.interface || "Unavailable"));
   [["IPv4", addresses.ipv4 || []], ["IPv6", addresses.ipv6 || []]].forEach(([label, values]) => {
-    device.append(metadataRow(label, values.length ? values.join("\n") : "None"));
+    device.append(buildMetadataRow(label, values.length ? values.join("\n") : "None"));
   });
 }
 
@@ -2456,7 +2456,7 @@ function renderMetadata(metadata, overview = null) {
  * @param {string} value Value to show.
  * @returns {HTMLElement} The row.
  */
-function metadataRow(label, value) {
+function buildMetadataRow(label, value) {
   const row = document.createElement("div");
   row.className = "metadata-row";
   row.append(text("span", label), text("code", value));
@@ -2479,9 +2479,9 @@ function logSeverity(record) {
  * @param {Object} record Log line, with time_source saying where its time came from.
  * @returns {HTMLElement} The time, or "Time not recorded".
  */
-function logTime(record) {
+function buildLogTimeElement(record) {
   if (record.time_source === "unknown") return text("span", "Time not recorded", "muted");
-  const element = timeValue(record.event_time);
+  const element = buildTimeElement(record.event_time);
   if (record.time_source === "observed") {
     element.textContent = `≈ ${element.textContent}`;
     element.title += " · Observed by the log collector; source has no timestamp.";
@@ -2501,7 +2501,7 @@ function appendHighlightedLogText(container, value) {
     const token = match[0];
     const className = token.startsWith("/") || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(token)
       ? "log-token-reference" : "log-token-alert";
-    container.append(normalizeMac(token) ? macIdentity(token) : text("span", token, className));
+    container.append(normalizeMac(token) ? buildMacIdentityNode(token) : text("span", token, className));
     offset = match.index + token.length;
   }
   if (offset < content.length) {
@@ -2515,7 +2515,7 @@ function openLog(record) {
   openDrawer("RUNTIME LOG", record.module || "Slips");
   const body = byId("drawer-body");
   body.append(investigationStats([
-    ["Time", logTime(record)],
+    ["Time", buildLogTimeElement(record)],
     ["Module", record.module || "unknown"],
     ["Level", text("span", severity, `log-level ${severity}`)],
   ]));
@@ -2533,7 +2533,7 @@ function openLog(record) {
   const line = document.createElement("div");
   line.className = "log-console-line";
   line.append(
-    text("span", logTime(record), "log-console-time"),
+    text("span", buildLogTimeElement(record), "log-console-time"),
     text("span", `[${record.module || "unknown"}]`, "log-console-module"),
     text("strong", severity, `log-console-level ${severity}`),
   );
@@ -2566,9 +2566,9 @@ function renderLogs(payload) {
     ? "All retained runs in this output directory"
     : payload.run_started_at ? `This run started ${new Date(payload.run_started_at * 1000).toLocaleString()}`
       : "Run start unavailable; select All retained runs to browse saved logs.";
-  byId("logs-scope-note").title = payload.scope === "history" ? "" : timeTitle(payload.run_started_at);
+  byId("logs-scope-note").title = payload.scope === "history" ? "" : buildTimeTooltip(payload.run_started_at);
   renderTable("logs-table", errors, [
-    (row) => logTime(row),
+    (row) => buildLogTimeElement(row),
     (row) => text("span", logSeverity(row), `log-level ${logSeverity(row)}`),
     (row) => text("code", row.source || "errors.log", "log-module"),
     (row) => text("code", row.module, "log-module"),
@@ -2586,7 +2586,7 @@ function renderLogs(payload) {
  * @param {number} percentage CPU usage, 100 means one full core.
  * @returns {HTMLElement} The percentage bar.
  */
-function moduleCpuUsage(percentage) {
+function buildModuleCpuBar(percentage) {
   const actual = Math.max(0, numeric(percentage));
   const element = document.createElement("span");
   element.className = `module-cpu ${actual >= 50 ? "hot" : ""}`;
@@ -2618,7 +2618,7 @@ function renderModules(modules) {
     (row) => text("code", row.name),
     (row) => text("span", row.state, `status ${row.running ? "ok" : "warn"}`),
     (row) => row.pid,
-    (row) => moduleCpuUsage(row.cpu_percent),
+    (row) => buildModuleCpuBar(row.cpu_percent),
     (row) => {
       const value = text("span", `${numeric(row.memory_mb).toFixed(1)} MiB`, "module-memory");
       value.title = `${numeric(row.memory_percent).toFixed(1)}% of host memory`;
@@ -2702,7 +2702,7 @@ async function loadOverview() {
   applyOverviewEvidence(payload);
   state.overview = payload;
   initializeRanges(payload.run, payload.run_identity?.saved_view === true);
-  const alertPath = overviewAlertGroupsPath();
+  const alertPath = buildOverviewAlertGroupsPath();
   if (state.overviewAlertQuery !== alertPath) {
     state.overviewAlertQuery = alertPath;
     state.overviewAlertGroups = null;
@@ -2712,7 +2712,7 @@ async function loadOverview() {
 }
 
 /** Build the API path of the first 4 hosts with alerts, using the filters of the Alerts tab. */
-function overviewAlertGroupsPath() {
+function buildOverviewAlertGroupsPath() {
   const params = new URLSearchParams(listPath("alerts").split("?", 2)[1]);
   params.set("group", "host");
   params.set("limit", "4");
@@ -2723,7 +2723,7 @@ function overviewAlertGroupsPath() {
 
 /** Load the hosts with alerts shown on the Overview. The Alerts tab is not changed. */
 async function loadOverviewAlertGroups(path) {
-  const scope = titleAlertScope();const request = ++state.titleAlertRequest;
+  const scope = buildTitleAlertScope();const request = ++state.titleAlertRequest;
   try {
     const payload = await api("overviewAlertGroups", path);
     if (state.overviewAlertQuery !== path) return;
@@ -2959,7 +2959,7 @@ function renderAlertSeverityFilters() {
 }
 
 /** Count how many evidence of each type an alert has, most common type first. */
-function alertEvidenceTypes(record) {
+function countAlertEvidenceTypes(record) {
   if (Array.isArray(record.evidence_types)) return record.evidence_types;
   const counts = new Map();
   (record.evidence || []).forEach((item) => {
@@ -2974,7 +2974,7 @@ function alertEvidenceTypes(record) {
  * @param {string} type Evidence type as slips saves it, or a name that is already readable.
  * @returns {string} Title Case name. Acronyms like ARP, DNS and SMB stay in capitals.
  */
-function alertTypeName(type) {
+function formatEvidenceTypeName(type) {
   const key = String(type || "").trim().replace(/\s+/g, "_").toUpperCase();
   const names = {
     CONNECTION_TO_PRIVATE_IP: "Private IP connection",
@@ -3013,11 +3013,11 @@ function alertTypeName(type) {
 }
 
 /** Build the one-line text of the evidence types in an alert, like "ARP Scan (3) · Unknown Port (1)". */
-function alertComposition(record) {
-  const types = alertEvidenceTypes(record);
-  if (!types.length) return record.summary || (record.evidence_type ? alertTypeName(record.evidence_type) : record.label || "Alert");
+function summarizeAlertEvidenceTypes(record) {
+  const types = countAlertEvidenceTypes(record);
+  if (!types.length) return record.summary || (record.evidence_type ? formatEvidenceTypeName(record.evidence_type) : record.label || "Alert");
   const leading = types.slice(0, 3).map(({ type, count }) =>
-    `${alertTypeName(type)} (${compact(count)})`).join(" · ");
+    `${formatEvidenceTypeName(type)} (${compact(count)})`).join(" · ");
   return types.length > 3 ? `${leading} · +${types.length - 3} more types` : leading;
 }
 
@@ -3058,12 +3058,12 @@ function renderAlertHostList() {
       top.className = "alerts-alert-row-top";
       const score = text("span", numeric(record.alert_score).toFixed(2), `alerts-row-score threat-${record.threat_level}`);
       score.title = `Score: ${numeric(record.alert_score).toFixed(2)}`;
-      top.append(deviceIdentity(record, "ip_alerted"), score);
-      const summary = alertComposition(record);
+      top.append(buildDeviceIdentityNode(record, "ip_alerted"), score);
+      const summary = summarizeAlertEvidenceTypes(record);
       row.title = summary;
       row.append(top,
         text("span", summary, "alerts-alert-row-title"),
-        text("span", [timeValue(record.alert_time, formatTime), ` · ${compact(record.evidence_count)} evidence · ${(record.review_status || "active").replaceAll("_", " ")}`], "alerts-alert-row-meta"));
+        text("span", [buildTimeElement(record.alert_time, formatTime), ` · ${compact(record.evidence_count)} evidence · ${(record.review_status || "active").replaceAll("_", " ")}`], "alerts-alert-row-meta"));
       row.addEventListener("click", () => selectAlertDetailPane(record).catch(() => {}));
       container.append(row);
     });
@@ -3080,9 +3080,9 @@ function renderAlertHostList() {
       `alerts-host-score alerts-row-score threat-${host.threat_level || "info"}`);
     score.title = `Score: ${host.alert_score == null ? "unavailable" : numeric(host.alert_score).toFixed(2)}`;
     row.append(
-      deviceIdentity(host, "ip_alerted"),
+      buildDeviceIdentityNode(host, "ip_alerted"),
       score,
-      text("span", [`${compact(host.alert_count)} ${host.alert_count === 1 ? "alert" : "alerts"} · `, timeValue(host.alert_time, formatAge)], "alerts-host-meta"),
+      text("span", [`${compact(host.alert_count)} ${host.alert_count === 1 ? "alert" : "alerts"} · `, buildTimeElement(host.alert_time, formatAge)], "alerts-host-meta"),
     );
     row.title = `${host.alert_count} alerts · ${host.evidence_count} evidence links`;
     row.addEventListener("click", () => selectAlertHostPane(host));
@@ -3139,7 +3139,7 @@ function renderAlertSelectedHost() {
   close.addEventListener("click", closeAlertHostPane);
   container.append(close, text("h3", host.device_id ? "Alerts for this device" : "Alerts for this host", "alerts-selected-title"),
     text("strong", host.ip_alerted));
-  container.append(deviceIdentity(host, "ip_alerted"));
+  container.append(buildDeviceIdentityNode(host, "ip_alerted"));
   const meta = document.createElement("div");
   meta.className = "alerts-selected-meta";
   meta.append(threat(host.threat_level), text("span", `${compact(host.alert_count)} alerts`),
@@ -3178,7 +3178,7 @@ async function loadAlertHostAlerts(reset = true, quiet = false) {
   workspace.next = payload.next_cursor;
   workspace.total = payload.total;
   workspace.listLoadedAt = Date.now();
-  workspace.listSignature = alertRangeSignature();
+  workspace.listSignature = buildAlertRangeSignature();
   renderAlertTimeline();
 }
 
@@ -3199,9 +3199,9 @@ function renderAlertTimeline() {
     row.classList.toggle("selected", record.alert_id === workspace.alert?.alert_id);
     const top = document.createElement("div");
     top.className = "alerts-alert-row-top";
-    top.append(text("span", timeValue(record.alert_time, formatTime)),
+    top.append(text("span", buildTimeElement(record.alert_time, formatTime)),
       text("span", numeric(record.alert_score).toFixed(2), `threat-${record.threat_level}`));
-    const title = alertComposition(record);
+    const title = summarizeAlertEvidenceTypes(record);
     row.title = title;
     row.append(top, text("span", title, "alerts-alert-row-title"),
       text("span", `${compact(record.evidence_count)} evidence · ${(record.review_status || "active").replaceAll("_", " ")}`, "alerts-alert-row-meta"));
@@ -3245,7 +3245,7 @@ function renderAlertDetailPane(record) {
   header.className = "alerts-detail-head";
   const context = document.createElement("div");
   context.append(threat(record.threat_level),
-    text("small", ["alert · ", timeValue(record.alert_time), ` · ${record.label || "unclassified"}`]));
+    text("small", ["alert · ", buildTimeElement(record.alert_time), ` · ${record.label || "unclassified"}`]));
   const actions = document.createElement("div");
   actions.className = "alerts-detail-actions";
   const back = text("button", "← Back to alerts", "secondary");
@@ -3260,19 +3260,19 @@ function renderAlertDetailPane(record) {
   close.addEventListener("click", closeAlertDetailPane);
   actions.append(back, whitelist, close);
   header.append(context, actions);
-  const types = alertEvidenceTypes(record);
+  const types = countAlertEvidenceTypes(record);
   const count = numeric(record.evidence_count || record.evidence?.length);
   const title = types.length > 1
     ? `${compact(count)} evidence records across ${types.length} detection types`
     : types.length === 1
-      ? `${alertTypeName(types[0].type)} · ${compact(count)} evidence record${count === 1 ? "" : "s"}`
+      ? `${formatEvidenceTypeName(types[0].type)} · ${compact(count)} evidence record${count === 1 ? "" : "s"}`
       : "Alert details";
   container.append(header, text("h3", title));
   if (types.length) {
     const composition = document.createElement("div");
     composition.className = "alerts-type-summary";
     types.forEach(({ type, count: typeCount }) => composition.append(
-      text("span", `${alertTypeName(type)} · ${compact(typeCount)}`)));
+      text("span", `${formatEvidenceTypeName(type)} · ${compact(typeCount)}`)));
     container.append(composition);
   }
   if (types.length <= 1 && firstEvidence.description) {
@@ -3280,10 +3280,10 @@ function renderAlertDetailPane(record) {
   }
   container.append(investigationStats([
     ["Score / threshold", slipsScore(record), "danger"],
-    ["Network", networkContext(record)],
+    ["Network", buildNetworkLabel(record)],
     ["Evidence", compact(record.evidence_count)],
   ]));
-  const editor = whitelistEditor("alert-pane", firstEvidence.profile_ip
+  const editor = buildWhitelistEditor("alert-pane", firstEvidence.profile_ip
     ? firstEvidence : { profile_ip: record.ip_alerted });
   editor.hidden = true;
   whitelist.addEventListener("click", () => {
@@ -3293,10 +3293,10 @@ function renderAlertDetailPane(record) {
   container.append(editor, investigationHeading("Related evidence", "Select evidence to inspect its triggering flows"));
   const evidence = document.createElement("div");
   evidence.className = "investigation-list";
-  (record.evidence || []).forEach((item) => evidence.append(evidenceCard(item, record.evidence, true)));
+  (record.evidence || []).forEach((item) => evidence.append(buildEvidenceCard(item, record.evidence, true)));
   if (!record.evidence?.length) evidence.append(text("p", "No related evidence is available.", "muted"));
   container.append(evidence, investigationHeading("Identifiers"),
-    text("p", record.alert_id, "mono"), rawBlock(record, "alert"), reviewEditor("alert", record));
+    text("p", record.alert_id, "mono"), rawBlock(record, "alert"), buildReviewEditor("alert", record));
 }
 
 /** Open one alert in the right pane and load its evidence. */
@@ -3424,7 +3424,7 @@ function initAlertPaneResize() {
 
 /** Reload the Alerts tab and keep the open host and alert open. */
 async function loadAlerts() {
-  const scope = titleAlertScope();const request = ++state.titleAlertRequest;
+  const scope = buildTitleAlertScope();const request = ++state.titleAlertRequest;
   const payload = await api("alerts", listPath("alerts"));
   if (!payload) return;
   acceptTitleAlertCount(payload.matching_total ?? payload.total, scope, request);
@@ -3444,7 +3444,7 @@ async function loadAlerts() {
       workspace.host = current;
       renderAlertSelectedHost();
     }
-    const signature = alertRangeSignature();
+    const signature = buildAlertRangeSignature();
     if (workspace.listSignature !== signature || Date.now() - workspace.listLoadedAt > 15000) {
       loadAlertHostAlerts(true, true).catch(() => {});
     }
@@ -3593,17 +3593,17 @@ function renderEvidenceTable(payload) {
     ["Alerts", "alert"],
   ], loadEvidence);
   renderTable("evidence-table", payload.items, [
-    (row) => timeValue(row.timestamp, evidenceClock),
-    (row) => row.profile_ip ? deviceIdentity(row, "profile_ip") : "All hosts",
+    (row) => buildTimeElement(row.timestamp, formatEvidenceTime),
+    (row) => row.profile_ip ? buildDeviceIdentityNode(row, "profile_ip") : "All hosts",
     (row) => {
       const cell = document.createElement("span");
-      cell.append(evidenceTypeCell(row));
+      cell.append(buildEvidenceTypeCell(row));
       if (row.module) cell.append(text("small", ` ${row.module}`, "muted"));
       if (mode === "individual" && row.review_status
           && !["unreviewed", "false_positive", "true_positive"].includes(row.review_status)) {
         cell.append(text("small", ` · ${row.review_status.replaceAll("_", " ")}`, "review-state"));
       }
-      if (mode === "individual") cell.append(evidenceQuickActions(row));
+      if (mode === "individual") cell.append(buildEvidenceQuickActions(row));
       return cell;
     },
     (row) => threat(row.threat_level),
@@ -3632,7 +3632,7 @@ function renderEvidenceTable(payload) {
  * @param {number} timestamp Evidence time in seconds.
  * @returns {string} Local time, or the time relative to the start of the capture when the date is not known.
  */
-function evidenceClock(timestamp) {
+function formatEvidenceTime(timestamp) {
   const value = numeric(timestamp);
   return value >= 946684800 ? new Date(value * 1000).toLocaleTimeString() : formatTime(value);
 }
@@ -3684,7 +3684,7 @@ function renderEvidenceEmptyState() {
       const fill = document.createElement("span");
       fill.style.width = `${Math.max(1, 100 * count / max)}%`;
       track.append(fill);
-      row.append(text("span", alertTypeName(type), "evidence-bar-label"), track,
+      row.append(text("span", formatEvidenceTypeName(type), "evidence-bar-label"), track,
         text("span", compact(count), "evidence-bar-count"));
       if (typeCounts.has(type)) row.addEventListener("click", () => {
         state.evidenceWorkspace.typeFilter = type;
@@ -3758,7 +3758,7 @@ function selectEvidenceGroup(group) {
 /** Build the query parameters used to load the evidence of the open group.
  * @returns {URLSearchParams} The time range, the group, and the other filters that are on.
  */
-function evidenceGroupQuery() {
+function buildEvidenceGroupQuery() {
   const workspace = state.evidenceWorkspace;
   const params = rangeQuery("evidence");
   params.set("include_full_total", "0");
@@ -3794,7 +3794,7 @@ async function loadEvidenceRecordTypes(reset = true) {
   const workspace = state.evidenceWorkspace;
   const groupId = workspace.group?.id;
   if (!groupId) return false;
-  const params = evidenceGroupQuery();
+  const params = buildEvidenceGroupQuery();
   params.delete("record_type");
   params.set("record_group", "type");
   params.set("sort", "type"); params.set("order", "asc"); params.set("limit", "100");
@@ -3804,7 +3804,7 @@ async function loadEvidenceRecordTypes(reset = true) {
       && Date.now() - workspace.recordTypesLoadedAt < 15000) return true;
   if (!reset && workspace.recordTypesNext) params.set("cursor", workspace.recordTypesNext);
   const payload = await api("evidenceRecordTypes", `/api/evidence?${params}`);
-  const current = evidenceGroupQuery();current.delete("record_type");
+  const current = buildEvidenceGroupQuery();current.delete("record_type");
   current.set("record_group", "type");current.set("sort", "type");current.set("order", "asc");current.set("limit", "100");
   if (!payload || workspace.group?.id !== groupId || workspace.recordGrouping !== "type"
       || current.toString() !== signature) return false;
@@ -3828,23 +3828,23 @@ async function loadEvidenceRecordTypes(reset = true) {
 async function loadEvidenceGroupRecords(reset = true) {
   const workspace = state.evidenceWorkspace;
   if (!workspace.group) return;
-  if (workspace.listSignature !== evidenceGroupQuery().toString()) reset = true;
+  if (workspace.listSignature !== buildEvidenceGroupQuery().toString()) reset = true;
   const groupId = workspace.group.id;
   const generation = ++workspace.generation;
   if (workspace.recordGrouping === "type") {
     if (!await loadEvidenceRecordTypes(true) || generation !== workspace.generation) return;
     if (!workspace.recordType) {
       workspace.records = [];workspace.next = null;workspace.total = 0;workspace.recordsLoaded = true;
-      workspace.listLoadedAt = Date.now();workspace.listSignature = evidenceGroupQuery().toString();
+      workspace.listLoadedAt = Date.now();workspace.listSignature = buildEvidenceGroupQuery().toString();
       renderEvidenceGroup();return;
     }
   }
-  const params = evidenceGroupQuery();
+  const params = buildEvidenceGroupQuery();
   const signature = params.toString();
   if (!reset && workspace.next) params.set("cursor", workspace.next);
   const payload = await api("evidenceGroupPane", `/api/evidence?${params}`);
   if (!payload || generation !== workspace.generation || workspace.group?.id !== groupId
-      || signature !== evidenceGroupQuery().toString()) return;
+      || signature !== buildEvidenceGroupQuery().toString()) return;
   workspace.records = reset ? payload.items : [...workspace.records, ...payload.items];
   workspace.next = payload.next_cursor;
   workspace.total = payload.total;
@@ -3864,9 +3864,9 @@ async function loadEvidenceGroupRecords(reset = true) {
  * @param {object} record One P2P evidence.
  * @returns {string} The peer's IP and short ID, or "Peer not recorded".
  */
-function evidenceReporter(record) {
+function getEvidenceReporter(record) {
   const peer = record.peer_report;
-  if (peer?.peer_id) return p2pPeerLabel(peer.peer_id, peer.peer_ip);
+  if (peer?.peer_id) return formatP2PPeerLabel(peer.peer_id, peer.peer_ip);
   const description = String(record.description || "");
   const received = description.match(/Received from P2P peer (.+?): reputation report/i);
   if (received) return received[1];
@@ -3904,8 +3904,8 @@ function renderEvidenceGroup() {
     const head = document.createElement("div");
     head.className = "evidence-right-head";
     const label = document.createElement("div");
-    label.append(evidenceTypeCell(group),
-      text("small", [`${group.module || "Module unknown"} · ${compact(group.evidence_count)} records · `, timeValue(group.timestamp)], "muted"));
+    label.append(buildEvidenceTypeCell(group),
+      text("small", [`${group.module || "Module unknown"} · ${compact(group.evidence_count)} records · `, buildTimeElement(group.timestamp)], "muted"));
     const close = text("button", "×");
     close.type = "button";
     close.title = "Close evidence group";
@@ -3915,14 +3915,14 @@ function renderEvidenceGroup() {
     summary.append(head);
     const p2pReports = isPeerReport(group) || group.module === "p2p_trust";
     const host = text("h3", "", "evidence-group-host");
-    host.append(group.profile_ip ? deviceIdentity(group, "profile_ip") : text("span", "All hosts"));
+    host.append(group.profile_ip ? buildDeviceIdentityNode(group, "profile_ip") : text("span", "All hosts"));
     summary.append(host);
     if (p2pReports) summary.append(text("p", "These detections were reported by other Slips. Select a record to see what the peer detected and who sent it. Received reports do not increase the local host score."));
-    else if (workspace.records[0]?.description) summary.append(hostDescription(workspace.records[0], "evidence-group-description"));
+    else if (workspace.records[0]?.description) summary.append(buildEvidenceDescriptionNode(workspace.records[0], "evidence-group-description"));
     summary.append(investigationStats([
       ["Threat", threat(group.threat_level)],
       ["Local score", slipsScore(group)],
-      ["Network", group.profile_ip ? networkContext(group) : "Multiple networks"],
+      ["Network", group.profile_ip ? buildNetworkLabel(group) : "Multiple networks"],
     ]));
     right.append(summary);
   }
@@ -3935,7 +3935,7 @@ function renderEvidenceGroup() {
     : `Records · ${compact(loaded ? total : group.evidence_count)}`),
     text("small", individual ? "Current page · use the filters above" : "Filters and sorting cover this group", "muted"));
   list.append(listHead);
-  if (!individual) list.append(evidenceRecordFilters());
+  if (!individual) list.append(buildEvidenceRecordFilters());
   let typeSections = null;
   let selectedTypeSection = null;
   if (workspace.recordGrouping === "type") {
@@ -3950,7 +3950,7 @@ function renderEvidenceGroup() {
       const expanded = workspace.recordType === type.evidence_type;
       section.classList.toggle("expanded", expanded);
       header.setAttribute("aria-expanded", String(expanded));
-      header.append(text("span", expanded ? "▾" : "▸", "muted"), evidenceTypeCell(type),
+      header.append(text("span", expanded ? "▾" : "▸", "muted"), buildEvidenceTypeCell(type),
         text("span", `${compact(type.evidence_count)} records`, "count-chip"));
       header.addEventListener("click", () => {
         workspace.recordType = expanded ? "" : type.evidence_type;
@@ -4026,13 +4026,13 @@ function renderEvidenceGroup() {
   } else list.append(tableWrap);
   right.append(list);
   renderTable(table.id, records, [
-    (record) => { return timeValue(record.timestamp, evidenceClock); },
+    (record) => { return buildTimeElement(record.timestamp, formatEvidenceTime); },
     (record) => {
       const label = document.createElement("div");
-      label.append(evidenceTypeCell(record), text("small", record.module || "Module unknown", "muted"));
-      if (isPeerReport(record)) { const peer = text("small", evidenceReporter(record), "muted"); peer.title = record.peer_report?.peer_id || peer.textContent; label.append(peer); }
+      label.append(buildEvidenceTypeCell(record), text("small", record.module || "Module unknown", "muted"));
+      if (isPeerReport(record)) { const peer = text("small", getEvidenceReporter(record), "muted"); peer.title = record.peer_report?.peer_id || peer.textContent; label.append(peer); }
       if (record.review_status && !["unreviewed", "false_positive", "true_positive"].includes(record.review_status)) label.append(text("small", record.review_status.replaceAll("_", " "), "review-state"));
-      label.append(evidenceQuickActions(record));
+      label.append(buildEvidenceQuickActions(record));
       return label;
     },
     (record) => threat(record.threat_level),
@@ -4040,7 +4040,7 @@ function renderEvidenceGroup() {
     (record) => `${Math.round(numeric(record.confidence) * 100)}%`,
     (record) => compact(record.flow_count),
     (record) => compact(record.alert_ids?.length),
-    (record) => peerDetections(record)[0]?.description || record.description || "Description not supplied",
+    (record) => getPeerDetections(record)[0]?.description || record.description || "Description not supplied",
   ], (record) => selectEvidenceRecord(record).catch(() => {}));
   table.querySelectorAll("tbody tr[data-clickable]").forEach((row, index) => {
     row.classList.add("evidence-record-row");
@@ -4090,7 +4090,7 @@ function renderEvidenceGroup() {
 /** Build the search box and the local/P2P filter for the evidence inside the open group.
  * @returns {HTMLElement} The filter controls. The filters of the Evidence tab still apply on top of them.
  */
-function evidenceRecordFilters() {
+function buildEvidenceRecordFilters() {
   const workspace = state.evidenceWorkspace;
   const controls = document.createElement("div");
   controls.className = "evidence-record-filters";
@@ -4223,7 +4223,7 @@ async function loadEvidence() {
   const activeType = byId("evidence-active-type");
   activeType.hidden = !state.evidenceWorkspace.typeFilter;
   activeType.textContent = state.evidenceWorkspace.typeFilter
-    ? `${alertTypeName(state.evidenceWorkspace.typeFilter)} ×` : "";
+    ? `${formatEvidenceTypeName(state.evidenceWorkspace.typeFilter)} ×` : "";
   byId("evidence-count").textContent = mode === "individual"
     ? `${compact(payload.total)} records`
     : recordsLabel;
@@ -4234,7 +4234,7 @@ async function loadEvidence() {
   const workspace = state.evidenceWorkspace;
   if (workspace.group) {
     workspace.group = payload.items.find((item) => item.id === workspace.group.id) || workspace.group;
-    const signature = evidenceGroupQuery().toString();
+    const signature = buildEvidenceGroupQuery().toString();
     if (workspace.listSignature !== signature || Date.now() - workspace.listLoadedAt > 15000) {
       loadEvidenceGroupRecords(true).catch(() => {});
     }
@@ -4243,7 +4243,7 @@ async function loadEvidence() {
 }
 
 /** Format a config value as text: on/off for booleans, a comma list for arrays, and secrets are hidden. */
-function configValue(value, sensitive = false) {
+function formatConfigValue(value, sensitive = false) {
   if (sensitive) return "Configured — hidden";
   if (value === true) return "on";
   if (value === false) return "off";
@@ -4257,7 +4257,7 @@ function configValue(value, sensitive = false) {
  * @param {string} value Label or explanation of a config setting.
  * @returns {string} The same text saying "analysis periods" instead.
  */
-function configurationDisplayText(value) {
+function formatConfigurationText(value) {
   return String(value || "").replace(/time_window_width/g, "interval_seconds")
     .replace(/time[-_ ]?windows?/gi, "analysis periods")
     .replace(/\bTWs?\b/g, "periods");
@@ -4277,11 +4277,11 @@ function renderConfigurationSummary(sections) {
     ? disabled.filter((name) => name !== "template") : [];
   const tiPeriod = Number(setting("threatintelligence.TI_files_update_period"));
   const facts = [
-    ["Alert threshold", configValue(setting("detection.risk_accumulated_threat_level")), "score to raise an alert"],
+    ["Alert threshold", formatConfigValue(setting("detection.risk_accumulated_threat_level")), "score to raise an alert"],
     ["Analysis interval", Number.isFinite(windowSeconds) && windowSeconds > 0
       ? windowSeconds % 3600 === 0 ? `${windowSeconds / 3600} h` : `${windowSeconds} s`
-      : configValue(setting("parameters.time_window_width")), `${windowSeconds || 0} s`],
-    ["Direction", configValue(setting("parameters.analysis_direction")),
+      : formatConfigValue(setting("parameters.time_window_width")), `${windowSeconds || 0} s`],
+    ["Direction", formatConfigValue(setting("parameters.analysis_direction")),
       setting("parameters.analysis_direction") === "out" ? "outbound only" : "traffic analyzed"],
     ["Modules", `${disabledNames.length} off`, disabledNames.join(", ") || "all detection modules available"],
     ["Threat-intel feeds", setting("threatintelligence.ti_files") ? "configured" : "none",
@@ -4300,7 +4300,7 @@ function renderConfigurationSummary(sections) {
  * @param {Array<object>} sections Config sections of this run.
  * @returns {HTMLElement} The explanation, with the formulas and an example.
  */
-function detectionScoreExplanation(sections) {
+function buildDetectionScoreExplanation(sections) {
   /** Get the value of one setting of a section. */
   const setting = (section, key) => sections.find((item) => item.key === section)
     ?.settings?.find((item) => item.key === key)?.value;
@@ -4361,7 +4361,7 @@ function renderConfiguration() {
     if (state.configurationFilter === "changed" && !setting.changed) return false;
     if (state.configurationFilter === "secrets" && !setting.sensitive) return false;
     return !query || [section.title, section.description, setting.key, setting.label,
-      setting.explanation, configValue(setting.value, setting.sensitive)].join(" ").toLowerCase().includes(query);
+      setting.explanation, formatConfigValue(setting.value, setting.sensitive)].join(" ").toLowerCase().includes(query);
   });
   const visible = sections.filter((section) => matches(section).length);
   if (!visible.some((section) => section.key === state.configurationSection)) {
@@ -4402,13 +4402,13 @@ function renderConfiguration() {
     const key = state.configurationSort.key;
     const direction = state.configurationSort.order === "asc" ? 1 : -1;
     /** Get the text of a setting in the column that the table is sorted by. */
-    const valueFor = (item) => key === "label" ? item.label
-      : key === "value" ? configValue(item.value, item.sensitive)
+    const getSortValue = (item) => key === "label" ? item.label
+      : key === "value" ? formatConfigValue(item.value, item.sensitive)
         : key === "explanation" ? item.explanation
-          : item.changed ? `was ${configValue(item.default, item.sensitive)}`
+          : item.changed ? `was ${formatConfigValue(item.default, item.sensitive)}`
             : item.has_default ? "default" : "—";
-    settings.sort((left, right) => String(valueFor(left) ?? "").localeCompare(
-      String(valueFor(right) ?? ""), undefined, { numeric: true, sensitivity: "base" },
+    settings.sort((left, right) => String(getSortValue(left) ?? "").localeCompare(
+      String(getSortValue(right) ?? ""), undefined, { numeric: true, sensitivity: "base" },
     ) * direction);
   }
   const panel = document.createElement("article");
@@ -4417,7 +4417,7 @@ function renderConfiguration() {
   heading.className = "config-table-heading";
   const label = text("h3", selected.key === "threatintelligence" ? "Threat intelligence" : selected.title);
   const title = document.createElement("div");
-  title.append(label, text("span", configurationDisplayText(selected.description)));
+  title.append(label, text("span", formatConfigurationText(selected.description)));
   heading.append(title, text("small", `${settings.length} settings · ${settings.filter((item) => item.changed).length} changed`));
   const wrap = document.createElement("div");
   wrap.className = "config-table-wrap";
@@ -4457,15 +4457,15 @@ function renderConfiguration() {
     const row = document.createElement("tr");
     if (setting.changed) row.className = "changed";
     const name = document.createElement("td");
-    name.append(text("strong", setting.key === "time_window_width" ? "Analysis interval" : configurationDisplayText(setting.label)));
+    name.append(text("strong", setting.key === "time_window_width" ? "Analysis interval" : formatConfigurationText(setting.label)));
     if (!/time[_-]?window/i.test(setting.key)) name.append(text("small", `${selected.key}.${setting.key}`));
     const value = document.createElement("td");
-    value.append(text("code", configValue(setting.value, setting.sensitive),
+    value.append(text("code", formatConfigValue(setting.value, setting.sensitive),
       setting.sensitive ? "config-secret" : "config-current"));
-    const explanation = text("td", configurationDisplayText(setting.explanation));
+    const explanation = text("td", formatConfigurationText(setting.explanation));
     const defaultCell = document.createElement("td");
     defaultCell.append(text("span", setting.changed
-      ? `was ${configValue(setting.default, setting.sensitive)}`
+      ? `was ${formatConfigValue(setting.default, setting.sensitive)}`
       : setting.has_default ? "default" : "—",
     setting.changed ? "config-was" : "config-default"));
     row.append(name, value, explanation, defaultCell);
@@ -4474,7 +4474,7 @@ function renderConfiguration() {
   table.append(body);
   wrap.append(table);
   panel.append(heading);
-  if (selected.key === "detection") panel.append(detectionScoreExplanation(payload.sections || []));
+  if (selected.key === "detection") panel.append(buildDetectionScoreExplanation(payload.sections || []));
   panel.append(wrap);
   container.append(panel);
   byId("configuration-count").textContent =
@@ -4509,9 +4509,9 @@ function renderThreatIntelligence() {
   byId("ti-count").textContent = payload.available
     ? `${rows.length} of ${items.length} sources · status read ${formatTime(payload.checked_at)}`
     : "Shared TI cache is unavailable.";
-  byId("ti-count").title = timeTitle(payload.checked_at);
+  byId("ti-count").title = buildTimeTooltip(payload.checked_at);
   /** Format a date, or "Not recorded" when there is none. */
-  const date = (value) => value ? timeValue(value) : "Not recorded";
+  const date = (value) => value ? buildTimeElement(value) : "Not recorded";
   renderTable("ti-sources-table", sortLocalRows("ti-sources-table", rows), [
     (row) => {
       const cell = document.createElement("div");
@@ -4651,7 +4651,7 @@ function syncEvidenceQuickActions(identifier, result = {}) {
  * @param {object} record - One evidence, not a group.
  * @returns {HTMLElement} The buttons.
  */
-function evidenceQuickActions(record) {
+function buildEvidenceQuickActions(record) {
   const actions = document.createElement("div");
   actions.className = "evidence-quick-actions";
   actions.dataset.evidenceId = record.id;
@@ -4746,7 +4746,7 @@ async function refreshAfterReview(entity, keepOpen = false) {
  * @param {object} record The alert or evidence.
  * @returns {HTMLElement} The form: review status, note, and the delete options.
  */
-function reviewEditor(entity, record) {
+function buildReviewEditor(entity, record) {
   const identifier = entity === "alert" ? record.alert_id : record.id;
   const panel = document.createElement("section");
   panel.className = "surface review-editor";
@@ -4759,7 +4759,7 @@ function reviewEditor(entity, record) {
   panel.append(availability);
   const current = record.review_status || (entity === "alert" ? "active" : "unreviewed");
   const currentStatus = text("p", `Current: ${current.replaceAll("_", " ")}`, "muted review-current");
-  if (record.review_updated_at) currentStatus.append(" · ", timeValue(record.review_updated_at));
+  if (record.review_updated_at) currentStatus.append(" · ", buildTimeElement(record.review_updated_at));
   panel.append(currentStatus);
   const status = document.createElement("select");
   const states = entity === "alert"
@@ -4875,7 +4875,7 @@ function reviewEditor(entity, record) {
  * @param {object[]} groups - The flows that caused the evidence.
  * @returns {Map<string, object>} Suggested rule values, each with its direction, label and rule type.
  */
-function whitelistSuggestions(record, groups = []) {
+function collectWhitelistSuggestions(record, groups = []) {
   const choices = new Map();
   /** Add one suggested value. A value seen as both source and destination gets the direction "both".
    * @param {string} value - Rule value.
@@ -4920,7 +4920,7 @@ function whitelistSuggestions(record, groups = []) {
   const addDomain = (name, direction, label) => {
     if (typeof name !== "string") return;
     const domain = name.trim().replace(/:\d+$/, "").replace(/\.$/, "").toLowerCase();
-    if (!peerAddress(domain) && domain.length <= 253
+    if (!validatePeerAddress(domain) && domain.length <= 253
         && /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(domain)) {
       add(domain, direction, label, "domain");
     }
@@ -4938,7 +4938,7 @@ function whitelistSuggestions(record, groups = []) {
       addDomain(entity.value, direction, "Evidence domain");
     }
     (Array.isArray(entity.DNS_resolution) ? entity.DNS_resolution : []).forEach((ip) => {
-      if (peerAddress(ip)) addSide(ip, null, direction, "Resolved evidence");
+      if (validatePeerAddress(ip)) addSide(ip, null, direction, "Resolved evidence");
     });
     [...(entity.queries || []), ...(entity.CNAME || []), entity.SNI, entity.rDNS]
       .forEach((domain) => addDomain(domain, direction, "Observed domain"));
@@ -4981,7 +4981,7 @@ function updateWhitelistSuggestions(editor, record, groups = []) {
   const list = editor.querySelector("datalist");
   if (!list) return;
   list.replaceChildren();
-  const choices = whitelistSuggestions(record, groups);
+  const choices = collectWhitelistSuggestions(record, groups);
   (state.whitelists?.organizations || []).forEach((organization) => {
     choices.set(organization, {direction: "both", label: "Supported organization", ruleType: "organization"});
   });
@@ -4998,15 +4998,15 @@ function updateWhitelistSuggestions(editor, record, groups = []) {
   quick.replaceChildren();
   const ranked = [...choices.entries()].sort(([leftValue, left], [rightValue, right]) => {
     /** Returns the position of a suggestion in the list: HTTP hosts first, plain IPs last. */
-    const rank = (value, choice) => choice.label === "HTTP host" ? 0
+    const getSuggestionRank = (value, choice) => choice.label === "HTTP host" ? 0
       : choice.ruleType === "domain" ? 1
         : choice.label.includes("Flow destination IP and port") ? 2
           : choice.ruleType === "uri" ? 3 : value.startsWith("*:") ? 4
             : choice.label.includes("IP and port") ? 5 : 6;
-    return rank(leftValue, left) - rank(rightValue, right);
+    return getSuggestionRank(leftValue, left) - getSuggestionRank(rightValue, right);
   });
   const domains = ranked.filter(([, choice]) => choice.ruleType === "domain");
-  const addresses = ranked.filter(([value, choice]) => choice.ruleType === "ip" && peerAddress(value))
+  const addresses = ranked.filter(([value, choice]) => choice.ruleType === "ip" && validatePeerAddress(value))
     .sort(([, left], [, right]) => Number(left.label.startsWith("Resolved evidence"))
       - Number(right.label.startsWith("Resolved evidence")));
   const endpoints = ranked.filter(([, choice]) => choice.label.includes("IP and port"));
@@ -5034,7 +5034,7 @@ function updateWhitelistSuggestions(editor, record, groups = []) {
  * @param {object|null} record - The evidence the rule is made from, when there is one.
  * @returns {Element} The form. It saves the rule itself when submitted.
  */
-function whitelistEditor(kind, record = null, host = null) {
+function buildWhitelistEditor(kind, record = null, host = null) {
   const section = document.createElement("section");
   section.className = "surface whitelist-editor";
   section.append(
@@ -5120,7 +5120,7 @@ function whitelistEditor(kind, record = null, host = null) {
   const typeNames = new Set(state.whitelists?.evidence_types || []);
   if (record?.evidence_type) typeNames.add(record.evidence_type);
   typeNames.forEach((name) => {
-    const option = text("option", alertTypeName(name));
+    const option = text("option", formatEvidenceTypeName(name));
     option.value = name;
     evidenceType.append(option);
   });
@@ -5286,10 +5286,10 @@ function renderWhitelists() {
   byId("whitelists-count").textContent = `${rows.length} shown · ${payload.total} parsed local rules`;
   renderTable("whitelists-table", rows, [
     (row) => text("span", row.type, "type-chip"),
-    (row) => row.type === "MAC address" ? macIdentity(row.value) : text("code", row.value),
+    (row) => row.type === "MAC address" ? buildMacIdentityNode(row.value) : text("code", row.value),
     (row) => row.type === "Request URI" ? "Request" : row.direction === "both" ? "Source or destination" : row.direction === "src" ? "Source" : "Destination",
     (row) => row.type === "Request URI" ? "Flow and detections" : row.ignore === "blocking" ? "Blocking only (keep alerts)" : row.ignore === "both" ? "Flows and alerts" : row.ignore === "alerts" ? "Evidence and alerts" : "Flows",
-    (row) => row.evidence_type ? alertTypeName(row.evidence_type) : "All",
+    (row) => row.evidence_type ? formatEvidenceTypeName(row.evidence_type) : "All",
     (row) => row.dst_port || "Any",
     (row) => row.effect,
     (row) => row.source,
@@ -5333,7 +5333,7 @@ async function loadWhitelists() {
     all.value = "";
     select.append(all);
     (payload.evidence_types || []).forEach((name) => {
-      const option = text("option", alertTypeName(name));
+      const option = text("option", formatEvidenceTypeName(name));
       option.value = name;
       select.append(option);
     });
@@ -5386,7 +5386,7 @@ async function loadFirewall() {
  * @param {string} value Description of the event as slips saved it.
  * @returns {string} The description without "N timewindows" and "in timewindowN".
  */
-function enforcementEventText(value) {
+function formatEnforcementEventText(value) {
   return String(value || "—").replace(/\b\d+\s+timewindows?\s*·?\s*/gi, "")
     .replace(/\s+in\s+timewindow-?\d+\b/gi, "");
 }
@@ -5412,11 +5412,11 @@ function renderFirewall(payload) {
       : "Current run",
   })));
   renderTable("firewall-table", rules, [
-    (row) => deviceIdentity(row),
+    (row) => buildDeviceIdentityNode(row),
     (row) => text("span", row.status, `status ${["blocked", "overdue", "stale"].includes(row.status) ? "bad" : "warn"}`),
     (row) => row.origin,
-    (row) => timeValue(row.blocked_at, formatTime),
-    (row) => row.unblock_at ? timeValue(row.unblock_at) : "Schedule unavailable",
+    (row) => buildTimeElement(row.blocked_at, formatTime),
+    (row) => row.unblock_at ? buildTimeElement(row.unblock_at) : "Schedule unavailable",
     (row) => row.remaining_seconds === null ? "Schedule unavailable" : formatDuration(row.remaining_seconds),
     (row) => compact(row.stopped_packets),
     (row) => compact(row.stopped_flows),
@@ -5431,10 +5431,10 @@ function renderFirewall(payload) {
   historyPage.next = payload.history_next_cursor || null;
   byId("firewall-history-count").textContent = `${payload.history_total || 0} block/unblock event${payload.history_total === 1 ? "" : "s"} match this view.`;
   renderTable("firewall-history-table", history, [
-    (row) => timeValue(row.timestamp, formatTime),
-    (row) => hostIdentity(row.ip),
+    (row) => buildTimeElement(row.timestamp, formatTime),
+    (row) => buildHostIdentityNode(row.ip),
     (row) => text("span", row.action, `status ${row.action === "unblocked" ? "ok" : "bad"}`),
-    (row) => enforcementEventText(row.details),
+    (row) => formatEnforcementEventText(row.details),
   ], (row) => openHost(row.ip));
   pager("firewall", "firewall-history-pager", loadFirewall);
 }
@@ -5452,35 +5452,35 @@ function renderArpPoisoning() {
   byId("arp-poisoning-count").textContent = `${hosts.length} shown · ${payload.counts.hosts} hosts`;
   renderTable("arp-poisoning-hosts-table",
     sortLocalRows("arp-poisoning-hosts-table", hosts), [
-      (row) => hostIdentity(row.ip),
+      (row) => buildHostIdentityNode(row.ip),
       (row) => text("span", row.status,
         `status ${row.status === "released" ? "ok" : "bad"}`),
-      (row) => timeValue(row.poisoned_at, formatTime),
-      (row) => timeValue(row.unblock_at, formatTime),
-      (row) => timeValue(row.released_at, formatTime),
+      (row) => buildTimeElement(row.poisoned_at, formatTime),
+      (row) => buildTimeElement(row.unblock_at, formatTime),
+      (row) => buildTimeElement(row.released_at, formatTime),
       (row) => row.remaining_seconds === null
         ? "—" : formatDuration(row.remaining_seconds),
-      (row) => macIdentity(row.mac),
+      (row) => buildMacIdentityNode(row.mac),
     ], (row) => openHost(row.ip));
   renderTable("arp-poisoning-events-table",
     sortLocalRows("arp-poisoning-events-table", events), [
-      (row) => timeValue(row.timestamp, formatTime),
-      (row) => hostIdentity(row.ip),
+      (row) => buildTimeElement(row.timestamp, formatTime),
+      (row) => buildHostIdentityNode(row.ip),
       (row) => text("span", row.action,
         `status ${row.action === "released" ? "ok" : "bad"}`),
-      (row) => timeValue(row.unblock_at, formatTime),
-      (row) => enforcementEventText(row.details),
+      (row) => buildTimeElement(row.unblock_at, formatTime),
+      (row) => formatEnforcementEventText(row.details),
     ], (row) => openHost(row.ip));
   renderTable("arp-poisoning-evidence-table",
     sortLocalRows("arp-poisoning-evidence-table", evidence), [
-      (row) => timeValue(row.timestamp, formatTime),
-      (row) => hostIdentity(row.profile_ip),
+      (row) => buildTimeElement(row.timestamp, formatTime),
+      (row) => buildHostIdentityNode(row.profile_ip),
       (row) => threat(row.threat_level),
-      (row) => text("span", alertTypeName(row.evidence_type)),
+      (row) => text("span", formatEvidenceTypeName(row.evidence_type)),
       (row) => `${Math.round(numeric(row.confidence) * 100)}%`,
       (row) => compact(row.flow_count),
       (row) => compact(row.alert_count),
-      (row) => hostDescription(row),
+      (row) => buildEvidenceDescriptionNode(row),
     ], (row) => openHost(row.profile_ip));
 }
 
@@ -5514,7 +5514,7 @@ async function loadArpPoisoning() {
  * @param {object} payload - P2P API response with the reliability history and the trust history.
  * @returns {Array<number>|null} First and last timestamp, or null when there are no samples.
  */
-function p2pChartTimeBounds(payload) {
+function getP2PChartTimeBounds(payload) {
   const timestamps = [];
   for (const [history, metric] of [[payload.trust_history || [], "reliability"],
     [payload.calculated_trust_history || [], "trust"]]) {
@@ -5568,7 +5568,7 @@ function renderP2PMetricChart(history, peers, metric, timeBounds) {
   const series = peerIds.map((peerId, index) => ({
     key: `peer_${index}`,
     className: `peer-trust-line-${(colors.get(peerId) ?? index) % 8}`,
-    label: `${peerIps.get(peerId) || "Unknown IP"} · ${shortPeerId(peerId)}`,
+    label: `${peerIps.get(peerId) || "Unknown IP"} · ${shortenPeerId(peerId)}`,
   }));
   const minimumReliability = rows.length
     ? Math.max(0, Math.floor((Math.min(...rows.map((row) => Number(row[metric]))) - 0.01) * 10) / 10)
@@ -5589,16 +5589,16 @@ function renderP2PMetricChart(history, peers, metric, timeBounds) {
     item.className = "p2p-trust-legend-item";
     const marker = document.createElement("i");
     marker.className = `peer-trust-key peer-trust-line-${(colors.get(peerId) ?? index) % 8}`;
-    if (peerIps.get(peerId)) item.append(marker, hostIdentity(peerIps.get(peerId)),
-      text("code", shortPeerId(peerId)));
-    else item.append(marker, text("code", shortPeerId(peerId)));
+    if (peerIps.get(peerId)) item.append(marker, buildHostIdentityNode(peerIps.get(peerId)),
+      text("code", shortenPeerId(peerId)));
+    else item.append(marker, text("code", shortenPeerId(peerId)));
     item.title = peerId;
     legend.append(item);
   });
 }
 
 /** Build the rows of the P2P messages table: the saved messages, plus the reports that are only in the trust db. */
-function p2pMessageRows(payload) {
+function buildP2PMessageRows(payload) {
   const activity = (payload.activity || []).filter((record) => record && typeof record === "object")
     .map((record) => {
       const content = record.message && typeof record.message === "object" ? record.message : null;
@@ -5617,13 +5617,13 @@ function p2pMessageRows(payload) {
       };
     });
   /** Build a key from the peer, target and time of a report, used to not list the same report twice. */
-  const reportKey = (peer, target, timestamp) =>
+  const buildReportKey = (peer, target, timestamp) =>
     `${peer}\u0000${target}\u0000${Number(timestamp).toFixed(3)}`;
   const retained = new Set(activity
     .filter((row) => row.direction === "received" && ["report", "blame"].includes(row.message_type))
-    .map((row) => reportKey(row.peer, row.target, row.report_time || row.timestamp)));
+    .map((row) => buildReportKey(row.peer, row.target, row.report_time || row.timestamp)));
   for (const report of payload.reports || []) {
-    const key = reportKey(report.peer_id, report.target, report.timestamp);
+    const key = buildReportKey(report.peer_id, report.target, report.timestamp);
     if (retained.has(key)) continue;
     retained.add(key);
     activity.push({
@@ -5637,7 +5637,7 @@ function p2pMessageRows(payload) {
       archived_report: true,
     });
   }
-  return activity.map((row) => ({ ...row, detection_type: evidenceTypeLabel(row) }));
+  return activity.map((row) => ({ ...row, detection_type: getEvidenceTypeLabel(row) }));
 }
 
 /** Format a time for the P2P tables: only the time for today, the date and time for older days.
@@ -5656,7 +5656,7 @@ function formatP2PTime(value) {
 function renderP2PMessages() {
   const payload = state.p2p || {};
   const filter = byId("p2p-message-filter").value;
-  const rows = p2pMessageRows(payload);
+  const rows = buildP2PMessageRows(payload);
   const cutoff = state.networkScopeVersion < 3 && byId("p2p-range").value === "connection" ? state.currentNetworkStart ?? Infinity : 0;
   const visible = rows.filter((row) => {
     if (numeric(row.timestamp) < cutoff) return false;
@@ -5677,7 +5677,7 @@ function renderP2PMessages() {
   peerFilter.hidden = !state.p2pSelectedPeer;
   peerFilter.replaceChildren();
   if (state.p2pSelectedPeer) {
-    peerFilter.append(text("span", `Peer: ${state.p2pSelectedPeer.ip || "Unknown IP"} · ${shortPeerId(state.p2pSelectedPeer.peer_id)}`));
+    peerFilter.append(text("span", `Peer: ${state.p2pSelectedPeer.ip || "Unknown IP"} · ${shortenPeerId(state.p2pSelectedPeer.peer_id)}`));
     const clear = text("button", "×");
     clear.type = "button";
     clear.title = "Show messages from all peers";
@@ -5698,20 +5698,20 @@ function renderP2PMessages() {
   more.hidden = shown.length >= sorted.length;
   more.textContent = `Load more (${sorted.length - shown.length} remaining)`;
   renderTable("p2p-activity-table", shown, [
-    (row) => timeValue(row.timestamp, formatP2PTime),
+    (row) => buildTimeElement(row.timestamp, formatP2PTime),
     (row) => row.direction,
-    (row) => ["report", "blame"].includes(row.message_type) ? evidenceTypeCell(row) : row.message_type,
-    (row) => p2pPeerIdentity(row.peer),
-    (row) => hostOrText(row.target),
+    (row) => ["report", "blame"].includes(row.message_type) ? buildEvidenceTypeCell(row) : row.message_type,
+    (row) => buildP2PPeerIdentityNode(row.peer),
+    (row) => buildHostOrTextNode(row.target),
     (row) => row.score === null || row.score === undefined ? "—" : numeric(row.score).toFixed(3),
     (row) => row.confidence === null || row.confidence === undefined
       ? "—" : numeric(row.confidence).toFixed(3),
   ], openP2PMessage);
   document.querySelectorAll("#p2p-activity-table tbody tr[data-clickable]").forEach((row, index) => {
-    row.dataset.messageKey = p2pMessageKey(shown[index]);
+    row.dataset.messageKey = buildP2PMessageKey(shown[index]);
     row.classList.toggle("selected", row.dataset.messageKey === state.p2pSelectedMessage);
   });
-  const selected = rows.find((row) => p2pMessageKey(row) === state.p2pSelectedMessage);
+  const selected = rows.find((row) => buildP2PMessageKey(row) === state.p2pSelectedMessage);
   renderP2PMessageDetail(selected || null);
 }
 
@@ -5719,7 +5719,7 @@ function renderP2PMessages() {
  * @param {object} record P2P message or saved report.
  * @returns {string} The key.
  */
-function p2pMessageKey(record) {
+function buildP2PMessageKey(record) {
   return JSON.stringify([record.timestamp, record.report_time, record.direction,
     record.message_type, record.peer, record.target]);
 }
@@ -5729,7 +5729,7 @@ function p2pMessageKey(record) {
  * @param {object} record The selected message or report.
  * @returns {object} The content to show and to copy.
  */
-function p2pMessageContent(record) {
+function getP2PMessageContent(record) {
   return record.message && typeof record.message === "object"
     ? record.message : record.archived_report
       ? { key: record.target, evaluation: { score: record.score, confidence: record.confidence } }
@@ -5741,10 +5741,10 @@ function p2pMessageContent(record) {
  * @param {string} hint IP that came with the report, when there is one.
  * @returns {string} The IP, or "" when it is not known.
  */
-function p2pPeerAddress(peerId, hint = "") {
+function getP2PPeerAddress(peerId, hint = "") {
   const peers = [...(state.p2p?.peers || []), ...(state.p2pGraph?.payload?.peers || [])];
   const peer = peers.find((item) => item.peer_id === peerId);
-  return peerAddress(hint) || peerAddress(peer?.ip) || peerAddress(peerId);
+  return validatePeerAddress(hint) || validatePeerAddress(peer?.ip) || validatePeerAddress(peerId);
 }
 
 /** Build the text label of a peer: its IP when known, then its short ID.
@@ -5752,17 +5752,17 @@ function p2pPeerAddress(peerId, hint = "") {
  * @param {string} hint IP that came with the report, when there is one.
  * @returns {string} The label.
  */
-function p2pPeerLabel(peerId, hint = "") {
+function formatP2PPeerLabel(peerId, hint = "") {
   if (peerId === "*") return "* all peers";
-  const ip = p2pPeerAddress(peerId, hint);
-  return `${ip && ip !== peerId ? `${ip} · ` : ""}${shortPeerId(peerId)}`;
+  const ip = getP2PPeerAddress(peerId, hint);
+  return `${ip && ip !== peerId ? `${ip} · ` : ""}${shortenPeerId(peerId)}`;
 }
 
 /** Build the peer cell of the P2P tables: the host label of the peer's IP and its short ID.
  * @param {string} peerId Peer ID, or "*" for all peers.
  * @returns {HTMLElement} The cell content.
  */
-function p2pPeerIdentity(peerId) {
+function buildP2PPeerIdentityNode(peerId) {
   const wrapper = document.createElement("span");
   wrapper.className = "p2p-activity-peer";
   if (peerId === "*") {
@@ -5770,10 +5770,10 @@ function p2pPeerIdentity(peerId) {
     return wrapper;
   }
   wrapper.title = peerId || "";
-  const ip = p2pPeerAddress(peerId);
-  if (ip) wrapper.append(hostIdentity(ip));
+  const ip = getP2PPeerAddress(peerId);
+  if (ip) wrapper.append(buildHostIdentityNode(ip));
   if (ip !== peerId) {
-    const id = text("code", shortPeerId(peerId));
+    const id = text("code", shortenPeerId(peerId));
     id.title = peerId || "";
     wrapper.append(id);
   }
@@ -5793,26 +5793,26 @@ function renderP2PMessageDetail(record) {
   const heading = document.createElement("div");
   heading.className = "p2p-detail-heading";
   const title = document.createElement("div");
-  title.append(text("h3", ["report", "blame"].includes(record.message_type) ? evidenceTypeLabel(record) : ["Message · ", timeValue(record.timestamp)]),
+  title.append(text("h3", ["report", "blame"].includes(record.message_type) ? getEvidenceTypeLabel(record) : ["Message · ", buildTimeElement(record.timestamp)]),
     text("strong", `${record.message_type} · ${record.direction}`));
   const copy = text("button", "Copy JSON", "secondary");
   copy.type = "button";
   copy.addEventListener("click", () => copyText(panel.querySelector(".p2p-message-content").textContent, "Message JSON"));
   heading.append(title, copy);
   panel.append(heading);
-  if (["report", "blame"].includes(record.message_type)) panel.append(peerDetectionPanel(record));
+  if (["report", "blame"].includes(record.message_type)) panel.append(buildPeerDetectionPanel(record));
   const facts = [
-    ["Time", timeValue(record.timestamp)],
+    ["Time", buildTimeElement(record.timestamp)],
     ["Direction", record.direction],
     ["Type", record.message_type],
     ["Peer", record.peer === "*" ? "* (broadcast to all peers)" :
-      p2pPeerLabel(record.peer)],
+      formatP2PPeerLabel(record.peer)],
     ["Target", record.target || "—"],
     ["Maliciousness score (1 = fully malicious)", record.score === null || record.score === undefined ? "—" : numeric(record.score).toFixed(3)],
     ["Confidence", record.confidence === null || record.confidence === undefined
       ? "—" : numeric(record.confidence).toFixed(3)],
   ];
-  if (record.report_time) facts.splice(1, 0, ["Peer report time", timeValue(record.report_time)]);
+  if (record.report_time) facts.splice(1, 0, ["Peer report time", buildTimeElement(record.report_time)]);
   const list = document.createElement("dl");
   list.className = "p2p-message-facts";
   facts.forEach(([label, value]) => {
@@ -5823,7 +5823,7 @@ function renderP2PMessageDetail(record) {
   panel.append(list, text("h4", record.archived_report ? "Stored report fields" : "Payload"));
   if (record.archived_report) panel.append(text("p", "The original message is no longer retained; these report fields remain in the trust database.", "muted"));
   const payload = text("pre", "", "p2p-message-content");
-  renderJson(payload, JSON.stringify(p2pMessageContent(record), null, 2));
+  renderJson(payload, JSON.stringify(getP2PMessageContent(record), null, 2));
   panel.append(payload);
 }
 
@@ -5831,7 +5831,7 @@ function renderP2PMessageDetail(record) {
  * @param {object} record The message to open.
  */
 function openP2PMessage(record) {
-  state.p2pSelectedMessage = p2pMessageKey(record);
+  state.p2pSelectedMessage = buildP2PMessageKey(record);
   renderP2PMessageDetail(record);
   document.querySelectorAll("#p2p-activity-table tbody tr[data-clickable]").forEach((row) => {
     row.classList.toggle("selected", row.dataset.messageKey === state.p2pSelectedMessage);
@@ -5881,8 +5881,8 @@ function renderP2PPeers() {
   const peers = sortLocalRows("p2p-peers-table", state.p2p?.peers || []);
   byId("p2p-peer-count").textContent = String(peers.length);
   renderTable("p2p-peers-table", peers, [
-    (row) => row.ip ? hostIdentity(row.ip) : text("span", "Unknown IP", "muted"),
-    (row) => { const id = text("code", shortPeerId(row.peer_id), "p2p-short-id"); id.title = row.peer_id || ""; return id; },
+    (row) => row.ip ? buildHostIdentityNode(row.ip) : text("span", "Unknown IP", "muted"),
+    (row) => { const id = text("code", shortenPeerId(row.peer_id), "p2p-short-id"); id.title = row.peer_id || ""; return id; },
     (row) => text("span", row.connected ? "connected" : "offline", `status ${row.connected ? "ok" : "warn"}`),
     (row) => {
       if (row.trust === null || row.trust === undefined) return "—";
@@ -5925,10 +5925,10 @@ function renderP2PPeers() {
       if (!items.length && !row.agreed_reports) return text("span", "Not validated", "muted");
       const value = text("span", `${row.agreed_reports ? `Agreed ${row.agreed_reports} · ` : ""}TP ${row.confirmed_reports || 0} · FP ${row.false_reports || 0}`);
       value.title = `${row.agreed_reports || 0} distinct targets corroborated by local detections and other peer IDs.\n`
-        + items.map((item) => `${alertTypeName(item.evidence_type)} · ${item.rule_version.slice(0, 8)}: ${item.confirmed} TP, ${item.false_positive} FP, review adjustment ${item.adjustment.toFixed(3)}`).join("\n");
+        + items.map((item) => `${formatEvidenceTypeName(item.evidence_type)} · ${item.rule_version.slice(0, 8)}: ${item.confirmed} TP, ${item.false_positive} FP, review adjustment ${item.adjustment.toFixed(3)}`).join("\n");
       return value;
     },
-    (row) => timeValue(row.last_seen, formatP2PTime),
+    (row) => buildTimeElement(row.last_seen, formatP2PTime),
   ], (row) => {
     state.p2pSelectedPeer = state.p2pSelectedPeer?.peer_id === row.peer_id ? null : row;
     state.p2pVisibleMessages = 12;
@@ -5945,18 +5945,18 @@ function renderP2PPeers() {
  * @param {object} payload P2P graph API response.
  * @returns {object} The ID, IP, label and detail text of the peer.
  */
-function p2pGraphPeer(id, payload) {
+function getP2PGraphPeer(id, payload) {
   if (id === "@local") {
-    const ip = peerAddress(state.headerNetwork?.host_ip)
-      || [...state.ownAddresses].find((address) => !["127.0.0.1", "::1"].includes(address) && peerAddress(address)) || "";
+    const ip = validatePeerAddress(state.headerNetwork?.host_ip)
+      || [...state.ownAddresses].find((address) => !["127.0.0.1", "::1"].includes(address) && validatePeerAddress(address)) || "";
     return { id, ip, label: `This Slips · ${state.computerName || "local"}`,
-      detail: [ip, shortPeerId(payload.local_peer_id || "Local instance")].filter(Boolean).join(" · ") };
+      detail: [ip, shortenPeerId(payload.local_peer_id || "Local instance")].filter(Boolean).join(" · ") };
   }
   if (id === "*") return { id, ip: "", label: "All peers", detail: "Broadcast · recipients not recorded" };
   const peer = (payload.peers || []).find((item) => item.peer_id === id);
-  const ip = peerAddress(peer?.ip) || peerAddress(id);
+  const ip = validatePeerAddress(peer?.ip) || validatePeerAddress(id);
   const name = state.hostNames.get(ip)?.name;
-  return { id, ip, label: ip || shortPeerId(id || "Unknown peer"), detail: name || shortPeerId(id || "Identity not recorded") };
+  return { id, ip, label: ip || shortenPeerId(id || "Unknown peer"), detail: name || shortenPeerId(id || "Identity not recorded") };
 }
 
 /** Group the P2P reports by sender, reported host and receiver, after applying the graph filters.
@@ -5964,9 +5964,9 @@ function p2pGraphPeer(id, payload) {
  * @param {object} payload P2P graph API response with the messages and the older saved reports.
  * @returns {object[]} One group per sender/host/receiver, each with its reports.
  */
-function p2pGraphGroups(payload) {
+function groupP2PGraphReports(payload) {
   const bounded = { ...payload, activity: (payload.activity || []).slice(0, 1000), reports: (payload.reports || []).slice(0, 200) };
-  const rows = p2pMessageRows(bounded).filter((row) => ["report", "blame", "catchup"].includes(row.message_type)
+  const rows = buildP2PMessageRows(bounded).filter((row) => ["report", "blame", "catchup"].includes(row.message_type)
     && ["sent", "received"].includes(row.direction));
   const range = byId("p2p-graph-range").value;
   const seconds = ({ "1h": 3600, "24h": 86400, "7d": 604800 })[range];
@@ -5983,13 +5983,13 @@ function p2pGraphGroups(payload) {
     const sender = record.direction === "sent" ? "@local" : record.peer || "@unknown";
     const receiver = record.direction === "received" ? "@local" : record.peer || "@unknown";
     if (peer && peer !== sender && peer !== receiver) return;
-    const detections = peerDetections(record);
+    const detections = getPeerDetections(record);
     if (type && !detections.some((item) => item.evidence_type === type)) return;
-    const from = p2pGraphPeer(sender, payload), to = p2pGraphPeer(receiver, payload);
+    const from = getP2PGraphPeer(sender, payload), to = getP2PGraphPeer(receiver, payload);
     const target = record.target || "Host not supplied";
     const targetName = state.hostNames.get(target)?.name || "";
     const haystack = [from.id, from.ip, from.label, from.detail, to.id, to.ip, to.label, to.detail,
-      target, targetName, evidenceTypeLabel(record), ...detections.map((item) => item.description)].join(" ").toLowerCase();
+      target, targetName, getEvidenceTypeLabel(record), ...detections.map((item) => item.description)].join(" ").toLowerCase();
     if (search && !haystack.includes(search) && !haystack.replaceAll(" ", "_").includes(search)) return;
     const key = JSON.stringify([sender, target, receiver]);
     if (!groups.has(key)) groups.set(key, { key, sender: from, receiver: to, target, records: [], types: new Set(), latest: numeric(record.timestamp) });
@@ -6007,7 +6007,7 @@ function p2pGraphGroups(payload) {
  * @param {string} content Optional text of the element.
  * @returns {SVGElement} The new element, not added to the page yet.
  */
-function p2pGraphSvg(tag, attributes = {}, content = "") {
+function createP2PGraphSvgElement(tag, attributes = {}, content = "") {
   const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
   Object.entries(attributes).forEach(([key, value]) => node.setAttribute(key, String(value)));
   if (content) node.textContent = content;
@@ -6019,7 +6019,7 @@ function p2pGraphSvg(tag, attributes = {}, content = "") {
  * @param {string} label Label read by screen readers.
  * @param {Function} action Function to run when the element is selected.
  */
-function p2pGraphAction(node, label, action) {
+function bindP2PGraphAction(node, label, action) {
   node.setAttribute("tabindex", "0");
   node.setAttribute("role", "button");
   node.setAttribute("aria-label", label);
@@ -6036,7 +6036,7 @@ function selectP2PGraphRoute(key) {
   state.p2pGraph.selected = key;
   state.p2pGraph.highlightPeer = null;
   const first = state.p2pGraph.groups.find((group) => group.key === key)?.records[0];
-  state.p2pGraph.message = first ? p2pMessageKey(first) : null;
+  state.p2pGraph.message = first ? buildP2PMessageKey(first) : null;
   state.p2pGraph.detailLimit = 20;
   renderP2PGraphSelection();
   renderP2PGraphDetail();
@@ -6047,7 +6047,7 @@ function selectP2PGraphRoute(key) {
  * @param {string} identity IP address, or the ID of a peer whose IP is not known.
  * @returns {string} The IP in its standard form, or the peer ID as it is.
  */
-function p2pGraphColorKey(identity) {
+function getP2PGraphColorKey(identity) {
   if (typeof identity === "string" && /^[\da-f:.]+$/i.test(identity)) {
     try { return new URL(`http://${identity.includes(":") ? `[${identity}]` : identity}`).hostname.replace(/^\[|\]$/g, ""); }
     catch (_) { /* not a valid IP, use the value as it is. */ }
@@ -6060,10 +6060,10 @@ function p2pGraphColorKey(identity) {
  * @param {object[]} groups The routes shown in the graph.
  * @returns {Map<string,string>} Color of each IP or peer, for the current theme.
  */
-function p2pGraphColors(groups) {
+function assignP2PGraphColors(groups) {
   const hues = state.p2pGraph.colorHues ||= new Map();
   const identities = new Set(groups.flatMap((group) => [group.target,
-    group.sender.ip || group.sender.id, group.receiver.ip || group.receiver.id]).map(p2pGraphColorKey));
+    group.sender.ip || group.sender.id, group.receiver.ip || group.receiver.id]).map(getP2PGraphColorKey));
   const assigned = new Map(), used = new Set();
   [...identities].sort().forEach((identity) => {
     if (hues.has(identity) && !used.has(hues.get(identity))) {
@@ -6130,15 +6130,15 @@ function drawP2PGraph(groups) {
   const height = Math.max(520, groups.length * 106 + 130);
   svg.setAttribute("viewBox", `0 0 1200 ${height}`);
   svg.replaceChildren();
-  const definitions = p2pGraphSvg("defs");
-  const marker = p2pGraphSvg("marker", { id: "p2p-graph-arrow", markerWidth: 10, markerHeight: 10, refX: 8, refY: 4, orient: "auto", markerUnits: "userSpaceOnUse" });
-  marker.append(p2pGraphSvg("path", { d: "M0,0 L8,4 L0,8 Z", class: "p2p-graph-arrow" }));
+  const definitions = createP2PGraphSvgElement("defs");
+  const marker = createP2PGraphSvgElement("marker", { id: "p2p-graph-arrow", markerWidth: 10, markerHeight: 10, refX: 8, refY: 4, orient: "auto", markerUnits: "userSpaceOnUse" });
+  marker.append(createP2PGraphSvgElement("path", { d: "M0,0 L8,4 L0,8 Z", class: "p2p-graph-arrow" }));
   definitions.append(marker); svg.append(definitions);
   [[146, "Reporting peer"], [600, "Report about host"], [1054, "Recipient"]].forEach(([x, label]) =>
-    svg.append(p2pGraphSvg("text", { x, y: 32, class: "p2p-graph-column", "text-anchor": "middle" }, label)));
-  const colors = p2pGraphColors(groups);
+    svg.append(createP2PGraphSvgElement("text", { x, y: 32, class: "p2p-graph-column", "text-anchor": "middle" }, label)));
+  const colors = assignP2PGraphColors(groups);
   /** Get the color of an IP or peer. */
-  const color = (identity) => colors.get(p2pGraphColorKey(identity));
+  const color = (identity) => colors.get(getP2PGraphColorKey(identity));
   const positions = {};
   ["sender", "receiver"].forEach((role) => {
     const nodes = new Map();
@@ -6159,33 +6159,33 @@ function drawP2PGraph(groups) {
   const short = (value, limit) => value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
   groups.forEach((group, index) => {
     const y = 110 + index * 106;
-    const route = p2pGraphSvg("g", { class: "p2p-graph-route", "data-route": group.key,
+    const route = createP2PGraphSvgElement("g", { class: "p2p-graph-route", "data-route": group.key,
       style: `--target-color:${color(group.target)};--sender-color:${color(group.sender.ip || group.sender.id)};--receiver-color:${color(group.receiver.ip || group.receiver.id)}` });
     const fromY = positions.sender.get(group.sender.id).y, toY = positions.receiver.get(group.receiver.id).y;
-    route.append(p2pGraphSvg("path", { d: `M276,${fromY} C350,${fromY} 370,${y} 438,${y}`, "marker-end": "url(#p2p-graph-arrow)" }),
-      p2pGraphSvg("path", { d: `M790,${y} C850,${y} 850,${toY} 924,${toY}`, "marker-end": "url(#p2p-graph-arrow)" }));
-    p2pGraphAction(route, `Inspect ${group.records.length} reports about ${group.target} from ${group.sender.label} to ${group.receiver.label}`, () => selectP2PGraphRoute(group.key));
+    route.append(createP2PGraphSvgElement("path", { d: `M276,${fromY} C350,${fromY} 370,${y} 438,${y}`, "marker-end": "url(#p2p-graph-arrow)" }),
+      createP2PGraphSvgElement("path", { d: `M790,${y} C850,${y} 850,${toY} 924,${toY}`, "marker-end": "url(#p2p-graph-arrow)" }));
+    bindP2PGraphAction(route, `Inspect ${group.records.length} reports about ${group.target} from ${group.sender.label} to ${group.receiver.label}`, () => selectP2PGraphRoute(group.key));
     route.classList.toggle("selected", group.key === state.p2pGraph.selected);
     route.classList.toggle("related", [group.sender.id, group.receiver.id].includes(state.p2pGraph.highlightPeer));
     route.setAttribute("aria-pressed", String(group.key === state.p2pGraph.selected));
-    const card = p2pGraphSvg("g", { class: "p2p-graph-report" });
-    const names = [...group.types].map(alertTypeName).join(" + ") || "Evidence type unavailable";
-    card.append(p2pGraphSvg("rect", { x: 442, y: y - 38, width: 348, height: 76, rx: 10 }),
-      p2pGraphSvg("title", {}, `${group.target}\n${names}\n${group.records.length} recorded messages\nLast report: ${timeTitle(group.latest)}`),
-      p2pGraphSvg("text", { x: 458, y: y - 16, class: "p2p-graph-target" }, short(`About ${group.target}`, 37)),
-      p2pGraphSvg("text", { x: 458, y: y + 6, class: "p2p-graph-evidence" }, short(names, 44)),
-      p2pGraphSvg("text", { x: 458, y: y + 26, class: "p2p-graph-meta" }, `${group.records.length} report${group.records.length === 1 ? "" : "s"} · ${formatP2PTime(group.latest)}`));
+    const card = createP2PGraphSvgElement("g", { class: "p2p-graph-report" });
+    const names = [...group.types].map(formatEvidenceTypeName).join(" + ") || "Evidence type unavailable";
+    card.append(createP2PGraphSvgElement("rect", { x: 442, y: y - 38, width: 348, height: 76, rx: 10 }),
+      createP2PGraphSvgElement("title", {}, `${group.target}\n${names}\n${group.records.length} recorded messages\nLast report: ${buildTimeTooltip(group.latest)}`),
+      createP2PGraphSvgElement("text", { x: 458, y: y - 16, class: "p2p-graph-target" }, short(`About ${group.target}`, 37)),
+      createP2PGraphSvgElement("text", { x: 458, y: y + 6, class: "p2p-graph-evidence" }, short(names, 44)),
+      createP2PGraphSvgElement("text", { x: 458, y: y + 26, class: "p2p-graph-meta" }, `${group.records.length} report${group.records.length === 1 ? "" : "s"} · ${formatP2PTime(group.latest)}`));
     route.append(card); svg.append(route);
   });
   ["sender", "receiver"].forEach((role) => positions[role].forEach((peer) => {
     const x = role === "sender" ? 16 : 924;
-    const node = p2pGraphSvg("g", { class: `p2p-graph-peer${peer.id === "@local" ? " graph-local" : ""}`,
+    const node = createP2PGraphSvgElement("g", { class: `p2p-graph-peer${peer.id === "@local" ? " graph-local" : ""}`,
       "data-peer": peer.id, style: `--peer-color:${color(peer.ip || peer.id)}` });
-    node.append(p2pGraphSvg("rect", { x, y: peer.y - 34, width: 260, height: 68, rx: 10 }),
-      p2pGraphSvg("title", {}, `${peer.label}\n${peer.detail}\n${peer.id === "@local" ? state.p2pGraph.payload.local_peer_id || "This instance" : peer.id}`),
-      p2pGraphSvg("text", { x: x + 14, y: peer.y - 6, class: "p2p-graph-peer-name" }, short(peer.label, 28)),
-      p2pGraphSvg("text", { x: x + 14, y: peer.y + 17, class: "p2p-graph-meta" }, short(peer.detail, 33)));
-    p2pGraphAction(node, `Highlight reports involving ${peer.label}`, () => {
+    node.append(createP2PGraphSvgElement("rect", { x, y: peer.y - 34, width: 260, height: 68, rx: 10 }),
+      createP2PGraphSvgElement("title", {}, `${peer.label}\n${peer.detail}\n${peer.id === "@local" ? state.p2pGraph.payload.local_peer_id || "This instance" : peer.id}`),
+      createP2PGraphSvgElement("text", { x: x + 14, y: peer.y - 6, class: "p2p-graph-peer-name" }, short(peer.label, 28)),
+      createP2PGraphSvgElement("text", { x: x + 14, y: peer.y + 17, class: "p2p-graph-meta" }, short(peer.detail, 33)));
+    bindP2PGraphAction(node, `Highlight reports involving ${peer.label}`, () => {
       state.p2pGraph.highlightPeer = state.p2pGraph.highlightPeer === peer.id ? null : peer.id;
       state.p2pGraph.selected = null; state.p2pGraph.message = null;
       renderP2PGraphSelection(); renderP2PGraphDetail();
@@ -6201,9 +6201,9 @@ function drawP2PGraph(groups) {
  * @param {object} record P2P message with the times of its detections.
  * @returns {boolean} True if the "current network" filter would hide the detection.
  */
-function p2pReportPredatesConnection(record) {
+function isP2PReportBeforeConnection(record) {
   const start = numeric(state.currentNetworkStart);
-  return start > 0 && peerDetections(record).some((item) => numeric(item.observed_at) > 0 && numeric(item.observed_at) < start);
+  return start > 0 && getPeerDetections(record).some((item) => numeric(item.observed_at) > 0 && numeric(item.observed_at) < start);
 }
 
 /** Open the Hosts tab on a reported host to see its local alerts or evidence.
@@ -6213,13 +6213,13 @@ function p2pReportPredatesConnection(record) {
 async function openP2PGraphHost(target, activity) {
   const graph = state.p2pGraph;
   const group = graph.groups.find((item) => item.key === graph.selected);
-  const report = group?.records.find((item) => p2pMessageKey(item) === graph.message) || group?.records[0];
-  const includeEarlier = report?.direction === "sent" && p2pReportPredatesConnection(report)
+  const report = group?.records.find((item) => buildP2PMessageKey(item) === graph.message) || group?.records[0];
+  const includeEarlier = report?.direction === "sent" && isP2PReportBeforeConnection(report)
     && byId("p2p-graph-range").value === "connection";
   if (includeEarlier) {
     state.networkOnly = false;
     byId("network-filter").checked = false;
-    refreshNetworkScopedViews(false);
+    resetViewsAfterNetworkChange(false);
   }
   byId("host-range").value = "all";
   byId("host-from").hidden = byId("host-to").hidden = true;
@@ -6241,13 +6241,13 @@ function renderP2PGraphDetail() {
     graph.detailSignature = "empty";
     return;
   }
-  const selected = group.records.find((record) => p2pMessageKey(record) === graph.message) || group.records[0];
-  const signature = JSON.stringify([group.key, group.records, p2pMessageKey(selected), graph.detailLimit, group.sender, group.receiver, state.networkOnly, state.currentNetworkStart, byId("p2p-graph-range").value]);
+  const selected = group.records.find((record) => buildP2PMessageKey(record) === graph.message) || group.records[0];
+  const signature = JSON.stringify([group.key, group.records, buildP2PMessageKey(selected), graph.detailLimit, group.sender, group.receiver, state.networkOnly, state.currentNetworkStart, byId("p2p-graph-range").value]);
   if (signature === graph.detailSignature) return;
   graph.detailSignature = signature;
-  const preserveRaw = graph.detailSelection === p2pMessageKey(selected)
+  const preserveRaw = graph.detailSelection === buildP2PMessageKey(selected)
     && panel.querySelector("details.json-details")?.open;
-  graph.detailSelection = p2pMessageKey(selected);
+  graph.detailSelection = buildP2PMessageKey(selected);
   const top = panel.scrollTop;
   panel.replaceChildren();
   panel.append(text("h3", `Reports about ${group.target}`));
@@ -6255,10 +6255,10 @@ function renderP2PGraphDetail() {
   summary.append(text("strong", group.sender.label), document.createTextNode(" → "), text("strong", group.receiver.label));
   panel.append(summary, text("p", `${group.records.length} recorded message${group.records.length === 1 ? "" : "s"} · ${group.types.size} evidence type${group.types.size === 1 ? "" : "s"}`, "muted"));
   if (group.receiver.id === "*") panel.append(text("p", "Sent as a broadcast. Individual recipients are not recorded.", "muted"));
-  if (p2pReportPredatesConnection(selected)) {
+  if (isP2PReportBeforeConnection(selected)) {
     panel.append(text("p", `Originally detected before the current network connection; this graph shows when the report was ${selected.direction === "sent" ? "sent" : "received"}.${selected.direction === "sent" ? " Open local evidence or alerts to include the original detection history." : ""}`, "muted p2p-graph-history-note"));
   }
-  const ip = peerAddress(group.target);
+  const ip = validatePeerAddress(group.target);
   if (ip) {
     const actions = text("div", "", "p2p-graph-detail-actions");
     [["Open local evidence", "evidence"], ["Open local alerts", "alerts"]].forEach(([label, activity]) => {
@@ -6275,14 +6275,14 @@ function renderP2PGraphDetail() {
   head.append(headings); table.append(head);
   const body = document.createElement("tbody");
   group.records.slice(0, graph.detailLimit || 20).forEach((record) => {
-    const row = document.createElement("tr"); const key = p2pMessageKey(record);
-    row.classList.toggle("selected", key === p2pMessageKey(selected));
-    const time = document.createElement("td"), button = text("button", timeValue(record.timestamp, formatP2PTime), "p2p-graph-report-select");
-    button.title = timeTitle(record.timestamp);
-    button.type = "button"; button.setAttribute("aria-label", `Inspect report ${formatP2PTime(record.timestamp)} ${evidenceTypeLabel(record)}`);
+    const row = document.createElement("tr"); const key = buildP2PMessageKey(record);
+    row.classList.toggle("selected", key === buildP2PMessageKey(selected));
+    const time = document.createElement("td"), button = text("button", buildTimeElement(record.timestamp, formatP2PTime), "p2p-graph-report-select");
+    button.title = buildTimeTooltip(record.timestamp);
+    button.type = "button"; button.setAttribute("aria-label", `Inspect report ${formatP2PTime(record.timestamp)} ${getEvidenceTypeLabel(record)}`);
     button.addEventListener("click", () => { graph.message = key; renderP2PGraphDetail(); });
     time.append(button);
-    row.append(time, text("td", evidenceTypeLabel(record)), text("td", record.confidence == null ? "—" : `${Math.round(numeric(record.confidence) * 100)}%`));
+    row.append(time, text("td", getEvidenceTypeLabel(record)), text("td", record.confidence == null ? "—" : `${Math.round(numeric(record.confidence) * 100)}%`));
     body.append(row);
   });
   table.append(body); const wrap = text("div", "", "table-wrap"); wrap.append(table); panel.append(wrap);
@@ -6293,7 +6293,7 @@ function renderP2PGraphDetail() {
   }
   const report = { ...selected, peer_ip: (graph.payload.peers || []).find((item) => item.peer_id === selected.peer)?.ip };
   panel.append(text("p", `Selected report · maliciousness ${selected.score == null ? "unavailable" : numeric(selected.score).toFixed(3)} · confidence ${selected.confidence == null ? "unavailable" : `${Math.round(numeric(selected.confidence) * 100)}%`}`, "muted"),
-    peerDetectionPanel(report), rawBlock(p2pMessageContent(selected), "P2P message"));
+    buildPeerDetectionPanel(report), rawBlock(getP2PMessageContent(selected), "P2P message"));
   if (preserveRaw) panel.querySelector("details.json-details").open = true;
   panel.scrollTop = top;
 }
@@ -6302,7 +6302,7 @@ function renderP2PGraphDetail() {
 function renderP2PGraph() {
   const graph = state.p2pGraph;
   if (!graph.payload) return;
-  const all = p2pGraphGroups(graph.payload);
+  const all = groupP2PGraphReports(graph.payload);
   const limit = Math.min(48, Math.max(1, Number(byId("p2p-graph-limit").value) || 12));
   const visible = all.slice(0, limit).sort((a, b) => a.sender.id.localeCompare(b.sender.id)
     || a.receiver.id.localeCompare(b.receiver.id) || a.target.localeCompare(b.target));
@@ -6333,18 +6333,18 @@ async function loadP2PGraph() {
     if (options.some(([value]) => value === selected)) select.value = selected;
     select.dataset.options = signature;
   };
-  const rows = p2pMessageRows(payload);
+  const rows = buildP2PMessageRows(payload);
   const identities = [...new Set(rows.map((record) => record.peer).filter(Boolean))].sort();
   replaceOptions("p2p-graph-peer", identities.map((id) => {
-    const peer = p2pGraphPeer(id, payload); return [id, `${peer.label}${peer.detail ? ` · ${peer.detail}` : ""}`];
+    const peer = getP2PGraphPeer(id, payload); return [id, `${peer.label}${peer.detail ? ` · ${peer.detail}` : ""}`];
   }), "All peers");
-  const types = [...new Set(rows.flatMap((record) => peerDetections(record).map((item) => item.evidence_type)))].sort();
-  replaceOptions("p2p-graph-type", types.map((type) => [type, alertTypeName(type)]), "All evidence types");
+  const types = [...new Set(rows.flatMap((record) => getPeerDetections(record).map((item) => item.evidence_type)))].sort();
+  replaceOptions("p2p-graph-type", types.map((type) => [type, formatEvidenceTypeName(type)]), "All evidence types");
   renderP2PGraph();
   if (!state.p2pGraph.namesRequestedAt || Date.now() - state.p2pGraph.namesRequestedAt > 60000) {
     state.p2pGraph.namesRequestedAt = Date.now();
     const ips = [...new Set(state.p2pGraph.groups.flatMap((group) =>
-      [group.sender.ip, group.receiver.ip, peerAddress(group.target)]).filter(Boolean))].slice(0, 100);
+      [group.sender.ip, group.receiver.ip, validatePeerAddress(group.target)]).filter(Boolean))].slice(0, 100);
     ips.filter((ip) => !state.hostNames.has(ip) || Date.now() - state.hostNames.get(ip).checkedAt > 60000)
       .forEach((ip) => state.pendingHostNames.add(ip));
     if (state.pendingHostNames.size) loadHostNames();
@@ -6429,26 +6429,26 @@ function renderP2PCatchup(payload = {}) {
   exchangeDetail.hidden = true;
   exchangeDetail.replaceChildren();
   /** Build a key that identifies one catch-up message, so the selected one stays selected after a reload. */
-  const exchangeKey = (item) => JSON.stringify([item.timestamp, item.direction, item.peer, item.message_type, item.nonce, item.after, item.cursor]);
+  const buildExchangeKey = (item) => JSON.stringify([item.timestamp, item.direction, item.peer, item.message_type, item.nonce, item.after, item.cursor]);
   /** Show the details of one catch-up request or response. */
   const inspectExchange = (item) => {
-    state.p2pCatchupSelection = {kind: "exchange", key: exchangeKey(item)};
+    state.p2pCatchupSelection = {kind: "exchange", key: buildExchangeKey(item)};
     byId("p2p-catchup-detail").hidden = true;
     exchangeDetail.hidden = false;
     exchangeDetail.replaceChildren();
     const request = item.message_type === "catchup_request";
     const action = item.direction === "sent"
-      ? request ? `This Slips requested information from ${p2pPeerLabel(item.peer)}` : `This Slips queued a reply to ${p2pPeerLabel(item.peer)}`
-      : request ? `${p2pPeerLabel(item.peer)} requested information from this Slips` : `This Slips received a reply from ${p2pPeerLabel(item.peer)}`;
+      ? request ? `This Slips requested information from ${formatP2PPeerLabel(item.peer)}` : `This Slips queued a reply to ${formatP2PPeerLabel(item.peer)}`
+      : request ? `${formatP2PPeerLabel(item.peer)} requested information from this Slips` : `This Slips received a reply from ${formatP2PPeerLabel(item.peer)}`;
     const heading = text("h4", action);
     heading.title = item.peer || "";
-    exchangeDetail.append(heading, text("p", [timeValue(item.timestamp), ` · ${item.lane === "fresh" ? "Recent warnings and withdrawals" : "Incident history"}`]));
-    if (item.since || item.requested_since) exchangeDetail.append(text("p", ["Requested observations since ", timeValue(item.since || item.requested_since)]));
+    exchangeDetail.append(heading, text("p", [buildTimeElement(item.timestamp), ` · ${item.lane === "fresh" ? "Recent warnings and withdrawals" : "Incident history"}`]));
+    if (item.since || item.requested_since) exchangeDetail.append(text("p", ["Requested observations since ", buildTimeElement(item.since || item.requested_since)]));
     if (!request) {
       exchangeDetail.append(text("p", `${numeric(item.records)} records in this reply${item.more ? " · more pages available" : ""}`));
       const list = document.createElement("ul");
       (item.incidents || []).forEach((record) => {
-        const line = text("li", [`${record.target} · ${alertTypeName(record.evidence_type)} · observed by ${p2pPeerLabel(record.author)} · ${record.state} · `, timeValue(record.last_seen)]);
+        const line = text("li", [`${record.target} · ${formatEvidenceTypeName(record.evidence_type)} · observed by ${formatP2PPeerLabel(record.author)} · ${record.state} · `, buildTimeElement(record.last_seen)]);
         line.title = record.author || "";
         list.append(line);
       });
@@ -6457,15 +6457,15 @@ function renderP2PCatchup(payload = {}) {
     exchangeDetail.append(rawBlock(item, "Catch-up request or reply"));
   };
   renderTable("p2p-catchup-exchanges", messages, [
-    (item) => timeValue(item.timestamp, formatP2PTime),
+    (item) => buildTimeElement(item.timestamp, formatP2PTime),
     (item) => item.direction === "sent" ? "This Slips → peer" : "Peer → this Slips",
-    (item) => p2pPeerIdentity(item.peer),
+    (item) => buildP2PPeerIdentityNode(item.peer),
     (item) => item.message_type === "catchup_request" ? "Request" : "Reply",
     (item) => item.lane === "fresh" ? "Recent warnings and withdrawals" : "Incident history",
     (item) => item.message_type === "catchup_page" ? numeric(item.records) : "—",
   ], inspectExchange);
   const selectedExchange = state.p2pCatchupSelection?.kind === "exchange"
-    ? messages.find((item) => exchangeKey(item) === state.p2pCatchupSelection.key) : null;
+    ? messages.find((item) => buildExchangeKey(item) === state.p2pCatchupSelection.key) : null;
   if (selectedExchange) inspectExchange(selectedExchange);
   if (!messages.length) byId("p2p-catchup-exchanges").querySelector("tbody td").textContent = "No catch-up requests or replies recorded in this run for this network.";
   const incidentDetail = byId("p2p-catchup-detail");
@@ -6473,13 +6473,13 @@ function renderP2PCatchup(payload = {}) {
   incidentDetail.replaceChildren();
   const transferRows = sortLocalRows("p2p-catchup-transfers-table", transfers);
   renderTable("p2p-catchup-transfers-table", transferRows, [
-    (item) => p2pPeerIdentity(item.peer),
+    (item) => buildP2PPeerIdentityNode(item.peer),
     (item) => {
       const stateNames = {partial: "Paused", complete: "Complete", receiving: "Receiving", pending: "Queued", unsupported: "Unsupported", cooldown: "Waiting"};
       const progress = text("span", "", "p2p-transfer-progress");
       progress.append(text("strong", stateNames[item.state] || item.state || "Waiting", `p2p-transfer-state ${item.state || ""}`),
         text("small", item.lane === "fresh" ? "Recent activity" : item.lane === "history" ? "Incident history" : ""));
-      if (item.coverage_start) progress.append(text("small", ["History since ", timeValue(item.coverage_start)]));
+      if (item.coverage_start) progress.append(text("small", ["History since ", buildTimeElement(item.coverage_start)]));
       return progress;
     },
     (item) => compact(item.received || 0),
@@ -6494,11 +6494,11 @@ function renderP2PCatchup(payload = {}) {
         const feedback = byId("p2p-catchup-action-status");
         feedback.hidden = false;
         feedback.classList.remove("error");
-        feedback.textContent = `Requesting catch-up from ${p2pPeerLabel(item.peer)}…`;
+        feedback.textContent = `Requesting catch-up from ${formatP2PPeerLabel(item.peer)}…`;
         resume.disabled = true;
         try {
           const result = await continueP2PCatchup(item.peer);
-          feedback.textContent = result.status === "receiving" ? `Already receiving from ${p2pPeerLabel(item.peer)}.` : `Catch-up queued for ${p2pPeerLabel(item.peer)}; waiting for the peer.`;
+          feedback.textContent = result.status === "receiving" ? `Already receiving from ${formatP2PPeerLabel(item.peer)}.` : `Catch-up queued for ${formatP2PPeerLabel(item.peer)}; waiting for the peer.`;
           await loadP2P();
         } catch (error) {
           feedback.classList.add("error");
@@ -6514,16 +6514,16 @@ function renderP2PCatchup(payload = {}) {
     const row = document.createElement("tr");
     const labels = ["info", "low", "medium", "high", "critical"];
     const authors = document.createElement("span");
-    authors.append(p2pPeerIdentity(record.author));
-    if (record.via && record.author !== record.via) authors.append(text("span", " via "), p2pPeerIdentity(record.via));
-    const values = [timeValue(record.last_seen), record.target, alertTypeName(record.evidence_type),
+    authors.append(buildP2PPeerIdentityNode(record.author));
+    if (record.via && record.author !== record.via) authors.append(text("span", " via "), buildP2PPeerIdentityNode(record.via));
+    const values = [buildTimeElement(record.last_seen), record.target, formatEvidenceTypeName(record.evidence_type),
       labels[record.threat] || "unknown", `${Math.round(numeric(record.confidence) * 100)}%`,
       authors,
       text("span", [record.state === "withdrawn" ? "Withdrawn" : record.expired ? "Historical · expired" : "Recently observed",
         ...(record.protection?.state && record.protection.expires > Date.now()/1000
-          ? [` · firewall ${record.protection.state} until `, timeValue(record.protection.expires)] : [])])];
+          ? [` · firewall ${record.protection.state} until `, buildTimeElement(record.protection.expires)] : [])])];
     values.forEach((value) => row.append(cell(value)));
-    row.title = `${record.description || ""}\nFirst observed: ${timeTitle(record.first_seen)}\nReceived: ${timeTitle(record.received)}\nExpires: ${timeTitle(record.expires)}\n${record.count || 1} observations · ${record.victim?.value ? `affected host ${record.victim.value}` : "affected host not supplied"}`;
+    row.title = `${record.description || ""}\nFirst observed: ${buildTimeTooltip(record.first_seen)}\nReceived: ${buildTimeTooltip(record.received)}\nExpires: ${buildTimeTooltip(record.expires)}\n${record.count || 1} observations · ${record.victim?.value ? `affected host ${record.victim.value}` : "affected host not supplied"}`;
     row.dataset.clickable = "true";
     row.tabIndex = 0;
     const incidentKey = JSON.stringify([record.author, record.incident]);
@@ -6533,13 +6533,13 @@ function renderP2PCatchup(payload = {}) {
       exchangeDetail.hidden = true;
       const detail = byId("p2p-catchup-detail"); detail.hidden = false; detail.replaceChildren();
       const delivery = text("p", "Observed by ");
-      delivery.append(p2pPeerIdentity(record.author));
-      if (record.via && record.author !== record.via) delivery.append(text("span", " → forwarded by "), p2pPeerIdentity(record.via));
+      delivery.append(buildP2PPeerIdentityNode(record.author));
+      if (record.via && record.author !== record.via) delivery.append(text("span", " → forwarded by "), buildP2PPeerIdentityNode(record.via));
       delivery.append(text("span", " → this Slips"));
-      detail.append(text("h4", `${alertTypeName(record.evidence_type)} · ${record.target}`), text("p", record.description || ""),
+      detail.append(text("h4", `${formatEvidenceTypeName(record.evidence_type)} · ${record.target}`), text("p", record.description || ""),
         text("p", `${record.target} → ${record.victim?.value || "affected host not supplied"}${record.dst_port ? ` · destination port ${record.dst_port}` : ""}`),
         delivery,
-        text("p", ["First observed ", timeValue(record.first_seen), " · last observed ", timeValue(record.last_seen), " · received ", timeValue(record.received), " · expires ", timeValue(record.expires)]));
+        text("p", ["First observed ", buildTimeElement(record.first_seen), " · last observed ", buildTimeElement(record.last_seen), " · received ", buildTimeElement(record.received), " · expires ", buildTimeElement(record.expires)]));
       detail.append(rawBlock(record, "Network catch-up incident"));
     };
     row.addEventListener("click", inspect);
@@ -6566,7 +6566,7 @@ async function loadP2P() {
   byId("p2p-status").textContent = counts.connected
     ? `Collaborative intelligence · ${counts.connected} of ${counts.known || 0} known peers connected`
     : "P2P is running and listening; no peers are connected now.";
-  byId("p2p-updated").replaceChildren(document.createTextNode("Updated "), timeValue(Date.now(), formatShortTime));
+  byId("p2p-updated").replaceChildren(document.createTextNode("Updated "), buildTimeElement(Date.now(), formatShortTime));
   const reliability = (payload.peers || []).filter((peer) => peer.reliability !== null
     && peer.reliability !== undefined).map((peer) => Number(peer.reliability))
     .filter((value) => Number.isFinite(value));
@@ -6585,7 +6585,7 @@ async function loadP2P() {
     ["Listen address", payload.listener || "Waiting for listener announcement"]].forEach(([label, value]) => {
     const line = document.createElement("div");
     line.className = "p2p-identity-row";
-    const code = text("code", label === "Local peer ID" ? shortPeerId(value) : shortP2PAddress(value));
+    const code = text("code", label === "Local peer ID" ? shortenPeerId(value) : shortenP2PAddress(value));
     code.title = value;
     const copy = text("button", "Copy", "p2p-copy-link");
     copy.type = "button";
@@ -6593,7 +6593,7 @@ async function loadP2P() {
     line.append(text("span", label), code, copy);
     identity.append(line);
   });
-  const timeBounds = p2pChartTimeBounds(payload);
+  const timeBounds = getP2PChartTimeBounds(payload);
   renderP2PMetricChart(payload.trust_history || [], payload.peers || [], "reliability", timeBounds);
   renderP2PMetricChart(payload.calculated_trust_history || [], payload.peers || [], "trust", timeBounds);
   renderP2PPeers();
@@ -6679,7 +6679,7 @@ async function loadMoreHosts() {
 }
 
 /** Load the next page of hosts when the table is scrolled close to its end. */
-function maybeLoadMoreHosts() {
+function loadMoreHostsNearScrollEnd() {
   if (state.activeTab !== "hosts" || state.host || byId("hosts-list-view").hidden) return;
   const table = document.querySelector(".hosts-list-table");
   if (table.scrollTop + table.clientHeight >= table.scrollHeight - 250) {
@@ -6691,7 +6691,7 @@ function maybeLoadMoreHosts() {
 function renderHostsPage() {
   const page = state.pages.hosts;
   renderTable("hosts-table", page.items, [
-    (row) => hostIdentity(row.ip),
+    (row) => buildHostIdentityNode(row.ip),
     (row) => {
       const value = document.createElement("span");
       value.className = "hosts-mac-vendor";
@@ -6700,16 +6700,16 @@ function renderHostsPage() {
         vendor.title = row.mac_vendor;
         value.append(vendor);
       }
-      value.append(macIdentity(row.mac));
+      value.append(buildMacIdentityNode(row.mac));
       return value;
     },
     (row) => text("span", row.scope || "—", `hosts-scope-${row.scope || "unknown"}`),
-    (row) => hostPeakScoreCell(row),
+    (row) => buildHostPeakScoreCell(row),
     (row) => compact(row.load?.flows),
     (row) => formatBytes(row.load?.bytes),
     (row) => compact(row.evidence_count),
     (row) => compact(row.alert_count),
-    (row) => timeValue(row.last_seen || row.load?.last_seen || row.observed_at, formatShortTime),
+    (row) => buildTimeElement(row.last_seen || row.load?.last_seen || row.observed_at, formatShortTime),
     (row) => row.hostname || "—",
     (row) => tiFeeds(row),
     (row) => slipsScore(row),
@@ -6733,21 +6733,21 @@ function renderHostsPage() {
 /** Format a time of the Hosts table as a local time without the date. */
 function formatShortTime(value) {
   if (!numeric(value)) return "—";
-  return evidenceClock(value);
+  return formatEvidenceTime(value);
 }
 
 /** Build the table cell that shows the highest score of a host next to the alert threshold. */
-function hostPeakScoreCell(row) {
+function buildHostPeakScoreCell(row) {
   const wrapper = document.createElement("span");
   wrapper.className = "hosts-peak-cell";
   const level = String(row.max_threat_level || "info").toLowerCase();
   const peak = row.peak_alert_score === null || row.peak_alert_score === undefined
     ? null : Number(row.peak_alert_score);
   const threshold = numeric(row.alert_threshold) || 5;
-  const noFindings = row.has_findings === false || (row.has_findings === undefined
+  const hasNoEvidence = row.has_evidence === false || (row.has_evidence === undefined
     && !numeric(row.evidence_count) && !numeric(row.alert_count) && !numeric(peak));
-  const label = text("span", noFindings ? "No evidence" : level,
-    `hosts-threat-level${noFindings ? " muted" : ` threat-${level}`}`);
+  const label = text("span", hasNoEvidence ? "No evidence" : level,
+    `hosts-threat-level${hasNoEvidence ? " muted" : ` threat-${level}`}`);
   const value = text("strong", peak === null ? "—" : peak.toFixed(2));
   const track = text("span", "", "hosts-score-track");
   const fill = text("span", "", `hosts-score-fill threat-${level}`);
@@ -6774,7 +6774,7 @@ function renderHostFilterChips(payload) {
       const minimum = value.replace("_or_more", "");
       const count = !value || select.value === value ? payload.total
         : payload.items.filter((row) => {
-          if (field === "max_threat_level" && row.has_findings === false) return false;
+          if (field === "max_threat_level" && row.has_evidence === false) return false;
           const rowValue = String(row[field] || "info").toLowerCase();
           return field === "max_threat_level" && value.endsWith("_or_more")
             ? (ranks[rowValue] ?? 0) >= ranks[minimum] : rowValue === value;
@@ -6806,7 +6806,7 @@ function contextName(record) {
  * @param {object} host The open host and its saved IP info.
  * @returns {HTMLElement} The name or the result of the lookup, with the time of the lookup on hover.
  */
-function reverseDnsDetails(host) {
+function buildReverseDnsDetails(host) {
   const info = host.ti || {};
   const lookup = info.reverse_dns_lookup || {};
   const labels = {
@@ -6817,13 +6817,13 @@ function reverseDnsDetails(host) {
   const value = info.reverse_dns || labels[lookup.status] || "No lookup result recorded yet";
   const element = text("span", Array.isArray(value) ? value.join(", ") : value);
   element.title = lookup.checked_at
-    ? `System resolver lookup: ${timeTitle(lookup.checked_at)}. This is a current lookup, not a DNS answer captured in the traffic.`
+    ? `System resolver lookup: ${buildTimeTooltip(lookup.checked_at)}. This is a current lookup, not a DNS answer captured in the traffic.`
     : "Reverse DNS is looked up in the background. An empty result does not mean the host has no name.";
   return element;
 }
 
 /** Build the label of the network that an alert or evidence was seen in. */
-function networkContext(record) {
+function buildNetworkLabel(record) {
   const label = record.network_label || "Unknown network (not recorded)";
   const element = text("span", label);
   if (record.network_id) element.title = record.network_id;
@@ -6872,7 +6872,7 @@ function investigationHeading(title, explanation = "") {
 /** Save the state of the open host page before opening another host, so that Back can bring it back.
  * @returns {object} The host IP, filters, pages, open evidence and scroll positions.
  */
-function captureHostInvestigation() {
+function saveHostPageState() {
   const content = byId("evidence-detail-content");
   return {
     ip: state.host.ip,
@@ -6933,7 +6933,7 @@ async function inspectHost(ip) {
   if (state.activeTab === "hosts" && !byId("host-detail-view").hidden) {
     if (state.host?.ip === ip) return;
     if (state.host) {
-      state.hostHistory.push(captureHostInvestigation());
+      state.hostHistory.push(saveHostPageState());
       if (state.hostHistory.length > 12) state.hostHistory.shift();
     }
   } else state.hostHistory = [];
@@ -6952,7 +6952,7 @@ function hostLink(ip) {
   const button = document.createElement("button");
   button.className = "ip-link";
   button.type = "button";
-  button.append(hostIdentity(ip));
+  button.append(buildHostIdentityNode(ip));
   button.title = ip ? `Open host workspace for ${ip}` : "No host address available";
   button.disabled = !ip;
   button.addEventListener("click", (event) => {
@@ -6990,7 +6990,7 @@ function renderDnsDetails(dns) {
     fact.append(text("small", label), value instanceof Node ? value : text("strong", value));
     facts.append(fact);
   };
-  addFact("Last DNS observation", dns.ts ? timeValue(dns.ts) : "Unknown");
+  addFact("Last DNS observation", dns.ts ? buildTimeElement(dns.ts) : "Unknown");
   addFact("Latest DNS flow UID", dns.uid ? text("code", dns.uid) : "Unknown");
   container.append(facts);
 
@@ -7219,7 +7219,7 @@ function alertCard(record) {
   const heading = document.createElement("div");
   heading.className = "investigation-card-head";
   heading.append(
-    text("span", timeValue(record.alert_time, formatTime), "investigation-card-title"),
+    text("span", buildTimeElement(record.alert_time, formatTime), "investigation-card-title"),
     threat(level),
   );
   const metadata = document.createElement("div");
@@ -7240,7 +7240,7 @@ function alertCard(record) {
  * @param {boolean} inAlertPane True to open the evidence next to its alert in the Alerts tab.
  * @returns {HTMLElement} The evidence card.
  */
-function evidenceCard(record, contextRecords = null, inAlertPane = false) {
+function buildEvidenceCard(record, contextRecords = null, inAlertPane = false) {
   const card = document.createElement("div");
   card.className = "evidence-card";
   card.hidden = Boolean(record.ignored);
@@ -7251,20 +7251,20 @@ function evidenceCard(record, contextRecords = null, inAlertPane = false) {
   const heading = document.createElement("div");
   heading.className = "investigation-card-head";
   heading.append(
-    evidenceTypeCell(record),
+    buildEvidenceTypeCell(record),
     threat(level),
   );
-  button.append(heading, hostDescription(record, "investigation-description"));
+  button.append(heading, buildEvidenceDescriptionNode(record, "investigation-description"));
   const metadata = document.createElement("div");
   metadata.className = "investigation-card-meta";
   metadata.append(
-    text("span", timeValue(record.timestamp, formatTime)),
+    text("span", buildTimeElement(record.timestamp, formatTime)),
     text("span", `${compact(record.flow_count)} triggering flows`),
     text("span", record.module ? `Module: ${record.module}` : "Module unknown"),
   );
   button.append(metadata);
   button.addEventListener("click", () => openEvidence(record, contextRecords, inAlertPane).catch(() => {}));
-  card.append(button, evidenceQuickActions(record));
+  card.append(button, buildEvidenceQuickActions(record));
   return card;
 }
 
@@ -7395,7 +7395,7 @@ function protocolValueText(label, value) {
  * @param {object} flow TLS flow. Its saved validation status is not changed.
  * @returns {object} The text to show, a note that explains it, and uncertain=true when the dates can't be checked.
  */
-function tlsValidationStatus(flow) {
+function getTlsValidationStatus(flow) {
   const raw = String(flowValue(flow, "validation_status") || "");
   const timestamp = flowValue(flow, "starttime", "ts");
   const numericTime = Number(timestamp);
@@ -7416,7 +7416,7 @@ function tlsValidationStatus(flow) {
 /** Build the visible labeled fields for a protocol-specific record. */
 function protocolDetails(type, flow) {
   const definitions = PROTOCOL_FIELDS[type] || [];
-  const validation = type === "ssl" ? tlsValidationStatus(flow) : null;
+  const validation = type === "ssl" ? getTlsValidationStatus(flow) : null;
   const details = definitions.map(([label, names]) => {
     const value = flowValue(flow, ...names);
     if (validation && label === "Validation" && hasProtocolValue(value)) {
@@ -7445,7 +7445,7 @@ function protocolOutcome(type, flow) {
     const message = flowValue(flow, "status_msg");
     return [code, message].filter(hasProtocolValue).join(" ");
   }
-  if (type === "ssl") return tlsValidationStatus(flow).text;
+  if (type === "ssl") return getTlsValidationStatus(flow).text;
   if (type === "ssh" && hasProtocolValue(flow.auth_success)) {
     return flow.auth_success === true || String(flow.auth_success).toLowerCase() === "true"
       ? "Authentication succeeded" : "Authentication failed";
@@ -7457,7 +7457,7 @@ function protocolOutcome(type, flow) {
  * @param {number} seconds Seconds between the two packets.
  * @returns {string} The duration with its unit, like "250 ms" or "2.5 s".
  */
-function packetGapText(seconds) {
+function formatPacketGap(seconds) {
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return "—";
   if (seconds > 0 && seconds < 0.000001) return "<0.001 ms";
   const milliseconds = seconds > 0 && seconds < 1;
@@ -7470,7 +7470,7 @@ function packetGapText(seconds) {
  * @param {number[]|string} value JSON array, or a comma-separated list as Zeek writes it.
  * @returns {number[]} The numbers, or [] when the list is not valid or has more than 256 values.
  */
-function packetTimingVector(value) {
+function parsePacketTimingVector(value) {
   const items = typeof value === "string" ? value.split(",") : value;
   if (!Array.isArray(items) || !items.length || items.length > 256) return [];
   if (items.some((item) => !["number", "string"].includes(typeof item) || String(item).trim() === "")) return [];
@@ -7482,7 +7482,7 @@ function packetTimingVector(value) {
  * @param {object} record Packet timing record of the flow. It is not changed.
  * @returns {HTMLElement} The card with the timing numbers and a table of the packets.
  */
-function packetTimingFlowCard(record) {
+function buildPacketTimingFlowCard(record) {
   const flow = record?.flow && typeof record.flow === "object" ? record.flow : record;
   const card = document.createElement("section");
   card.className = "protocol-card protocol-packet_timing";
@@ -7491,11 +7491,11 @@ function packetTimingFlowCard(record) {
   context.className = "protocol-context";
   context.append(text("span", `Connection UID: ${flow.uid || "Unknown"}`));
   const timestamp = flowValue(flow, "starttime", "ts") ?? record.event_time;
-  if (timestamp !== null && timestamp !== undefined) context.append(text("span", "Observed: "), timeValue(timestamp));
+  if (timestamp !== null && timestamp !== undefined) context.append(text("span", "Observed: "), buildTimeElement(timestamp));
   card.append(context);
-  let times = packetTimingVector(flow.times);
+  let times = parsePacketTimingVector(flow.times);
   if (times.some((value, index) => index && value < times[index - 1])) times = [];
-  const lengths = packetTimingVector(flow.lengths);
+  const lengths = parsePacketTimingVector(flow.lengths);
   const gaps = times.slice(1).map((value, index) => value - times[index]);
   const ordered = [...gaps].sort((a, b) => a - b);
   const median = ordered.length
@@ -7511,8 +7511,8 @@ function packetTimingFlowCard(record) {
     ["Packet kind", {data: "Application data", ack: "TCP ACK", keepalive: "TCP keepalive"}[flow.kind] || flow.kind || "Not supplied"],
     ["Application protocol", services.length ? services.join(", ") : "Not identified"],
     ["Packets in this sample", times.length ? String(times.length) : "Unavailable"],
-    ["Median gap", packetGapText(median)],
-    ["Gap range", gaps.length ? `${packetGapText(ordered[0])} – ${packetGapText(ordered.at(-1))}` : "—"],
+    ["Median gap", formatPacketGap(median)],
+    ["Gap range", gaps.length ? `${formatPacketGap(ordered[0])} – ${formatPacketGap(ordered.at(-1))}` : "—"],
   ];
   const grid = document.createElement("div");
   grid.className = "protocol-details packet-timing-metrics";
@@ -7528,7 +7528,7 @@ function packetTimingFlowCard(record) {
   } else {
     const total = Number(flow.event_count);
     const cumulative = Number.isInteger(total) && total > times.length ? ` · ${total} selected events observed in total` : "";
-    card.append(text("p", `${times.length} selected packets · ${gaps.length} gaps · sample spans ${packetGapText(times.at(-1) - times[0])}${cumulative}.`, "muted packet-timing-caption"));
+    card.append(text("p", `${times.length} selected packets · ${gaps.length} gaps · sample spans ${formatPacketGap(times.at(-1) - times[0])}${cumulative}.`, "muted packet-timing-caption"));
     const scroll = document.createElement("div");
     scroll.className = "packet-gap-scroll";
     scroll.tabIndex = 0;
@@ -7546,9 +7546,9 @@ function packetTimingFlowCard(record) {
     times.forEach((stamp, index) => {
       const row = document.createElement("tr");
       const packet = document.createElement("td");
-      packet.append(timeValue(stamp, () => String(index + 1)));
-      const gap = text("td", index ? packetGapText(gaps[index - 1]) : "—");
-      gap.title = index ? `From ${timeTitle(times[index - 1])} to ${timeTitle(stamp)}` : "First selected packet in this sample";
+      packet.append(buildTimeElement(stamp, () => String(index + 1)));
+      const gap = text("td", index ? formatPacketGap(gaps[index - 1]) : "—");
+      gap.title = index ? `From ${buildTimeTooltip(times[index - 1])} to ${buildTimeTooltip(stamp)}` : "First selected packet in this sample";
       const size = lengths.length === times.length ? `${lengths[index]} B` : "—";
       row.append(packet, gap, text("td", size));
       body.append(row);
@@ -7566,7 +7566,7 @@ function packetTimingFlowCard(record) {
  * @param {object} record Evidence with the packet timing details of the detector.
  * @returns {HTMLElement|null} The panel, or null when the evidence has no packet timing details.
  */
-function packetTimingEvidencePanel(record) {
+function buildPacketTimingEvidencePanel(record) {
   if (!["PERIODIC_PACKETS", "SUSPICIOUS_PACKET_HEARTBEAT"].includes(record.evidence_type)) return null;
   const details = record.detection_details?.packet_timing;
   if (!details || typeof details.period !== "number" || !Number.isFinite(details.period) || details.period <= 0) return null;
@@ -7578,7 +7578,7 @@ function packetTimingEvidencePanel(record) {
       ? "Small, similarly sized data packets repeated from the connection originator on an expected TLS port, without an identified application protocol."
       : grouped ? "Groups of selected packets within one TCP connection followed a repeating schedule."
         : "Selected packets within one TCP connection followed a repeating schedule."));
-  const facts = [["Fitted interval", packetGapText(details.period)]];
+  const facts = [["Fitted interval", formatPacketGap(details.period)]];
   const extraFacts = [["Rhythm basis", grouped ? "Between packet groups" : "Between selected packets"]];
   [["support", "Gaps matching the rhythm"], ["jitter", "Timing variation"],
     ["uniform_size_fraction", "Packets sharing one payload size"], ["missed", "Gaps spanning multiple cycles"]]
@@ -7592,7 +7592,7 @@ function packetTimingEvidencePanel(record) {
   if (typeof details.sent === "number" && Number.isFinite(details.sent) && details.sent >= 0) extraFacts.push(["Median packet payload", `${details.sent} B`]);
   panel.append(investigationStats(facts));
   if (Number.isInteger(details.count) && details.count > 0 && typeof details.span === "number" && Number.isFinite(details.span) && details.span >= 0) {
-    panel.append(text("p", `Decision based on ${details.count} selected packets over ${packetGapText(details.span)}${details.continuation ? "; continuing a previously reported pattern" : ""}.`, "muted"));
+    panel.append(text("p", `Decision based on ${details.count} selected packets over ${formatPacketGap(details.span)}${details.continuation ? "; continuing a previously reported pattern" : ""}.`, "muted"));
   }
   const more = document.createElement("details");
   more.className = "packet-timing-extra";
@@ -7606,7 +7606,7 @@ function packetTimingEvidencePanel(record) {
 function protocolFlowCard(record) {
   const flow = record?.flow && typeof record.flow === "object" ? record.flow : record;
   const type = protocolType(record);
-  if (type === "packet_timing") return packetTimingFlowCard(record);
+  if (type === "packet_timing") return buildPacketTimingFlowCard(record);
   const displayType = type === "ssl" ? "TLS" : type.toUpperCase();
   const card = document.createElement("section");
   card.className = "protocol-card protocol-" + type;
@@ -7614,7 +7614,7 @@ function protocolFlowCard(record) {
   heading.className = "protocol-card-head";
   heading.append(text("h4", displayType + " flow"));
   const outcome = protocolOutcome(type, flow);
-  const validation = type === "ssl" ? tlsValidationStatus(flow) : null;
+  const validation = type === "ssl" ? getTlsValidationStatus(flow) : null;
   if (outcome) {
     const isFailure = type === "ssl" ? !/^(?:ok|valid|verified)$/i.test(outcome)
       : /NXDOMAIN|SERVFAIL|REFUSED|failed|invalid|error/i.test(outcome);
@@ -7631,7 +7631,7 @@ function protocolFlowCard(record) {
   if (timestamp !== null && timestamp !== undefined && timestamp !== "") {
     const observed = Number.isFinite(Number(timestamp))
       ? formatTime(timestamp) : String(timestamp);
-    context.append(text("span", "Observed: "), timeValue(timestamp, () => observed));
+    context.append(text("span", "Observed: "), buildTimeElement(timestamp, () => observed));
   }
   const grid = document.createElement("div");
   grid.className = "protocol-details";
@@ -7642,7 +7642,7 @@ function protocolFlowCard(record) {
     const isAddress = type === "arp" && /^(?:Source|Destination) IP$/.test(label);
     field.className = "protocol-field" + (isAddress || /query|host|uri|server name/i.test(label) ? " important" : "");
     field.append(text("small", label), isAddress ? hostLink(value)
-      : /(?:MAC|hardware)$/.test(label) ? macIdentity(value) : text("strong", value));
+      : /(?:MAC|hardware)$/.test(label) ? buildMacIdentityNode(value) : text("strong", value));
     grid.append(field);
   });
   card.append(heading, context, grid, rawBlock(record, displayType + " protocol flow"));
@@ -7657,7 +7657,7 @@ function protocolFlowCard(record) {
  * @param {object} record Flow, or a row of the host flows table that has the raw flow.
  * @returns {string} The label, or "" when the input has no label.
  */
-function inputFlowLabel(record) {
+function getInputFlowLabel(record) {
   const flow = record?.raw || record?.flow || record || {};
   for (const key of ["ground_truth_label", "detailed_ground_truth_label"]) {
     const value = flow[key];
@@ -7682,11 +7682,11 @@ function isInternalPeriodField(key) {
  * @param {string[]} displayedFields Fields already shown in the flow summary.
  * @returns {HTMLElement} The table and the button that shows the empty fields.
  */
-function flowFieldList(flow, displayedFields = []) {
+function buildFlowFieldList(flow, displayedFields = []) {
   const container = document.createElement("div");
   container.className = "evidence-flow-fields";
   const omitted = new Set(displayedFields);
-  if (!inputFlowLabel(flow)) {
+  if (!getInputFlowLabel(flow)) {
     ["label", "ground_truth_label", "detailed_ground_truth_label", "detailedlabel"]
       .forEach((key) => omitted.add(key));
   }
@@ -7713,7 +7713,7 @@ function flowFieldList(flow, displayedFields = []) {
         label.scope = "row";
         const cell = text("td", "");
         cell.append(!hidden && /^(?:[sd]mac|(?:src|dst|sender|target)_hw|(?:src|dst|client|server|gateway)_mac|mac(?:_addr(?:ess)?)?)$/i.test(key)
-          ? macIdentity(value) : document.createTextNode(hidden ? "—" : protocolValueText(key, value)));
+          ? buildMacIdentityNode(value) : document.createTextNode(hidden ? "—" : protocolValueText(key, value)));
         if (pair.length === 1) cell.colSpan = 3;
         row.append(label, cell);
       });
@@ -7747,7 +7747,7 @@ function flowFieldList(flow, displayedFields = []) {
  * @param {object|null} evidence The evidence that these flows belong to, when there is one.
  * @returns {HTMLElement} The flow card.
  */
-function flowCard(group, position = 1, total = 1, title = null, evidence = null) {
+function buildFlowCard(group, position = 1, total = 1, title = null, evidence = null) {
   if (group.network_flow === undefined && group.protocol_flows === undefined) {
     group = group.table === "altflows"
       ? { uid: group.uid, network_flow: null, protocol_flows: [group] }
@@ -7813,13 +7813,13 @@ function flowCard(group, position = 1, total = 1, title = null, evidence = null)
     metrics = document.createElement("div");
     metrics.className = "flow-metrics";
     [
-      ["Observed", timeValue(timestamp, () => observed)],
+      ["Observed", buildTimeElement(timestamp, () => observed)],
       ["Transport", flowValue(flow, "proto", "protocol") || "—"],
       ["Application", flowValue(flow, "appproto", "app_proto", "service") || "—"],
       ["State", flowValue(flow, "state", "conn_state") || "—"],
       ["Packets", compact(packets)], ["Bytes", formatBytes(bytes)],
       ["Duration", numeric(flowValue(flow, "dur", "duration")).toFixed(3) + " s"],
-      ...(inputFlowLabel(flow) ? [["Input label", inputFlowLabel(flow)]] : []),
+      ...(getInputFlowLabel(flow) ? [["Input label", getInputFlowLabel(flow)]] : []),
       ["Interface", flow.interface || "—"],
     ].forEach(([label, value]) => {
       const metric = document.createElement("div");
@@ -7854,7 +7854,7 @@ function flowCard(group, position = 1, total = 1, title = null, evidence = null)
         "dst_port", "id.resp_p", "proto", "protocol", "appproto", "app_proto", "service",
         "state", "conn_state", "pkts", "packets", "spkts", "dpkts", "bytes", "sbytes",
         "dbytes", "dur", "duration", "label", "ground_truth_label", "interface"];
-      connection.append(metrics, flowFieldList(flow, displayed), rawBlock(record, "flow"));
+      connection.append(metrics, buildFlowFieldList(flow, displayed), rawBlock(record, "flow"));
       return connection;
     }]);
   }
@@ -7865,7 +7865,7 @@ function flowCard(group, position = 1, total = 1, title = null, evidence = null)
       const displayed = ["uid", "starttime", "ts", "type", "type_",
         ...(PROTOCOL_FIELDS[type] || []).flatMap(([, names]) => names)];
       panel.append(protocolFlowCard(protocol));
-      if (type !== "packet_timing") panel.append(flowFieldList(protocol.flow || protocol, displayed));
+      if (type !== "packet_timing") panel.append(buildFlowFieldList(protocol.flow || protocol, displayed));
       return panel;
     }]);
   });
@@ -7972,21 +7972,21 @@ function closeEvidenceDetail(restoreFocus = true, closeAll = false) {
  * @param {object[]} groups The flows that caused the evidence, when they are loaded.
  * @returns {string} The headline shown at the top of the evidence page.
  */
-function evidenceDetailHeadline(record, groups = []) {
+function buildEvidenceDetailHeadline(record, groups = []) {
   if (isPeerReport(record)) {
-    const detection = peerDetections(record)[0];
-    const connection = peerConnection(detection || {}, record);
+    const detection = getPeerDetections(record)[0];
+    const connection = getPeerConnection(detection || {}, record);
     if (connection.src_ip && connection.dst_ip) {
       if (detection.evidence_type === "UNKNOWN_PORT" && connection.dst_port !== undefined && !isIcmpProtocol(connection.proto)) {
         const protocol = connection.proto ? `/${connection.proto.toUpperCase()}` : "";
         return `${connection.src_ip} connected to unknown port ${connection.dst_port}${protocol} on ${connection.dst_ip}`;
       }
-      return `${evidenceTypeLabel(record)}: ${connection.src_ip} → ${connection.dst_ip}`;
+      return `${getEvidenceTypeLabel(record)}: ${connection.src_ip} → ${connection.dst_ip}`;
     }
-    return `${evidenceTypeLabel(record)} · report about ${peerAddress(record.profile_ip || record.attacker?.value) || "an unspecified host"}`;
+    return `${getEvidenceTypeLabel(record)} · report about ${validatePeerAddress(record.profile_ip || record.attacker?.value) || "an unspecified host"}`;
   }
   if (MACHINE_LEARNING_EVIDENCE[record.evidence_type]) {
-    return `${evidenceTypeLabel(record)}${record.profile_ip ? ` · ${record.profile_ip}` : ""}`;
+    return `${getEvidenceTypeLabel(record)}${record.profile_ip ? ` · ${record.profile_ip}` : ""}`;
   }
   if (record.evidence_type === "UNKNOWN_PORT") {
     const flow = groups[0]?.network_flow?.flow;
@@ -7998,7 +7998,7 @@ function evidenceDetailHeadline(record, groups = []) {
       return `${source} connected to unknown port ${port}${protocol ? `/${String(protocol).toUpperCase()}` : ""} on ${state.ownAddresses.has(destination) ? "this device" : destination}`;
     }
   }
-  return String(readableEvidenceDescription(record) || (record.evidence_type ? alertTypeName(record.evidence_type) : "Evidence"))
+  return String(getReadableEvidenceDescription(record) || (record.evidence_type ? formatEvidenceTypeName(record.evidence_type) : "Evidence"))
     .split(/\.(?:\s|$)/)[0];
 }
 
@@ -8007,8 +8007,8 @@ function evidenceDetailHeadline(record, groups = []) {
  * @param {string} headline The headline shown above the description.
  * @returns {string} The rest of the description.
  */
-function evidenceDescriptionRemainder(record, headline) {
-  const description = readableEvidenceDescription(record).trim();
+function getEvidenceDescriptionRemainder(record, headline) {
+  const description = getReadableEvidenceDescription(record).trim();
   if (description.toLowerCase().startsWith(headline.toLowerCase())) {
     return description.slice(headline.length).replace(/^[\s.;:]+/, "");
   }
@@ -8142,24 +8142,24 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
   const bannerCopy = document.createElement("div");
   const meta = document.createElement("div");
   meta.className = "evidence-detail-meta";
-  meta.append(evidenceTypeCell(record),
+  meta.append(buildEvidenceTypeCell(record),
     text("span", record.module || "Unknown module"),
-    text("span", timeValue(record.timestamp, formatTime)),
-    networkContext(record));
+    text("span", buildTimeElement(record.timestamp, formatTime)),
+    buildNetworkLabel(record));
   if (MACHINE_LEARNING_EVIDENCE[record.evidence_type]
-      || peerDetections(record).some((item) => MACHINE_LEARNING_EVIDENCE[item.evidence_type])) {
+      || getPeerDetections(record).some((item) => MACHINE_LEARNING_EVIDENCE[item.evidence_type])) {
     meta.append(text("span", "Machine learning (ML)", "info-pill"));
   }
-  let headlineText = evidenceDetailHeadline(record);
+  let headlineText = buildEvidenceDetailHeadline(record);
   const headline = text("h2", "");
   headline.append(isPeerReport(record) ? text("span", headlineText)
-    : hostDescription({...record, description: headlineText}));
+    : buildEvidenceDescriptionNode({...record, description: headlineText}));
   const description = isPeerReport(record)
-    ? peerEvidenceDescription(record)
-    : hostDescription({...record, description: evidenceDescriptionRemainder(record, headlineText)}, "evidence-detail-description");
-  description.hidden = !isPeerReport(record) && !evidenceDescriptionRemainder(record, headlineText);
+    ? buildPeerEvidenceDescription(record)
+    : buildEvidenceDescriptionNode({...record, description: getEvidenceDescriptionRemainder(record, headlineText)}, "evidence-detail-description");
+  description.hidden = !isPeerReport(record) && !getEvidenceDescriptionRemainder(record, headlineText);
   const profileLabel = text("span", "", "evidence-profile-host");
-  profileLabel.append(text("span", "Profile: "), deviceIdentity(record, "profile_ip"));
+  profileLabel.append(text("span", "Profile: "), buildDeviceIdentityNode(record, "profile_ip"));
   updateEvidenceProfileLabel(profileLabel, record, [headline, description]);
   meta.append(profileLabel);
   bannerCopy.append(meta, headline, description);
@@ -8170,7 +8170,7 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
     ["Host score then", slipsScore(record)],
     ["Confidence", `${Math.round(numeric(record.confidence) * 100)}%`],
   ]));
-  bannerStats.append(evidenceQuickActions(record));
+  bannerStats.append(buildEvidenceQuickActions(record));
   const alertCount = record.alert_ids?.length || 0;
   if (alertCount) bannerStats.append(text("span", `Part of ${compact(alertCount)} alert${alertCount === 1 ? "" : "s"}`, "evidence-detail-alert-count"));
   banner.append(bannerCopy, bannerStats);
@@ -8200,8 +8200,8 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
   recordHead.append(recordActions);
   recordCard.append(recordHead,
     detailRow("Evidence ID", text("code", record.id || "—")),
-    detailRow(isPeerReport(record) ? "Received" : "Detected", timeValue(record.timestamp)),
-    detailRow("Network", networkContext(record)),
+    detailRow(isPeerReport(record) ? "Received" : "Detected", buildTimeElement(record.timestamp)),
+    detailRow("Network", buildNetworkLabel(record)),
     detailRow("Module", record.module || "—"),
     detailRow("Method", record.method || "—"),
     detailRow("Signal", record.evidence_signal || "—"));
@@ -8211,7 +8211,7 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
     detailRow(isIcmpProtocol(record.proto) ? "ICMP code" : "Destination port",
       isIcmpProtocol(record.proto) ? record.icmp_code ?? record.dst_port ?? "—" : record.dst_port ?? "—"));
   if (record.evidence_type === "MALICIOUS_IP_FROM_P2P_NETWORK") {
-    recordCard.append(detailRow("Reporting peers", reportingPeers(record)));
+    recordCard.append(detailRow("Reporting peers", buildReportingPeersLabel(record)));
   }
   if (alertCount) {
     const links = document.createElement("div");
@@ -8226,7 +8226,7 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
     });
     recordCard.append(detailRow("Alerts", links));
   } else recordCard.append(detailRow("Alerts", "None"));
-  const whitelistSection = whitelistEditor("evidence-detail", isPeerReport(record)
+  const whitelistSection = buildWhitelistEditor("evidence-detail", isPeerReport(record)
     ? { ...record, evidence_type: "P2P_REPORT" } : record);
   side.append(recordCard, whitelistSection);
   const json = document.createElement("section");
@@ -8241,7 +8241,7 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
   recordActions.append(showJson);
   side.append(json);
   columns.append(flowSection, side);
-  content.append(toolbar, banner, columns, reviewEditor("evidence", record));
+  content.append(toolbar, banner, columns, buildReviewEditor("evidence", record));
 
   if (record.whitelisted) {
     const notice = document.createElement("section");
@@ -8260,15 +8260,15 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
   if (isPeerReport(record)) {
     flowHeading.querySelector("h3").textContent = "What the peer reported";
     flowHeading.querySelector("p").textContent = "The peer sent detection details, without its flow records.";
-    flowList.replaceChildren(peerDetectionPanel(record));
-    recordCard.append(detailRow("Received from", evidenceReporter(record)),
+    flowList.replaceChildren(buildPeerDetectionPanel(record));
+    recordCard.append(detailRow("Received from", getEvidenceReporter(record)),
       detailRow("Report kind", record.peer_report?.message_type || "report"),
       detailRow("Peer maliciousness", record.peer_report?.score ?? "Not supplied"));
     return;
   }
   const portScan = ["HORIZONTAL_PORT_SCAN", "VERTICAL_PORT_SCAN"].includes(String(record.evidence_type).toUpperCase());
   if (portScan) flowHeading.querySelector("p").textContent = "Port-scan evidence links at most 20 flows; each includes related protocol records.";
-  const packetDecision = packetTimingEvidencePanel(record);
+  const packetDecision = buildPacketTimingEvidencePanel(record);
   if (packetDecision) flowList.before(packetDecision);
   const arpDecision = record.detection_details?.arp_scan;
   if (arpDecision?.continuation) {
@@ -8308,7 +8308,7 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
       if (!loaded && !cursor) flowList.replaceChildren(flowStatus, flowItems, moreFlows);
       const batch = document.createDocumentFragment();
       payload.items.forEach((flow, index) => batch.append(
-        flowCard(flow, loaded + index + 1, payload.linked_uid_count, null, record),
+        buildFlowCard(flow, loaded + index + 1, payload.linked_uid_count, null, record),
       ));
       flowItems.append(batch);
       loaded += payload.items.length;
@@ -8316,11 +8316,11 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
       recovered += numeric(payload.recovered_flow_count);
       suggestions.push(...payload.items.slice(0, Math.max(0, 20 - suggestions.length)));
       updateWhitelistSuggestions(whitelistSection, record, suggestions);
-      headlineText = evidenceDetailHeadline(record, suggestions);
-      headline.replaceChildren(hostDescription({...record, description: headlineText}));
+      headlineText = buildEvidenceDetailHeadline(record, suggestions);
+      headline.replaceChildren(buildEvidenceDescriptionNode({...record, description: headlineText}));
       if (!isPeerReport(record)) {
-        const remainder = evidenceDescriptionRemainder(record, headlineText);
-        description.replaceChildren(...hostDescription({...record, description: remainder}).childNodes);
+        const remainder = getEvidenceDescriptionRemainder(record, headlineText);
+        description.replaceChildren(...buildEvidenceDescriptionNode({...record, description: remainder}).childNodes);
         description.hidden = !remainder;
         updateEvidenceProfileLabel(profileLabel, record, [headline, description]);
       }
@@ -8381,9 +8381,9 @@ async function openAlert(record) {
   }
   body.append(
     investigationStats([
-      ["Created", timeValue(record.alert_time)],
+      ["Created", buildTimeElement(record.alert_time)],
       ["Affected host", hostLink(record.ip_alerted)],
-      ["Network", networkContext(record)],
+      ["Network", buildNetworkLabel(record)],
       ["Highest threat", threat(record.threat_level)],
       ["Slips score", slipsScore(record), "danger"],
       ["Evidence", compact(record.evidence_count), "accent"],
@@ -8397,17 +8397,17 @@ async function openAlert(record) {
   if (!record.evidence?.length) body.append(text("p", "No related durable evidence is available."));
   const evidenceList = document.createElement("div");
   evidenceList.className = "investigation-list";
-  record.evidence?.forEach((item) => evidenceList.append(evidenceCard(item, record.evidence)));
+  record.evidence?.forEach((item) => evidenceList.append(buildEvidenceCard(item, record.evidence)));
   body.append(
     evidenceList,
     investigationHeading("Complete alert data", "Original durable alert object and evidence links"),
     rawBlock(record, "alert"),
-    reviewEditor("alert", record),
+    buildReviewEditor("alert", record),
   );
 }
 
 /** Build the time range query of the open host, plus the hide-whitelisted filter when it is on. */
-function hostRangeParams() {
+function buildHostRangeParams() {
   const params = rangeQuery("host");
   if (state.hideExcluded) params.set("hide_excluded", "1");
   return params;
@@ -8450,9 +8450,9 @@ function renderPermanentProfiles(profiles, currentEditorTarget = null, currentNe
     group.className = "permanent-host-profile";
     const title = text("strong", `Network: ${profile.network_label || profile.network_id}`);
     group.append(title);
-    const observation = hostProfileNetworkObservation(profile);
+    const observation = getHostProfileNetworkObservation(profile);
     group.append(text("small", observation.label, "host-network-observation muted"));
-    group.append(text("small", ["Record first saved ", timeValue(profile.first_seen), " · Last updated ", timeValue(profile.last_seen)], "muted"));
+    group.append(text("small", ["Record first saved ", buildTimeElement(profile.first_seen), " · Last updated ", buildTimeElement(profile.last_seen)], "muted"));
     const annotationKey = JSON.stringify([profile.network_id, profile.ip]);
     const annotation = document.createElement("form");
     annotation.className = "host-annotation-form";
@@ -8470,7 +8470,7 @@ function renderPermanentProfiles(profiles, currentEditorTarget = null, currentNe
         && mac !== "00:00:00:00:00:00" && !(parseInt(mac.slice(0, 2), 16) & 1));
     const nameScope = text("small", "", "muted host-name-scope");
     if (deviceMac && profile.network_id !== "public") {
-      nameScope.append("Name and note follow MAC ", macIdentity(deviceMac), " across its observed IP addresses.");
+      nameScope.append("Name and note follow MAC ", buildMacIdentityNode(deviceMac), " across its observed IP addresses.");
     } else {
       nameScope.textContent = "No device MAC recorded. Name and note are saved on this network profile; a confirmed mDNS hostname can link addresses with unknown MACs.";
     }
@@ -8552,7 +8552,7 @@ function renderPermanentProfiles(profiles, currentEditorTarget = null, currentNe
           currentProfile.user_status = payload.status;
           currentProfile.user_labels = payload.labels;
         }
-        if ((hostVisibleProfiles(state.host)[0]?.network_id || state.host.annotation_profile?.network_id) === profile.network_id) {
+        if ((getVisibleHostProfiles(state.host)[0]?.network_id || state.host.annotation_profile?.network_id) === profile.network_id) {
           state.host.user_name = payload.name;
           state.host.user_note = payload.note;
           state.host.user_status = payload.status;
@@ -8634,7 +8634,7 @@ function renderPermanentProfiles(profiles, currentEditorTarget = null, currentNe
         profile.network_name = payload.name;
         profile.network_label = payload.name || profile.default_network_label;
         title.textContent = `Network: ${profile.network_label}`;
-        renderHostNetworkClues(hostVisibleProfiles(state.host));
+        renderHostNetworkClues(getVisibleHostProfiles(state.host));
         feedback.textContent = "";
         state.networkNameDrafts.delete(profile.network_id);
         state.networkNameEditorOpen.delete(profile.network_id);
@@ -8669,8 +8669,8 @@ function renderPermanentProfiles(profiles, currentEditorTarget = null, currentNe
       const list = document.createElement("ul");
       values.forEach((fact) => {
         const item = document.createElement("li");
-        item.append(kind === "mac" ? macIdentity(fact.value) : text("span", fact.value, "host-profile-value"));
-        item.append(text("small", [`Seen ${compact(fact.observations)}× · `, timeValue(fact.first_seen), " to ", timeValue(fact.last_seen)], "muted"));
+        item.append(kind === "mac" ? buildMacIdentityNode(fact.value) : text("span", fact.value, "host-profile-value"));
+        item.append(text("small", [`Seen ${compact(fact.observations)}× · `, buildTimeElement(fact.first_seen), " to ", buildTimeElement(fact.last_seen)], "muted"));
         list.append(item);
       });
       details.append(list);
@@ -8685,7 +8685,7 @@ function renderPermanentProfiles(profiles, currentEditorTarget = null, currentNe
  * @param {object} profile Saved record of the IP on one network, with its facts.
  * @returns {object} The text to show, the first and last time seen, and verified=true when we are sure.
  */
-function hostProfileNetworkObservation(profile) {
+function getHostProfileNetworkObservation(profile) {
   const selectedMac = normalizeMac(state.host?.mac);
   const macFacts = (profile.facts || []).filter((fact) => fact.kind === "mac"
     && ["locally_administered", "universally_administered"].includes(classifyMac(fact.value)))
@@ -8719,7 +8719,7 @@ function renderHostNetworkClues(profiles) {
   mdns.replaceChildren();
   networks.replaceChildren();
   const names = new Map();
-  profiles.filter((profile) => !hostProfileNetworkObservation(profile).differentDevice)
+  profiles.filter((profile) => !getHostProfileNetworkObservation(profile).differentDevice)
     .forEach((profile) => (profile.facts || []).forEach((fact) => {
     if (fact.kind !== "mdns_hostname" || !fact.value) return;
     const previous = names.get(fact.value) || { observations: 0, last_seen: 0 };
@@ -8732,12 +8732,12 @@ function renderHostNetworkClues(profiles) {
   sortedNames.slice(0, 4).forEach(([name, details]) => {
     const row = document.createElement("div");
     row.className = "host-clue-row";
-    row.append(text("code", name), text("small", [`${compact(details.observations)}× · `, timeValue(details.last_seen, formatShortTime)]));
+    row.append(text("code", name), text("small", [`${compact(details.observations)}× · `, buildTimeElement(details.last_seen, formatShortTime)]));
     mdns.append(row);
   });
   if (!sortedNames.length) mdns.append(text("p", "No mDNS address record owners recorded.", "muted"));
   if (sortedNames.length > 4) mdns.append(text("small", `+ ${sortedNames.length - 4} more saved names`, "muted"));
-  const observed = profiles.map((profile) => ({ profile, observation: hostProfileNetworkObservation(profile) }))
+  const observed = profiles.map((profile) => ({ profile, observation: getHostProfileNetworkObservation(profile) }))
     .filter(({ observation }) => observation.verified);
   observed.slice(0, 4).forEach(({ profile, observation }) => {
     const row = document.createElement("div");
@@ -8745,8 +8745,8 @@ function renderHostNetworkClues(profiles) {
     row.title = observation.label;
     row.append(text("strong", profile.network_label || profile.network_id || "Unidentified network"),
       text("small", [`${observation.source === "mac" ? "MAC observed" : "IP traffic"} · `,
-        timeValue(observation.first, stamp => new Date(stamp * 1000).toLocaleDateString()), " – ",
-        timeValue(observation.last, stamp => new Date(stamp * 1000).toLocaleDateString())]));
+        buildTimeElement(observation.first, stamp => new Date(stamp * 1000).toLocaleDateString()), " – ",
+        buildTimeElement(observation.last, stamp => new Date(stamp * 1000).toLocaleDateString())]));
     networks.append(row);
   });
   if (!observed.length) networks.append(text("p", "No verified device network history recorded.", "muted"));
@@ -8759,7 +8759,7 @@ function renderHostNetworkClues(profiles) {
  * @param {object|null} host Data of the open host.
  * @returns {object[]} The host records to show.
  */
-function hostVisibleProfiles(host) {
+function getVisibleHostProfiles(host) {
   return usesNetworkScope("host") && Array.isArray(host?.current_network_profiles)
     ? host.current_network_profiles : host?.permanent_profiles || [];
 }
@@ -8771,13 +8771,13 @@ function renderHostScope(host) {
   const scoped = usesNetworkScope("host");
   const capture = host.capture_network;
   const label = capture?.name || state.headerNetwork?.name || "current network";
-  const identityNetwork = hostVisibleProfiles(host)[0]?.network_label || "identity network not recorded";
+  const identityNetwork = getVisibleHostProfiles(host)[0]?.network_label || "identity network not recorded";
   const status = scoped && capture ? host.seen_on_current_network
     ? `Observed on ${label}` : `No observed activity on ${label}`
     : `Saved network: ${identityNetwork} · full history`;
   byId("host-subtitle").replaceChildren(
     document.createTextNode(`${host.scope || "unknown scope"} · ${status} · ${host.mac_vendor || "vendor unknown"} · `),
-    host.mac ? macIdentity(host.mac) : document.createTextNode("MAC unknown"));
+    host.mac ? buildMacIdentityNode(host.mac) : document.createTextNode("MAC unknown"));
   byId("host-saved-history-label").textContent = scoped
     ? "History · saved identity clues from all networks" : "All saved identity clues and network names";
   const notice = byId("host-network-scope-note");
@@ -8802,18 +8802,18 @@ function renderHostScope(host) {
 const HOST_REVIEW_LABELS = { to_analyze: "To analyze", in_review: "Under review", reviewed: "Reviewed" };
 
 function renderHostCards(host) {
-  byId("host-title").replaceChildren(deviceIdentity(host));
+  byId("host-title").replaceChildren(buildDeviceIdentityNode(host));
   renderHostScope(host);
-  const scopedProfiles = hostVisibleProfiles(host);
+  const scopedProfiles = getVisibleHostProfiles(host);
   const networkScoped = usesNetworkScope("host");
   const verifiedNetworks = (host.permanent_profiles || [])
-    .filter((profile) => hostProfileNetworkObservation(profile).verified).length;
+    .filter((profile) => getHostProfileNetworkObservation(profile).verified).length;
   const exactAggregates = host.exact_aggregates !== false;
-  const findingsRange = byId("host-range").selectedOptions[0]?.textContent || "selected range";
-  const findingsScope = `${findingsRange}${networkScoped ? " · current network" : ""}`;
+  const evidenceRangeLabel = byId("host-range").selectedOptions[0]?.textContent || "selected range";
+  const evidenceScopeLabel = `${evidenceRangeLabel}${networkScoped ? " · current network" : ""}`;
   setSummaryCards([
-    [`Alerts · ${findingsScope}`, exactAggregates ? compact(host.alert_count) : "—"],
-    [`Evidence · ${findingsScope}`, exactAggregates ? compact(host.evidence_count) : "—"],
+    [`Alerts · ${evidenceScopeLabel}`, exactAggregates ? compact(host.alert_count) : "—"],
+    [`Evidence · ${evidenceScopeLabel}`, exactAggregates ? compact(host.evidence_count) : "—"],
     [networkScoped ? "Flows in / out · current network" : "Flows in / out", exactAggregates ? compact(host.load?.flows) : "—"],
     [networkScoped ? "Traffic in / out · current network" : "Traffic in / out", exactAggregates ? formatBytes(host.load?.bytes) : "—"],
     [networkScoped ? "Packets · current network" : "Packets", exactAggregates ? compact(host.load?.packets) : "—"],
@@ -8844,8 +8844,8 @@ function renderHostCards(host) {
       ...((networkScoped ? scopedProfiles.length : host.permanent_profiles?.length) || host.annotation_profile?.network_id
         ? [detailRow("Edit identification", annotationEntry)] : []),
       detailRow("Hostname", host.hostname || "Unknown"),
-      detailRow("Reverse DNS", reverseDnsDetails(host)),
-      detailRow("MAC", macIdentity(host.mac)),
+      detailRow("Reverse DNS", buildReverseDnsDetails(host)),
+      detailRow("MAC", buildMacIdentityNode(host.mac)),
       detailRow("Vendor", host.mac_vendor || "Unknown"),
       detailRow("DNS", host.dns?.domains?.[0] || "No A/AAAA record"),
     );
@@ -8862,7 +8862,7 @@ function renderHostCards(host) {
     if (host.seen_on_current_network) {
       const row = text("div", "", "host-clue-row");
       row.append(text("strong", host.capture_network.name || "Current monitored network"),
-        text("small", ["IP traffic observed ", timeValue(host.last_seen)]));
+        text("small", ["IP traffic observed ", buildTimeElement(host.last_seen)]));
       networks.append(row);
     } else networks.append(text("p", "No observations on the current network.", "muted"));
   }
@@ -8900,7 +8900,7 @@ function showHostActivity(name) {
   const grouping = byId("host-activity-group");
   grouping.replaceChildren(new Option("No grouping", ""),
     ...choices[name].filter(([value]) => name !== "flows" || value !== "label"
-      || state.pages.hostFlows.items.some((row) => inputFlowLabel(row)))
+      || state.pages.hostFlows.items.some((row) => getInputFlowLabel(row)))
       .map(([value, label]) => new Option(value === "label" ? "Input label" : label, value)));
   grouping.value = state.hostActivityGroups[name];
   byId("host-activity-threat").value = state.hostActivityThreats[name];
@@ -8948,14 +8948,14 @@ function renderHostActivityFilterNotice(kind, total) {
  * @param {object} row One alert, evidence or flow.
  * @returns {string} The group name, shown as the heading of the group.
  */
-function hostActivityGroupValue(kind, row) {
+function getHostActivityGroupValue(kind, row) {
   const group = state.hostActivityGroups[kind];
   if (group === "threat") return row.threat_level || row.linked_threat_level || "No linked evidence";
   if (group === "type") {
-    const types = alertEvidenceTypes(row);
-    const type = peerDetections(row)[0]?.evidence_type || row.evidence_type;
-    return kind === "alerts" ? types.length ? types.map((item) => alertTypeName(item.type)).join(" + ") : "Unknown type"
-      : type ? alertTypeName(type) : "Unknown type";
+    const types = countAlertEvidenceTypes(row);
+    const type = getPeerDetections(row)[0]?.evidence_type || row.evidence_type;
+    return kind === "alerts" ? types.length ? types.map((item) => formatEvidenceTypeName(item.type)).join(" + ") : "Unknown type"
+      : type ? formatEvidenceTypeName(type) : "Unknown type";
   }
   if (group === "module") {
     if (kind === "evidence") return row.module || "Unknown module";
@@ -8967,7 +8967,7 @@ function hostActivityGroupValue(kind, row) {
   if (group === "protocol") return [row.proto, row.app_proto].filter(Boolean).join(" / ") || "Unknown protocol";
   if (group === "direction") return row.direction || "Unknown direction";
   if (group === "peer") return row.peer || "Unknown peer";
-  if (group === "label") return inputFlowLabel(row) || "No input label";
+  if (group === "label") return getInputFlowLabel(row) || "No input label";
   if (group === "state") return row.state || "Unknown state";
   return "";
 }
@@ -8980,7 +8980,7 @@ function hostActivityGroupValue(kind, row) {
 function groupHostPageRows(kind, rows) {
   if (!state.hostActivityGroups[kind]) return rows;
   return rows.map((row, index) => ({ row, index })).sort((left, right) =>
-    hostActivityGroupValue(kind, left.row).localeCompare(hostActivityGroupValue(kind, right.row))
+    getHostActivityGroupValue(kind, left.row).localeCompare(getHostActivityGroupValue(kind, right.row))
       || left.index - right.index).map(({ row }) => row);
 }
 
@@ -8995,12 +8995,12 @@ function addHostTableGroups(kind, tableId, rows) {
   const rendered = Array.from(body.children);
   const counts = new Map();
   rows.forEach((row) => {
-    const label = hostActivityGroupValue(kind, row);
+    const label = getHostActivityGroupValue(kind, row);
     counts.set(label, (counts.get(label) || 0) + 1);
   });
   let previous = null;
   rows.forEach((row, index) => {
-    const label = hostActivityGroupValue(kind, row);
+    const label = getHostActivityGroupValue(kind, row);
     if (label === previous) return;
     previous = label;
     const heading = document.createElement("tr");
@@ -9035,7 +9035,7 @@ async function loadHostAlerts() {
   if (!state.host) return;
   const ip = state.host.ip;
   const page = state.pages.hostAlerts;
-  const params = hostRangeParams();
+  const params = buildHostRangeParams();
   if (state.deviceView && state.host.device_id) params.set("device_id", state.host.device_id);
   else params.set("profile", ip);
   params.set("limit", "50");
@@ -9093,13 +9093,13 @@ async function loadHostAlerts() {
   const groupedAlerts = groupHostPageRows("alerts", alerts);
   const groupCounts = new Map();
   groupedAlerts.forEach((item) => {
-    const label = hostActivityGroupValue("alerts", item);
+    const label = getHostActivityGroupValue("alerts", item);
     groupCounts.set(label, (groupCounts.get(label) || 0) + 1);
   });
   let previousGroup = null;
   groupedAlerts.forEach((item) => {
     if (state.hostActivityGroups.alerts) {
-      const label = hostActivityGroupValue("alerts", item);
+      const label = getHostActivityGroupValue("alerts", item);
       if (label !== previousGroup) list.append(text("h4", `${label} · ${groupCounts.get(label)} on this page`, "host-activity-group-heading"));
       previousGroup = label;
     }
@@ -9108,12 +9108,12 @@ async function loadHostAlerts() {
     button.className = "host-alert-chip";
     button.classList.add(String(item.threat_level || "info").toLowerCase());
     button.append(
-      timeValue(item.alert_time),
+      buildTimeElement(item.alert_time),
       threat(item.threat_level),
-      text("strong", alertComposition(item), "host-alert-label"),
+      text("strong", summarizeAlertEvidenceTypes(item), "host-alert-label"),
       text("span", `${compact(item.evidence_count)} evidence`, "count-chip"),
     );
-    if (item.summary && alertEvidenceTypes(item).length <= 1) {
+    if (item.summary && countAlertEvidenceTypes(item).length <= 1) {
       button.append(text("small", item.summary, "host-alert-summary"));
     }
     button.addEventListener("click", () => openAlert(item));
@@ -9127,7 +9127,7 @@ async function loadHostEvidence() {
   if (!state.host) return;
   const ip = state.host.ip;
   const page = state.pages["host-evidence"];
-  const params = hostRangeParams();
+  const params = buildHostRangeParams();
   params.set("limit", "100");
   params.set("sort", page.sort);
   params.set("order", page.order);
@@ -9152,21 +9152,21 @@ async function loadHostEvidence() {
     (search ? " matching search" : "");
   const groupedRows = groupHostPageRows("evidence", payload.items);
   renderTable("host-evidence-table", groupedRows, [
-    (row) => timeValue(row.timestamp, formatTime),
+    (row) => buildTimeElement(row.timestamp, formatTime),
     (row) => threat(row.threat_level),
     (row) => {
       const label = document.createElement("div");
-      label.append(evidenceTypeCell(row), evidenceQuickActions(row));
+      label.append(buildEvidenceTypeCell(row), buildEvidenceQuickActions(row));
       return label;
     },
-    (row) => reportingPeers(row),
+    (row) => buildReportingPeersLabel(row),
     (row) => text("code", row.module || "—"),
     (row) => whitelistHandling(row),
     (row) => Math.round(numeric(row.confidence) * 100) + "%",
     (row) => compact(row.flow_count),
     (row) => row.alert_ids?.length ? compact(row.alert_ids.length) : "none",
     (row) => {
-      const description = hostDescription(row, "host-evidence-description");
+      const description = buildEvidenceDescriptionNode(row, "host-evidence-description");
       description.title = row.description || "";
       return description;
     },
@@ -9181,7 +9181,7 @@ async function loadHostFlows() {
   const ip = state.host.ip;
   const deviceView = state.deviceView;
   const page = state.pages.hostFlows;
-  const params = hostRangeParams();
+  const params = buildHostRangeParams();
   params.set("limit", byId("host-flow-limit").value);
   params.set("sort", state.localSorts["host-flows-table"].key);
   params.set("order", state.localSorts["host-flows-table"].order);
@@ -9212,12 +9212,12 @@ async function loadHostFlows() {
  */
 async function openHostFlow(row) {
   const title = [row.app_proto, row.proto].filter(Boolean).join(" · ").toUpperCase();
-  openDrawer("FLOW", `${title || "Flow"} · ${transportFields(row)}`);
+  openDrawer("FLOW", `${title || "Flow"} · ${formatTransportFields(row)}`);
   const container = document.createElement("section");
   container.className = "host-flow-inspector";
   const context = document.createElement("div");
   context.className = "host-flow-context";
-  context.append(text("span", row.direction || "Flow", "status"), text("span", "Peer", "muted"), hostIdentity(row.peer));
+  context.append(text("span", row.direction || "Flow", "status"), text("span", "Peer", "muted"), buildHostIdentityNode(row.peer));
   const contents = document.createElement("div");
   const group = { uid: row.uid, protocol_flows: [], network_flow: {
     uid: row.uid, table: "flows", event_time: row.event_time, label: row.label,
@@ -9227,7 +9227,7 @@ async function openHostFlow(row) {
       state: row.state, dur: row.duration, pkts: row.packets, bytes: row.bytes,
     },
   } };
-  contents.append(flowCard(group, 1, 1, "Connection details"));
+  contents.append(buildFlowCard(group, 1, 1, "Connection details"));
   const footer = document.createElement("div");
   footer.className = "host-flow-protocol-status";
   const status = text("span", "Loading related protocol records…", "muted");
@@ -9255,7 +9255,7 @@ async function openHostFlow(row) {
         ? contents.querySelector('[role="tab"].active')?.textContent : null;
       group.protocol_flows.push(...(payload.protocol_flows || []));
       cursor = payload.next_cursor;
-      contents.replaceChildren(flowCard(group, 1, 1, "Connection details"));
+      contents.replaceChildren(buildFlowCard(group, 1, 1, "Connection details"));
       if (active) [...contents.querySelectorAll('[role="tab"]')]
         .find((tab) => tab.textContent === active)?.click();
       const total = numeric(payload.protocol_flow_total);
@@ -9282,7 +9282,7 @@ async function openHostFlow(row) {
  */
 function renderHostFlows() {
   const page = state.pages.hostFlows;
-  const hasLabels = page.items.some((row) => inputFlowLabel(row));
+  const hasLabels = page.items.some((row) => getInputFlowLabel(row));
   byId("host-flows-table").querySelector('th[data-sort="label"]').hidden = !hasLabels;
   if (!hasLabels) {
     if (state.localSorts["host-flows-table"].key === "label") {
@@ -9300,21 +9300,21 @@ function renderHostFlows() {
   }
   const rows = groupHostPageRows("flows", sortLocalRows("host-flows-table", page.items.map((row) => ({
     ...row,
-    label: inputFlowLabel(row),
+    label: getInputFlowLabel(row),
     protocol: [row.proto, row.app_proto].filter(Boolean).join(" / "),
-    ports: transportFields(row),
+    ports: formatTransportFields(row),
   }))));
   renderTable("host-flows-table", rows, [
-    (row) => timeValue(row.event_time, formatTime),
+    (row) => buildTimeElement(row.event_time, formatTime),
     (row) => text("span", row.direction, `status ${row.direction === "inbound" ? "ok" : "warn"}`),
-    (row) => hostIdentity(row.peer),
+    (row) => buildHostIdentityNode(row.peer),
     (row) => row.protocol,
     (row) => row.ports,
     (row) => row.state || "—",
     (row) => compact(row.packets),
     (row) => formatBytes(row.bytes),
     (row) => `${numeric(row.duration).toFixed(3)} s`,
-    ...(hasLabels ? [(row) => inputFlowLabel(row) || "—"] : []),
+    ...(hasLabels ? [(row) => getInputFlowLabel(row) || "—"] : []),
     (row) => row.linked_threat_level ? threat(row.linked_threat_level) : "—",
   ], openHostFlow);
   addHostTableGroups("flows", "host-flows-table", rows);
@@ -9324,7 +9324,7 @@ function renderHostFlows() {
 
 async function loadHostSummary() {
   if (!state.host) return;
-  const params = hostRangeParams();
+  const params = buildHostRangeParams();
   params.set("max_points", "600");
   const payload = await api("hostSummary",
     `/api/hosts/${escapePath(state.host.ip)}/traffic-summary?${params}`);
@@ -9460,7 +9460,7 @@ async function loadHostScoreHistory() {
   if (!state.host) return;
   const ip = state.host.ip;
   const generation = state.hostOpenGeneration;
-  const params = hostRangeParams();
+  const params = buildHostRangeParams();
   params.set("max_points", "600");
   if (state.archiveSource) params.set("archive", state.archiveSource);
   const path = `/api/hosts/${escapePath(ip)}/score-history?${params}`;
@@ -9515,7 +9515,7 @@ async function showUnprofiledHost(ip, generation = state.hostOpenGeneration) {
   byId("host-detail-view").hidden = false;
   syncFilterPopups();
   byId("host-detail-view").classList.add("unprofiled");
-  byId("host-title").replaceChildren(hostIdentity(ip));
+  byId("host-title").replaceChildren(buildHostIdentityNode(ip));
   byId("host-subtitle").textContent = "No Slips profile in this run";
   byId("host-unprofiled-reason").textContent = explanation;
   byId("host-unprofiled").hidden = false;
@@ -9525,7 +9525,7 @@ async function showUnprofiledHost(ip, generation = state.hostOpenGeneration) {
 /** Open the page of a host.
  * @param {string} ip IP of the host.
  * @param {object|null} summary Row of the Hosts table, used to pick the starting time range.
- * @param {object|null} previous State saved by captureHostInvestigation(), given when going back to this host.
+ * @param {object|null} previous State saved by saveHostPageState(), given when going back to this host.
  * @returns {Promise<void>} Resolves after the host and its lists are loaded.
  */
 async function openHost(ip, summary = null, previous = null) {
@@ -9551,7 +9551,7 @@ async function openHost(ip, summary = null, previous = null) {
     byId("host-from").hidden = byId("host-to").hidden = !custom;
     scheduleViewPreferencesSave();
   }
-  const detailParams = hostRangeParams();
+  const detailParams = buildHostRangeParams();
   applyNetworkSelection(detailParams);
   if (state.deviceView) detailParams.set("device", "1");
   const detail = await api("host", `/api/hosts/${escapePath(ip)}${detailParams.size ? `?${detailParams}` : ""}`, true, true);
@@ -9644,7 +9644,7 @@ async function openHost(ip, summary = null, previous = null) {
 async function refreshHostWorkspace() {
   if (!state.host) return;
   const ip = state.host.ip;
-  const params = hostRangeParams();
+  const params = buildHostRangeParams();
   applyNetworkSelection(params);
   if (state.deviceView) params.set("device", "1");
   const detail = await api("host", `/api/hosts/${escapePath(ip)}${params.size ? `?${params}` : ""}`);
@@ -9774,8 +9774,8 @@ function schedulePoll() {
 /** Poll backend liveness independently from the active tab's data range. */
 async function pollBackendStatus() {
   try {
-    const scope = titleAlertScope();const request = ++state.titleAlertRequest;
-    const params = new URLSearchParams(overviewAlertGroupsPath().split("?", 2)[1]);
+    const scope = buildTitleAlertScope();const request = ++state.titleAlertRequest;
+    const params = new URLSearchParams(buildOverviewAlertGroupsPath().split("?", 2)[1]);
     params.set("title_alerts", "1");
     if (state.archiveSource) params.set("alert_archive", state.archiveSource);
     const identity = await api("backendStatus", `/api/identity?${params}`, false, false, 10000);
@@ -9806,7 +9806,7 @@ async function pollBackendStatus() {
  * @param {object} item One archive of the list, with its start and end time.
  * @returns {string} The date range in local time, then the part number of the archive file.
  */
-function archiveChoiceLabel(item) {
+function formatArchiveChoiceLabel(item) {
   const part = Number(/-(\d+)\.sqlite$/.exec(item.id)?.[1]);
   const start = typeof item.start_time === "number" ? new Date(item.start_time * 1000) : null;
   const end = typeof item.end_time === "number" ? new Date(item.end_time * 1000) : null;
@@ -9828,8 +9828,8 @@ async function loadArchiveCatalog() {
   const select = byId("history-source");
   select.replaceChildren(new Option("History · Active", ""));
   (payload.items || []).forEach((item) => {
-    const option = new Option(archiveChoiceLabel(item), item.id);
-    option.title = `${item.id} · ${formatBytes(item.size_bytes)}\nFrom ${timeTitle(item.start_time) || "unknown"}\nTo ${timeTitle(item.end_time) || "unknown"}`;
+    const option = new Option(formatArchiveChoiceLabel(item), item.id);
+    option.title = `${item.id} · ${formatBytes(item.size_bytes)}\nFrom ${buildTimeTooltip(item.start_time) || "unknown"}\nTo ${buildTimeTooltip(item.end_time) || "unknown"}`;
     select.add(option);
   });
   byId("history-source-label").hidden = !payload.items?.length;
@@ -9837,14 +9837,14 @@ async function loadArchiveCatalog() {
   else if (state.archiveSource) {
     state.archiveSource = "";
     toast("The selected archive expired. Showing active detection history.");
-    refreshNetworkScopedViews();
+    resetViewsAfterNetworkChange();
   }
   select.title = select.selectedOptions[0]?.title || "Active detection history";
   const status = payload.maintenance || {};
   const storage = byId("history-storage-status");
   storage.replaceChildren();
   [["Monthly archives", `${payload.items?.length || 0} · ${formatBytes(payload.archive_size_bytes)}`],
-    ["Last maintenance pass", status.last_run ? timeValue(status.last_run) : "Waiting for the next pass"],
+    ["Last maintenance pass", status.last_run ? buildTimeElement(status.last_run) : "Waiting for the next pass"],
     ["History maintenance", status.disk_pressure ? "Paused: low disk space" : status.pending_hours || status.pending_archives
       ? `Catching up · ${compact(status.pending_hours || 0)} hours pending · ${status.pending_archives || 0} transfers pending` : "Up to date"]]
     .forEach(([label, value]) => storage.append(detailRow(label, value)));
@@ -9864,7 +9864,7 @@ byId("history-source").addEventListener("change", (event) => {
   updateConnectionRangeAvailability();
   byId("network-filter").disabled = Boolean(state.archiveSource) || !state.networkFilterSupported;
   renderNetworkSelections(state.networks);
-  refreshNetworkScopedViews();
+  resetViewsAfterNetworkChange();
 });
 
 /** Group by device instead of by IP only when the server supports it. */
@@ -9878,7 +9878,7 @@ function updateDeviceViewAvailability(identity) {
       ? `Alerts grouped by ${state.deviceView ? "device" : "host"}` : "All alerts";
     renderEvidenceGroupControls();
   }
-  if (changed && state.overview) refreshNetworkScopedViews();
+  if (changed && state.overview) resetViewsAfterNetworkChange();
 }
 
 /** Show the "connection" option of the range selectors only for a live interface run, not for archives. */
@@ -9928,12 +9928,12 @@ byId("network-selection").addEventListener("change", (event) => {
   state.networkOnly = state.networkSelection !== "all";
   byId("network-filter").checked = state.networkOnly;
   state.hostNames.clear();
-  refreshNetworkScopedViews();
+  resetViewsAfterNetworkChange();
 });
 byId("interface-selection").addEventListener("change", (event) => {
   state.interfaceSelection = event.currentTarget.value;
   state.hostNames.clear();
-  refreshNetworkScopedViews();
+  resetViewsAfterNetworkChange();
 });
 
 /** Show or hide the network filter based on what the server supports, and reload the tabs when the network changed.
@@ -9976,14 +9976,14 @@ function updateNetworkFilterAvailability(identity) {
   syncFilterPopups();
   const connectionRange = document.querySelector('select option[value="connection"]:checked');
   if (changed && (state.networkOnly || connectionRange || hadConnectionRange) && supported && state.overview) {
-    refreshNetworkScopedViews();
+    resetViewsAfterNetworkChange();
   }
 }
 
 /** Reset the alerts, evidence and hosts tabs after the network filter changed.
  * @param {boolean} reload True to reload the open tab now, false when the caller is about to open another page.
  */
-function refreshNetworkScopedViews(reload = true) {
+function resetViewsAfterNetworkChange(reload = true) {
   syncFilterPopups();
   ["alerts", "evidence", "hosts", "hostAlerts", "host-evidence", "hostFlows"].forEach(resetPage);
   document.activeElement?.blur();
@@ -10013,7 +10013,7 @@ byId("network-filter").addEventListener("change", (event) => {
   } catch (_) {
     // the filter still works when localStorage can't be used, it is just not saved.
   }
-  refreshNetworkScopedViews();
+  resetViewsAfterNetworkChange();
 });
 
 /** Enable the review buttons only when the server supports reviewing.
@@ -10267,7 +10267,7 @@ bindFilters("hostAlerts", ["host-alert-search"], loadHostAlerts);
 byId("host-whitelist-action").addEventListener("click", () => {
   if (!state.host) return;
   openDrawer("HOST WHITELIST", state.host.user_name || state.host.ip);
-  byId("drawer-body").append(whitelistEditor("host", null, state.host));
+  byId("drawer-body").append(buildWhitelistEditor("host", null, state.host));
 });
 byId("hosts-alerts-only").addEventListener("change", () => {
   resetPage("hosts");
@@ -10280,7 +10280,7 @@ document.querySelectorAll(".hosts-columns input").forEach((input) =>
     renderHostsPage();
   }));
 byId("hosts-more").addEventListener("click", () => loadMoreHosts().catch(() => {}));
-document.querySelector(".hosts-list-table").addEventListener("scroll", maybeLoadMoreHosts);
+document.querySelector(".hosts-list-table").addEventListener("scroll", loadMoreHostsNearScrollEnd);
 byId("hosts-export").addEventListener("click", () => {
   const rows = state.pages.hosts.items;
   const fields = ["ip", "user_name", "user_status", "user_labels", "user_note", "hostname", "mac", "mac_address_type", "mac_vendor", "scope", "max_threat_level", "peak_alert_score", "alert_score", "flows", "bytes", "evidence_count", "alert_count", "last_seen"];
@@ -10304,11 +10304,11 @@ byId("host-flow-limit").addEventListener("change", () => {
   resetPage("hostFlows");
   loadHostFlows().catch(() => {});
 });
-syncExcludedVisibility();
+updateWhitelistedEvidenceButtons();
 document.querySelectorAll(".excluded-visibility-toggle").forEach((button) => {
   button.addEventListener("click", () => {
     state.hideExcluded = !state.hideExcluded;
-    syncExcludedVisibility();
+    updateWhitelistedEvidenceButtons();
     scheduleViewPreferencesSave();
     ["alerts", "evidence", "hostAlerts", "host-evidence", "hostFlows"].forEach(resetPage);
     if (state.activeTab === "hosts" && state.host) {
@@ -10453,7 +10453,7 @@ byId("configuration-yaml-close").addEventListener("click", () => {
 });
 byId("whitelists-search").addEventListener("input", renderWhitelists);
 byId("whitelists-type").addEventListener("change", renderWhitelists);
-byId("whitelists-editor").append(whitelistEditor("tab"));
+byId("whitelists-editor").append(buildWhitelistEditor("tab"));
 bindView("evidence", loadEvidence);
 bindRange("alerts", "alerts", loadAlerts);
 bindRange("evidence", "evidence", loadEvidence);

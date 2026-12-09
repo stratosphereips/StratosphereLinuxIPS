@@ -198,8 +198,8 @@ def test_server_restarts_on_the_new_ip_after_the_interface_ip_changes() -> (
     with (
         patch("modules.web_interface.web_interface.time.sleep"),
         patch.object(module, "_bind_address", return_value="10.0.0.25"),
-        patch.object(module, "_stop_owned_server", return_value=True) as stop,
-        patch.object(module, "_start_server") as start,
+        patch.object(module, "_stop_own_web_server", return_value=True) as stop,
+        patch.object(module, "_start_web_server") as start,
     ):
         result = module.main()
 

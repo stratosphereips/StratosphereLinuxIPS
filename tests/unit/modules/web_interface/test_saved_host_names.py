@@ -11,7 +11,7 @@ import pytest
 
 from modules.web_interface.history import connect_history
 from tests.module_factory import ModuleFactory
-from tests.unit.modules.web_interface.test_server import _network_scope_reader
+from tests.unit.modules.web_interface.test_server import _create_reader_of_a_run_that_changed_network
 
 
 @pytest.mark.parametrize("device", [False, True])
@@ -31,7 +31,7 @@ def test_name_saved_in_an_older_run_is_shown_and_searchable_for_the_same_device(
     _factory = ModuleFactory()
     now = 2_000_000_000.0
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: now)
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     reader.redis.pipeline.return_value.execute.return_value = [None] * 4
     state = {
         "local_network": "192.168.1.0/24",
@@ -82,7 +82,7 @@ def test_name_saved_in_an_older_run_is_shown_and_searchable_for_the_same_device(
         "range": ["all"],
         "device": ["1" if device else "0"],
     }
-    assert reader.host_names({**query, "ip": ["192.168.1.128"]})["names"][
+    assert reader.get_host_names({**query, "ip": ["192.168.1.128"]})["names"][
         "192.168.1.128"
     ] == {"name": "elhuevito.local", "source": "mDNS"}
     page = reader.hosts({**query, "search": ["elhuevito"]})
@@ -104,7 +104,7 @@ def test_ip_given_to_another_device_does_not_show_the_name_of_the_old_device(
     the old device.
     """
     _factory = ModuleFactory()
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     state = {
         "local_network": "192.168.1.0/24",
         "gateway_mac": "aa:bb:cc:dd:ee:01",
@@ -149,7 +149,7 @@ def test_ip_given_to_another_device_does_not_show_the_name_of_the_old_device(
         "02:00:00:00:00:99",
     ]
     assert (
-        reader.host_names({"ip": ["192.168.1.128"]})["names"]["192.168.1.128"][
+        reader.get_host_names({"ip": ["192.168.1.128"]})["names"]["192.168.1.128"][
             "name"
         ]
         == ""

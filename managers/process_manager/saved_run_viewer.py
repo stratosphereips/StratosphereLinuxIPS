@@ -62,7 +62,7 @@ NOTHING_IS_ANALYZED_NOTE = (
 )
 
 
-def validate_output(folder: str) -> Path:
+def check_saved_run_folder(folder: str) -> Path:
     """
     Checks that the viewer can open the given output folder.
 
@@ -156,7 +156,9 @@ def _get_output_dir_of_running_slips(
         return None
 
 
-def saved_host_profiles(output_dir: Path, default_hosts_db: str) -> str:
+def find_host_profiles_db_of_saved_run(
+    output_dir: Path, default_hosts_db: str
+) -> str:
     """
     Finds the host profiles db (host names, notes, ...) that belongs to the
     saved run, so the page shows the hosts as that run knew them.
@@ -197,7 +199,7 @@ def saved_host_profiles(output_dir: Path, default_hosts_db: str) -> str:
     return default_hosts_db
 
 
-def viewer_web_port(
+def pick_viewer_web_port(
     output_dir: Path, port_from_cli: int | None, default_port: int
 ) -> tuple[int, bool]:
     """
@@ -296,7 +298,7 @@ def _has_web_interface_section(saved_config: Any) -> bool:
     )
 
 
-def stop_owned_redis(redis_server: subprocess.Popen) -> None:
+def stop_viewer_redis(redis_server: subprocess.Popen) -> None:
     """
     Stops the redis server that this viewer started, and no other. Asks it
     to stop first, and kills it if it is still running 5 seconds later.
@@ -313,7 +315,7 @@ def stop_owned_redis(redis_server: subprocess.Popen) -> None:
             redis_server.wait()
 
 
-def start_snapshot_redis(
+def start_redis_with_saved_snapshot(
     output_dir: Path, viewer_temp_dir: Path, viewer_log: IO[str]
 ) -> tuple[subprocess.Popen, redis.Redis, int]:
     """
@@ -366,7 +368,7 @@ def start_snapshot_redis(
         return redis_server, redis_client, redis_port
     except BaseException:
         redis_client.close()
-        stop_owned_redis(redis_server)
+        stop_viewer_redis(redis_server)
         raise
 
 
@@ -512,7 +514,7 @@ def _update_run_info_of_snapshot(
     redis_client.delete("PIDs")
 
 
-def bind_view_server(
+def create_viewer_web_server(
     run_data_reader: "RunDataReader", web_port: int, must_use_this_port: bool
 ) -> "SlipsHTTPServer":
     """
@@ -581,11 +583,12 @@ def _report_startup_to_terminal(
     ready_fd: int, exit_status: int, message: str
 ) -> None:
     """
-    Tells background_viewer(), which waits in the terminal, how the start
-    of the background viewer went. Writes one json line to the pipe.
+    Tells start_viewer_in_background(), which waits in the terminal, how the
+    start of the background viewer went. Writes one json line to the pipe.
 
     Parameters:
-        ready_fd: write end of the pipe that background_viewer() reads.
+        ready_fd: write end of the pipe that start_viewer_in_background()
+        reads.
         exit_status: 0 if the web page is up, 1 if the viewer failed.
         message: the text to print in the terminal.
     """
@@ -600,7 +603,8 @@ def _report_startup_failure(error: Exception, ready_fd: int | None) -> None:
 
     Parameters:
         error: what went wrong.
-        ready_fd: write end of the pipe of background_viewer(), or None
+        ready_fd: write end of the pipe of start_viewer_in_background(), or
+        None
             for a viewer that runs in the foreground.
     """
     error_message = f"Cannot open saved results: {error}"
@@ -651,11 +655,13 @@ def _open_saved_run_server(
         prefix="view-", dir=web_dir
     ) as viewer_temp_dir:
         with (web_dir / VIEWER_LOG_NAME).open("a") as viewer_log:
-            redis_server, redis_client, redis_port = start_snapshot_redis(
-                output_dir, Path(viewer_temp_dir), viewer_log
+            redis_server, redis_client, redis_port = (
+                start_redis_with_saved_snapshot(
+                    output_dir, Path(viewer_temp_dir), viewer_log
+                )
             )
             try:
-                hosts_db = saved_host_profiles(
+                hosts_db = find_host_profiles_db_of_saved_run(
                     output_dir, _get_default_hosts_db(conf)
                 )
                 run_data_reader = RunDataReader(
@@ -666,7 +672,7 @@ def _open_saved_run_server(
                     saved_view=True,
                 )
                 run_data_reader.validate_run_identity()
-                with bind_view_server(
+                with create_viewer_web_server(
                     run_data_reader, web_port, must_use_this_port
                 ) as server:
                     yield server
@@ -675,7 +681,7 @@ def _open_saved_run_server(
                 signal.signal(signal.SIGINT, signal.SIG_IGN)
                 signal.signal(signal.SIGTERM, signal.SIG_IGN)
                 redis_client.close()
-                stop_owned_redis(redis_server)
+                stop_viewer_redis(redis_server)
 
 
 def _serve_requests_until_interrupted(
@@ -712,9 +718,10 @@ def run_viewer(
 
     Parameters:
         options: the viewer's arguments. options.view is the output folder
-            checked by validate_output(), options.web_port is the
+            checked by check_saved_run_folder(), options.web_port is the
             --web-port or None.
-        ready_fd: write end of the pipe of background_viewer(), which is
+        ready_fd: write end of the pipe of start_viewer_in_background(), which
+        is
             told when the page is up or the start failed. None for a
             viewer that runs in the foreground.
 
@@ -726,7 +733,7 @@ def run_viewer(
 
     output_dir = options.view
     conf = ConfigParser()
-    web_port, must_use_this_port = viewer_web_port(
+    web_port, must_use_this_port = pick_viewer_web_port(
         output_dir, options.web_port, conf.web_interface_port
     )
     viewer_log_path = output_dir / "web_interface" / VIEWER_LOG_NAME
@@ -767,7 +774,7 @@ def run_viewer(
     return 0
 
 
-def background_viewer(options: argparse.Namespace) -> int:
+def start_viewer_in_background(options: argparse.Namespace) -> int:
     """
     Starts the viewer as a background process (--view <folder> -D), and
     waits in the terminal until it says how its start went. This way the
@@ -813,14 +820,15 @@ def _run_viewer_in_forked_child(
     options: argparse.Namespace, ready_fd: int, viewer_log_path: Path
 ) -> NoReturn:
     """
-    Runs the viewer in the child process that background_viewer() forked.
-    Detaches it from the terminal first: its own session, no input, and
-    everything it prints goes to viewer.log. Never returns, the process
-    exits with the status of run_viewer().
+    Runs the viewer in the child process that start_viewer_in_background()
+    forked. Detaches it from the terminal first: its own session, no input, and
+    everything it prints goes to viewer.log. Never returns, the process exits
+    with the status of run_viewer().
 
     Parameters:
         options: the viewer's arguments, see run_viewer().
-        ready_fd: write end of the pipe that background_viewer() reads.
+        ready_fd: write end of the pipe that start_viewer_in_background()
+        reads.
         viewer_log_path: path of viewer.log.
     """
     os.setsid()
@@ -915,9 +923,9 @@ def handle_view_command(arguments: list[str]) -> int | None:
         return None
     options = create_view_parser().parse_args(arguments)
     try:
-        options.view = validate_output(options.view)
+        options.view = check_saved_run_folder(options.view)
         if options.daemon:
-            return background_viewer(options)
+            return start_viewer_in_background(options)
         return run_viewer(options)
     except (OSError, ValueError, sqlite3.Error) as error:
         print(f"Cannot open saved results: {error}", file=sys.stderr)

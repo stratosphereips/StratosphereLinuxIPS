@@ -108,7 +108,7 @@ def test_reviewing_peer_evidence_counts_for_or_against_the_peer_until_reopened(
     """
     _factory = ModuleFactory()
     reader = create_reader_with_local_and_peer_evidence(tmp_path)
-    result = reader.save_review(
+    result = reader.save_review_action(
         "evidence",
         {
             "id": "remote",
@@ -118,12 +118,12 @@ def test_reviewing_peer_evidence_counts_for_or_against_the_peer_until_reopened(
         },
     )
     assert result["p2p_feedback"] == "applied"
-    validator = ReportValidator(reader._report_validation_path())
+    validator = ReportValidator(reader._get_report_validation_db_path())
     adjustment = validator.get_detector_trust_adjustment_of_peer(
         "peer-A", "ARP_SCAN", "rule-v1"
     )
     assert adjustment["confirmed"] - adjustment["false_positive"] == expected
-    reader.save_review(
+    reader.save_review_action(
         "evidence",
         {
             "id": "remote",
@@ -150,11 +150,11 @@ def test_peer_feedback_is_paused_while_alert_and_evidence_reviews_disagree(
     """
     _factory = ModuleFactory()
     reader = create_reader_with_local_and_peer_evidence(tmp_path)
-    reader.save_review(
+    reader.save_review_action(
         "evidence",
         {"id": "remote", "action": "review", "status": "true_positive"},
     )
-    reader.save_review(
+    reader.save_review_action(
         "alert",
         {
             "id": "peer-alert",
@@ -164,14 +164,14 @@ def test_peer_feedback_is_paused_while_alert_and_evidence_reviews_disagree(
             "note": "False alarm",
         },
     )
-    validator = ReportValidator(reader._report_validation_path())
+    validator = ReportValidator(reader._get_report_validation_db_path())
     assert (
         validator.get_detector_trust_adjustment_of_peer(
             "peer-A", "ARP_SCAN", "rule-v1"
         )["adjustment"]
         == 0
     )
-    reader.save_review(
+    reader.save_review_action(
         "alert",
         {
             "id": "peer-alert",
@@ -203,11 +203,11 @@ def test_deleting_an_alert_keeps_the_review_of_evidence_that_another_alert_has(
         connection.execute(
             "INSERT INTO alert_evidence VALUES ('local-alert','remote')"
         )
-    reader.save_review(
+    reader.save_review_action(
         "evidence",
         {"id": "remote", "action": "review", "status": "true_positive"},
     )
-    result = reader.save_review(
+    result = reader.save_review_action(
         "alert",
         {
             "id": "peer-alert",
@@ -216,7 +216,7 @@ def test_deleting_an_alert_keeps_the_review_of_evidence_that_another_alert_has(
             "note": "Duplicate alert",
         },
     )
-    validator = ReportValidator(reader._report_validation_path())
+    validator = ReportValidator(reader._get_report_validation_db_path())
     assert result["shared_preserved"] == 1
     assert (
         validator.get_detector_trust_adjustment_of_peer(
@@ -224,7 +224,7 @@ def test_deleting_an_alert_keeps_the_review_of_evidence_that_another_alert_has(
         )["confirmed"]
         == 1
     )
-    reader.save_review(
+    reader.save_review_action(
         "evidence",
         {
             "id": "remote",
@@ -255,7 +255,7 @@ def test_review_is_saved_and_applied_later_when_the_p2p_database_is_locked(
         "modules.web_interface.server.ReportValidator",
         side_effect=sqlite3.OperationalError("locked"),
     ):
-        result = reader.save_review(
+        result = reader.save_review_action(
             "evidence",
             {"id": "remote", "action": "review", "status": "false_positive"},
         )
@@ -267,7 +267,7 @@ def test_review_is_saved_and_applied_later_when_the_p2p_database_is_locked(
             ).fetchone()[0]
             == "false_positive"
         )
-    validator = ReportValidator(reader._report_validation_path())
+    validator = ReportValidator(reader._get_report_validation_db_path())
     assert validator.apply_queued_web_reviews(reader.sqlite_path) == 1
     assert (
         validator.get_detector_trust_adjustment_of_peer(

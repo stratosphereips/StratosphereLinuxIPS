@@ -48,7 +48,7 @@ def test_validate_token_rejects_missing_or_malformed_token(token):
 def test_validate_token_rejects_expired_token(monkeypatch):
     expiry = int(time.time()) - 10
     mac = web_auth.hmac.new(
-        web_auth._session_signing_key(),
+        web_auth._get_session_signing_key(),
         str(expiry).encode(),
         web_auth.sha256,
     ).hexdigest()
@@ -119,11 +119,11 @@ def test_cookie_name_is_shared_only_by_installations_with_the_same_password(
         same_credentials: the second Slips has a copy of the same password.
     """
     _factory = ModuleFactory()
-    first = web_auth.session_cookie_name()
+    first = web_auth.get_session_cookie_name()
     other = tmp_path / "other-web-auth.json"
     other.write_text(json.dumps({"hash": ("ab" if same_credentials else "cd") * 32}))
     web_auth.get_web_auth_path.return_value = str(other)
-    second = web_auth.session_cookie_name()
+    second = web_auth.get_session_cookie_name()
     assert (first == second) is same_credentials
 
 
@@ -151,7 +151,7 @@ def test_request_is_logged_in_only_with_a_valid_cookie_of_this_slips(
     """
     _factory = ModuleFactory()
     token = web_auth.issue_token()
-    own_cookie_name = web_auth.session_cookie_name()
+    own_cookie_name = web_auth.get_session_cookie_name()
     old_cookie_name = web_auth.SESSION_COOKIE_NAME
     cookies_of_each_case = {
         "own_cookie_next_to_the_cookie_of_another_slips": {
@@ -166,7 +166,7 @@ def test_request_is_logged_in_only_with_a_valid_cookie_of_this_slips(
         "cookie_of_another_slips_only": {own_cookie_name + "foreign": token},
     }
     assert (
-        web_auth.validate_session_cookies(cookies_of_each_case[case])
+        web_auth.is_session_cookie_valid(cookies_of_each_case[case])
         is expected
     )
 
@@ -179,10 +179,10 @@ def test_request_is_not_logged_in_when_the_password_file_is_damaged(
     logged in, also not one with a cookie that was valid before.
     """
     _factory = ModuleFactory()
-    name = web_auth.session_cookie_name()
+    name = web_auth.get_session_cookie_name()
     token = web_auth.issue_token()
     (tmp_path / "web_auth.json").write_text("not-json")
-    assert not web_auth.validate_session_cookies({name: token})
+    assert not web_auth.is_session_cookie_valid({name: token})
 
 
 def test_is_locked_out_false_for_unknown_ip():

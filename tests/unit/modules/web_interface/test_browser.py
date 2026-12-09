@@ -19,7 +19,7 @@ import pytest
 from modules.web_interface.server import RunDataReader
 from slips_files.common.mac import classify_mac
 from tests.module_factory import ModuleFactory
-from tests.unit.modules.web_interface.test_server import _network_scope_reader, _group_records_reader, _record_types_reader
+from tests.unit.modules.web_interface.test_server import _create_reader_of_a_run_that_changed_network, _group_records_reader, _record_types_reader
 from modules.web_interface.history import connect_history, HistoryCollector
 from modules.supported_module_names import Modules
 from slips_files.common.slips_utils import utils
@@ -140,7 +140,7 @@ def test_browser_title_follows_alert_filters_and_ignores_late_status_reply(chang
             if change_filter:
                 page.locator("#alerts-range").evaluate("element => element.value='live'")
             page.evaluate("""async () => {
-                state.overviewAlertQuery=overviewAlertGroupsPath();
+                state.overviewAlertQuery=buildOverviewAlertGroupsPath();
                 await loadOverviewAlertGroups(state.overviewAlertQuery);
                 renderOverviewStatus({counts:{alerts:1}});
             }""")
@@ -315,7 +315,7 @@ def test_quick_buttons_save_evidence_review_and_ignore_without_opening_it(mode: 
             page.screenshot(path=f"output/evidence-quick-{mode}-{theme}-{width}.png")
             page.evaluate("""record => {
                 const fixture=document.createElement('div');fixture.id='quick-card-fixture';
-                fixture.append(evidenceCard(record,[record],true));byId('evidence').append(fixture);
+                fixture.append(buildEvidenceCard(record,[record],true));byId('evidence').append(fixture);
             }""", records[1])
             card = page.locator("#quick-card-fixture")
             assert card.locator("button button").count() == 0
@@ -325,7 +325,7 @@ def test_quick_buttons_save_evidence_review_and_ignore_without_opening_it(mode: 
             assert len(flow_requests) == previous_flows
             assert records[1]["review_status"] == "false_positive"
             page.evaluate("""record => {
-                state.reviewAvailable=false;byId('quick-card-fixture').replaceChildren(evidenceQuickActions(record));
+                state.reviewAvailable=false;byId('quick-card-fixture').replaceChildren(buildEvidenceQuickActions(record));
             }""", records[1])
             assert card.locator("button:disabled").count() == 3
         finally:
@@ -340,12 +340,12 @@ def test_hosts_tab_lists_hosts_restored_from_saved_evidence(tmp_path: Path, them
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     reader.saved_view = True
     with connect_history(reader.history_path) as connection:
         connection.execute("DELETE FROM host_snapshots")
         connection.execute("DELETE FROM flow_index")
-    HistoryCollector.restore_host_inventory(reader.history_path,reader.sqlite_path,complete=True)
+    HistoryCollector.restore_hosts_from_detections(reader.history_path,reader.sqlite_path,complete=True)
     assets = Path("modules/web_interface")
     queries: list[dict[str,list[str]]] = []
     errors: list[str] = []
@@ -1083,7 +1083,7 @@ def test_saving_review_keeps_the_reviewed_item_open(workspace: str, decision: st
                 if (workspace==='grouped') {
                   state.evidenceWorkspace.group={id:'host:192.0.2.20',profile_ip:'192.0.2.20',evidence_count:1};
                   state.evidenceWorkspace.records=[evidence]; state.evidenceWorkspace.recordsLoaded=true;
-                  state.evidenceWorkspace.listSignature=evidenceGroupQuery().toString();
+                  state.evidenceWorkspace.listSignature=buildEvidenceGroupQuery().toString();
                   byId('evidence-view').value='host'; renderEvidenceGroup();
                 } else if (workspace==='individual') byId('evidence-view').value='individual';
                 if (workspace==='host') {
@@ -1094,7 +1094,7 @@ def test_saving_review_keeps_the_reviewed_item_open(workspace: str, decision: st
                 }
                 if (workspace==='alert' || workspace==='alert-evidence') {
                   state.alertsWorkspace.host={ip_alerted:'192.0.2.20',alert_count:1};
-                  state.alertsWorkspace.listSignature=alertRangeSignature();
+                  state.alertsWorkspace.listSignature=buildAlertRangeSignature();
                   await selectAlertDetailPane(alert);
                 }
                 if (workspace==='drawer') await openAlert(alert);
@@ -1653,9 +1653,9 @@ def test_arp_only_flow_card_and_reverse_dns_states_are_explained(protocol: str, 
         page = browser.new_page()
         page.route("**/*", route_request)
         page.goto("http://slips.test/")
-        page.wait_for_function("typeof flowCard === 'function'")
+        page.wait_for_function("typeof buildFlowCard === 'function'")
         card = page.evaluate("""protocol => {
-            const card = flowCard({uid:'arp-or-dns', network_flow:null,
+            const card = buildFlowCard({uid:'arp-or-dns', network_flow:null,
                 protocol_flows:[{flow_type:protocol, flow:{type_:protocol, uid:'arp-or-dns'}}]});
             return {message:card.textContent, warnings:card.querySelectorAll('.flow-missing').length};
         }""", protocol)
@@ -1668,7 +1668,7 @@ def test_arp_only_flow_card_and_reverse_dns_states_are_explained(protocol: str, 
                 const pane = document.createElement('section');
                 pane.id = 'arp-layout-test';
                 pane.style.width = width + 'px';
-                pane.append(flowCard({uid:'arp-layout', network_flow:null, protocol_flows:[{
+                pane.append(buildFlowCard({uid:'arp-layout', network_flow:null, protocol_flows:[{
                     flow_type:'arp', flow:{saddr:'192.168.1.20', daddr:'192.168.1.212', operation:'request'}
                 }]}));
                 document.body.append(pane);
@@ -1696,8 +1696,8 @@ def test_arp_only_flow_card_and_reverse_dns_states_are_explained(protocol: str, 
             ("error", "Lookup failed; Slips will retry"),
             ("", "No lookup result recorded yet"),
         ]:
-            assert page.evaluate("status => reverseDnsDetails({ti:{reverse_dns_lookup:{status}}}).textContent", status) == expected
-        assert page.evaluate("reverseDnsDetails({ti:{reverse_dns:'dns.google'}}).textContent") == "dns.google"
+            assert page.evaluate("status => buildReverseDnsDetails({ti:{reverse_dns_lookup:{status}}}).textContent", status) == expected
+        assert page.evaluate("buildReverseDnsDetails({ti:{reverse_dns:'dns.google'}}).textContent") == "dns.google"
         browser.close()
 
 
@@ -1790,7 +1790,7 @@ def test_different_localnet_evidence_shows_icmp_type_and_code_not_ports(theme: s
             assert "ICMP type 11" in detail.locator(".flow-path").inner_text()
             assert "ICMP code 0" in detail.locator(".flow-path").inner_text()
             assert record["threat_level"] in detail.locator(".evidence-detail-stats").inner_text()
-            assert page.evaluate("(record) => [...whitelistSuggestions(record, [{network_flow:{flow:{proto:'icmp',saddr:'10.0.2.2',daddr:'10.0.2.15',sport:11,dport:0}}}])].map(([key]) => key)", record) == [record["profile_ip"], record["victim"]["value"]]
+            assert page.evaluate("(record) => [...collectWhitelistSuggestions(record, [{network_flow:{flow:{proto:'icmp',saddr:'10.0.2.2',daddr:'10.0.2.15',sport:11,dport:0}}}])].map(([key]) => key)", record) == [record["profile_ip"], record["victim"]["value"]]
         assert errors == []
         browser.close()
 
@@ -1842,7 +1842,7 @@ def test_p2p_report_shows_what_the_peer_detected_in_evidence_hosts_and_p2p_tabs(
             "provenance": [detection],
         },
     }
-    RunDataReader._annotate_peer_detection(record)
+    RunDataReader._show_what_peer_report_detected(record)
     activity = {
         "timestamp": 1792830001,
         "message_type": "report",
@@ -1989,12 +1989,12 @@ def test_p2p_report_shows_what_the_peer_detected_in_evidence_hosts_and_p2p_tabs(
         assert "Cherry.local" in sent_nodes.nth(0).inner_text()
         assert "192.0.2.2" in sent_nodes.nth(1).inner_text()
         assert (
-            page.evaluate("p2pMessageContent(window.peerTestActivity)")
+            page.evaluate("getP2PMessageContent(window.peerTestActivity)")
             == activity["message"]
         )
         assert (
             page.evaluate(
-                "evidenceTypeLabel({message_type:'report',message:{evaluation:{score:0}}})"
+                "getEvidenceTypeLabel({message_type:'report',message:{evaluation:{score:0}}})"
             )
             == "Type not supplied"
         )
@@ -2006,13 +2006,13 @@ def test_p2p_report_shows_what_the_peer_detected_in_evidence_hosts_and_p2p_tabs(
             ("TLS_PROVIDER_IMPERSONATION", "Suspected TLS Provider Impersonation"),
             ("HTTP_BINARY_POST_WITHOUT_CONTENT_TYPE", "Binary HTTP POST Without Content-Type"),
         ]:
-            assert page.evaluate("value => evidenceTypeLabel({evidence_type:value,module:'conn_analyzer'})", raw) == expected
-            assert page.evaluate("value => alertTypeName(value)", raw) == expected
+            assert page.evaluate("value => getEvidenceTypeLabel({evidence_type:value,module:'conn_analyzer'})", raw) == expected
+            assert page.evaluate("value => formatEvidenceTypeName(value)", raw) == expected
         assert record["peer_report"]["provenance"][0]["evidence_type"] == "UNKNOWN_PORT"
-        assert page.evaluate("evidenceTypeCell({evidence_type:'UNKNOWN_PORT',module:'conn_analyzer,p2p_trust'}).textContent").endswith("Includes P2P")
-        assert page.evaluate("evidenceTypeLabel({message_type:'report',archived_report:true})") == "Type unavailable"
+        assert page.evaluate("buildEvidenceTypeCell({evidence_type:'UNKNOWN_PORT',module:'conn_analyzer,p2p_trust'}).textContent").endswith("Includes P2P")
+        assert page.evaluate("getEvidenceTypeLabel({message_type:'report',archived_report:true})") == "Type unavailable"
         assert page.evaluate("""() => {
-            const panel=peerDetectionPanel({message:{evaluation:{provenance:[{evidence_type:'UNKNOWN_PORT',proto:17,
+            const panel=buildPeerDetectionPanel({message:{evaluation:{provenance:[{evidence_type:'UNKNOWN_PORT',proto:17,
                 description:'<img src=x onerror=alert(1)>',dst_port:false}]}}});
             return !panel.querySelector('img') && panel.textContent.includes('<img');
         }""")
@@ -2062,16 +2062,16 @@ def test_p2p_report_shows_what_the_peer_detected_in_evidence_hosts_and_p2p_tabs(
             ({"evidence_type":"LONG_CONNECTION","src_ip":"2001:db8::1","dst_ip":"2001:db8::2","proto":"icmp","src_port":8,"dst_port":0}, "Long Connection: 2001:db8::1 → 2001:db8::2"),
         ]:
             variant = {**screenshot_record, "peer_report": {**screenshot_record["peer_report"], "provenance": [detection]}}
-            assert page.evaluate("record => evidenceDetailHeadline(record)", variant) == expected
+            assert page.evaluate("record => buildEvidenceDetailHeadline(record)", variant) == expected
             if detection.get("proto") == "icmp":
-                assert " · port " not in page.evaluate("record => peerEvidenceDescription(record).textContent", variant).lower()
+                assert " · port " not in page.evaluate("record => buildPeerEvidenceDescription(record).textContent", variant).lower()
             if not detection.get("src_ip"):
-                assert "Source: 192.168.1.163" not in page.evaluate("record => peerEvidenceDescription(record).textContent", variant)
+                assert "Source: 192.168.1.163" not in page.evaluate("record => buildPeerEvidenceDescription(record).textContent", variant)
         no_details = {**screenshot_record, "peer_report": {"peer_id": "peer-A"}}
-        assert "Reported host: 192.168.1.163" in page.evaluate("record => peerEvidenceDescription(record).textContent", no_details)
+        assert "Reported host: 192.168.1.163" in page.evaluate("record => buildPeerEvidenceDescription(record).textContent", no_details)
         page.evaluate("""record => {
             document.querySelectorAll('.panel').forEach(panel => panel.classList.toggle('active', ['evidence','evidence-detail'].includes(panel.id)));
-            byId('evidence-detail-content').replaceChildren(peerDetectionPanel(record));
+            byId('evidence-detail-content').replaceChildren(buildPeerDetectionPanel(record));
         }""", legacy)
         legacy_panel = detail.locator(".peer-detection-details")
         legacy_nodes = legacy_panel.locator(".peer-connection .peer-role-node")
@@ -2086,9 +2086,9 @@ def test_p2p_report_shows_what_the_peer_detected_in_evidence_hosts_and_p2p_tabs(
             assert left["y"] == right["y"]
             assert legacy_panel.evaluate("panel => panel.scrollWidth <= panel.clientWidth")
         for invalid in ("<img src=x>", "192.0.2.999", "example.org", "192.0.2.1/path"):
-            assert page.evaluate("peerAddress", invalid) == ""
-        assert page.evaluate("peerAddress('2001:db8::1')") == "2001:db8::1"
-        assert page.evaluate("""() => peerConnection({evidence_type:'ARP_SCAN',module:'arp',
+            assert page.evaluate("validatePeerAddress", invalid) == ""
+        assert page.evaluate("validatePeerAddress('2001:db8::1')") == "2001:db8::1"
+        assert page.evaluate("""() => getPeerConnection({evidence_type:'ARP_SCAN',module:'arp',
             description:'Connection to unknown destination port 6668/TCP destination IP 192.168.1.200.'},
             {profile_ip:'192.168.1.249'}).src_ip""") == ""
         artifact = Path("output/p2p-report-roles")
@@ -2135,7 +2135,7 @@ def test_whitelist_editor_saves_rule_that_only_skips_blocking() -> None:
             clearTimeout(state.timer); clearTimeout(state.statusTimer); clearInterval(state.titleTimer);
             state.whitelists = {evidence_types:['ARP_SCAN']}; state.deviceView = false;
             saveWhitelistRule = async change => {window.savedWhitelist = change; return change;};
-            const editor = whitelistEditor('blocking-test', null, {ip:'192.0.2.10'});
+            const editor = buildWhitelistEditor('blocking-test', null, {ip:'192.0.2.10'});
             editor.id = 'blocking-test'; document.body.append(editor);
         }""")
         editor = page.locator("#blocking-test")
@@ -2719,7 +2719,7 @@ def test_host_flows_include_other_ips_of_the_device_only_in_device_view(tmp_path
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     ip = "192.168.12.1"
     query = {"range": ["all"], "network": ["current"]}
     if scope.startswith("device"):
@@ -2914,7 +2914,7 @@ def test_host_header_shows_every_address_of_the_device(theme: str) -> None:
                     return rect.right<=innerWidth && rect.bottom<=box.bottom;});
         }""")
         page.evaluate("""() => {
-            const compact=deviceIdentity(state.host); byId('hosts-list-view').append(compact);
+            const compact=buildDeviceIdentityNode(state.host); byId('hosts-list-view').append(compact);
             const style=getComputedStyle(compact.querySelector('.device-addresses'));
             window.compactAddressStyle={whiteSpace:style.whiteSpace,textOverflow:style.textOverflow};
             compact.remove(); state.deviceView=false; renderHostCards(state.host);
@@ -2995,7 +2995,7 @@ def test_clicking_host_flow_shows_its_details_and_related_zeek_records(
             elif uid == "http-flow" and fail_http:
                 route.fulfill(status=404, json={"error":"Temporarily unavailable"})
             else:
-                route.fulfill(json=reader.flow_details(uid, parse_qs(parsed.query)))
+                route.fulfill(json=reader.get_flow_details(uid, parse_qs(parsed.query)))
         elif parsed.path == "/api/host-names":
             route.fulfill(json={"names":{source:{"name":"Android","source":"User name"}}})
         else:
@@ -3488,7 +3488,7 @@ def test_opening_host_from_list_keeps_range_and_clears_filters_of_previous_host(
     playwright = pytest.importorskip("playwright.sync_api")
     now = 2_000_000_000.0
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: now)
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     reader._attach_current_host_scores = Mock(side_effect=lambda items: [
         item.update({"alert_score": 0, "alert_threshold": 5, "alert_score_mode": "ratl"}) for item in items
     ])
@@ -4060,7 +4060,7 @@ def test_evidence_with_many_flows_loads_them_in_pages_and_host_review_is_saved(t
         assert [group_pane.bounding_box()["width"], records_pane.bounding_box()["width"]] == resized_widths
         page.evaluate("""() => {
             const container = byId('evidence-detail-content');
-            container.replaceChildren(flowCard({uid:'arp-test', network_flow:null, protocol_flows:[{
+            container.replaceChildren(buildFlowCard({uid:'arp-test', network_flow:null, protocol_flows:[{
                 flow_type:'arp', flow:{uid:'arp-test', saddr:'192.168.1.20', daddr:'192.168.1.212',
                     operation:'request', src_hw:'02:00:00:00:00:20', dst_hw:'00:00:00:00:00:00',
                     smac:'02:00:00:00:00:20', dmac:'ff:ff:ff:ff:ff:ff', interface:'en0'}
@@ -4148,7 +4148,7 @@ def test_host_evidence_is_not_hidden_by_filters_saved_for_another_host(
     playwright = pytest.importorskip("playwright.sync_api")
     now = 2_000_000_000.0
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: now)
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     original_all = reader.redis.hgetall.side_effect
     original_get = reader.redis.hget.side_effect
     reader.redis.hgetall.side_effect = lambda key: (
@@ -4369,7 +4369,7 @@ def test_whitelist_editor_saves_source_ip_to_destination_port_rule(source: str, 
         page.evaluate("""source => {
             clearTimeout(state.timer); clearTimeout(state.statusTimer); clearInterval(state.titleTimer);
             state.whitelists = {evidence_types:['UNKNOWN_PORT']}; state.deviceView = false;
-            const editor = whitelistEditor('port-test', null, {ip:source});
+            const editor = buildWhitelistEditor('port-test', null, {ip:source});
             editor.id = 'port-test'; document.body.append(editor);
         }""", source)
         editor = page.locator("#port-test")
@@ -4796,7 +4796,7 @@ def test_p2p_graph_shows_who_reported_which_host_and_filters_reports(theme: str,
                 renderP2PGraph();
                 const first=graph.groups.length;
                 byId('p2p-graph-limit').value='48';renderP2PGraph();
-                return [first,graph.groups.length,p2pGraphGroups(graph.payload).length,
+                return [first,graph.groups.length,groupP2PGraphReports(graph.payload).length,
                     byId('p2p-report-graph').querySelectorAll('img,script').length,
                     byId('p2p-report-graph').querySelectorAll('.p2p-graph-route path').length];
             }""", payload)
@@ -4807,14 +4807,14 @@ def test_p2p_graph_shows_who_reported_which_host_and_filters_reports(theme: str,
                 const peer={id:'peer-A',ip:'192.0.2.2'}, local={id:'@local',ip:'192.0.2.99'};
                 const groups=Array.from({length:48},(_,i)=>({sender:peer,receiver:local,target:'2001:db8::'+i.toString(16)}));
                 groups.push({sender:peer,receiver:local,target:'2001:0DB8:0000:0000:0000:0000:0000:0001'});
-                const colors=p2pGraphColors(groups), original=[...colors];
-                const repeated=p2pGraphColors([...groups].reverse());
+                const colors=assignP2PGraphColors(groups), original=[...colors];
+                const repeated=assignP2PGraphColors([...groups].reverse());
                 const beforeTheme=document.documentElement.dataset.theme;
                 document.documentElement.dataset.theme=beforeTheme==='light'?'dark':'light';
-                const otherTheme=p2pGraphColors(groups);
+                const otherTheme=assignP2PGraphColors(groups);
                 document.documentElement.dataset.theme=beforeTheme;
                 return {size:colors.size,unique:new Set(colors.values()).size,cacheSize:graph.colorHues.size,
-                    canonical:p2pGraphColorKey(groups.at(-1).target),
+                    canonical:getP2PGraphColorKey(groups.at(-1).target),
                     stable:original.every(([ip,color])=>repeated.get(ip)===color),
                     themeHues:original.every(([ip,color])=>otherTheme.get(ip).split(' 62%')[0]===color.split(' 62%')[0]),
                     allRetained:original.every(([ip])=>graph.colorHues.has(ip))};
@@ -4944,10 +4944,10 @@ def test_p2p_catchup_table_shows_state_author_and_forwarder_of_each_incident() -
             assert "192.168.1.196 · QmU2Dn5x…HM85xv" in exchange_detail.locator("h4").inner_text()
             assert "192.168.1.170 · QmejkJgt…3GTWQu" in exchange_detail.locator("li").inner_text()
             assert exchange_detail.locator("h4").get_attribute("title") == forwarder
-            assert page.evaluate("p2pPeerLabel('QmUnknownPeerIdentityThatIsLong123456')") == "QmUnknow…123456"
-            assert page.evaluate("p2pPeerLabel('192.168.1.170')") == "192.168.1.170"
-            assert page.evaluate("p2pPeerLabel('*')") == "* all peers"
-            assert page.evaluate("p2pPeerLabel('short-id', '192.168.1.200')") == "192.168.1.200 · short-id"
+            assert page.evaluate("formatP2PPeerLabel('QmUnknownPeerIdentityThatIsLong123456')") == "QmUnknow…123456"
+            assert page.evaluate("formatP2PPeerLabel('192.168.1.170')") == "192.168.1.170"
+            assert page.evaluate("formatP2PPeerLabel('*')") == "* all peers"
+            assert page.evaluate("formatP2PPeerLabel('short-id', '192.168.1.200')") == "192.168.1.200 · short-id"
             assert not errors
         finally:
             browser.close()
@@ -5157,7 +5157,7 @@ def test_current_connection_range_requests_only_activity_since_last_reconnect(
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     assets = Path("modules/web_interface")
     errors = []
 
@@ -5187,7 +5187,7 @@ def test_current_connection_range_requests_only_activity_since_last_reconnect(
               window.connectionViews=['alerts','evidence','hosts','host','p2p','p2p-graph'];
             }""", theme)
             for start, expected in [(1_999_999_400, 1), (1_999_999_950, 0), (None, 0)]:
-                reader._current_network_start = Mock(return_value=start)
+                reader._get_current_connection_start = Mock(return_value=start)
                 queries = page.evaluate("""start => {
                   updateNetworkFilterAvailability({input_type:'interface',network_filter_supported:true,current_network_start:start});
                   return Object.fromEntries(window.connectionViews.map(name=>{
@@ -5213,7 +5213,7 @@ def test_current_connection_range_requests_only_activity_since_last_reconnect(
                   const activity=[{timestamp:1999999300,peer:'old-peer',target:'192.0.2.4',direction:'received',message_type:'report'},
                     {timestamp:1999999900,peer:'new-peer',target:'192.0.2.5',direction:'received',message_type:'report'}];
                   state.p2p={activity,reports:[]};renderP2PMessages();
-                  return [p2pGraphGroups(state.p2p).length,byId('p2p-activity-table').querySelectorAll('tbody tr[data-clickable]').length];
+                  return [groupP2PGraphReports(state.p2p).length,byId('p2p-activity-table').querySelectorAll('tbody tr[data-clickable]').length];
                 }""", start)
                 assert counts == [expected, expected]
             page.evaluate("""() => {
@@ -5347,7 +5347,7 @@ def test_evidence_severity_filter_is_kept_and_sent_in_every_grouping(
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
-    from tests.unit.modules.web_interface.test_network_scope import repeated_visits
+    from tests.unit.modules.web_interface.test_network_filter import repeated_visits
 
     reader = repeated_visits(tmp_path)
     assets = Path("modules/web_interface")
@@ -5477,7 +5477,7 @@ def test_hovering_a_time_shows_its_full_date_and_utc_offset(
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.route("**/*", respond)
             page.goto("http://slips.test/")
-            page.wait_for_function("typeof timeValue === 'function'")
+            page.wait_for_function("typeof buildTimeElement === 'function'")
             result = page.evaluate("""() => {
               clearTimeout(state.timer);clearTimeout(state.statusTimer);clearInterval(state.titleTimer);
               const stamp=Date.parse('2026-10-20T07:08:09Z')/1000;
@@ -5490,13 +5490,13 @@ def test_hovering_a_time_shows_its_full_date_and_utc_offset(
               const evidence=byId('evidence-table').querySelector('tbody time');
               const formats=[formatShortTime,formatP2PTime,formatTime,formatAge];
               const samples=formats.map(formatter=>{
-                const node=timeValue(stamp,formatter);document.body.append(node);
+                const node=buildTimeElement(stamp,formatter);document.body.append(node);
                 return {label:node.textContent,title:node.title,dateTime:node.dateTime};
               });
-              const combined=text('p',['Observed ',timeValue(stamp),' then ',timeValue(stamp+86400)]);
+              const combined=text('p',['Observed ',buildTimeElement(stamp),' then ',buildTimeElement(stamp+86400)]);
               document.body.append(combined);
-              const relative=timeValue(150,formatShortTime),missing=timeValue(null),invalid=timeValue('bad');
-              const flow=flowCard({uid:'old-flow',event_time:stamp,flow:{saddr:'192.0.2.1',daddr:'192.0.2.2',proto:'tcp'}});
+              const relative=buildTimeElement(150,formatShortTime),missing=buildTimeElement(null),invalid=buildTimeElement('bad');
+              const flow=buildFlowCard({uid:'old-flow',event_time:stamp,flow:{saddr:'192.0.2.1',daddr:'192.0.2.2',proto:'tcp'}});
               document.body.append(flow);
               renderLineChart('cpu-chart',[{ts:stamp,cpu:1},{ts:stamp+60,cpu:2}], [{key:'cpu'}]);
               state.lastSuccessfulRequest=new Date(stamp*1000);renderConnectionState(true);
@@ -5507,8 +5507,8 @@ def test_hovering_a_time_shows_its_full_date_and_utc_offset(
                 observed:flow.querySelector('.flow-metric time').title,
                 chart:byId('cpu-chart').querySelector('.chart-time-label title').textContent,
                 header:byId('updated-at').title,
-                daylight:[timeTitle(Date.parse('2026-10-25T00:30:00Z')/1000),timeTitle(Date.parse('2026-10-25T01:30:00Z')/1000)],
-                iso:timeValue('2026-10-20T07:08:09Z').title,milliseconds:timeValue(stamp*1000).title,
+                daylight:[buildTimeTooltip(Date.parse('2026-10-25T00:30:00Z')/1000),buildTimeTooltip(Date.parse('2026-10-25T01:30:00Z')/1000)],
+                iso:buildTimeElement('2026-10-20T07:08:09Z').title,milliseconds:buildTimeElement(stamp*1000).title,
                 raw:text('span','2026-10-20T07:08:09Z').title};
             }""")
             assert result["evidence"]["label"] == clock
@@ -5576,7 +5576,7 @@ def test_whitelist_editor_suggests_http_host_and_saves_every_rule_type(theme: st
                     queries:['chatgpt.com','ab.chatgpt.com','codex-cloud-backend.chatgpt.com']},
                 victim:{ioc_type:'IP',value:'104.16.184.241',direction:'DST',
                     DNS_resolution:['192.0.2.1','192.0.2.2','192.0.2.3','192.0.2.4','192.0.2.5']}};
-            const editor = whitelistEditor('host-test',record); editor.id = 'host-test';
+            const editor = buildWhitelistEditor('host-test',record); editor.id = 'host-test';
             editor.style.width = '420px'; editor.style.maxWidth = '100%';
             const side = document.createElement('div'); side.className = 'evidence-detail-side';
             side.style.width = '420px'; side.style.maxWidth = '100%';
@@ -5613,10 +5613,10 @@ def test_whitelist_editor_suggests_http_host_and_saves_every_rule_type(theme: st
         assert not selects.nth(2).is_disabled()
         selects.nth(3).select_option("HTTP_TRAFFIC")
         assert selects.nth(2).is_disabled()
-        assert page.evaluate("""() => [...whitelistSuggestions({
+        assert page.evaluate("""() => [...collectWhitelistSuggestions({
             victim:{ioc_type:'DOMAIN',value:'ab.chatgpt.com',direction:'DST',
                 DNS_resolution:['104.18.32.7','2001:db8::7']}
-        }).keys()].filter(value => peerAddress(value))""") == ["104.18.32.7", "2001:db8::7"]
+        }).keys()].filter(value => validatePeerAddress(value))""") == ["104.18.32.7", "2001:db8::7"]
         assert port.input_value() == "" and not port.is_visible()
         assert "subdomains" in editor.locator(".whitelist-rule-hint").inner_text()
         assert editor.evaluate("section => section.scrollWidth <= section.clientWidth")

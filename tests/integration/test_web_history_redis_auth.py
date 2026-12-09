@@ -103,7 +103,7 @@ def test_history_is_collected_only_when_redis_accepts_the_password_of_slips(
         module.history_stop.is_set.side_effect = [False, False, False, True]
         with (
             patch.object(module, "_replace_stale_server", return_value=True),
-            patch.object(module, "_start_server"),
+            patch.object(module, "_start_web_server"),
             patch.object(
                 module,
                 "get_module_specific_output_path",

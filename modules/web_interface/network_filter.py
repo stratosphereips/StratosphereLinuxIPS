@@ -10,7 +10,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
 
-from modules.web_interface.history import network_connection_scope
+from modules.web_interface.history import find_current_connection_of_interface
 from slips_files.core.database.sqlite_db.detection_history import (
     EVIDENCE_INTERFACE_SQL,
     EVIDENCE_NETWORK_ID_SQL,
@@ -18,7 +18,7 @@ from slips_files.core.database.sqlite_db.detection_history import (
 from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
 
 # rows kept in the network_visits table, the oldest are deleted first
-MAX_NETWORK_VISITS = 4096
+MAX_SAVED_NETWORK_CHANGES = 4096
 # the (database, prefix of the views) pairs the filtered views are made for
 SUPPORTED_VIEW_TARGETS = {("main", ""), ("run_db", "scoped_")}
 
@@ -149,7 +149,9 @@ def _has_temp_table_or_view(connection: sqlite3.Connection, name: str) -> bool:
     )
 
 
-def network_filtered(method: Callable[..., Any]) -> Callable[..., Any]:
+def filter_by_selected_network(
+    method: Callable[..., Any],
+) -> Callable[..., Any]:
     """
     Decorator for the web interface endpoints that can show one network
     only. When the url query asks for a network, an interface or the
@@ -182,14 +184,14 @@ def network_filtered(method: Callable[..., Any]) -> Callable[..., Any]:
         if not _is_network_filter_requested(query):
             return method(reader, *args, **kwargs)
         # a reader that is already filtered keeps its filter
-        if not getattr(reader, "_active_network_scope", None):
-            reader = reader._for_network_scope(query)
+        if not getattr(reader, "_active_network_filter", None):
+            reader = reader._get_reader_for_requested_networks(query)
         return method(reader, *args, **kwargs)
 
     return filtered
 
 
-def network_visits(
+def get_network_changes(
     state: dict[str, Any],
     run_name: str,
     saved: dict[str, Any] | None = None,
@@ -203,7 +205,8 @@ def network_visits(
             gateway_mac) with its previous states in "history". only the
             last 10 previous states are used.
         run_name: used as the network id when the router MAC is unknown.
-        saved: what network_connection_scope() returned for this interface
+        saved: what find_current_connection_of_interface() returned for this
+        interface
             the last time it was saved in the web history db, or None.
 
     Returns:
@@ -214,7 +217,7 @@ def network_visits(
     if not isinstance(previous_states, list):
         previous_states = []
     interface_states = previous_states[-10:] + [state]
-    current_connection = network_connection_scope(state, saved)
+    current_connection = find_current_connection_of_interface(state, saved)
     if current_connection.get("start") is not None:
         # the current connection can be older than the states we still
         # have, so add when it really started
@@ -241,7 +244,7 @@ def network_visits(
     return tuple(sorted(network_id_by_change_time.items()))
 
 
-def record_network_visits(
+def save_network_changes(
     path: Path,
     interface: str,
     state: dict[str, Any],
@@ -252,15 +255,16 @@ def record_network_visits(
     Saves the network changes of an interface in the network_visits table
     of the web history db, so they are still known after redis forgets
     them. Creates the table if missing and deletes the oldest rows when
-    there are more than MAX_NETWORK_VISITS.
+    there are more than MAX_SAVED_NETWORK_CHANGES.
 
     Parameters:
         path: the web history db.
         interface: name of the interface slips is capturing from.
         state: current state of the interface with its previous states,
-            same as in network_visits().
+            same as in get_network_changes().
         run_name: used as the network id when the router MAC is unknown.
-        saved: what network_connection_scope() returned for this interface
+        saved: what find_current_connection_of_interface() returned for this
+        interface
             the last time it was saved in the web history db, or None.
 
     Returns:
@@ -269,7 +273,9 @@ def record_network_visits(
     """
     visit_rows = [
         (interface, changed_at, network_id)
-        for changed_at, network_id in network_visits(state, run_name, saved)
+        for changed_at, network_id in get_network_changes(
+            state, run_name, saved
+        )
     ]
     with sqlite3.connect(path, timeout=5) as connection:
         connection.execute(
@@ -289,7 +295,7 @@ def record_network_visits(
             "DELETE FROM network_visits WHERE rowid IN "
             "(SELECT rowid FROM network_visits "
             "ORDER BY changed_at DESC LIMIT -1 OFFSET ?)",
-            (MAX_NETWORK_VISITS,),
+            (MAX_SAVED_NETWORK_CHANGES,),
         )
         return tuple(
             connection.execute(
@@ -301,7 +307,7 @@ def record_network_visits(
 
 
 @dataclass(frozen=True)
-class NetworkScope:
+class InterfaceNetworkFilter:
     """
     The network that 1 interface of slips is connected to: the id of the
     network, the times the interface changed network before, and when the
@@ -309,7 +315,7 @@ class NetworkScope:
 
     The network changes come from the network_visits table of the web
     history db, <output_dir>/web_interface/history.sqlite (see
-    record_network_visits()). This class doesn't write to any db, it only
+    save_network_changes()). This class doesn't write to any db, it only
     creates temp tables and temp views that are gone when the connection
     of the request is closed.
 
@@ -322,19 +328,19 @@ class NetworkScope:
           that time with the times the interface changed network.
 
     How we use it:
-        - RunDataReader._network_members() in server.py creates one for
-          each interface slips is capturing from.
-        - RunDataReader._for_network_scope() puts the selected ones in a
-          NetworkSelection, which is what filters a request.
-        - install_detections() and install_flows() are called when the
-          request opens a db connection. they create temp views of
-          evidence, alerts and flow_index without the rows of other
+        - RunDataReader._get_network_filter_of_each_interface() in server.py
+          creates one for each interface slips is capturing from.
+        - RunDataReader._get_reader_for_requested_networks() puts the selected
+          ones in a SelectedNetworksFilter, which is what filters a request.
+        - create_filtered_detection_views() and create_filtered_flow_view() are
+          called when the request opens a db connection. they create temp views
+          of evidence, alerts and flow_index without the rows of other
           networks, so the queries of the web interface don't change.
-        - materialize_evidence() is called by the pages that query the
+        - save_filtered_evidence_ids() is called by the pages that query the
           evidence many times, so the network of each evidence is checked
           once only.
-        - matches() checks what is not stored in sqlite tables we can
-          filter, like the p2p messages.
+        - is_seen_on_network() checks what is not stored in sqlite tables we
+          can filter, like the p2p messages.
     """
 
     # "gateway:<router MAC>", or "run:<run name>" when the router is
@@ -347,7 +353,7 @@ class NetworkScope:
     # unix time the current connection started, None when disconnected
     connection_start: float | None
 
-    def matches(
+    def is_seen_on_network(
         self, timestamp: float, network_id: str = "", interface: str = ""
     ) -> bool:
         """
@@ -357,7 +363,8 @@ class NetworkScope:
         Parameters:
             timestamp: unix time it was seen.
             network_id: the network id stored with it, "" if none.
-            interface: not used here, NetworkSelection.matches() needs it.
+            interface: not used here,
+            SelectedNetworksFilter.is_seen_on_network() needs it.
 
         Returns:
             True if the stored id is this network. when there is no stored
@@ -377,7 +384,9 @@ class NetworkScope:
             return False
         return self.visits[last_change_index][1] == self.network_id
 
-    def _prepare(self, connection: sqlite3.Connection) -> str:
+    def _save_network_changes_in_temp_table(
+        self, connection: sqlite3.Connection
+    ) -> str:
         """
         Copies the network changes of this interface to the scope_visits
         temp table of the connection, so sql can look them up by time.
@@ -401,7 +410,9 @@ class NetworkScope:
         ).fetchone()[0]
 
     @staticmethod
-    def _recorded_period(time_sql: str, quoted_network_id: str) -> str:
+    def _build_was_on_network_sql(
+        time_sql: str, quoted_network_id: str
+    ) -> str:
         """
         Builds the sql condition that is true when the interface was on
         this network at the time of a row.
@@ -422,7 +433,7 @@ class NetworkScope:
             + quoted_network_id
         )
 
-    def _predicate(
+    def _build_network_filter_sql(
         self,
         connection: sqlite3.Connection,
         time_sql: str,
@@ -439,7 +450,8 @@ class NetworkScope:
             time_sql: sql expression for the time of a row.
             stored_network_id_sql: sql expression for the network id stored
                 with a row. '' when the table doesn't store one.
-            interface_sql: not used here, NetworkSelection._predicate()
+            interface_sql: not used here,
+            SelectedNetworksFilter._build_network_filter_sql()
                 needs it.
 
         Returns:
@@ -447,8 +459,12 @@ class NetworkScope:
             when there is no stored id, or only a "run:" id, it is true
             when the interface was on this network at the time of the row.
         """
-        quoted_network_id = self._prepare(connection)
-        was_on_network_sql = self._recorded_period(time_sql, quoted_network_id)
+        quoted_network_id = self._save_network_changes_in_temp_table(
+            connection
+        )
+        was_on_network_sql = self._build_was_on_network_sql(
+            time_sql, quoted_network_id
+        )
         return (
             f"CASE ({stored_network_id_sql}) WHEN {quoted_network_id} THEN 1 "
             f"WHEN '' THEN {was_on_network_sql} "
@@ -456,7 +472,7 @@ class NetworkScope:
             f"THEN {was_on_network_sql} ELSE 0 END END"
         )
 
-    def install_detections(
+    def create_filtered_detection_views(
         self,
         connection: sqlite3.Connection,
         database: str = "main",
@@ -515,7 +531,7 @@ class NetworkScope:
             interface_sql = self._build_evidence_interface_sql(
                 database, table_names, interface_sql
             )
-        is_on_network_sql = self._predicate(
+        is_on_network_sql = self._build_network_filter_sql(
             connection,
             "e.evidence_time",
             stored_network_id_sql,
@@ -598,7 +614,7 @@ class NetworkScope:
             prefix: "" or "scoped_", what the name of the view starts with.
             table_names: the tables that exist in that database.
         """
-        is_on_network_sql = self._predicate(
+        is_on_network_sql = self._build_network_filter_sql(
             connection, "CAST(a.alert_time AS REAL)"
         )
         if {"evidence", "alert_evidence"} <= table_names:
@@ -673,7 +689,7 @@ class NetworkScope:
                 "WHERE key<>'summary_complete'"
             )
 
-    def materialize_evidence(
+    def save_filtered_evidence_ids(
         self,
         connection: sqlite3.Connection,
         database: str = "main",
@@ -682,19 +698,22 @@ class NetworkScope:
         """
         Saves the ids of the evidence of this network in a temp table, and
         makes the <prefix>evidence view read from it. The view from
-        install_detections() checks the network of every evidence each
-        time it is read, which is slow for a request that reads it many
+        create_filtered_detection_views() checks the network of every evidence
+        each time it is read, which is slow for a request that reads it many
         times. This way it is checked once.
 
-        Does nothing if install_detections() didn't create the view, or if
-        this was already done in this connection. Raises ValueError for a
-        database and prefix that install_detections() doesn't accept.
+        Does nothing if create_filtered_detection_views() didn't create the
+        view, or if this was already done in this connection. Raises ValueError
+        for a database and prefix that create_filtered_detection_views()
+        doesn't accept.
 
         Parameters:
             connection: the sqlite connection of 1 request, after
-                install_detections() was called on it.
-            database: "main" or "run_db", same as in install_detections().
-            prefix: "" or "scoped_", same as in install_detections().
+                create_filtered_detection_views() was called on it.
+            database: "main" or "run_db", same as in
+            create_filtered_detection_views().
+            prefix: "" or "scoped_", same as in
+            create_filtered_detection_views().
         """
         _check_view_target(database, prefix)
         evidence_view = f"{prefix}evidence"
@@ -718,7 +737,9 @@ class NetworkScope:
             f"JOIN {database}.evidence e ON e.evidence_id=s.evidence_id"
         )
 
-    def install_flows(self, connection: sqlite3.Connection) -> None:
+    def create_filtered_flow_view(
+        self, connection: sqlite3.Connection
+    ) -> None:
         """
         Creates a temp view called flow_index with the flows of this
         network only. It is read instead of the real flow_index table of
@@ -729,11 +750,11 @@ class NetworkScope:
         Parameters:
             connection: a web history connection that has the flows.sqlite
                 of the run attached as run_db, after
-                install_detections(connection, "run_db", "scoped_") was
-                called on it.
+                create_filtered_detection_views(connection, "run_db",
+                "scoped_") was called on it.
         """
         interface_sql = self._build_flow_interface_sql(connection)
-        is_on_network_sql = self._predicate(
+        is_on_network_sql = self._build_network_filter_sql(
             connection,
             "f.event_time",
             interface_sql=f"COALESCE({interface_sql},'')",
@@ -783,11 +804,12 @@ class NetworkScope:
 
 
 @dataclass(frozen=True)
-class NetworkSelection(NetworkScope):
+class SelectedNetworksFilter(InterfaceNetworkFilter):
     """
     The interfaces and networks the user chose to look at in the web
-    interface. It is a group of NetworkScope objects, 1 for each selected
-    interface, and it filters the same way a NetworkScope does.
+    interface. It is a group of InterfaceNetworkFilter objects, 1 for each
+    selected interface, and it filters the same way a InterfaceNetworkFilter
+    does.
 
     It doesn't write to any db. The network changes of its members come
     from the network_visits table of the web history db,
@@ -803,22 +825,23 @@ class NetworkSelection(NetworkScope):
           id, or only what was seen since the current connection started.
 
     How we use it:
-        - RunDataReader._for_network_scope() in server.py creates one for
-          each request that asks for a filter, and puts it in a copy of
-          the reader as _active_network_scope.
-        - the reader calls install_detections(), install_flows(),
-          materialize_evidence() and matches() on it, same as explained in
-          NetworkScope.
-        - only matches() and the sql condition are different here: every
-          record is checked against the network of its own interface.
+        - RunDataReader._get_reader_for_requested_networks() in server.py
+          creates one for each request that asks for a filter, and puts it in a
+          copy of the reader as _active_network_filter.
+        - the reader calls create_filtered_detection_views(),
+          create_filtered_flow_view(), save_filtered_evidence_ids() and
+          is_seen_on_network() on it, same as explained in
+          InterfaceNetworkFilter.
+        - only is_seen_on_network() and the sql condition are different here:
+          every record is checked against the network of its own interface.
         - the filtering only uses the members. network_id here is just a
           label ("all", "multiple", "unavailable" or the one network id),
           visits is empty, and connection_start is the earliest start of
           the members.
     """
 
-    # (interface name, its NetworkScope) for each selected interface
-    members: tuple[tuple[str, NetworkScope], ...] = ()
+    # (interface name, its InterfaceNetworkFilter) for each selected interface
+    members: tuple[tuple[str, InterfaceNetworkFilter], ...] = ()
     # True when slips captures from 1 interface only, so a record with no
     # interface stored can only be from that one
     allow_untagged: bool = False
@@ -832,11 +855,11 @@ class NetworkSelection(NetworkScope):
     filter_interface: bool = False
 
     @property
-    def network_ids(self) -> frozenset[str]:
+    def selected_network_ids(self) -> frozenset[str]:
         """Returns the network ids of the selected interfaces."""
         return frozenset(member.network_id for _, member in self.members)
 
-    def matches(
+    def is_seen_on_network(
         self, timestamp: float, network_id: str = "", interface: str = ""
     ) -> bool:
         """
@@ -857,7 +880,10 @@ class NetworkSelection(NetworkScope):
             )
         has_real_network_id = _is_real_network_id(network_id)
         if self._is_stored_network_id_enough(has_real_network_id):
-            return math.isfinite(timestamp) and network_id in self.network_ids
+            return (
+                math.isfinite(timestamp)
+                and network_id in self.selected_network_ids
+            )
         # with no interface and no real network id stored, we can only
         # guess the interface, and only when slips has just 1
         if not (interface or has_real_network_id or self.allow_untagged):
@@ -882,7 +908,9 @@ class NetworkSelection(NetworkScope):
             return False
         return not self.connection_only and not self.filter_interface
 
-    def _is_member_limited_to_connection(self, member: NetworkScope) -> bool:
+    def _is_member_limited_to_connection(
+        self, member: InterfaceNetworkFilter
+    ) -> bool:
         """
         Returns True if only what this interface saw since its current
         connection started should be kept. That is the case when the user
@@ -890,14 +918,14 @@ class NetworkSelection(NetworkScope):
         MAC we can't tell that an older connection was to the same network.
 
         Parameters:
-            member: the NetworkScope of one selected interface.
+            member: the InterfaceNetworkFilter of one selected interface.
         """
         return self.connection_only or _is_run_network_id(member.network_id)
 
     def _is_seen_by_member(
         self,
         member_interface: str,
-        member: NetworkScope,
+        member: InterfaceNetworkFilter,
         timestamp: float,
         network_id: str,
         interface: str,
@@ -908,7 +936,7 @@ class NetworkSelection(NetworkScope):
 
         Parameters:
             member_interface: name of the selected interface.
-            member: the NetworkScope of that interface.
+            member: the InterfaceNetworkFilter of that interface.
             timestamp: unix time it was seen.
             network_id: the network id stored with it, "" if none.
             interface: the interface stored with it, "" if none.
@@ -920,9 +948,9 @@ class NetworkSelection(NetworkScope):
                 return False
             if timestamp < member.connection_start:
                 return False
-        return member.matches(timestamp, network_id)
+        return member.is_seen_on_network(timestamp, network_id)
 
-    def _predicate(
+    def _build_network_filter_sql(
         self,
         connection: sqlite3.Connection,
         time_sql: str,
@@ -932,8 +960,8 @@ class NetworkSelection(NetworkScope):
         """
         Builds the sql condition that only keeps the rows seen by one of
         the selected interfaces on its network. It is the sql version of
-        matches(). The sql expressions are put in the query as is, so they
-        must never come from the user.
+        is_seen_on_network(). The sql expressions are put in the query as is,
+        so they must never come from the user.
 
         Parameters:
             connection: the sqlite connection of 1 request.
@@ -986,7 +1014,7 @@ class NetworkSelection(NetworkScope):
         """
         Copies the selected interfaces to the scope_attachments temp table
         and their network changes to scope_interface_visits, so the sql
-        condition of _predicate() can read them.
+        condition of _build_network_filter_sql() can read them.
 
         Parameters:
             connection: the sqlite connection of 1 request.
@@ -1028,7 +1056,7 @@ class NetworkSelection(NetworkScope):
         """
         Builds the sql condition that is true when a row was seen by one of
         the interfaces in the scope_attachments temp table (alias a) on its
-        network. Same checks as matches(), in the same order.
+        network. Same checks as is_seen_on_network(), in the same order.
 
         Parameters:
             time_sql: sql expression for the time of a row.

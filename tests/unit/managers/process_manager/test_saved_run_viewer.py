@@ -59,9 +59,9 @@ def test_saved_run_is_accepted_only_with_its_redis_and_sqlite_files(
     with patch.object(viewer, "list_instances", return_value=[]):
         if missing:
             with pytest.raises(ValueError, match="missing"):
-                viewer.validate_output(str(output))
+                viewer.check_saved_run_folder(str(output))
         else:
-            assert viewer.validate_output(str(output)).resolve() == output
+            assert viewer.check_saved_run_folder(str(output)).resolve() == output
 
 
 @pytest.mark.parametrize("same,other_viewer", [(True, False), (False, False), (True, True)])
@@ -86,9 +86,9 @@ def test_folder_that_a_running_slips_still_writes_to_is_rejected(
         process.return_value.cwd.return_value = str(Path.cwd())
         if same and not other_viewer:
             with pytest.raises(ValueError, match="still used"):
-                viewer.validate_output(str(output))
+                viewer.check_saved_run_folder(str(output))
         else:
-            assert viewer.validate_output(str(output)).resolve() == output
+            assert viewer.check_saved_run_folder(str(output)).resolve() == output
 
 
 @pytest.mark.parametrize("location", ["local", "snapshot", "fallback"])
@@ -120,7 +120,7 @@ def test_viewer_reads_the_hosts_db_that_belongs_to_the_saved_run(
             metadata = output / "metadata"
             metadata.mkdir(parents=True)
             (metadata / "slips.yaml").write_text(f"parameters:\n  permanent_dir: {permanent}\n")
-    assert viewer.saved_host_profiles(output, fallback) == expected
+    assert viewer.find_host_profiles_db_of_saved_run(output, fallback) == expected
 
 
 @pytest.mark.parametrize("state", ["exited", "running", "stuck"])
@@ -141,7 +141,7 @@ def test_redis_of_the_viewer_is_asked_to_stop_and_killed_only_if_it_does_not(
     process.poll.return_value = 0 if state == "exited" else None
     if state == "stuck":
         process.wait.side_effect = [subprocess.TimeoutExpired("redis", 5), 0]
-    viewer.stop_owned_redis(process)
+    viewer.stop_viewer_redis(process)
     assert process.terminate.call_count == (state != "exited")
     assert process.kill.call_count == (state == "stuck")
 
@@ -194,7 +194,7 @@ def test_viewer_uses_the_web_port_of_the_saved_run_unless_it_is_given_one(
         (metadata / "info.txt").write_text(f"Command: {command}\n")
     if snapshot is not None:
         (metadata / "slips.yaml").write_text(snapshot)
-    assert viewer.viewer_web_port(tmp_path, override, 55000) == expected
+    assert viewer.pick_viewer_web_port(tmp_path, override, 55000) == expected
     if snapshot is not None:
         assert (metadata / "slips.yaml").read_text() == snapshot
 
@@ -224,15 +224,15 @@ def test_saved_redis_dump_is_loaded_from_a_copy_and_never_written_back(
     client.hget.return_value = None if failure == "missing_identity" else "old-location"
     if failure == "connect_error":
         client.ping.side_effect = redis.AuthenticationError("bad credentials")
-    with patch("slips_files.core.database.redis_db.redis_auth.ensure_redis_password", return_value="test-secret"), patch("slips_files.core.database.redis_db.redis_auth.get_redis_auth_conf_path", return_value="permanent/test.conf"), patch.object(viewer.shutil, "which", return_value="redis-server"), patch.object(viewer.subprocess, "Popen", return_value=process) as launch, patch.object(viewer.redis, "Redis", return_value=client), patch.object(viewer, "stop_owned_redis") as stop:
+    with patch("slips_files.core.database.redis_db.redis_auth.ensure_redis_password", return_value="test-secret"), patch("slips_files.core.database.redis_db.redis_auth.get_redis_auth_conf_path", return_value="permanent/test.conf"), patch.object(viewer.shutil, "which", return_value="redis-server"), patch.object(viewer.subprocess, "Popen", return_value=process) as launch, patch.object(viewer.redis, "Redis", return_value=client), patch.object(viewer, "stop_viewer_redis") as stop:
         with (tmp_path / "redis.log").open("w") as log:
             if failure:
                 with pytest.raises((ValueError, redis.RedisError)):
-                    viewer.start_snapshot_redis(output, runtime, log)
+                    viewer.start_redis_with_saved_snapshot(output, runtime, log)
                 stop.assert_called_once_with(process)
                 client.close.assert_called_once()
             else:
-                actual_process, actual_client, port = viewer.start_snapshot_redis(output, runtime, log)
+                actual_process, actual_client, port = viewer.start_redis_with_saved_snapshot(output, runtime, log)
                 assert actual_process is process and actual_client is client
                 assert port != 6379
                 client.hset.assert_called_once_with("analysis", "output_dir", str(output))
@@ -270,10 +270,10 @@ def test_busy_web_port_fails_when_it_was_chosen_and_moves_to_the_next_otherwise(
         server.side_effect = [OSError(errno.EADDRINUSE, "busy"), Mock()]
         if explicit:
             with pytest.raises(ValueError, match="--web-port"):
-                viewer.bind_view_server(reader, 55000, explicit)
+                viewer.create_viewer_web_server(reader, 55000, explicit)
             assert server.call_count == 1
         else:
-            viewer.bind_view_server(reader, 55000, explicit)
+            viewer.create_viewer_web_server(reader, 55000, explicit)
             assert server.call_args_list[-1].args[0] == ("127.0.0.1", 55001)
 
 
@@ -294,7 +294,7 @@ def test_view_with_a_capture_option_or_a_bad_port_ends_with_a_usage_error(
         arguments: a command line that the viewer doesn't accept.
     """
     _factory = ModuleFactory()
-    with patch.object(viewer, "validate_output") as validate:
+    with patch.object(viewer, "check_saved_run_folder") as validate:
         with pytest.raises(SystemExit) as error:
             viewer.handle_view_command(arguments)
     assert error.value.code == 2
@@ -317,7 +317,7 @@ def test_view_command_starts_the_viewer_in_the_foreground_or_with_d_in_the_backg
     arguments = ["--view", str(tmp_path), "--web-port", "55002"]
     if background:
         arguments.append("-D")
-    with patch.object(viewer, "validate_output", return_value=tmp_path), patch.object(viewer, "run_viewer", return_value=0) as foreground, patch.object(viewer, "background_viewer", return_value=0) as daemon:
+    with patch.object(viewer, "check_saved_run_folder", return_value=tmp_path), patch.object(viewer, "run_viewer", return_value=0) as foreground, patch.object(viewer, "start_viewer_in_background", return_value=0) as daemon:
         assert viewer.handle_view_command(arguments) == 0
     selected = daemon if background else foreground
     selected.assert_called_once()
@@ -357,7 +357,7 @@ def test_viewer_stops_its_redis_and_deletes_its_temp_folder_when_it_ends(
     context = Mock()
     context.__enter__ = Mock(return_value=server)
     context.__exit__ = Mock(return_value=False)
-    with patch("slips_files.common.parsers.config_parser.ConfigParser", return_value=conf), patch("modules.web_interface.server.RunDataReader", return_value=reader) as create_reader, patch.object(viewer, "start_snapshot_redis", return_value=(process, client, 12345)), patch.object(viewer, "stop_owned_redis") as stop, patch.object(viewer, "bind_view_server", side_effect=ValueError("busy") if failure else None, return_value=context) as bind:
+    with patch("slips_files.common.parsers.config_parser.ConfigParser", return_value=conf), patch("modules.web_interface.server.RunDataReader", return_value=reader) as create_reader, patch.object(viewer, "start_redis_with_saved_snapshot", return_value=(process, client, 12345)), patch.object(viewer, "stop_viewer_redis") as stop, patch.object(viewer, "create_viewer_web_server", side_effect=ValueError("busy") if failure else None, return_value=context) as bind:
         status = viewer.run_viewer(argparse.Namespace(view=tmp_path, web_port=override))
     assert status == int(failure)
     bind.assert_called_once_with(reader, override or 55005, True)
@@ -383,7 +383,7 @@ def test_background_viewer_returns_how_its_start_went_and_stops_a_silent_child(
     _factory = ModuleFactory()
     payload = b"" if result is None else json.dumps({"status": result, "message": "viewer startup"}).encode() + b"\n"
     with patch.object(viewer.os, "fork", return_value=12345), patch.object(viewer.os, "pipe", return_value=(21, 22)), patch.object(viewer.os, "close"), patch.object(viewer.select, "select", return_value=([21], [], [])), patch.object(viewer.os, "read", return_value=payload), patch.object(viewer.os, "kill") as kill, patch.object(viewer.os, "waitpid"):
-        assert viewer.background_viewer(argparse.Namespace(view=tmp_path)) == (1 if result is None else result)
+        assert viewer.start_viewer_in_background(argparse.Namespace(view=tmp_path)) == (1 if result is None else result)
     if result is None:
         kill.assert_called_once_with(12345, signal.SIGTERM)
     else:
@@ -411,9 +411,9 @@ def test_saved_run_counts_the_live_range_from_its_last_event_not_from_now(
     reader.saved_view = True
     with patch("modules.web_interface.server.time.time", return_value=20000):
         assert reader._time_bounds({"range": ["live"]}, latest_event=7000) == (3400, 7000, "live")
-    assert reader._current_network_start() is None
-    assert reader._current_header_network() == {}
-    assert reader._scoped_start({"network": ["current"]}, 3400) == 3400
+    assert reader._get_current_connection_start() is None
+    assert reader._get_header_networks() == {}
+    assert reader._get_start_time_for_network_filter({"network": ["current"]}, 3400) == 3400
 
 
 @pytest.mark.parametrize("saved", [False, True])

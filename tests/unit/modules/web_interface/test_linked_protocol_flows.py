@@ -106,7 +106,7 @@ def test_smb_operations_are_kept_and_linked_to_their_connection(
     add_connection(database, "Csmb", "192.168.1.120")
     reader = create_reader_of(database, tmp_path)
 
-    flow_details = reader.flow_details("Csmb", {})
+    flow_details = reader.get_flow_details("Csmb", {})
     assert flow_details["network_flow"]["uid"] == "Csmb"
     assert flow_details["protocol_flow_total"] == 3
     shown_types = {
@@ -151,7 +151,7 @@ def test_packet_timing_lines_are_kept_and_linked_to_their_connection(
     add_connection(database, "Cpacket", "10.0.0.1")
     reader = create_reader_of(database, tmp_path)
 
-    flow_details = reader.flow_details("Cpacket", {})
+    flow_details = reader.get_flow_details("Cpacket", {})
     assert flow_details["network_flow"]["uid"] == "Cpacket"
     assert flow_details["protocol_flow_total"] == 2
     shown_lines = {row["uid"] for row in flow_details["protocol_flows"]}

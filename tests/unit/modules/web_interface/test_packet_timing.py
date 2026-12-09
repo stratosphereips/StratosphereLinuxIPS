@@ -134,16 +134,16 @@ def test_packet_timing_evidence_shows_packet_gaps_and_why_it_was_reported(
             assert edge[0]["text"] == edge[1]["text"]
             assert all(item["rows"] == 0 and "gaps cannot be calculated" in item["text"] for item in edge[2:-1])
             assert edge[-1]["rows"] == 1 and "0 gaps" in edge[-1]["text"]
-            assert page.evaluate("packetTimingEvidencePanel({evidence_type:'PERIODIC_PACKETS'}) === null")
+            assert page.evaluate("buildPacketTimingEvidencePanel({evidence_type:'PERIODIC_PACKETS'}) === null")
             assert page.evaluate("""() => {
-                const strong=packetTimingEvidencePanel({evidence_type:'SUSPICIOUS_PACKET_HEARTBEAT',
+                const strong=buildPacketTimingEvidencePanel({evidence_type:'SUSPICIOUS_PACKET_HEARTBEAT',
                     detection_details:{packet_timing:{period:300.503,count:12,span:3305.533,support:1,jitter:.001,uniform_size_fraction:1,sent:8}}});
-                const grouped=packetTimingEvidencePanel({evidence_type:'PERIODIC_PACKETS',
+                const grouped=buildPacketTimingEvidencePanel({evidence_type:'PERIODIC_PACKETS',
                     detection_details:{packet_timing:{period:30,mode:'burst-to-burst'}}});
                 return strong.textContent.includes('expected TLS port')
                     && strong.textContent.includes('300.503 s')
                     && grouped.textContent.includes('Between packet groups')
-                    && packetGapText(0.0000001)==='<0.001 ms';
+                    && formatPacketGap(0.0000001)==='<0.001 ms';
             }""")
             assert not errors, errors
         finally:
@@ -233,7 +233,7 @@ def test_evidence_not_about_packet_timing_does_not_show_packet_samples(
             primary = page.evaluate("""group => {
                 const mixed={...group,protocol_flows:[{flow_type:'ssl',flow:{server_name:'example.test'}},
                     ...group.protocol_flows.filter(item => item.flow_type==='packet_timing')]};
-                const card=flowCard(mixed,1,1,null,{evidence_type:'PERIODIC_PACKETS'});
+                const card=buildFlowCard(mixed,1,1,null,{evidence_type:'PERIODIC_PACKETS'});
                 return {tab:card.querySelector('[role=tab][aria-selected=true]').textContent,
                     context:card.querySelectorAll('.packet-timing-context').length};
             }""", group)

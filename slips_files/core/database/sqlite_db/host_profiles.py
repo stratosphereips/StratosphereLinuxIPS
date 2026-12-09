@@ -2409,11 +2409,11 @@ class HostProfileStore(ISQLite):
         return host_profiles
 
 
-# what the store function given to read_host_profiles() returns
+# what the store function given to run_read_only_host_profiles_query() returns
 _ProfileResult = TypeVar("_ProfileResult")
 
 
-class _HostProfileReader(HostProfileStore):
+class _ReadOnlyHostProfileStore(HostProfileStore):
     """
     A HostProfileStore that only reads. It runs the store's read functions
     on a read-only sqlite connection that the caller opened, instead of
@@ -2427,7 +2427,7 @@ class _HostProfileReader(HostProfileStore):
         - old pcaps and zeek files:
           <output_dir>/host_profiles/hosts.sqlite
         - the reader doesn't pick the path, it reads whatever db
-          read_host_profiles() was given.
+          run_read_only_host_profiles_query() was given.
 
     Why we need it:
         - the web interface runs in its own process and reads the hosts on
@@ -2438,8 +2438,8 @@ class _HostProfileReader(HostProfileStore):
           want a second copy of them for the web interface.
 
     How we use it:
-        - never directly. read_host_profiles() opens the db read-only,
-          creates a reader for one call and closes the db after it.
+        - never directly. run_read_only_host_profiles_query() opens the db
+          read-only, creates a reader for one call and closes the db after it.
         - only the store functions that just read can be called on it.
           HostProfileStore.__init__ is skipped, so a function that needs
           the printer, the run name or the caches fails.
@@ -2479,7 +2479,7 @@ class _HostProfileReader(HostProfileStore):
             return None
 
 
-def read_host_profiles(
+def run_read_only_host_profiles_query(
     operation: Callable[..., _ProfileResult],
     path: Path,
     *args: Any,
@@ -2509,4 +2509,4 @@ def read_host_profiles(
         connection = sqlite3.connect(":memory:")
     with closing(connection):
         connection.row_factory = sqlite3.Row
-        return operation(_HostProfileReader(connection), *args)
+        return operation(_ReadOnlyHostProfileStore(connection), *args)

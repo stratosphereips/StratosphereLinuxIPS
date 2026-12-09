@@ -1,5 +1,5 @@
-# SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-FileCopyrightText: 2021 Sebastian Garcia
+# <sebastian.garcia@agents.fel.cvut.cz> SPDX-License-Identifier: GPL-2.0-only
 """
 Minimal session/login support shared by
 (webinterface/app.py's Flask app, and modules/web_interface/server.py's
@@ -34,7 +34,7 @@ _login_attempts: Dict[str, Tuple[int, float]] = {}
 _MAX_TRACKED_IPS = 1000
 
 
-def _session_signing_key() -> bytes:
+def _get_session_signing_key() -> bytes:
     """
     Returns the key that signs the session tokens.
 
@@ -60,7 +60,7 @@ def issue_token() -> str:
     """returns a new signed, time-limited session token"""
     expiry = int(time.time()) + SESSION_TTL_SECONDS
     mac = hmac.new(
-        _session_signing_key(), str(expiry).encode(), sha256
+        _get_session_signing_key(), str(expiry).encode(), sha256
     ).hexdigest()
     return f"{expiry}.{mac}"
 
@@ -77,7 +77,7 @@ def validate_token(token: Optional[str]) -> bool:
     if time.time() > expiry:
         return False
     try:
-        signing_key = _session_signing_key()
+        signing_key = _get_session_signing_key()
     except (OSError, RuntimeError, ValueError, KeyError, TypeError):
         # without a readable password hash no token can be checked
         return False
@@ -85,7 +85,7 @@ def validate_token(token: Optional[str]) -> bool:
     return hmac.compare_digest(mac, expected)
 
 
-def session_cookie_name() -> str:
+def get_session_cookie_name() -> str:
     """
     Returns the name of the session cookie of this slips installation.
 
@@ -98,16 +98,16 @@ def session_cookie_name() -> str:
         "slips_session_" followed by 16 hex characters. They change when
         the web password is set again.
     """
-    key_fingerprint = sha256(_session_signing_key()).hexdigest()[:16]
+    key_fingerprint = sha256(_get_session_signing_key()).hexdigest()[:16]
     return f"{SESSION_COOKIE_NAME}_{key_fingerprint}"
 
 
-def validate_session_cookies(cookies: Mapping[str, str]) -> bool:
+def is_session_cookie_valid(cookies: Mapping[str, str]) -> bool:
     """
     Returns True if the browser sent a valid session cookie of this slips
     installation.
 
-    The cookie named by session_cookie_name() is the one that counts when
+    The cookie named by get_session_cookie_name() is the one that counts when
     it was sent. Only when it is missing, the old "slips_session" cookie
     is checked, so whoever logged in before slips was updated stays
     logged in.
@@ -120,7 +120,7 @@ def validate_session_cookies(cookies: Mapping[str, str]) -> bool:
         file can't be read.
     """
     try:
-        cookie_name = session_cookie_name()
+        cookie_name = get_session_cookie_name()
     except (OSError, RuntimeError, ValueError, KeyError, TypeError):
         return False
     if cookie_name in cookies:
