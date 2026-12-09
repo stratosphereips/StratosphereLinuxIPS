@@ -8,6 +8,7 @@ import shutil
 import socket
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -28,9 +29,11 @@ from modules.web_interface.server import (
     RunMismatchError,
     SlipsHTTPServer,
     ipv4_address,
+    parse_arguments,
 )
 from slips_files.common.web_auth import SESSION_COOKIE_NAME, issue_token
 from slips_files.common import web_auth
+from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
 from slips_files.common.mac import classify_mac
 from slips_files.common.sqlite_flock import SQLiteFlock
@@ -9328,3 +9331,42 @@ def test_invalid_domain_mac_and_organization_whitelist_rules_are_rejected(
     with pytest.raises(ValueError):
         reader.add_or_remove_whitelist_rule("add", value, "dst", "alerts", rule_type=kind, **options)
     reader.redis.hset.assert_not_called()
+
+
+@pytest.mark.parametrize("require_password", [True, False])
+def test_web_server_reads_require_password_from_the_config_of_its_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, require_password: bool
+) -> None:
+    """
+    The web server is a separate process. It must use the slips.yaml given
+    to the run with -c, which it gets as --config, and not the default
+    config/slips.yaml.
+
+    Parameters:
+        require_password: web_interface.require_password in the config of
+            the run.
+    """
+    run_config = tmp_path / "slips.yaml"
+    run_config.write_text(
+        f"web_interface:\n  require_password: {str(require_password).lower()}\n"
+    )
+    server_command = [
+        "server.py",
+        "--port",
+        "55000",
+        "--redis-port",
+        "6379",
+        "--output-dir",
+        str(tmp_path),
+        "--host-profiles-path",
+        str(tmp_path / "hosts.sqlite"),
+        "--config",
+        str(run_config),
+    ]
+    monkeypatch.setattr(sys, "argv", server_command)
+    # ConfigParser is created once per process, make it read the file again
+    monkeypatch.setattr(ConfigParser, "_instance", None)
+
+    assert parse_arguments().config == str(run_config)
+    handler = object.__new__(RequestHandler)
+    assert handler._require_password() is require_password

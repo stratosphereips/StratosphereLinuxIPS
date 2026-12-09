@@ -312,8 +312,8 @@ class RunMismatchError(RuntimeError):
 class RunDataReader:
     """Read bounded live and historical data for exactly one Slips run."""
 
-    # the run's parameters.permanent_dir. the server process is started
-    # without the run's -c, so it can't read this from ConfigParser()
+    # the run's parameters.permanent_dir, given to the server process with
+    # --permanent-dir
     permanent_dir: Path = Path("permanent")
 
     def __init__(
@@ -17463,6 +17463,9 @@ def parse_arguments() -> argparse.Namespace:
     # no default: the path depends on whether slips is running non stop,
     # only the web interface module knows it
     parser.add_argument("--host-profiles-path", required=True)
+    # the slips.yaml of this run. it is only accepted here, ConfigParser()
+    # is the one that reads it from the command line
+    parser.add_argument("--config", default="config/slips.yaml")
     return parser.parse_args()
 
 

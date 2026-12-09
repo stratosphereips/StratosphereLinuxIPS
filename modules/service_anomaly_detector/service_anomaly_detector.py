@@ -98,13 +98,35 @@ class ServiceAnomalyDetector(IModule):
     def pre_main(self) -> None:
         """Gives up root, then loads what was learned before."""
         utils.drop_root_privs_permanently()
-        self.saver = LearnedHabitsSaver(
-            self._get_database_path(), self.settings
-        )
+        self._open_learned_habits_saver()
         self.habit_tracker.restore_saved_services(self.saver.load_services())
         self.new_service_finder.restore_saved_hosts(self.saver.load_hosts())
         self._record_capture_host_activity()
         self._print_startup_summary()
+
+    def _open_learned_habits_saver(self) -> None:
+        """
+        Opens the file that what the module learned is saved in.
+        Only 1 slips can use the file in the permanent dir at a time, so
+        when another running slips already has it, this run starts with
+        nothing learned and saves in its own output dir instead of
+        crashing.
+        """
+        database_path = self._get_database_path()
+        try:
+            self.saver = LearnedHabitsSaver(database_path, self.settings)
+        except BlockingIOError:
+            output_dir_path = (
+                Path(self.parent_output_dir) / self.name / DATABASE_FILE_NAME
+            )
+            self.print(
+                f"Warning: another running Slips is using {database_path}. "
+                f"This run starts with nothing learned and saves in "
+                f"{output_dir_path} instead.",
+                1,
+                0,
+            )
+            self.saver = LearnedHabitsSaver(output_dir_path, self.settings)
 
     def _get_database_path(self) -> Path:
         """
