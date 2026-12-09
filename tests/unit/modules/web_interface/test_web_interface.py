@@ -58,6 +58,7 @@ def test_pre_main_starts_server_for_current_run() -> None:
     )
     module.args.interface = None
     module.args.access_point = None
+    module.args.config = "custom_config/slips.yaml"
     process = Mock(pid=1234)
 
     with (
@@ -93,6 +94,8 @@ def test_pre_main_starts_server_for_current_run() -> None:
     assert command[command.index("--host-profiles-path") + 1] == (
         "output/current_run/host_profiles/hosts.sqlite"
     )
+    # the server has to read the slips.yaml given to this run with -c
+    assert command[command.index("--config") + 1] == "custom_config/slips.yaml"
     assert command[-3:] == [
         "32768",
         "--output-dir",

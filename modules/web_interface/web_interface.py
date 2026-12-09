@@ -70,6 +70,10 @@ class WebInterface(IModule):
             str(Path(self.conf.permanent_dir())),
             "--host-profiles-path",
             str(self.db.get_host_profiles_db_path()),
+            # so the server reads the slips.yaml of this run, not the
+            # default one
+            "--config",
+            str(self.args.config),
             "--redis-port",
             str(self.redis_port),
             "--output-dir",

@@ -105,6 +105,8 @@ Use `--web-port` to choose the port for one analysis without changing the config
 testing/CI - never on a machine reachable beyond localhost, and especially
 never combined with `bind: interface`.
 
+- When Slips is started with `-c <configfile>`, the web server reads these settings from that file, not from `config/slips.yaml`.
+
 `bind: interface` exposes run data, and the login password, to any host that
 can reach that network interface over plain HTTP (no TLS).
 Prefer `bind: localhost` plus an SSH port-forward (`ssh -L 55000:localhost:55000
