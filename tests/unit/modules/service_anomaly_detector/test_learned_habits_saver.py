@@ -129,6 +129,31 @@ def test_second_writer_is_rejected(tmp_path: Path) -> None:
         assert "service" in saver.load_services()
 
 
+def test_live_run_saves_in_its_output_dir_when_another_slips_has_the_file(
+    tmp_path: Path,
+) -> None:
+    """
+    A second live slips must not crash when the first one is using the
+    file in the permanent dir. It saves in its own output dir instead.
+
+    Parameters:
+        tmp_path: output dir of the second slips.
+    """
+    module = ModuleFactory().create_service_anomaly_detector_obj(
+        str(tmp_path), is_live_capture=True
+    )
+    permanent_file = module._get_database_path()
+    with closing(LearnedHabitsSaver(permanent_file, module.settings)):
+        with patch(
+            "modules.service_anomaly_detector.service_anomaly_detector.utils.drop_root_privs_permanently"
+        ):
+            module.pre_main()
+    with closing(module.saver):
+        assert module.saver.path == (
+            tmp_path / module.name / permanent_file.name
+        )
+
+
 def test_busy_database_is_saved_later(tmp_path: Path) -> None:
     """Warn once while the database is locked, then save everything later.
 

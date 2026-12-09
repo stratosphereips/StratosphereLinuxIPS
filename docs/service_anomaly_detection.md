@@ -306,6 +306,9 @@ service_anomaly_detector:
 
 - Analyzing a PCAP does not change what the live capture learned.
 - Slips continues from an existing file. Only one Slips process can write to it.
+- If another running Slips already uses the file in the permanent directory,
+  the new run starts with nothing learned and saves in its own output
+  directory instead.
 - If the file is damaged or has an unsupported format, the module reports an
   error and does not delete it.
 - This database is separate from the flows and detection history databases. If
