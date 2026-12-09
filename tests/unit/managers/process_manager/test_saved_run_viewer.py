@@ -18,6 +18,10 @@ import redis
 
 from managers.process_manager import saved_run_viewer as viewer
 from managers.process_manager import instance_control as control
+
+# imported here so it reads the real slips.yaml when it loads, before any
+# test replaces ConfigParser with a mock
+import modules.web_interface.server  # noqa: F401
 from tests.module_factory import ModuleFactory
 
 
