@@ -14,7 +14,6 @@
   - [This connection time range](#this-connection-time-range)
   - [Old runs and evidence without an interface](#old-runs-and-evidence-without-an-interface)
 - [Not implemented yet](#not-implemented-yet)
-- [What was tested](#what-was-tested)
 
 ## An interface is not a network
 
@@ -108,18 +107,3 @@ flowchart LR
 - **Joining a forwarded connection.** A connection seen on both interfaces is saved as two flows.
 - **Hosts per network.** The profile Slips uses for detection (score, evidence, time windows) is made per IP address. If the two networks use the same private IP, Slips handles it as one host. The selectors in the web interface cannot undo this. A few detectors keep the networks apart on their own, for example the [beacon detector](beacon_detector.md#the-same-private-ip-in-different-networks).
 - **The real interface in every evidence.** Some evidence is saved with the interface `default`. The web interface then falls back to the linked flows, as described above.
-
-## What was tested
-
-Tested on 6 November 2026.
-
-| Test | Result |
-|---|---|
-| Raspberry Pi 5 access point, `-ap wlan0,eth0` | ✅ Both captures start. Both networks are found (`192.168.12.0/24` on Wi-Fi, `192.168.1.0/24` on Ethernet). Flows are saved with the right interface. |
-| A test device on the access point Wi-Fi opens `example.com` | ✅ The same connection is seen on `wlan0` from the device (`192.168.12.76`) and on `eth0` from the access point (`192.168.1.170`). Both have the same server, the same port and the same 12,361 reply bytes. |
-| The same connection on `eth0` | ✅ Only the reply is logged, as expected from the Ethernet capture filter. |
-| Web interface with **All active networks** | ✅ The 28 evidence shown are the 26 from Ethernet plus the 2 from Wi-Fi. 75 hosts are listed. The 2 Wi-Fi evidence are whitelisted, so they need **Show Whitelisted Evidence**. |
-| Web interface, Wi-Fi only | ✅ The hosts, the evidence and the 205 saved flows of the Wi-Fi client are shown. |
-| macOS, `-ap en0,en16` | ❌ Slips stops, because no access point is running. |
-| `-i en0,en16` | ❌ Refused as an invalid interface name. |
-| Three interface names given to the access point setup | ❌ Fails with `too many values to unpack (expected 2)`. |
