@@ -268,10 +268,7 @@ def test_explicit_failures_still_set_evidence(auth_success: object) -> None:
             ),
         )
     evidence = brute_force_detector.db.set_evidence.call_args.args[0]
-    assert (
-        "Authentication attempts in failed sessions: 9."
-        in evidence.description
-    )
+    assert "Failed authentication attempts: 9." in evidence.description
     assert set(evidence.uid) == {"failed-0", "failed-1", "failed-2"}
 
 

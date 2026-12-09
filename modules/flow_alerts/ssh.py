@@ -72,7 +72,8 @@ class SSH(IFlowalertsAnalyzer):
 
     async def check_successful_ssh(self, twid: str, flow: SSHFlow) -> None:
         """
-        checks if an SSH session logged in. we trust zeek when it knows the
+        checks if an SSH session logged in.
+        we trust zeek when it knows the
         result, and guess from the amount of data when it doesn't.
         sessions zeek marked as failed are skipped.
 

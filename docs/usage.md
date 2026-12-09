@@ -923,3 +923,9 @@ Check [How Slips forgets the past](data_retention.md) for what is kept, for how 
 ```bash
 renice -n 6 -p <Slips-PID>
 ```
+
+Notes about some evidence:
+
+- Large data upload evidence stores both the source and the destination. So organization whitelist rules apply to either of them, even without DNS or reverse DNS.
+- Evidence about connections to private IPs is not created for UDP DNS queries, or for TCP DNS queries or replies with the resolver that was configured when the flow was seen.
+- DHCPv6 exceptions apply only to UDP.

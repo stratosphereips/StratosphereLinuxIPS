@@ -1607,6 +1607,9 @@ global_p2p:
    # running slips on an interface
    use_global_p2p: False
    iris_conf: config/iris_config.yaml
+   # path of the iris binary, relative to the slips repo root.
+   # on macOS, build it on the mac itself.
+   iris_binary: modules/iris/iris
    bootstrapping_node: False
    bootstrapping_modules: ["fides", "iris"]
 
@@ -1617,6 +1620,28 @@ local_p2p:
    use_p2p : False
    # Dedicated TCP listener. SLIPS does not scan ephemeral ports for P2P.
    listen_port: 6668
+   catch_up:
+      # after connecting to a peer, automatically ask it for the warnings
+      # slips missed while it was away from this network.
+      # old records do not raise current host scores and do not block anything.
+      enabled: true
+      # ask for and keep at most this many days of incident history. max 30.
+      history_days: 7
+      protection:
+         # let catch-up ask for a temporary firewall block. only works when
+         # firewall blocking is already enabled. catch-up never ARP poisons.
+         # a block needs a recent local detection of the same IP, or two authors
+         # listed in peer_ids whose detections do not depend on each other.
+         # old history can never cause a block.
+         enabled: true
+         # optional. authenticated peer IDs that are allowed to support a
+         # block without a local detection. empty means a local detection is
+         # always needed. just discovering a peer never gives it this right.
+         peer_ids: []
+   report_agreement:
+      # raise the trust of a peer when our own detection and other peers agree
+      # with its report.
+      enabled: true
    # Authenticated connection records are refreshed by successful activity.
    connection_ttl: 30
    # Briefly hold candidate handshake flows while authentication completes.

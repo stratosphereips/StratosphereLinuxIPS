@@ -405,7 +405,15 @@ class Evidence:
     evidence_signal: EvidenceSignal = field(default=EvidenceSignal.PAMP)
     # Canonical name of the module that submitted this evidence.
     source_module: str = field(default="")
+    # which detection made this evidence (evidence type, module, slips
+    # version, network id, ...). filled by DBManager.set_evidence() when p2p
+    # is enabled, and sent to other peers with our reports.
+    detection_provenance: dict = field(default_factory=dict)
     detection_details: dict = field(default_factory=dict)
+    # only set in evidence created from a report of another peer: who sent
+    # the report, the score and confidence it gave, and the
+    # detection_provenance the peer sent with it.
+    peer_report: dict = field(default_factory=dict)
     icmp_type: Optional[int] = field(default=None)
     icmp_code: Optional[int] = field(default=None)
 
@@ -520,7 +528,9 @@ def dict_to_evidence(evidence: dict) -> Evidence:
         "method": Method[evidence["method"].upper()],
         "evidence_signal": evidence_signal,
         "source_module": str(evidence.get("source_module", "")),
+        "detection_provenance": evidence.get("detection_provenance") or {},
         "detection_details": evidence.get("detection_details") or {},
+        "peer_report": evidence.get("peer_report") or {},
     }
 
     return Evidence(**evidence_attributes)

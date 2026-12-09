@@ -12,6 +12,7 @@ from slips_files.core.database.redis_db.scan_detections_db import (
 from slips_files.core.flows.zeek import Conn
 from slips_files.core.input_profilers.zeek import ZeekJSON
 from slips_files.core.structures.evidence import EvidenceType, ThreatLevel
+from modules.conn_analyzer.conn_analyzer import MAX_WORKING_DNS_SERVERS
 from tests.module_factory import ModuleFactory
 import json
 from unittest.mock import (
@@ -1225,12 +1226,12 @@ def test_working_dns_cache_is_bounded() -> None:
         starttime=100,
         interface="eth0",
     )
-    for server_index in range(4097):
+    for server_index in range(MAX_WORKING_DNS_SERVERS + 1):
         flow.daddr = str(
             ip_address(int(ip_address("100.64.0.1")) + server_index)
         )
         assert conn.remember_working_dns_server(flow)
-    assert len(conn.working_dns_servers) == 4096
+    assert len(conn.working_dns_servers) == MAX_WORKING_DNS_SERVERS
     assert ("eth0", "100.64.0.1") not in conn.working_dns_servers
     flow.starttime = 99
     assert conn.remember_working_dns_server(flow)

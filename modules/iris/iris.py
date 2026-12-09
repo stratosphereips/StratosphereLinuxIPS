@@ -120,17 +120,25 @@ class Iris(IModule):
         Initializations that run only once before the main() function runs in a loop
         """
 
-        iris_exe_path = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "iris"
-        )
         conf = ConfigParser()
+        # iris is started from inside modules/iris (see cwd= below), so the
+        # paths of the binary and its config have to be relative to that dir
+        full_cwd = Path("modules") / "iris"
+        iris_exe_path = os.path.relpath(
+            conf.read_configuration(
+                "global_p2p", "iris_binary", "modules/iris/iris"
+            ),
+            full_cwd,
+        )
+        if not iris_exe_path.startswith("."):
+            iris_exe_path = f"./{iris_exe_path}"
         runtime_conf = self._iris_configurator(
             conf.get_iris_config_location(), self.redis_port
         )
         if runtime_conf is None:
             self.stopFlag = True
             return
-        iris_conf_path = self.make_relative_path(iris_exe_path, runtime_conf)
+        iris_conf_path = os.path.relpath(runtime_conf, full_cwd)
 
         command = [
             iris_exe_path,
@@ -151,8 +159,6 @@ class Iris(IModule):
         )
         self.log_file = open(self.log_file_path, "w")
         self.log_file.write(f"Running Iris using command: {command_str}")
-
-        full_cwd = Path.cwd() / "modules" / "iris"
 
         try:
             # Start the subprocess, redirecting stdout and stderr to the same file
@@ -178,7 +184,13 @@ class Iris(IModule):
         if msg := self.get_msg("fides2network"):
             # Fides send something to the network (Iris)
             # FORWARD to Iris
-            self.db.publish("iris_internal", msg["data"])
+            payload = json.loads(msg["data"])
+            # this is the version of the iris protocol, not the slips
+            # channel version, so slips should not add its own
+            payload["version"] = 1
+            self.db.publish(
+                "iris_internal", json.dumps(payload), add_version=False
+            )
             self.print(f"fides2network: {msg}")
 
         if msg := self.get_msg("iris_internal"):
@@ -191,6 +203,35 @@ class Iris(IModule):
                 self.db.publish("network2fides", msg["data"])
                 self.print(f"iris_internal: {msg}")
             # else: pass, message was just an echo from F -> I forwarding
+
+    def is_msg_version_compatible(self, message: dict, channel: str) -> bool:
+        """
+        msgs in iris_internal come from the iris binary, not from slips, so
+        they don't have the slips channel version. for them we check the
+        version of the iris protocol instead.
+        msgs of all other channels are checked the usual way.
+        """
+        if message and channel == "iris_internal":
+            try:
+                payload = json.loads(message["data"])
+            except (KeyError, TypeError, ValueError):
+                return False
+            return self._is_msg_from_iris_to_fides(payload)
+        return super().is_msg_version_compatible(message, channel)
+
+    @staticmethod
+    def _is_msg_from_iris_to_fides(payload) -> bool:
+        """
+        True if the given iris_internal msg uses version 1 of the iris
+        protocol and its type starts with "nl2tl_" (network layer to trust
+        layer). the msgs we forward to iris are echoed back to us in the same
+        channel, this is how we skip them.
+        """
+        return (
+            isinstance(payload, dict)
+            and payload.get("version") == 1
+            and str(payload.get("type", "")).startswith("nl2tl_")
+        )
 
     def _check_iris_status(self):
         if self.process.poll() is None:

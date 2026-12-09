@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 import base64
 import binascii
+import ipaddress
+import math
 import json
-from typing import Dict
+from typing import Any, Callable, Dict
 import time
 
 
@@ -11,13 +13,29 @@ from slips_files.common.printer import Printer
 from slips_files.core.output import Output
 from modules.p2p_trust.utils.utils import (
     validate_ip_address,
+    is_unicast_ip,
     validate_timestamp,
     get_ip_info_from_slips,
     send_evaluation_to_go,
 )
 from modules.p2p_trust.trust.trustdb import TrustDB
+from modules.p2p_trust.trust.detector_info_validator import (
+    is_unsupported_long_connection,
+    validate_detector_info_from_peer,
+)
+from modules.p2p_trust.trust.observation_record_builder import (
+    build_observation_record,
+)
+from modules.p2p_trust.trust.report_validator import ReportValidator
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
+from slips_files.common.p2p_reports import (
+    extract_all_evidence_from_peer_report,
+)
+from modules.p2p_trust.catchup_exchanger import (
+    CatchupExchanger,
+    summarize_catchup_message,
+)
 from slips_files.core.structures.evidence import (
     Evidence,
     ProfileID,
@@ -54,6 +72,9 @@ class GoDirector:
         pygo_channel: str = "p2p_pygo",
         p2p_reports_logfile: str = "p2p_reports.log",
         is_slips_started_by_an_update: bool = False,
+        report_validator: ReportValidator | None = None,
+        get_network_id: Callable[[], str] | None = None,
+        catchup: CatchupExchanger | None = None,
     ):
         self.printer = Printer(logger, self.name)
 
@@ -63,6 +84,9 @@ class GoDirector:
                 "Override_p2p set but not provided appropriate functions"
             )
         self.trustdb = trustdb
+        self.report_validator = report_validator
+        self.get_network_id = get_network_id
+        self.catchup = catchup
         self.pygo_channel = pygo_channel
         self.storage_name = storage_name
         self.override_p2p = override_p2p
@@ -87,11 +111,20 @@ class GoDirector:
         self.evaluation_processors = {
             "score_confidence": self.process_evaluation_score_confidence
         }
-        self.key_type_processors = {"ip": validate_ip_address}
+        self.key_type_processors = {"ip": is_unicast_ip}
         self.read_configuration()
         self.db = db
 
-    def print(self, *args, **kwargs):
+    def print(self, *args: Any, **kwargs: Any) -> None:
+        """
+        Same args as Printer.print(text, verbose, debug, ...).
+        The normal msgs about peers (debug=0) are many, so they only go to
+        the log files unless the caller says otherwise. errors (debug > 0)
+        are still printed to the cli.
+        """
+        debug_level = args[2] if len(args) > 2 else kwargs.get("debug", 0)
+        if debug_level == 0:
+            kwargs.setdefault("log_to_logfiles_only", True)
         return self.printer.print(*args, **kwargs)
 
     def read_configuration(self):
@@ -197,6 +230,24 @@ class GoDirector:
                 "connected": connected,
             },
         )
+        self._store_address_of_peer(connection)
+
+    def _store_address_of_peer(self, connection: dict) -> None:
+        """
+        Stores the ip and port that the peer of the given connection uses
+        in the trust db. Does nothing if the ip or the port is invalid.
+        """
+        try:
+            remote_port = int(connection["remote_port"])
+        except (TypeError, ValueError):
+            return
+        remote_ip = str(connection["remote_ip"])
+        is_valid_port = 1 <= remote_port <= 65535
+        if not is_valid_port or not validate_ip_address(remote_ip):
+            return
+        self.trustdb.insert_go_peer_address(
+            str(connection["peer_id"]), remote_ip, remote_port
+        )
 
     def process_go_data(self, report: dict) -> None:
         """Process peer updates, requests and reports sent by the go layer
@@ -224,15 +275,22 @@ class GoDirector:
         # if the overlap of the two sets is smaller than the set of keys, some keys are missing. The & operator
         # picks the items that are present in both sets: {2, 4, 6, 8, 10, 12} & {3, 6, 9, 12, 15} = {3, 12}
 
+        reporter = str(report.get(key_reporter) or "")
+        if reporter:
+            self._mark_peer_as_active(reporter)
+
         report_time = validate_timestamp(report[key_report_time])
         if report_time is None:
             self.print("Invalid timestamp", 0, 2)
             return
 
-        reporter = report[key_reporter]
         message = report[key_message]
         # decode b64
         message_type, data = self.validate_message(message)
+
+        if message_type in {"catchup_request", "catchup_page"}:
+            self._handle_catchup_message(reporter, data)
+            return
 
         self.db.record_p2p_message(
             "received",
@@ -246,7 +304,6 @@ class GoDirector:
                 "message": data,
             },
         )
-
         self.print(
             f"[The Network -> Slips] Received msg {data} from peer {reporter}"
         )
@@ -279,6 +336,50 @@ class GoDirector:
                 2,
             )
             self.print("Peer sent unknown message type", 0, 2)
+
+    def _handle_catchup_message(self, reporter: str, data: dict) -> None:
+        """
+        Passes a catch-up msg (a peer asking for our old evidence, or
+        sending us a page of its own) to the catch-up code and counts it as
+        a received msg. The msg is dropped when catch-up is not set up.
+        """
+        catchup = getattr(self, "catchup", None)
+        if not isinstance(catchup, CatchupExchanger):
+            return
+        catchup.handle_catchup_message(reporter, data)
+        self.db.record_p2p_message(
+            "received",
+            {
+                **summarize_catchup_message(data),
+                "peer": reporter,
+            },
+        )
+
+    def _mark_peer_as_active(self, peer_id: str) -> None:
+        """
+        Called for every msg we receive from a peer. marks the peer as
+        connected in redis and updates the time we last heard from it
+        (last_activity).
+        """
+        peer_state = self.db.get_peer_trust_data(peer_id)
+        if isinstance(peer_state, bytes):
+            peer_state = peer_state.decode(errors="replace")
+        if isinstance(peer_state, str):
+            try:
+                peer_state = json.loads(peer_state)
+            except json.JSONDecodeError:
+                peer_state = {}
+        if not isinstance(peer_state, dict):
+            peer_state = {}
+        now = time.time()
+        peer_state.update(
+            {
+                "connected": True,
+                "timestamp": now,
+                "last_activity": now,
+            }
+        )
+        self.db.store_peer_trust_data(peer_id, json.dumps(peer_state))
 
     def validate_message(self, message: str) -> (str, dict):
         """
@@ -383,11 +484,30 @@ class GoDirector:
         """
         Gets the info about the IP the peer asked about, and send it to the network
         """
+        if key in utils.get_own_ips(ret="List", include_public=False):
+            self.print(f"Not reporting this peer's own IP {key}", 1, 0)
+            return
         score, confidence = get_ip_info_from_slips(key, self.db)
-        if score is not None:
-            send_evaluation_to_go(
-                key, score, confidence, reporter, self.pygo_channel, self.db
+        # the detections that caused the score, sent with it to the peer
+        provenance = []
+        if self.report_validator is not None:
+            score, confidence, provenance = (
+                self.report_validator.get_local_opinion_of_target(
+                    self._get_ip_id_in_this_network(key)
+                )
             )
+        if score is not None:
+            evaluation_args = [
+                key,
+                score,
+                confidence,
+                reporter,
+                self.pygo_channel,
+                self.db,
+            ]
+            if provenance:
+                evaluation_args.append(provenance)
+            send_evaluation_to_go(*evaluation_args)
             self.print(
                 f"[Slips -> The Network] Slips responded with info score={score} "
                 f"confidence={confidence} about IP: {key} to {reporter}.",
@@ -403,6 +523,26 @@ class GoDirector:
                 2,
                 0,
             )
+
+    def _get_ip_id_in_this_network(self, ip: str) -> str:
+        """
+        Returns "<id of the network we are in now>|<ip>". this is how the
+        report validator names an ip, because the same private ip can be a
+        different host in another network.
+        """
+        return f"{self.get_network_id()}|{ip}"
+
+    def _is_peer_reporting_its_own_ip(self, reporter: str, ip: str) -> bool:
+        """True if the given ip is the ip of the peer that sent the report"""
+        _last_seen, reporter_ip = self.trustdb.get_ip_of_peer(reporter)
+        if not reporter_ip:
+            return False
+        try:
+            return ipaddress.ip_address(reporter_ip) == ipaddress.ip_address(
+                ip
+            )
+        except ValueError:
+            return False
 
     def process_message_report(
         self, reporter: str, report_time: int, data: dict
@@ -440,6 +580,16 @@ class GoDirector:
             # TODO: lower reputation
             return
 
+        if key_type == "ip" and self._is_peer_reporting_its_own_ip(
+            reporter, key
+        ):
+            self.print(
+                f"Ignoring self report from peer {reporter} about {key}",
+                1,
+                0,
+            )
+            return
+
         # validate evaluation type
         if evaluation_type not in self.evaluation_processors:
             self.print("Module can't process given evaluation type", 0, 2)
@@ -454,9 +604,15 @@ class GoDirector:
             self.report_func(reporter, report_time, data)
             return
 
-        self.evaluation_processors[evaluation_type](
-            reporter, report_time, key_type, key, evaluation
+        evaluation_args = [reporter, report_time, key_type, key, evaluation]
+        if isinstance(evaluation, dict) and evaluation.get("provenance"):
+            # stored with the evidence to know if it was a report or a blame
+            evaluation_args.append(data.get("message_type", "report"))
+        is_report_stored = self.evaluation_processors[evaluation_type](
+            *evaluation_args
         )
+        if is_report_stored is False:
+            return
         if evaluation is not None:
             msg = (
                 f"[The Network -> Slips] Peer report about {key} "
@@ -476,6 +632,89 @@ class GoDirector:
             # opinion, whether to forward this to the blocking
             # pipeline.
             self.blame_evaluator(reporter, report_time, data)
+        if self.report_validator is not None:
+            # compare the reports about this ip with what slips saw itself,
+            # this is what rewards or punishes the peers. done after the
+            # blame was evaluated above, so that a report can't raise the
+            # weight it is evaluated with.
+            self.report_validator.update_peer_credits_of_target(
+                self._get_ip_id_in_this_network(key)
+            )
+
+    @staticmethod
+    def _is_between_0_and_1(number: float) -> bool:
+        """False for nan and inf too"""
+        return math.isfinite(number) and 0 <= number <= 1
+
+    def _get_provenance_of_report(self, evaluation: dict) -> list | None:
+        """
+        Returns the detections that the peer says caused its score (the
+        "provenance" list of the evaluation). peers running an older slips
+        don't send any, an empty list is returned for them.
+        Returns None if the report should be dropped, which is when:
+        - the provenance has a wrong format
+        - all the detections in it are long connections that we don't
+          accept from peers (ICMP, multicast or broadcast traffic)
+        """
+        try:
+            provenance = validate_detector_info_from_peer(
+                evaluation.get("provenance")
+            )
+        except (ValueError, TypeError) as error:
+            self.print(str(error), 0, 2)
+            return None
+        if not provenance:
+            return []
+        supported_provenance = [
+            detection
+            for detection in provenance
+            if not is_unsupported_long_connection(detection)
+        ]
+        if not supported_provenance:
+            self.print(
+                "Ignored Long Connection report for ICMP or group traffic",
+                2,
+                0,
+            )
+            return None
+        return supported_provenance
+
+    def _set_evidence_for_each_reported_detection(
+        self,
+        ip: str,
+        reporter: str,
+        score: float,
+        confidence: float,
+        provenance: list,
+        message_type: str,
+    ) -> None:
+        """
+        Creates a profile for the reported ip and sets 1 P2P_REPORT evidence
+        for each detection the peer sent with its report. if the peer sent
+        none, 1 evidence with the score and confidence only is set.
+        """
+        # the evidence gets the time now, not the report time given by the
+        # go part
+        report_time = time.time()
+        # create a new profile for the reported ip
+        # with the width from slips.yaml and the starttime as the report time
+        profileid_of_attacker = f"profile_{ip}"
+        self.db.add_profile(profileid_of_attacker, report_time)
+        evidence_args = [
+            ip,
+            reporter,
+            score,
+            confidence,
+            report_time,
+            profileid_of_attacker,
+        ]
+        if not provenance:
+            self.set_evidence_p2p_report(*evidence_args)
+            return
+        for detection in provenance:
+            self.set_evidence_p2p_report(
+                *evidence_args, [detection], message_type
+            )
 
     def process_evaluation_score_confidence(
         self,
@@ -484,6 +723,7 @@ class GoDirector:
         key_type: str,
         key: str,
         evaluation: dict,
+        message_type: str = "report",
     ):
         """
         Handle reported score and confidence from another peer
@@ -496,19 +736,21 @@ class GoDirector:
         supported now)
         :param key: The key itself, aka the ip
         :param evaluation: Dictionary containing score and confidence values
-        :return: None, data is saved to the database
+        :param message_type: "report" or "blame", stored in the evidence
+        :return: True if the report was valid and stored, False if it was
+        dropped
         """
 
         if evaluation is None:
             self.print(
                 f"Peer {reporter} has no data to share about {key}", 2, 0
             )
-            return
+            return False
 
         if not isinstance(evaluation, dict):
             self.print("Evaluation is not a dictionary", 0, 2)
             # TODO: lower reputation
-            return
+            return False
 
         # check that fields are present and with correct type
         try:
@@ -517,22 +759,27 @@ class GoDirector:
         except KeyError:
             self.print("Score or confidence are missing", 0, 2)
             # TODO: lower reputation
-            return
-        except ValueError:
+            return False
+        except (TypeError, ValueError, OverflowError):
             self.print("Score or confidence have wrong data type", 0, 2)
             # TODO: lower reputation
-            return
+            return False
 
-        # validate value ranges (must be from <0, 1>)
-        if score < -1 or score > 1:
+        # the score that peers send is from 0 to 1, how malicious the ip is.
+        # scores from -1 to 1 are only used inside slips to compute the
+        # trust of peers.
+        if not self._is_between_0_and_1(score):
             self.print("Score value is out of bounds", 0, 2)
             # TODO: lower reputation
-            return
+            return False
 
-        if confidence < 0 or confidence > 1:
+        if not self._is_between_0_and_1(confidence):
             self.print("Confidence value is out of bounds", 0, 2)
             # TODO: lower reputation
-            return
+            return False
+        provenance = self._get_provenance_of_report(evaluation)
+        if provenance is None:
+            return False
         self.trustdb.insert_new_go_report(
             reporter, key_type, key, score, confidence, report_time
         )
@@ -542,49 +789,43 @@ class GoDirector:
             f"score {score}, confidence {confidence}"
         )
         self.print(result, 2, 0)
-        report_time = time.time()
-        # create a new profile for the reported ip
-        # with the width from slips.yaml and the starttime as the report time
         if key_type == "ip":
-            profileid_of_attacker = f"profile_{key}"
-            self.db.add_profile(profileid_of_attacker, report_time)
-            self.set_evidence_p2p_report(
-                key,
-                reporter,
-                score,
-                confidence,
-                report_time,
-                profileid_of_attacker,
+            self._set_evidence_for_each_reported_detection(
+                key, reporter, score, confidence, provenance, message_type
             )
+        return True
 
     def set_evidence_p2p_report(
-        self: str,
+        self,
         ip: str,
         reporter: str,
         score: float,
         confidence: float,
-        timestamp: str,
+        timestamp: float,
         profileid_of_attacker: str,
-    ):
+        provenance: list[dict] | None = None,
+        message_type: str = "report",
+    ) -> None:
         """
-        set evidence for the newly created attacker
-        profile stating that it attacked another peer
+        Sets a P2P_REPORT evidence with what a peer told us about an IP.
+        The evidence only says what the peer reported, it doesn't say that
+        the ip attacked the peer. P2P_REPORT evidence never cause alerts.
+
+        :param ip: the reported IP
+        :param reporter: id of the peer that sent the report
+        :param score: how malicious the peer thinks the ip is, 0 to 1
+        :param confidence: how sure the peer is about the score, 0 to 1
+        :param timestamp: unix timestamp of when we received the report
+        :param profileid_of_attacker: profile of the reported IP
+        :param provenance: the detections the peer sent with the report,
+            already validated. None if it sent none.
+        :param message_type: "report" or "blame"
         """
         threat_level = utils.threat_level_to_string(score)
 
-        # confidence depends on how long the connection
-        # scale the confidence from 0 to 1, 1 means 24 hours long
-        last_update_time, reporter_ip = self.trustdb.get_ip_of_peer(reporter)
-
-        # this should never happen. if we have a report,
-        # we will have a reporter and will have the ip of the reporter
-        # but just in case
-        if not reporter_ip:
-            reporter_ip = ""
-
-        description = (
-            f"attacking another peer: {reporter_ip} "
-            f"({reporter}). confidence: {confidence}"
+        _last_update_time, reporter_ip = self.trustdb.get_ip_of_peer(reporter)
+        description = self._build_p2p_report_description(
+            ip, reporter, reporter_ip, score, confidence, provenance
         )
 
         # get the tw of this report time
@@ -608,9 +849,103 @@ class GoDirector:
             timewindow=TimeWindow(number=int(twid.replace("timewindow", ""))),
             uid=[""],
             timestamp=timestamp,
+            peer_report=self._build_peer_report(
+                reporter,
+                reporter_ip,
+                score,
+                confidence,
+                provenance,
+                message_type,
+            ),
         )
 
         self.db.set_evidence(evidence)
+        self._give_report_to_validator(evidence)
+
+    def _build_peer_report(
+        self,
+        reporter: str,
+        reporter_ip: str,
+        score: float,
+        confidence: float,
+        provenance: list[dict] | None,
+        message_type: str,
+    ) -> dict:
+        """
+        Returns the peer_report dict of a P2P_REPORT evidence: who sent the
+        report, what it said, and the id of the network we received it in.
+        """
+        return {
+            "peer_id": reporter,
+            "peer_ip": reporter_ip or "",
+            "score": score,
+            "confidence": confidence,
+            "provenance": provenance or [],
+            "message_type": message_type,
+            "network_id": (
+                self.get_network_id() if self.get_network_id else ""
+            ),
+        }
+
+    @staticmethod
+    def _build_p2p_report_description(
+        ip: str,
+        reporter: str,
+        reporter_ip: str,
+        score: float,
+        confidence: float,
+        provenance: list[dict] | None,
+    ) -> str:
+        """
+        Returns the description of a P2P_REPORT evidence. it starts with the
+        detections that the peer sent with its report, if it sent any.
+        """
+        reporter_label = (
+            f"{reporter_ip} ({reporter})"
+            if reporter_ip
+            else f"{reporter} (IP unavailable)"
+        )
+        reported_evidence = extract_all_evidence_from_peer_report(
+            {"provenance": provenance or []}
+        )
+        if not reported_evidence:
+            return (
+                f"Received from P2P peer {reporter_label}: reputation report "
+                f"about IP {ip}; maliciousness score {score}, confidence "
+                f"{confidence}. No victim or attack details were provided."
+            )
+
+        types_and_descriptions = "; ".join(
+            f"{evidence['evidence_type']}: {evidence.get('description') or 'Description not supplied'}"
+            for evidence in reported_evidence
+        )
+        return (
+            f"{types_and_descriptions}. Reported via P2P by {reporter_label} about IP {ip}; "
+            f"maliciousness score {score}, confidence {confidence}."
+        )
+
+    def _give_report_to_validator(self, evidence: Evidence) -> None:
+        """
+        Stores the given P2P_REPORT evidence in the report validator, so it
+        can later be compared with what slips detects itself. Does nothing
+        when there is no report validator.
+        """
+        if self.report_validator is not None:
+            record = build_observation_record(
+                utils.to_dict(evidence), self.get_network_id()
+            )
+            record["raw_report_id"] = self.trustdb.get_latest_report_id()
+            self.report_validator.store_peer_report(
+                record, update_peer_credits=False
+            )
+
+    @staticmethod
+    def _is_usable_ip_of_peer(ip_address: str) -> bool:
+        """False for invalid ips and for loopback, a peer can't be there"""
+        return (
+            validate_ip_address(ip_address)
+            and not ipaddress.ip_address(ip_address).is_loopback
+        )
 
     def process_go_update(self, data: dict) -> None:
         """
@@ -639,19 +974,28 @@ class GoDirector:
             timestamp = None
 
         try:
-            reliability = float(data["reliability"])
-            self.trustdb.insert_go_reliability(
-                peerid, reliability, timestamp=timestamp
-            )
+            # reliability_observed is false when the pigeon didn't measure
+            # the reliability of this peer yet, the number it sent is just
+            # its default, so we keep the reliability we already have.
+            if data.get("reliability_observed", True):
+                reliability = float(data["reliability"])
+                self.trustdb.insert_go_reliability(
+                    peerid, reliability, timestamp=timestamp
+                )
         except KeyError:
             self.print("Reliability missing", 2, 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             self.print("Reliability is not a float", 2, 0)
 
         if "ip" in data and data["ip"]:
             ip_address = str(data["ip"])
-            if not validate_ip_address(ip_address):
-                self.print(f"IP address {ip_address} is invalid", 2, 0)
+            if not self._is_usable_ip_of_peer(ip_address):
+                self.print(
+                    f"Peer-reported IP address {ip_address} is not a "
+                    "usable remote endpoint",
+                    2,
+                    0,
+                )
                 ip_address = ""
             else:
                 self.trustdb.insert_go_ip_pairing(
@@ -671,6 +1015,13 @@ class GoDirector:
         if not isinstance(connected, bool):
             self.print("Peer connectivity is not a boolean", 2, 0)
             return
+        # tell the catch-up code that this peer connected or left, and
+        # whether it supports catch-up
+        catchup = getattr(self, "catchup", None)
+        if isinstance(catchup, CatchupExchanger):
+            catchup.update_peer_connection(
+                peerid, connected, data.get("catchup") is True
+            )
 
         stored_state = self.db.get_peer_trust_data(peerid)
         if isinstance(stored_state, bytes):
@@ -690,6 +1041,8 @@ class GoDirector:
                 ),
             }
         )
+        if connected:
+            stored_state["last_activity"] = time.time()
         if ip_address:
             stored_state["ip"] = ip_address
         if reliability is not None:

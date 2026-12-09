@@ -5,7 +5,6 @@ import asyncio
 import json
 from typing import Union, Optional, List
 import re
-from pathlib import Path
 import tldextract
 from slips_files.common.abstracts.iflowalerts_analyzer import (
     IFlowalertsAnalyzer,
@@ -19,20 +18,7 @@ from slips_files.core.flows.zeek import SSL
 
 class SSL(IFlowalertsAnalyzer):
     def init(self) -> None:
-        """
-        reads the domains of each known company once, to check certificates
-        against them later.
-        """
         self.classifier = FlowClassifier()
-        self.provider_domains: dict[str, tuple[str, ...]] = {}
-        for org in utils.supported_orgs:
-            path = Path("slips_files/organizations_info") / f"{org}_domains"
-            if path.is_file():
-                self.provider_domains[org] = tuple(
-                    line.strip().lower().rstrip(".")
-                    for line in path.read_text().splitlines()
-                    if line.strip() and not line.lstrip().startswith("#")
-                )
 
     def name(self) -> str:
         return "ssl_analyzer"
@@ -133,12 +119,6 @@ class SSL(IFlowalertsAnalyzer):
         Returns:
             True if the name or the IP is known to belong to the org.
         """
-        if any(
-            server_name == provider_domain
-            or server_name.endswith(f".{provider_domain}")
-            for provider_domain in self.provider_domains.get(org, ())
-        ):
-            return True
         if self.whitelist.org_analyzer.is_ip_in_org(ip, org):
             return True
         return bool(
@@ -164,7 +144,7 @@ class SSL(IFlowalertsAnalyzer):
         for org in utils.supported_orgs:
             if not re.search(rf"\b{re.escape(org)}\b", claimed_names):
                 continue
-            if not self.provider_domains.get(org):
+            if not self.db.get_org_info(org, "domains"):
                 # we have no domains to compare with
                 continue
             if self._is_server_of_org(server_name, flow.daddr, org):

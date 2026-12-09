@@ -43,7 +43,7 @@ SECONDS_TO_CACHE_INTERFACE_NETWORKS = 5
 # the ports apps pick on the fly, as defined by IANA
 FIRST_DYNAMIC_PORT = 49152
 LAST_PORT = 65535
-MAX_WORKING_DNS_SERVERS = 4096
+MAX_WORKING_DNS_SERVERS = 200
 # how long a dns reply keeps its server trusted as a working one
 SECONDS_TO_TRUST_DNS_SERVER = 24 * 60 * 60
 
@@ -132,7 +132,6 @@ class ConnAnalyzer(IAsyncModule):
         except TypeError:
             return
 
-        # If duration is above threshold, we should set an evidence
         if flow.dur > self.long_connection_threshold:
             if self.is_broadcast_or_multicast_flow(flow):
                 return None

@@ -92,7 +92,7 @@ The module emits `PASSWORD_GUESSING` evidence with:
 Example description:
 
 ```text
-SSH password guessing from 147.32.80.40 to 147.32.80.37 on SSH 902/tcp. Authentication attempts in failed sessions: 24. Client banner: libssh libssh2_1.11.0 from software.log. Confidence: 0.89. by Slips
+SSH password guessing from 147.32.80.40 to 147.32.80.37 on SSH 902/tcp. Failed authentication attempts: 24. Client banner: libssh libssh2_1.11.0 from software.log. Confidence: 0.89. by Slips
 ```
 
 ## Zeek Confirmation
@@ -118,11 +118,6 @@ brute_force_detector:
 ```
 
 This value is read from `config/slips.yaml`.
-
-About evidence from older runs:
-
-- Slips does not recalculate evidence it already saved.
-- If old evidence was based on sessions with an unknown result, you can treat it as a false positive. You do not need to whitelist the hosts or turn off SSH detection.
 
 ## Relationship With Flow Alerts
 

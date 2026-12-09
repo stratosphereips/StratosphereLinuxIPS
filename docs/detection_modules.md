@@ -190,19 +190,12 @@ For a connection from A to B, Slips creates two linked `DIFFERENT_LOCALNET` evid
 - The severity depends on who started the connection, not on which address is outside the subnet.
 - Example: with local subnet `192.168.0.0/16`, an ICMP flow from `10.0.2.2` to `10.0.2.15` gives high evidence for `10.0.2.2` and info evidence for `10.0.2.15`.
 - The description says which host started or received the connection, and which addresses are outside the subnet.
-- For ICMP, the description shows the type and code, not ports.
 
 Which subnet is used in live capture:
 
 - Slips uses the subnet that was active when the flow was captured, even if the flow is processed later.
-- Slips reads the network settings every few seconds, so the first packets after a network change can be older than the new settings.
-- Slips uses the new settings for such a packet only if all of these are true:
-  - The new settings were saved at most 10 seconds after the packet.
-  - The packet does not match the previous settings.
-  - The packet's IP and MAC match the interface's own address, or the new gateway with the other side inside the new subnet.
-- Having the same private address range is not enough to switch to the new settings.
-- Slips remembers up to 10 recent network changes.
-- Device IP changes and saved host information use the same rule.
+- Right after a network change, Slips applies the new settings to an older packet only if they were saved within 10 seconds of it, the packet does not match the old settings, and its IP and MAC fit the interface or the new gateway and subnet.
+- Slips keeps the last 10 changes, and the same rule covers device IP changes and saved host information.
 
 Which subnet is used for PCAPs and Zeek logs:
 
@@ -214,20 +207,24 @@ Which subnet is used for PCAPs and Zeek logs:
 ## Long connections
 
 `conn_analyzer` checks non-ICMP unicast flows against `long_connection_threshold`.
-ICMP and ICMPv6 records are excluded regardless of their aggregated duration.
-It excludes limited IPv4 broadcast (`255.255.255.255`), directed broadcast
-under the subnet recorded at capture time, multicast IPs, and broadcast or
-multicast destination MACs. An address ending in `.255` is not automatically
-a broadcast: its subnet determines that. Short flows do not need the broadcast
-subnet lookup.
 
-P2P receivers discard explicit Long Connection reports identifying ICMP,
-ICMPv6, limited broadcast or multicast endpoints. Other detections in a mixed report remain available.
-Saved local observations with the same explicit endpoints are excluded from
-outgoing reputation reports. Subnet-specific broadcast classification stays
-with the capturing peer, which knows the original subnet and Ethernet data.
-Catch-up storage and bootstrap also exclude explicit ICMP duration findings.
-These checks run in module workers and add no core capture/profiling work.
+Excluded from the check:
+
+- ICMP and ICMPv6 records, whatever their duration.
+- Limited IPv4 broadcast (`255.255.255.255`).
+- Directed broadcast, based on the subnet recorded at capture time.
+- Multicast IPs, and broadcast or multicast destination MACs.
+- An address ending in `.255` is not automatically a broadcast: its subnet decides.
+- Short flows skip the broadcast subnet lookup.
+
+P2P handling:
+
+| Case | What happens |
+|---|---|
+| Incoming Long Connection report with ICMP, ICMPv6, limited broadcast or multicast endpoints | Discarded. Other detections in a mixed report stay. |
+| Saved local observations with the same endpoints | Left out of outgoing reputation reports. |
+| Subnet-specific broadcast classification | Stays with the capturing peer, which knows the original subnet and Ethernet data. |
+| Catch-up storage and bootstrap | Also exclude explicit ICMP duration findings. |
 
 ## Device IP changes across networks
 
@@ -239,26 +236,6 @@ This part applies to live interface capture:
 - Addresses learned on other networks or in earlier runs are not compared.
 - A DNS server change alone does not make Slips start again.
 - Flows processed late are compared with the network that was active when they were captured.
-
-When evidence is created:
-
-- The same MAC uses a different IPv4 address on the same network: `DEVICE_CHANGING_IP`, medium threat, 80% confidence.
-- No evidence if both addresses are assigned by your system to the monitored interface itself.
-- The gateway is never reported.
-
-When the older check is used instead (see [Devices changing IPs](flow_alerts.md#devices-changing-ips)):
-
-- Slips analyzes a PCAP or Zeek logs.
-- The address is outside the current subnets.
-- Slips has no usable network settings for the flow.
-
-Memory limits (the least recently used entries are removed first):
-
-- 4096 remembered devices.
-- 8192 seen MAC and IP pairs.
-- 64 networks.
-
-Slips does not remove evidence it already saved.
 
 ## Bruteforcing Module
 

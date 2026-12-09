@@ -7,7 +7,6 @@ import time
 import json
 from typing import Union, Dict, Optional, Tuple
 
-
 # TODO: add outputQueue printing to this file (or remove all prints, they are debug anyway)
 
 
@@ -29,6 +28,24 @@ def validate_ip_address(ip: str) -> bool:
         return False
 
     return True
+
+
+def is_unicast_ip(ip: str) -> bool:
+    """
+    True if the given ip is the address of 1 host, private ips included.
+    False for multicast, broadcast, loopback, 0.0.0.0 and invalid ips. we
+    don't share reports about those with other peers.
+    """
+    try:
+        ip_obj = ipaddress.ip_address(ip)
+    except (TypeError, ValueError):
+        return False
+    return not (
+        ip_obj.is_multicast
+        or ip_obj.is_unspecified
+        or ip_obj.is_loopback
+        or str(ip_obj) == "255.255.255.255"
+    )
 
 
 threat_levels = {
@@ -94,20 +111,37 @@ def get_ip_info_from_slips(
     ip_address: str, db
 ) -> Tuple[Optional[float], Optional[float]]:
     """
-    Get score and confidence on IP from Slips.
+    Get the score and confidence that slips itself gave to the IP, without
+    what other peers said about it.
 
     :param ip_address: The IP address to check
-    :return: Tuple with score and confidence. If data is not there, (None, None) is returned instead.
+    :return: Tuple with score and confidence. (None, None) if slips has no
+        opinion about this ip.
     """
 
-    # poll new info from redis
-    # convert it to float
+    # the trust db only has the scores that slips computed itself. the ip
+    # info in redis may also have a score that we learned from the network,
+    # so we try the trust db first.
+    trust_db = getattr(db, "trust_db", None)
+    if trust_db is not None:
+        score_and_confidence = trust_db.get_reporter_reputation(ip_address)
+        if (
+            isinstance(score_and_confidence, tuple)
+            and len(score_and_confidence) == 2
+        ):
+            return score_and_confidence
+
+    # we get here when there is no trust db.
     # the higher the score, the more malicious this ip
     try:
         if threat_level := db.get_ip_info(ip_address, "threat_level"):
+            if threat_level == "info":
+                return None, None
             slips_score: float = threat_levels[threat_level]
         else:
             slips_score = float(db.get_ip_info(ip_address, "score"))
+        if slips_score == 0:
+            return None, None
         slips_confidence = float(db.get_ip_info(ip_address, "confidence"))
     except (KeyError, TypeError, ValueError):
         return None, None
@@ -150,16 +184,24 @@ def build_go_message(
     return message
 
 
-def build_score_confidence(score: float, confidence: float) -> dict:
+def build_score_confidence(
+    score: float, confidence: float, provenance: list | None = None
+) -> dict:
     """
     Build the dictionary with score and confidence
 
     :param score: The score value
     :param confidence: The confidence value
+    :param provenance: list of the detections that caused this score (each
+        one is the detection_provenance dict of an evidence). only added to
+        the dictionary when given.
     :return: The evaluation dictionary
     """
 
-    return {"score": score, "confidence": confidence}
+    evaluation = {"score": score, "confidence": confidence}
+    if provenance:
+        evaluation["provenance"] = provenance
+    return evaluation
 
 
 def send_evaluation_to_go(
@@ -169,6 +211,7 @@ def send_evaluation_to_go(
     recipient: str,
     channel_name: str,
     db,
+    provenance: list | None = None,
 ) -> None:
     """
     Take data and send it to a peer as report.
@@ -177,10 +220,12 @@ def send_evaluation_to_go(
     :param score: The score for that IP
     :param confidence: The confidence for that IP
     :param recipient: The peer that should receive the report. Use "*" wildcard to broadcast to everyone
+    :param provenance: list of the detections that caused this score, see
+        build_score_confidence()
     :return: None
     """
 
-    evaluation_raw = build_score_confidence(score, confidence)
+    evaluation_raw = build_score_confidence(score, confidence, provenance)
     message_raw = build_go_message(
         "report", "ip", ip, "score_confidence", evaluation=evaluation_raw
     )
@@ -207,7 +252,12 @@ def send_message_to_go(
 
 
 def send_blame_to_go(
-    ip: str, score: float, confidence: float, channel_name: str, db
+    ip: str,
+    score: float,
+    confidence: float,
+    channel_name: str,
+    db,
+    provenance: list | None = None,
 ) -> None:
     """
     Take data and send it to a peer as a blame.
@@ -215,11 +265,13 @@ def send_blame_to_go(
     :param ip: The IP that is being blamed
     :param score: The score for that IP
     :param confidence: The confidence for that IP
+    :param provenance: list of the detections that caused this score, see
+        build_score_confidence()
     :return: None
     """
 
     recipient = "*"
-    evaluation_raw = build_score_confidence(score, confidence)
+    evaluation_raw = build_score_confidence(score, confidence, provenance)
     message_raw = build_go_message(
         "blame", "ip", ip, "score_confidence", evaluation=evaluation_raw
     )

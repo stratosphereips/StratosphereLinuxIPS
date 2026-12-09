@@ -9,6 +9,7 @@ import math
 import time
 import sqlite3
 from dataclasses import asdict
+from types import SimpleNamespace
 from modules.supported_module_names import Modules
 
 from slips_files.common.abstracts.isqlite import ISQLite
@@ -16,6 +17,10 @@ from slips_files.common.output_paths import get_this_db_path_inside_output_dir
 from slips_files.common.printer import Printer
 from slips_files.common.p2p_reports import get_first_evidence_in_peer_report
 from slips_files.common.slips_utils import utils
+from slips_files.common.network_context import (
+    NETWORK_POLL_GRACE_SECONDS,
+    network_state_at,
+)
 from slips_files.core.structures.alerts import Alert
 from slips_files.core.structures.evidence import Evidence
 from slips_files.core.output import Output
@@ -701,6 +706,67 @@ class SQLiteDB(ISQLite):
             return None
         return saddr, daddr, sport, dport, proto, packet_time
 
+    def get_network_state_at_evidence_time(
+        self,
+        network_state: dict | None,
+        evidence_ts: float,
+        uids: list[str],
+    ) -> dict | None:
+        """
+        Returns the network settings of the interface (the ones in
+        network_state) that were used when the evidence happened.
+        Returns None if we don't know them.
+
+        Slips checks the interface for changes every few seconds, so a change
+        of network may be stored a bit later than it really happened. if the
+        settings changed within NETWORK_POLL_GRACE_SECONDS after the
+        evidence, we read the first flow of the evidence from the db to know
+        if it belongs to the old or the new network.
+
+        :param network_state: the interface's current settings and their
+            last changes, as returned by rdb.get_network_state()
+        :param evidence_ts: unix timestamp of the evidence
+        :param uids: uids of the flows of the evidence, only the first one
+            is read
+        """
+        state_at_evidence_time = network_state_at(network_state, evidence_ts)
+        state_after_next_poll = network_state_at(
+            network_state, evidence_ts + NETWORK_POLL_GRACE_SECONDS
+        )
+        if state_at_evidence_time is state_after_next_poll or not uids:
+            # the network didn't change around the evidence time
+            return state_at_evidence_time
+
+        flow = self._get_flow_that_started_at(uids[0], evidence_ts)
+        if flow is None:
+            return state_at_evidence_time
+        return network_state_at(
+            network_state, evidence_ts, SimpleNamespace(**flow)
+        )
+
+    def _get_flow_that_started_at(
+        self, uid: str, starttime: float
+    ) -> dict | None:
+        """
+        Returns the flow with the given uid as a dict, only if it started at
+        the given unix timestamp (1 ms of difference is ok).
+        Returns None if the flow is not found or started at another time.
+        """
+        flow = self.get_flow(uid).get(uid)
+        try:
+            flow = json.loads(flow) if isinstance(flow, str) else flow
+            if not isinstance(flow, dict):
+                return None
+            started_at_given_time = math.isclose(
+                float(flow.get("starttime", -1)),
+                starttime,
+                rel_tol=0,
+                abs_tol=0.001,
+            )
+        except (TypeError, ValueError):
+            return None
+        return flow if started_at_given_time else None
+
     @staticmethod
     def _flow_event_time(flow) -> float:
         """Read a flow timestamp, falling back to insertion time if invalid.
@@ -1367,6 +1433,21 @@ class SQLiteDB(ISQLite):
             params=(profile_ip, twid),
         )
         return {row[0] for row in res} if res else set()
+
+    def get_evidence_of_alert(self, alert_id: str) -> list[dict]:
+        """
+        Returns the evidence that caused the given alert as a list of dicts,
+        newest first. returns 100 evidence max.
+        """
+        evidence_rows = self.select(
+            "evidence",
+            columns="data",
+            condition="evidence_id IN (SELECT evidence_id FROM alert_evidence WHERE alert_id = ?)",
+            params=(alert_id,),
+            order_by="evidence_time DESC",
+            limit=100,
+        )
+        return [json.loads(row[0]) for row in (evidence_rows or [])]
 
     def add_alert(self, alert: Alert) -> None:
         """

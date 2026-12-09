@@ -610,6 +610,9 @@ class DBManager:
     def get_peer_trust(self, *args, **kwargs):
         return self.rdb.get_peer_trust(*args, **kwargs)
 
+    def clear_peer_trust(self, *args, **kwargs):
+        return self.rdb.clear_peer_trust(*args, **kwargs)
+
     def get_dns_resolution(self, *args, **kwargs):
         return self.rdb.get_dns_resolution(*args, **kwargs)
 
@@ -933,18 +936,76 @@ class DBManager:
 
         interface: str | None = self._get_evidence_interface(evidence)
         setattr(evidence, "interface", interface)
+        if self.trust_db and not self._is_evidence_from_p2p(evidence):
+            self._add_detection_provenance(evidence, interface)
         evidence_set = self.rdb.set_evidence(evidence, notify=False)
         if evidence_set:
             self.sqlite.add_evidence(evidence)
             self.rdb.publish_evidence_added(evidence)
             # an evidence is generated for this profile
             # update the threat level of this profile
-            self.update_threat_level(
-                str(evidence.attacker.profile),
-                str(evidence.threat_level),
-                evidence.confidence,
-            )
+            # except when the evidence is what a peer told us, we only want
+            # the things slips saw itself to change the threat level.
+            if not self._is_evidence_from_p2p(evidence):
+                self.update_threat_level(
+                    str(evidence.attacker.profile),
+                    str(evidence.threat_level),
+                    evidence.confidence,
+                )
         return evidence_set
+
+    @staticmethod
+    def _is_evidence_from_p2p(evidence: Evidence) -> bool:
+        """
+        True if the evidence is based on what other peers reported, not on
+        something slips detected itself.
+        """
+        return evidence.evidence_type in {
+            EvidenceType.P2P_REPORT,
+            EvidenceType.MALICIOUS_IP_FROM_P2P_NETWORK,
+        }
+
+    def _add_detection_provenance(
+        self, evidence: Evidence, interface: str | None
+    ) -> None:
+        """
+        Fills evidence.detection_provenance. it describes the detection
+        (evidence type, module, slips version, ...) plus the id of the
+        network the evidence was seen in and the unix timestamp of the
+        evidence. the p2p module sends it to other peers with its reports.
+        It is left empty for the evidence that slips doesn't share with
+        peers.
+        """
+        from modules.p2p_trust.trust.detector_info_builder import (
+            build_detector_info,
+        )
+        from slips_files.core.database.sqlite_db.host_profiles import (
+            HostProfileStore,
+        )
+
+        detection_provenance = build_detector_info(
+            utils.to_dict(evidence), utils.get_slips_version()
+        )
+        if not detection_provenance:
+            return
+
+        network_state = (
+            self.rdb.get_network_state(interface) if interface else {}
+        )
+        evidence_ts = utils.convert_ts_format(
+            evidence.timestamp, "unixtimestamp"
+        )
+        network_state = self.sqlite.get_network_state_at_evidence_time(
+            network_state, evidence_ts, evidence.uid
+        )
+        # used when the gateway of the network is unknown
+        run_name = f"{self.output_dir}:{self.main_pid}"
+        detection_provenance["network_id"] = HostProfileStore.build_network_id(
+            network_state if isinstance(network_state, dict) else {},
+            run_name,
+        )
+        detection_provenance["observed_at"] = evidence_ts
+        evidence.detection_provenance = detection_provenance
 
     def set_alert(
         self, alert: Alert, evidence_causing_the_alert: Dict[str, Evidence]
@@ -959,7 +1020,14 @@ class DBManager:
         # when an alert is generated , we should set the threat level of the
         # attacker's profile to 1(critical) and confidence 1
         # so that it gets reported to other peers with these numbers
-        self.update_threat_level(str(alert.profile), "critical", 1)
+        # we don't do that if any of the evidence came from other peers,
+        # so that we don't report back to the network what it told us.
+        is_any_evidence_from_p2p = any(
+            self._is_evidence_from_p2p(evidence)
+            for evidence in evidence_causing_the_alert.values()
+        )
+        if not is_any_evidence_from_p2p:
+            self.update_threat_level(str(alert.profile), "critical", 1)
 
         for evidence_id in evidence_causing_the_alert.keys():
             uids: List[str] = self.rdb.get_flows_causing_evidence(evidence_id)
@@ -974,6 +1042,9 @@ class DBManager:
 
     def get_evidence_number(self, *args, **kwargs):
         return self.rdb.get_evidence_number(*args, **kwargs)
+
+    def get_evidence_of_alert(self, *args: Any, **kwargs: Any) -> list[dict]:
+        return self.sqlite.get_evidence_of_alert(*args, **kwargs)
 
     def mark_evidence_as_processed(self, *args, **kwargs):
         return self.rdb.mark_evidence_as_processed(*args, **kwargs)
@@ -1016,15 +1087,23 @@ class DBManager:
     ):
         """updates the threat level and confidence of an ip in redis and
         trust db for other peers to use it"""
-        if self.trust_db:
+        result = self.rdb.update_threat_level(
+            profileid, threat_level, confidence
+        )
+        if self.trust_db and threat_level != "info":
             ip = profileid.split("_")[-1]
-            float_threat_level = utils.threat_levels[threat_level]
+            # rdb.update_threat_level() above stored the max threat level
+            # of this profile as the score of the ip, give the trust db the
+            # same number
+            stored_score = self.rdb.get_ip_info(ip, "score")
+            try:
+                float_threat_level = float(stored_score)
+            except (TypeError, ValueError):
+                float_threat_level = utils.threat_levels[threat_level]
             self.trust_db.insert_slips_score(
                 ip, float_threat_level, confidence
             )
-        return self.rdb.update_threat_level(
-            profileid, threat_level, confidence
-        )
+        return result
 
     def set_loaded_ti_files(self, *args, **kwargs):
         return self.rdb.set_loaded_ti_files(*args, **kwargs)
@@ -1509,6 +1588,11 @@ class DBManager:
     def init_host_profile_store(self, *args, **kwargs):
         return self._get_host_profile_store(*args, **kwargs)
 
+    def get_network_of_observation(self, *args, **kwargs):
+        return self._get_host_profile_store().get_network_of_observation(
+            *args, **kwargs
+        )
+
     def save_host_identity_from_flows(self, *args, **kwargs):
         return self._get_host_profile_store().save_host_identity_from_flows(
             *args, **kwargs
@@ -1741,6 +1825,12 @@ class DBManager:
 
     def get_authenticated_p2p_connections(self, *args, **kwargs):
         return self.rdb.get_authenticated_p2p_connections(*args, **kwargs)
+
+    def clear_authenticated_p2p_connections(self, *args, **kwargs):
+        return self.rdb.clear_authenticated_p2p_connections(*args, **kwargs)
+
+    def refresh_authenticated_p2p_connections(self, *args, **kwargs):
+        return self.rdb.refresh_authenticated_p2p_connections(*args, **kwargs)
 
     def del_stale_p2p_connections(self, *args, **kwargs):
         return self.rdb.del_stale_p2p_connections(*args, **kwargs)

@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
 
+import json
 import os
+from pathlib import Path
 import stat
 from unittest.mock import Mock, patch
 
@@ -10,6 +12,7 @@ import yaml
 
 from modules.iris.iris import Iris
 from slips_files.common.ips import IPV4_LOCALHOST
+from tests.module_factory import ModuleFactory
 
 
 def create_iris(tmp_path) -> Iris:
@@ -149,10 +152,82 @@ def test_pre_main_starts_iris_with_runtime_config(tmp_path):
         "config/iris_config.yaml", 6379
     )
     command = mock_popen.call_args.args[0]
-    exe_dir = os.path.dirname(command[0])
     assert command[1] == "--conf"
-    assert os.path.normpath(os.path.join(exe_dir, command[2])) == (
-        os.path.normpath(runtime_conf)
-    )
+    assert (
+        Path(mock_popen.call_args.kwargs["cwd"]) / command[2]
+    ).resolve() == (Path(runtime_conf))
     assert not iris.stopFlag
     iris.log_file.close()
+
+
+@pytest.mark.parametrize(
+    "version,msg_type,is_accepted",
+    [
+        (1, "nl2tl_alert", True),
+        (2, "nl2tl_alert", False),
+        (1, "tl2nl_alert", False),
+        ("1.1.23", "nl2tl_alert", False),
+    ],
+)
+def test_iris_internal_msg_is_accepted_only_from_iris_protocol_v1(
+    version: object, msg_type: str, is_accepted: bool
+) -> None:
+    """Only nl2tl msgs with iris protocol version 1 are accepted."""
+    iris = ModuleFactory().create_iris_obj()
+    message = {
+        "channel": "iris_internal",
+        "data": json.dumps({"version": version, "type": msg_type}),
+    }
+    assert (
+        iris.is_msg_version_compatible(message, "iris_internal") is is_accepted
+    )
+
+
+def test_translator_swaps_version_for_iris_and_forwards_replies() -> None:
+    """Msgs to iris get version 1, replies go to fides unchanged."""
+    iris = ModuleFactory().create_iris_obj()
+    outgoing = {
+        "version": iris.slips_version,
+        "type": "tl2nl_alert",
+        "data": {"payload": "synthetic-test"},
+    }
+    incoming = {
+        "version": 1,
+        "type": "nl2tl_alert",
+        "data": {"payload": "synthetic-reply"},
+    }
+    iris.get_msg = Mock(
+        side_effect=[
+            {"data": json.dumps(outgoing)},
+            {"data": json.dumps(incoming)},
+        ]
+    )
+    iris._simplex_duplex_translator()
+    calls = iris.db.publish.call_args_list
+    assert calls[0].args[0] == "iris_internal"
+    assert json.loads(calls[0].args[1]) == {**outgoing, "version": 1}
+    assert calls[0].kwargs == {"add_version": False}
+    assert calls[1].args == ("network2fides", json.dumps(incoming))
+
+
+def test_pre_main_runs_custom_iris_binary_from_module_dir() -> None:
+    """Paths of a custom binary and its config are relative to modules/iris."""
+    iris = ModuleFactory().create_iris_obj()
+    iris._iris_configurator = Mock(return_value="output/iris_config.yaml")
+    iris.get_module_specific_output_path = Mock(return_value="iris_logs.txt")
+    with (
+        patch("modules.iris.iris.ConfigParser") as parser,
+        patch("modules.iris.iris.subprocess.Popen") as popen,
+        patch("builtins.open"),
+    ):
+        parser.return_value.read_configuration.return_value = "output/bin/iris"
+        parser.return_value.get_iris_config_location.return_value = (
+            "config/iris_config.yaml"
+        )
+        iris.pre_main()
+    assert popen.call_args.args[0] == [
+        "../../output/bin/iris",
+        "--conf",
+        "../../output/iris_config.yaml",
+    ]
+    assert popen.call_args.kwargs["cwd"] == Path("modules/iris")

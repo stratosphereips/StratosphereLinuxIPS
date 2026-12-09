@@ -101,7 +101,7 @@ This detection will ignore certain IP addresses for which a connection without D
   - This also works when Zeek did not label the connection as DNS.
   - Slips waits 15 seconds and checks again, in case the answer is processed late.
   - An answering server counts only within 24 hours of the connection, on the same interface.
-  - Slips remembers up to 4096 answering servers.
+  - Slips remembers up to 200 answering servers.
   - Queries without an answer, and `SERVFAIL` or `REFUSED` answers, do not count.
   - This only affects `CONNECTION_WITHOUT_DNS`. Other DNS and threat intelligence checks still run.
 

@@ -27,6 +27,86 @@ def db(tmp_path):
     return SQLiteDB(logger, str(tmp_path), 12345)
 
 
+@pytest.mark.parametrize(
+    "stored_flow", ["matching", "wrong-mac", "older", "missing", "malformed"]
+)
+def test_evidence_near_a_network_change_is_matched_by_its_first_flow(
+    tmp_path: Path, stored_flow: str
+) -> None:
+    """
+    The new network is used only if the first flow of the evidence has its
+    IPs and MACs. any other flow keeps the network of the evidence time.
+    """
+    factory = ModuleFactory()
+    database = SQLiteDB(factory.logger, str(tmp_path), 12345)
+    home = {
+        "changed_at": 1793385000,
+        "local_network": "192.168.1.0/24",
+        "gateway_mac": "d8:58:d7:1:ff:e1",
+    }
+    hotspot = {
+        "changed_at": 1793385863.053489,
+        "local_network": "172.20.10.0/28",
+        "host_ip": "172.20.10.2",
+        "mac": "12:5b:07:66:c0:22",
+        "gateway_ip": "172.20.10.1",
+        "gateway_mac": "ce:3f:36:4b:ad:64",
+    }
+    network_state = dict(
+        home, changed_at=1793385953.500989, history=[home, hotspot]
+    )
+    evidence_ts = 1793385861.47659
+    flow = {
+        "starttime": (
+            evidence_ts if stored_flow != "older" else evidence_ts - 60
+        ),
+        "saddr": "172.20.10.1",
+        "daddr": "172.20.10.2",
+        "smac": "ce:3f:36:4b:ad:64" if stored_flow != "wrong-mac" else "",
+        "dmac": "12:5b:07:66:c0:22" if stored_flow != "wrong-mac" else "",
+    }
+    if stored_flow != "missing":
+        flow_json = json.dumps(flow) if stored_flow != "malformed" else "{"
+        database.execute(
+            "INSERT INTO flows(uid,flow) VALUES (?,?)",
+            ("roaming", flow_json),
+        )
+    with patch.object(
+        database, "get_flow", wraps=database.get_flow
+    ) as get_flow:
+        used_network = database.get_network_state_at_evidence_time(
+            network_state, evidence_ts, ["roaming", "unread"]
+        )
+        assert used_network is (
+            hotspot if stored_flow == "matching" else home
+        )
+        get_flow.assert_called_once_with("roaming")
+    database.close()
+
+
+@pytest.mark.parametrize(
+    "evidence_ts, uids", [(1793385900, ["unread"]), (1793385861.47659, [])]
+)
+def test_no_flow_is_read_for_evidence_far_from_a_change_or_without_uids(
+    tmp_path: Path,
+    evidence_ts: float,
+    uids: list[str],
+) -> None:
+    """The flows db is only read when the network changed near the evidence."""
+    factory = ModuleFactory()
+    database = SQLiteDB(factory.logger, str(tmp_path), 12345)
+    network_state = {
+        "changed_at": 1793385863.053489,
+        "local_network": "172.20.10.0/28",
+    }
+    with patch.object(database, "get_flow") as get_flow:
+        used_network = database.get_network_state_at_evidence_time(
+            network_state, evidence_ts, uids
+        )
+        is_after_change = evidence_ts > network_state["changed_at"]
+        assert used_network is (network_state if is_after_change else None)
+        get_flow.assert_not_called()
+    database.close()
 
 
 @pytest.mark.parametrize("table", ["flows", "altflows"])

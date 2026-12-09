@@ -7,6 +7,7 @@ from modules.fides.model.threat_intelligence import (
     SlipsThreatIntelligence,
 )
 from modules.fides.persistence.fides_sqlite_db import FidesSQLiteDB
+from modules.fides.persistence.trust_db import SlipsTrustDatabase
 
 from modules.fides.model.recommendation_history import (
     RecommendationHistoryRecord,
@@ -230,6 +231,68 @@ def test_get_peers_by_minimal_recommendation_trust(db):
     # Assert that only the appropriate peer is returned
     assert len(peers) == 1
     assert peers[0].id == "peer2"
+
+
+@pytest.mark.parametrize(
+    "threshold, expected_ids",
+    [(0.0, ["peer1", "peer2"]), (0.8, ["peer2"]), (0.9, [])],
+)
+def test_get_peers_by_minimal_service_trust(
+    db: FidesSQLiteDB, threshold: float, expected_ids: list[str]
+) -> None:
+    """Only peers with service trust >= the threshold are returned."""
+    peers = [
+        PeerTrustData(
+            info=PeerInfo(id=peer_id, organisations=["org"], ip=ip),
+            has_fixed_trust=False,
+            service_trust=service_trust,
+            reputation=0.5,
+            recommendation_trust=0.5,
+            competence_belief=0.5,
+            integrity_belief=0.5,
+            initial_reputation_provided_by_count=1,
+            service_history=[],
+            recommendation_history=[],
+        )
+        for peer_id, service_trust, ip in [
+            ("peer1", 0.4, "10.0.0.1"),
+            ("peer2", 0.8, "10.0.0.2"),
+        ]
+    ]
+    for peer in peers:
+        db.store_peer_trust_data(peer)
+
+    trusted_peers = db.get_peers_by_minimal_service_trust(threshold)
+
+    assert [peer.id for peer in trusted_peers] == expected_ids
+    assert all(peer.organisations == ["org"] for peer in trusted_peers)
+
+
+def test_trusted_peers_come_from_connected_peers_when_any() -> None:
+    """With connected peers, sqlite is not asked for trusted peers."""
+    sqlite_db = MagicMock()
+    trust_db = SlipsTrustDatabase(MagicMock(), MagicMock(), sqlite_db)
+    peer = PeerInfo(id="peer1", organisations=[], ip="10.0.0.1")
+    trust_db.get_connected_peers = MagicMock(return_value=[peer])
+    trust_db.get_peer_trust_data = MagicMock(
+        return_value=MagicMock(service_trust=0.8)
+    )
+
+    assert trust_db.get_peers_with_geq_service_trust(0.8) == [peer]
+    assert trust_db.get_peers_with_geq_service_trust(0.9) == []
+    sqlite_db.get_peers_by_minimal_service_trust.assert_not_called()
+
+
+def test_trusted_peers_come_from_sqlite_when_no_peer_is_connected() -> None:
+    """Without connected peers, the peers stored in sqlite are used."""
+    sqlite_db = MagicMock()
+    trust_db = SlipsTrustDatabase(MagicMock(), MagicMock(), sqlite_db)
+    peer = PeerInfo(id="peer1", organisations=[], ip="10.0.0.1")
+    trust_db.get_connected_peers = MagicMock(return_value=[])
+    sqlite_db.get_peers_by_minimal_service_trust.return_value = [peer]
+
+    assert trust_db.get_peers_with_geq_service_trust(0.8) == [peer]
+    sqlite_db.get_peers_by_minimal_service_trust.assert_called_once_with(0.8)
 
 
 def test_get_nonexistent_peer_trust_data(db):

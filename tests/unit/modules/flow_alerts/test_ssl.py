@@ -63,67 +63,26 @@ def test_cn_recognizes_cached_twitter_network(
 
 
 @pytest.mark.parametrize(
-    "subject,domain,known_ip,have_data,expected",
+    "subject,domain,known_ip,known_domain,have_data,expected",
     [
-        ("CN=mem.gfx.ms,O=Microsoft Corporation", "mem.gfx.ms", False, True, False),
-        ("CN=mem.gfx.ms,O=Microsoft Corporation", "MEM.GFX.MS.", False, True, False),
-        (
-            "CN=assets.onestore.ms,O=Microsoft Corporation",
-            "assets.onestore.ms",
-            False,
-            True,
-            False,
-        ),
-        (
-            "CN=other.example,O=Microsoft Corporation",
-            "other.example",
-            False,
-            True,
-            True,
-        ),
-        (
-            "CN=gfx.ms.evil.example,O=Microsoft Corporation",
-            "gfx.ms.evil.example",
-            False,
-            True,
-            True,
-        ),
-        ("CN=notgfx.ms,O=Microsoft Corporation", "notgfx.ms", False, True, True),
-        (
-            "CN=other.example,O=Microsoft Corporation",
-            "other.example",
-            True,
-            True,
-            False,
-        ),
-        (
-            "CN=other.example,O=Microsoft Corporation",
-            "other.example",
-            False,
-            False,
-            False,
-        ),
-        ("CN=other.example,O=Microsoft Corporation", "", False, True, False),
-        ("", "other.example", False, True, False),
-        (
-            "CN=microsoft.evil.example,O=Unrelated Company",
-            "other.example",
-            False,
-            True,
-            False,
-        ),
-        ("CN=other.example,O=NotMicrosoftCompany", "other.example", False, True, False),
-        (
-            r"CN=other.example,O=Company\, OU=Microsoft",
-            "other.example",
-            False,
-            True,
-            False,
-        ),
+        ("CN=mem.gfx.ms,O=Microsoft Corporation", "mem.gfx.ms", False, True, True, False),
+        ("CN=other.example,O=Microsoft Corporation", "other.example", False, False, True, True),
+        ("CN=other.example,O=Microsoft Corporation", "other.example", True, False, True, False),
+        ("CN=other.example,O=Microsoft Corporation", "other.example", False, False, False, False),
+        ("CN=other.example,O=Microsoft Corporation", "", False, False, True, False),
+        ("", "other.example", False, False, True, False),
+        ("CN=microsoft.evil.example,O=Unrelated Company", "other.example", False, False, True, False),
+        ("CN=other.example,O=NotMicrosoftCompany", "other.example", False, False, True, False),
+        (r"CN=other.example,O=Company\, OU=Microsoft", "other.example", False, False, True, False),
     ],
 )
 def test_provider_claim_requires_unrelated_server(
-    subject: str, domain: str, known_ip: bool, have_data: bool, expected: bool
+    subject: str,
+    domain: str,
+    known_ip: bool,
+    known_domain: bool,
+    have_data: bool,
+    expected: bool,
 ) -> None:
     """
     we only report a certificate naming a company when we know that
@@ -134,15 +93,15 @@ def test_provider_claim_requires_unrelated_server(
         subject: the certificate subject.
         domain: the TLS server name.
         known_ip: the server IP belongs to the company.
+        known_domain: the server name belongs to the company.
         have_data: we have the domains of the company.
         expected: an evidence should be set.
     """
     ssl = ModuleFactory().create_ssl_analyzer_obj()
     ssl.whitelist.org_analyzer.is_ip_in_org = Mock(return_value=known_ip)
-    ssl.whitelist.org_analyzer.is_domain_in_org = Mock(return_value=False)
+    ssl.whitelist.org_analyzer.is_domain_in_org = Mock(return_value=known_domain)
+    ssl.db.get_org_info = Mock(return_value=["gfx.ms"] if have_data else [])
     ssl.set_evidence.set_tls_provider_impersonation_evidence = Mock()
-    if not have_data:
-        ssl.provider_domains.clear()
     flow = SimpleNamespace(subject=subject, server_name=domain, daddr="192.0.2.77")
     result = ssl.detect_tls_provider_impersonation("timewindow1", flow)
     assert result is expected

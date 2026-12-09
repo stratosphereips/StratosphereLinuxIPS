@@ -24,6 +24,7 @@ from slips_files.core.helpers.whitelist.blocking_whitelist import (
 from slips_files.core.structures.alerts import Alert
 from slips_files.core.structures.evidence import (
     Evidence,
+    EvidenceType,
     ThreatLevel,
     TimeWindow,
     dict_to_evidence,
@@ -462,10 +463,26 @@ class EvidenceHandlerWorker(IModule):
         )
         self.notify.show_popup(alert_description)
 
+    @staticmethod
+    def _is_info_or_p2p_report(evidence: Evidence) -> bool:
+        """
+        True for the evidence that should not add to the accumulated threat
+        level or cause an alert: the ones with info threat level and the
+        reports received from other peers.
+        """
+        return (
+            evidence.threat_level == ThreatLevel.INFO
+            or evidence.evidence_type == EvidenceType.P2P_REPORT
+        )
+
     def get_accumulated_threat_level(
         self, profileid, twid, evidence: Evidence
     ) -> float:
-        if evidence.threat_level == ThreatLevel.INFO:
+        # a report from a peer is stored as evidence so the user can see
+        # it, but it never adds to the threat level. only the
+        # MALICIOUS_IP_FROM_P2P_NETWORK evidence that the p2p module sets
+        # for the same ip can cause alerts.
+        if self._is_info_or_p2p_report(evidence):
             return self.db.get_accumulated_threat_level(profileid, twid)
 
         if self.db.is_evidence_in_past_alert(
@@ -705,7 +722,8 @@ class EvidenceHandlerWorker(IModule):
         # Informational evidence has no threat contribution and therefore
         # cannot be the event that triggers an alert. It remains processed and
         # may still be correlated with a later, score-contributing alert.
-        if evidence.threat_level == ThreatLevel.INFO:
+        # same for the reports received from peers.
+        if self._is_info_or_p2p_report(evidence):
             return
 
         if self.is_running_non_stop:

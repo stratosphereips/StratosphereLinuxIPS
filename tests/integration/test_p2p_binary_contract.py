@@ -58,7 +58,10 @@ def test_python_pigeon_arguments_are_accepted_by_go_binary(tmp_path) -> None:
     trust._rebuild_pigeon_binary_after_slips_update = lambda: True
     trust.print = lambda *args, **kwargs: None
 
-    with patch("modules.p2p_trust.p2p_trust.subprocess.Popen") as popen:
+    with (
+        patch.object(trust, "_does_pigeon_support_flag", return_value=True),
+        patch("modules.p2p_trust.p2p_trust.subprocess.Popen") as popen,
+    ):
         trust._start_pigeon()
 
     command = list(popen.call_args.args[0]) + ["-help"]
