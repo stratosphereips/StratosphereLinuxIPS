@@ -57,6 +57,8 @@ if __name__ == "__main__":
 
     from managers.process_manager.saved_run_viewer import handle_view_command
 
+    # --view only shows the web interface of a saved run, so it is handled
+    # here, before the rest of slips starts
     status = handle_view_command(sys.argv[1:])
     if status is not None:
         sys.exit(status)
