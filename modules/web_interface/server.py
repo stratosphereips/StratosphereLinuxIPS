@@ -3936,11 +3936,12 @@ class RunDataReader:
     @staticmethod
     def _check_review_status(
         entity: str, payload: Dict[str, Any], note: str
-    ) -> tuple[Any, Any]:
+    ) -> tuple[str, str]:
         """
         Checks the status and the verdict of a "review" request.
         Raises a ValueError with a message for the user if one of them
-        is unknown, or if an alert is resolved without a note.
+        is unknown or not a string, or if an alert is resolved without
+        a note.
 
         Parameters:
             entity: "alert" or "evidence".
@@ -3957,12 +3958,16 @@ class RunDataReader:
         if entity == "alert":
             # an alert can be reviewed without a verdict yet
             verdict = payload.get("verdict", "")
+            # the browser can send any json type here. a list or a dict
+            # can't be looked up in a set, so check the type first
+            if not isinstance(verdict, str):
+                raise ValueError("Unknown alert verdict")
             if verdict != "" and verdict not in REVIEW_VERDICTS:
                 raise ValueError("Unknown alert verdict")
             allowed_statuses = ALERT_REVIEW_STATUSES
         else:
             allowed_statuses = EVIDENCE_REVIEW_STATUSES
-        if status not in allowed_statuses:
+        if not isinstance(status, str) or status not in allowed_statuses:
             raise ValueError("Unknown review status")
         if entity == "alert" and status == "resolved" and not note:
             raise ValueError("Add a note before resolving an alert")
@@ -3971,11 +3976,11 @@ class RunDataReader:
     @staticmethod
     def _check_deletion_depth(
         entity: str, payload: Dict[str, Any], note: str
-    ) -> Any:
+    ) -> str:
         """
         Checks how much a "delete" request wants to delete.
         Raises a ValueError with a message for the user if the depth is
-        unknown or no reason was given for deleting.
+        unknown or not a string, or no reason was given for deleting.
 
         Parameters:
             entity: "alert" or "evidence".
@@ -3992,7 +3997,7 @@ class RunDataReader:
             allowed_depths = {"alert", "evidence", "flows"}
         else:
             allowed_depths = {"evidence", "flows"}
-        if depth not in allowed_depths:
+        if not isinstance(depth, str) or depth not in allowed_depths:
             raise ValueError("Unknown deletion depth")
         if not note:
             raise ValueError("Add a reason before deleting")

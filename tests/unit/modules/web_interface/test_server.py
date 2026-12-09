@@ -1166,6 +1166,29 @@ def test_flow_export_endpoint_downloads_tab_separated_flows() -> None:
         server_thread.join(timeout=10)
 
 
+@pytest.mark.parametrize(
+    "entity, request_fields, expected_error",
+    [
+        ("alert", {"action": "review", "status": ["resolved"]}, "Unknown review status"),
+        ("evidence", {"action": "review", "status": {"a": 1}}, "Unknown review status"),
+        ("alert", {"action": "review", "status": "active", "verdict": ["false_positive"]}, "Unknown alert verdict"),
+        ("alert", {"action": "review", "status": "active", "verdict": {}}, "Unknown alert verdict"),
+        ("alert", {"action": "delete", "depth": ["flows"]}, "Unknown deletion depth"),
+        ("evidence", {"action": "delete", "depth": {}}, "Unknown deletion depth"),
+    ],
+)
+def test_review_request_with_list_or_dict_value_is_rejected(
+    entity: str, request_fields: dict, expected_error: str
+) -> None:
+    """A list or a dict in the status, verdict or depth of a review request is
+    answered with an error message. It used to raise a TypeError that the web
+    server does not catch, so the browser got no answer at all."""
+    _module_factory = ModuleFactory()
+    reader = RunDataReader.__new__(RunDataReader)
+    with pytest.raises(ValueError, match=expected_error):
+        reader.save_review_action(entity, {"id": "record-1", "note": "checked", **request_fields})
+
+
 def test_resolving_alert_requires_note_and_alert_can_be_reopened(tmp_path: Path) -> None:
     """An alert can't be resolved without a note. Once resolved it is no longer
     counted as open, and reopening it saves the new status and note."""
