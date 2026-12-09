@@ -164,9 +164,12 @@ def find_host_profiles_db_of_saved_run(
     saved run, so the page shows the hosts as that run knew them.
 
     Looks in this order:
-        1. <output folder>/permanent/host_profiles/hosts.sqlite
+        1. <output folder>/host_profiles/hosts.sqlite. slips writes it
+           there when the run was on a pcap or a file.
         2. host_profiles/hosts.sqlite in the permanent_dir of the first
-           slips.yaml copy saved in <output folder>/metadata/
+           slips.yaml copy saved in <output folder>/metadata/. slips
+           writes it there when the run was non stop (an interface or a
+           growing zeek dir).
         3. default_hosts_db
 
     Parameters:
@@ -177,8 +180,12 @@ def find_host_profiles_db_of_saved_run(
     Returns:
         Path of the hosts.sqlite that the viewer should read.
     """
-    hosts_db_in_output_dir = (
-        output_dir / "permanent" / "host_profiles" / "hosts.sqlite"
+    from slips_files.core.database.sqlite_db.host_profiles import (
+        build_host_profiles_db_path,
+    )
+
+    hosts_db_in_output_dir = build_host_profiles_db_path(
+        is_running_non_stop=False, permanent_dir="", output_dir=output_dir
     )
     if hosts_db_in_output_dir.is_file():
         return str(hosts_db_in_output_dir)
@@ -191,8 +198,10 @@ def find_host_profiles_db_of_saved_run(
             "permanent_dir"
         )
         if permanent_dir:
-            hosts_db_in_permanent_dir = (
-                Path(permanent_dir) / "host_profiles" / "hosts.sqlite"
+            hosts_db_in_permanent_dir = build_host_profiles_db_path(
+                is_running_non_stop=True,
+                permanent_dir=permanent_dir,
+                output_dir=output_dir,
             )
             if hosts_db_in_permanent_dir.is_file():
                 return os.path.relpath(hosts_db_in_permanent_dir)
@@ -622,8 +631,13 @@ def _get_default_hosts_db(conf: "ConfigParser") -> str:
 
     Returns:
         Path of the host profiles db in the permanent_dir of the config.
+        This is where slips keeps it when running non stop.
     """
-    return str(Path(conf.permanent_dir()) / "host_profiles" / "hosts.sqlite")
+    from slips_files.core.database.sqlite_db.host_profiles import (
+        HOST_PROFILES_DB_SUBPATH,
+    )
+
+    return str(Path(conf.permanent_dir()) / HOST_PROFILES_DB_SUBPATH)
 
 
 @contextlib.contextmanager

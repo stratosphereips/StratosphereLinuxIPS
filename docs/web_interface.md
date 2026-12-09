@@ -485,9 +485,15 @@ Naming a network:
 
 ## Permanent host profiles
 
-Slips saves what it learns about each host in `host_profiles/hosts.sqlite` inside `parameters.permanent_dir` (`permanent/` by default).
+Slips saves what it learns about each host in `hosts.sqlite`. Where the file is depends on what Slips is analyzing:
 
-- This database is kept between runs and output directories, and after Redis forgets a host.
+| Slips is running on | Path of the database | Kept for the next run |
+| --- | --- | --- |
+| An interface or a growing Zeek directory | `permanent/host_profiles/hosts.sqlite` (inside `parameters.permanent_dir`) | Yes |
+| A PCAP or any other file | `<output>/host_profiles/hosts.sqlite` | No, it belongs to that run only |
+
+- The web interface and `--view` read the same file that Slips writes.
+- On an interface, this database is kept between runs and output directories, and after Redis forgets a host.
 - The `ip_info` module fills it in the background, also when the web interface is off.
 - Only the owner can read its directory, because the saved URLs can hold private information.
 - The names in console alerts and summaries come from the same database.
@@ -1336,7 +1342,7 @@ The Identity card:
   - The review marks are Unmarked, To analyze, Under review and Reviewed.
   - You can save up to ten labels, a name and a note. They are saved together.
 - The list of hosts has Review and Labels columns that can be sorted, and a filter for the review mark. Both columns are in the CSV export.
-- Marks, labels, names and notes are saved in `permanent/host_profiles/hosts.sqlite` and are kept in later runs.
+- Marks, labels, names and notes are saved in the host profiles database (see [Permanent host profiles](#permanent-host-profiles)). On an interface they are kept in later runs. On a PCAP or a file they stay with that run.
 - When the MAC of the device is known, they follow that MAC to its other IPv4 and IPv6 addresses and to other networks. The editor shows the MAC.
   - Using the same IP with another MAC does not move the name.
   - When no MAC is known, a device mDNS hostname such as `cherry.local` can carry the name and the note, but only when mDNS answers show that this hostname owns both addresses.

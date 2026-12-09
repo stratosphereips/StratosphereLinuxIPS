@@ -97,22 +97,24 @@ def test_viewer_reads_the_hosts_db_that_belongs_to_the_saved_run(
 ) -> None:
     """
     The viewer shows the host names as the saved run knew them: it reads
-    the hosts db inside the output folder, or the one in the permanent_dir
-    of the config saved with the run. Only when the run has none it reads
-    the hosts db of the current config.
+    the hosts db inside the output folder (a pcap or file run), or the one
+    in the permanent_dir of the config saved with the run (a non stop run).
+    Only when the run has none it reads the hosts db of the current config.
 
     Parameters:
-        location: where the hosts db of the run is. "local" is inside the
-            output folder, "snapshot" is the permanent_dir of the saved
-            slips.yaml, "fallback" means the run has none.
+        location: where the hosts db of the run is. "local" is
+            <output>/host_profiles/hosts.sqlite, "snapshot" is the
+            permanent_dir of the saved slips.yaml, "fallback" means the
+            run has none.
     """
     _factory = ModuleFactory()
     output = tmp_path / "saved"
     fallback = str(tmp_path / "shared" / "hosts.sqlite")
     expected = fallback
     if location != "fallback":
-        permanent = output / "permanent" if location == "local" else tmp_path / "custom"
-        hosts = permanent / "host_profiles" / "hosts.sqlite"
+        permanent = tmp_path / "custom"
+        hosts_root = output if location == "local" else permanent
+        hosts = hosts_root / "host_profiles" / "hosts.sqlite"
         hosts.parent.mkdir(parents=True)
         hosts.touch()
         expected = str(hosts) if location == "local" else os.path.relpath(hosts)

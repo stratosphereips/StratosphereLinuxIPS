@@ -37,7 +37,8 @@ MAX_IPS_PER_QUERY = 200
 MAX_IPS_PER_TRIAGE_QUERY = 300
 MAX_MDNS_BINDINGS_PER_FLOW = 64
 PUBLIC_NETWORK_ID = "public"
-# where the store lives inside the permanent directory
+# where the store lives inside the permanent dir or the output dir, see
+# build_host_profiles_db_path()
 HOST_PROFILES_DB_SUBPATH = Path("host_profiles") / "hosts.sqlite"
 
 TABLE_SCHEMAS = {
@@ -2409,6 +2410,34 @@ class HostProfileStore(ISQLite):
         return host_profiles
 
 
+def build_host_profiles_db_path(
+    is_running_non_stop: bool,
+    permanent_dir: str | Path,
+    output_dir: str | Path,
+) -> Path:
+    """
+    Returns the path of the hosts.sqlite of a run. slips, the web
+    interface and --view all have to get the path from here, otherwise
+    one of them writes a file that the others never read.
+
+    Parameters:
+        is_running_non_stop: True if slips is running on an interface or
+            a growing zeek dir. False for a pcap or any other file.
+        permanent_dir: parameters.permanent_dir of slips.yaml.
+        output_dir: the output dir of the run.
+
+    Returns:
+        <permanent_dir>/host_profiles/hosts.sqlite when running non stop,
+        so the hosts are still known in the next run.
+        <output_dir>/host_profiles/hosts.sqlite for a pcap or a file, so
+        the hosts of an old capture are not mixed with the hosts of the
+        live network.
+    """
+    if is_running_non_stop:
+        return Path(permanent_dir) / HOST_PROFILES_DB_SUBPATH
+    return Path(output_dir) / HOST_PROFILES_DB_SUBPATH
+
+
 # what the store function given to run_read_only_host_profiles_query() returns
 _ProfileResult = TypeVar("_ProfileResult")
 
@@ -2419,7 +2448,7 @@ class _ReadOnlyHostProfileStore(HostProfileStore):
     on a read-only sqlite connection that the caller opened, instead of
     opening, creating and locking the db like the real store does.
 
-    Path of the db (see DBManager._get_host_profile_store):
+    Path of the db (see build_host_profiles_db_path):
         - live traffic (interface or growing zeek dir):
           <permanent_dir>/host_profiles/hosts.sqlite
           permanent_dir is "permanent" by default in slips.yaml. it is kept

@@ -17460,10 +17460,9 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--redis-port", type=int, required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--permanent-dir", default="permanent")
-    parser.add_argument(
-        "--host-profiles-path",
-        default="permanent/host_profiles/hosts.sqlite",
-    )
+    # no default: the path depends on whether slips is running non stop,
+    # only the web interface module knows it
+    parser.add_argument("--host-profiles-path", required=True)
     return parser.parse_args()
 
 

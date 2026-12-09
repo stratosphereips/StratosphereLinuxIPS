@@ -52,6 +52,10 @@ def test_pre_main_starts_server_for_current_run() -> None:
     module.redis_port = 32768
     module.conf.web_interface_bind = "localhost"
     module.conf.permanent_dir.return_value = "custom_perm"
+    # for a pcap the db manager gives a path inside the output dir
+    module.db.get_host_profiles_db_path.return_value = Path(
+        "output/current_run/host_profiles/hosts.sqlite"
+    )
     module.args.interface = None
     module.args.access_point = None
     process = Mock(pid=1234)
@@ -87,7 +91,7 @@ def test_pre_main_starts_server_for_current_run() -> None:
     command = popen.call_args.args[0]
     assert command[command.index("--bind-address") + 1] == "127.0.0.1"
     assert command[command.index("--host-profiles-path") + 1] == (
-        "custom_perm/host_profiles/hosts.sqlite"
+        "output/current_run/host_profiles/hosts.sqlite"
     )
     assert command[-3:] == [
         "32768",

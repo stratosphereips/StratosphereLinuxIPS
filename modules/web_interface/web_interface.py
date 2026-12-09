@@ -23,9 +23,6 @@ from slips_files.common.slips_utils import utils
 from slips_files.core.database.redis_db.redis_auth import (
     try_connect_with_and_without_password,
 )
-from slips_files.core.database.sqlite_db.host_profiles import (
-    HOST_PROFILES_DB_SUBPATH,
-)
 
 
 class WebInterface(IModule):
@@ -50,14 +47,6 @@ class WebInterface(IModule):
         self.bound_address: Optional[str] = None
         self.bind_mode: str = "localhost"
 
-    def _get_host_profiles_db_path(self) -> Path:
-        """
-        Returns:
-            Path of the sqlite db of the host profiles (host names, notes,
-            ...) in the permanent dir.
-        """
-        return Path(self.conf.permanent_dir()) / HOST_PROFILES_DB_SUBPATH
-
     def _start_web_server(self, bind_address: str, port: int) -> None:
         """
         Starts the web server of this run as a separate process and stores
@@ -80,7 +69,7 @@ class WebInterface(IModule):
             "--permanent-dir",
             str(Path(self.conf.permanent_dir())),
             "--host-profiles-path",
-            str(self._get_host_profiles_db_path()),
+            str(self.db.get_host_profiles_db_path()),
             "--redis-port",
             str(self.redis_port),
             "--output-dir",
@@ -414,7 +403,7 @@ class WebInterface(IModule):
             history_path,
             redis_client,
             self.ppid,
-            host_profiles_path=self._get_host_profiles_db_path(),
+            host_profiles_path=self.db.get_host_profiles_db_path(),
         )
         # Publish live hosts before the HTTP server accepts requests. Detection
         # backfill runs separately so it cannot delay live host refreshes.

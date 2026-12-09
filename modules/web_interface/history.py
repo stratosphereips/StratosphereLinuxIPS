@@ -441,8 +441,10 @@ class HistoryCollector:
             redis_client: Current run Redis client.
             root_pid: Main Slips process identifier.
             host_profiles_path: the sqlite db with the saved names and MACs
-                of hosts. when not given it is
-                <permanent_dir>/host_profiles/hosts.sqlite.
+                of hosts. the web interface module gives the path it got
+                from db.get_host_profiles_db_path(). when not given it is
+                <permanent_dir>/host_profiles/hosts.sqlite, which is only
+                right when slips is running non stop.
         """
         self.output_dir = Path(output_dir)
         self.flows_path = self.output_dir / "databases" / "flows.sqlite"

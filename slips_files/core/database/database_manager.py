@@ -21,8 +21,8 @@ from slips_files.common.slips_utils import utils
 from slips_files.core.database.redis_db.database import RedisDB
 from slips_files.core.database.sqlite_db.database import SQLiteDB
 from slips_files.core.database.sqlite_db.host_profiles import (
-    HOST_PROFILES_DB_SUBPATH,
     HostProfileStore,
+    build_host_profiles_db_path,
 )
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.output_paths import (
@@ -1549,18 +1549,20 @@ class DBManager:
     def is_a_port_scanner(self, *args, **kwargs):
         return self.rdb.is_a_port_scanner(*args, **kwargs)
 
+    def get_host_profiles_db_path(self) -> Path:
+        # a file analysis keeps the identities it learns in its own
+        # output dir instead of the live permanent dir
+        return build_host_profiles_db_path(
+            self.is_running_non_stop(),
+            self.conf.permanent_dir(),
+            self.output_dir,
+        )
+
     def _get_host_profile_store(self) -> HostProfileStore:
         if self.host_profile_store is None:
-            # a file analysis keeps the identities it learns in its own
-            # output dir instead of the live permanent dir
-            store_root = (
-                Path(self.conf.permanent_dir())
-                if self.is_running_non_stop()
-                else Path(self.output_dir)
-            )
             self.host_profile_store = HostProfileStore(
                 self.logger,
-                store_root / HOST_PROFILES_DB_SUBPATH,
+                self.get_host_profiles_db_path(),
                 self.main_pid,
                 f"{self.output_dir}:{self.main_pid}",
                 self.rdb.get_network_state,
