@@ -39,23 +39,38 @@ def isolated_writer_locks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     )
 
 
-def test_existing_archive_preserves_new_ignore_flag(tmp_path: Path) -> None:
-    """Upgrade an existing archive before copying ignored evidence reviews.
-
-    Parameters:
-        tmp_path: Isolated run and archive files.
+def test_ignored_review_is_copied_to_an_archive_created_before_the_ignored_column(
+    tmp_path: Path,
+) -> None:
+    """
+    The web interface adds an "ignored" column to evidence_reviews. An
+    archive created before that gets the column when it is opened again, so
+    an ignored review is archived instead of being lost.
     """
     factory = ModuleFactory()
     db = SQLiteDB(factory.logger, str(tmp_path), 12345)
     history = DetectionHistory(db.conn, str(tmp_path))
-    filename = "detections-2033-05-0001.sqlite"
-    history._open_archive_db(filename).close()
-    db.execute("ALTER TABLE evidence_reviews ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0")
-    db.execute("INSERT INTO evidence_reviews VALUES ('kept','false_positive','checked',1,1)")
-    with history._open_archive_db(filename) as archive:
-        assert history._copy_row_to_archive(archive, "evidence_reviews", "evidence_id", "kept")
-        assert archive.execute("SELECT status,note,ignored FROM evidence_reviews WHERE evidence_id='kept'").fetchone() == (
-            "false_positive", "checked", 1)
+    archive_filename = "detections-2033-05-0001.sqlite"
+    # the archive is created while evidence_reviews has no "ignored" column
+    history._open_archive_db(archive_filename).close()
+    db.execute(
+        "ALTER TABLE evidence_reviews "
+        "ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0"
+    )
+    db.execute(
+        "INSERT INTO evidence_reviews "
+        "VALUES ('kept','false_positive','checked',1,1)"
+    )
+
+    with history._open_archive_db(archive_filename) as archive:
+        assert history._copy_row_to_archive(
+            archive, "evidence_reviews", "evidence_id", "kept"
+        )
+        archived_review = archive.execute(
+            "SELECT status,note,ignored FROM evidence_reviews "
+            "WHERE evidence_id='kept'"
+        ).fetchone()
+    assert archived_review == ("false_positive", "checked", 1)
     db.close()
 
 

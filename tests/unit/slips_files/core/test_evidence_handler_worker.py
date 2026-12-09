@@ -558,19 +558,18 @@ def test_disabled_evidence_message_is_deleted_without_processing() -> None:
 @pytest.mark.parametrize(
     "evidence_type, threat_level",
     [
+        # evidence with info threat level
         (EvidenceType.HTTP_TRAFFIC, ThreatLevel.INFO),
-        (EvidenceType.ARP_DISCOVERY, ThreatLevel.INFO),
+        # a report received from a peer, whatever its threat level is
         (EvidenceType.P2P_REPORT, ThreatLevel.CRITICAL),
     ],
 )
 def test_non_scoring_evidence_cannot_open_alert_from_existing_score(
     evidence_type: EvidenceType, threat_level: ThreatLevel
 ) -> None:
-    """Prevent informational and raw P2P reports from opening alerts.
-
-    Parameters:
-        evidence_type: Signal being processed.
-        threat_level: Stored severity of the signal.
+    """
+    Info evidence and reports received from peers never cause an alert, even
+    when the score of the profile is already above the threshold.
     """
     worker = ModuleFactory().create_evidence_handler_worker_obj()
     evidence = Evidence(

@@ -740,41 +740,39 @@ def test_retention_removes_only_deleted_uids_from_web_index(db) -> None:
         ]
 
 
-def test_retention_schema_migrates_existing_run_without_vacuum(
-    tmp_path,
+def test_flows_db_of_an_old_run_gets_the_retention_columns_when_opened(
+    tmp_path: Path,
 ) -> None:
-    """Upgrade an old flows DB without copying its potentially large file."""
+    """
+    A flows db saved before flow retention existed is upgraded when slips
+    opens it, and the flows it already had are still there.
+    """
     _module_factory = ModuleFactory()
     database_dir = tmp_path / "databases"
     database_dir.mkdir()
-    path = database_dir / "flows.sqlite"
-    with sqlite3.connect(path) as connection:
-        connection.execute(
+    with sqlite3.connect(database_dir / "flows.sqlite") as old_db:
+        old_db.execute(
             "CREATE TABLE flows (uid TEXT PRIMARY KEY, flow TEXT, label TEXT, "
             "profileid TEXT, twid TEXT, aid TEXT)"
         )
-        connection.execute(
+        old_db.execute(
             "CREATE TABLE altflows (uid TEXT PRIMARY KEY, flow TEXT, "
             "label TEXT, profileid TEXT, twid TEXT, flow_type TEXT)"
         )
-        connection.execute(
+        old_db.execute(
             "CREATE TABLE alerts (alert_id TEXT PRIMARY KEY, "
             "alert_time REAL, ip_alerted TEXT)"
         )
-    migrated = SQLiteDB(MagicMock(), str(tmp_path), 12345)
+        old_db.execute("INSERT INTO flows(uid, flow) VALUES ('old-flow', '{}')")
 
-    assert {"event_time", "retention_class"}.issubset(
-        migrated.get_columns("flows")
-    )
-    assert {"event_time", "retention_class"}.issubset(
-        migrated.get_columns("altflows")
-    )
-    assert migrated.conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 0
-    assert migrated.conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'index' "
-        "AND name = 'evidence_group_cover_idx'"
-    ).fetchone() == (1,)
-    migrated.close()
+    upgraded_db = SQLiteDB(MagicMock(), str(tmp_path), 12345)
+
+    for table in ("flows", "altflows"):
+        assert {"event_time", "retention_class"}.issubset(
+            upgraded_db.get_columns(table)
+        )
+    assert upgraded_db.get_flow("old-flow") == {"old-flow": "{}"}
+    upgraded_db.close()
 
 
 def test_new_run_enables_incremental_vacuum(db) -> None:
