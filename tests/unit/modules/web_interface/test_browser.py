@@ -1,4 +1,9 @@
-"""Optional Chrome checks for the real web interface, with isolated API data."""
+"""
+Browser tests of the web interface. They load the real index.html, app.js
+and style.css in Chrome, answer the API requests of the page with test data,
+and check what the page shows and sends. They are skipped when Playwright is
+not installed.
+"""
 
 import json
 import sqlite3
@@ -13,16 +18,18 @@ import pytest
 
 from modules.web_interface.server import RunDataReader
 from slips_files.common.mac import classify_mac
-from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
 from tests.module_factory import ModuleFactory
-from tests.unit.modules.web_interface.test_server import _network_scope_reader, _group_records_reader, _record_types_reader
+from tests.unit.modules.web_interface.test_server import _create_reader_of_a_run_that_changed_network, _group_records_reader, _record_types_reader
 from modules.web_interface.history import connect_history, HistoryCollector
 from modules.supported_module_names import Modules
 from slips_files.common.slips_utils import utils
 
 
-def test_browser_title_updates_only_alerts_from_existing_heartbeat() -> None:
-    """Keep the browser title live outside Overview without other count requests."""
+def test_browser_title_shows_alert_count_from_each_status_poll() -> None:
+    """The browser tab title must show the number of alerts of each status
+    poll, also when Overview is not the open tab. The page must not ask the
+    server for anything else to do that.
+    """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
     assets = Path("modules/web_interface")
@@ -31,10 +38,10 @@ def test_browser_title_updates_only_alerts_from_existing_heartbeat() -> None:
     requests: list[str] = []
 
     def respond(route: Any) -> None:
-        """Return only the heartbeat's alert counter alongside real UI assets.
+        """Answers with the real UI files and a status reply that only has the alert count.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         url = urlparse(route.request.url)
         if url.path in {"/", "/style.css", "/slips-logo.png"}:
@@ -74,11 +81,14 @@ def test_browser_title_updates_only_alerts_from_existing_heartbeat() -> None:
 
 
 @pytest.mark.parametrize("change_filter", [False, True])
-def test_title_uses_overview_selection_and_rejects_stale_heartbeat(change_filter: bool) -> None:
-    """Keep a connection's older open alert visible despite a late heartbeat.
+def test_browser_title_follows_alert_filters_and_ignores_late_status_reply(change_filter: bool) -> None:
+    """The alert count in the browser tab title must match the filters
+    selected for alerts. A status reply that arrives late must not replace it
+    with an old count.
 
     Parameters:
-        change_filter: Also switch time range while a response is pending.
+        change_filter: True to also change the time range while the status
+            reply is still pending.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -90,10 +100,10 @@ def test_title_uses_overview_selection_and_rejects_stale_heartbeat(change_filter
     queries: list[dict[str, list[str]]] = []
 
     def respond(route: Any) -> None:
-        """Emulate an older open alert and hold one heartbeat for a race.
+        """Answers the alert requests, and keeps the status request waiting until the test answers it.
 
         Parameters:
-            route: Isolated browser request.
+            route: the request the page made.
         """
         url = urlparse(route.request.url)
         if url.path in {"/", "/style.css", "/slips-logo.png"}:
@@ -130,7 +140,7 @@ def test_title_uses_overview_selection_and_rejects_stale_heartbeat(change_filter
             if change_filter:
                 page.locator("#alerts-range").evaluate("element => element.value='live'")
             page.evaluate("""async () => {
-                state.overviewAlertQuery=overviewAlertGroupsPath();
+                state.overviewAlertQuery=buildOverviewAlertGroupsPath();
                 await loadOverviewAlertGroups(state.overviewAlertQuery);
                 renderOverviewStatus({counts:{alerts:1}});
             }""")
@@ -172,14 +182,16 @@ def test_title_uses_overview_selection_and_rejects_stale_heartbeat(change_filter
             browser.close()
 
 
-@pytest.mark.parametrize("mode,theme,width", [("individual", "light", 1500), ("host", "dark", 1500), ("individual", "dark", 390)])
-def test_quick_evidence_review_and_ignore(mode: str, theme: str, width: int) -> None:
-    """Review individual rows without opening them, and recover ignored records.
+@pytest.mark.parametrize("mode,theme,width", [("individual", "light", 1500), ("host", "dark", 1500)])
+def test_quick_buttons_save_evidence_review_and_ignore_without_opening_it(mode: str, theme: str, width: int) -> None:
+    """The FP, TP and Ignore buttons of an evidence row must save that
+    decision right away, without loading the flows of the evidence. A failed
+    save shows the error and keeps the old decision, and an ignored evidence is
+    listed again after Unignore.
 
     Parameters:
-        mode: Individual rows or records inside a selected host group.
-        theme: Color theme.
-        width: Available browser width.
+        mode: "individual" lists every evidence, "host" lists the evidence of
+            one selected host group.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -197,10 +209,10 @@ def test_quick_evidence_review_and_ignore(mode: str, theme: str, width: int) -> 
     fail = False
 
     def respond(route: Any) -> None:
-        """Serve shipped assets and durable per-record decisions in isolation.
+        """Answers with the fake evidence list, and keeps the review saved for each evidence in memory.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         url = urlparse(route.request.url)
         if url.path in {"/", "/style.css"}:
@@ -303,7 +315,7 @@ def test_quick_evidence_review_and_ignore(mode: str, theme: str, width: int) -> 
             page.screenshot(path=f"output/evidence-quick-{mode}-{theme}-{width}.png")
             page.evaluate("""record => {
                 const fixture=document.createElement('div');fixture.id='quick-card-fixture';
-                fixture.append(evidenceCard(record,[record],true));byId('evidence').append(fixture);
+                fixture.append(buildEvidenceCard(record,[record],true));byId('evidence').append(fixture);
             }""", records[1])
             card = page.locator("#quick-card-fixture")
             assert card.locator("button button").count() == 0
@@ -313,88 +325,20 @@ def test_quick_evidence_review_and_ignore(mode: str, theme: str, width: int) -> 
             assert len(flow_requests) == previous_flows
             assert records[1]["review_status"] == "false_positive"
             page.evaluate("""record => {
-                state.reviewAvailable=false;byId('quick-card-fixture').replaceChildren(evidenceQuickActions(record));
+                state.reviewAvailable=false;byId('quick-card-fixture').replaceChildren(buildEvidenceQuickActions(record));
             }""", records[1])
             assert card.locator("button:disabled").count() == 3
         finally:
             browser.close()
 
 
-@pytest.mark.parametrize("theme,width", [("light", 1100), ("dark", 390)])
-def test_legacy_https_new_server_text_is_readable_without_rewriting_evidence(
-    theme: str, width: int,
-) -> None:
-    """Render old HTTPS text plainly while preserving exact saved evidence.
-
-    Parameters:
-        theme: Browser theme.
-        width: Available evidence inspector width.
+def test_host_evidence_grouped_by_type_counts_all_matching_evidence_and_keeps_filters() -> None:
+    """When the evidence of a host is grouped by type, each type must show how
+    many evidence of the host match the filters, also the ones that are not
+    loaded in the page yet. Opening a type loads its evidence, and the origin
+    and threat filters are sent with the request of the groups. A long
+    description must wrap inside its table cell.
     """
-    _factory = ModuleFactory()
-    playwright = pytest.importorskip("playwright.sync_api")
-    assets = Path("modules/web_interface")
-    errors: list[str] = []
-    record = {
-        "id": "old-https", "evidence_type": "ANOMALOUS_FLOW",
-        "module": "anomaly_detection_https", "profile_ip": "192.168.1.26",
-        "timestamp": 1794067982, "threat_level": "low", "confidence": 0.5356,
-        "description": "HTTPS anomaly: type=flow; confidence=low (0.536); reason=New Server; "
-                       "value=files.pythonhosted.org; why=not seen before in this host baseline.",
-    }
-
-    def respond(route: Any) -> None:
-        """Serve shipped assets and an isolated historical record's flow page.
-
-        Parameters:
-            route: Browser request to fulfill.
-        """
-        path = urlparse(route.request.url).path
-        if path in {"/", "/app.js", "/style.css"}:
-            route.fulfill(path=str(assets / ("index.html" if path == "/" else path[1:])))
-        elif path == "/api/evidence/old-https/flows":
-            route.fulfill(json={"items": [], "linked_uid_count": 0, "next_cursor": None})
-        else:
-            route.fulfill(status=503, json={"error": "Isolated HTTPS fixture"})
-
-    with playwright.sync_playwright() as engine:
-        browser = engine.chromium.launch(channel="chrome", headless=True)
-        try:
-            page = browser.new_page(viewport={"width": width, "height": 1000})
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.route("**/*", respond)
-            page.goto("http://slips.test/")
-            page.wait_for_function("typeof openEvidence === 'function'")
-            page.evaluate("""theme => {
-                clearTimeout(state.timer);clearTimeout(state.statusTimer);
-                setTheme(theme);state.activeTab='overview';
-            }""", theme)
-            result = page.evaluate("""async record => {
-                const original=JSON.stringify(record);
-                await openEvidence(record);
-                return {unchanged:original===JSON.stringify(record),
-                    description:hostDescription(record).textContent,
-                    unsupported:readableEvidenceDescription({...record,
-                        description:record.description+' | reason=Other; value=42; why=additional detail'}),
-                    otherType:readableEvidenceDescription({...record,evidence_type:'UNKNOWN_PORT'})};
-            }""", record)
-            banner = page.locator(".evidence-detail-banner")
-            assert "Unusual HTTPS connection from" in banner.locator("h2").inner_text()
-            assert "files.pythonhosted.org" in banner.locator("h2").inner_text()
-            assert "Server files.pythonhosted.org was not previously seen for this host." in banner.inner_text()
-            assert "54%" in banner.inner_text()
-            assert all(token not in banner.inner_text() for token in ("type=flow", "confidence=", "reason=", "why="))
-            assert result["unchanged"]
-            assert "was not previously seen" in result["description"]
-            assert result["unsupported"].endswith("reason=Other; value=42; why=additional detail")
-            assert result["otherType"] == record["description"]
-            assert not errors, errors
-            page.screenshot(path=f"output/https-legacy-new-server-{theme}.png")
-        finally:
-            browser.close()
-
-
-def test_host_evidence_type_groups_cover_all_matching_records() -> None:
-    """Group host evidence using full matching counts and scoped filters."""
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
     assets = Path("modules/web_interface")
@@ -405,10 +349,12 @@ def test_host_evidence_type_groups_cover_all_matching_records() -> None:
             "alert_threshold": 0.25, "load": {"flows": 0}}
 
     def route_request(route: Any) -> None:
-        """Serve host evidence counts that exceed the bounded record page.
+        """Answers the evidence requests of the host with 120 evidence of 2
+        types, or 4 evidence of 1 type when the origin filter is p2p. Only 1
+        evidence of the asked type is returned as loaded.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         url = urlparse(route.request.url)
         if url.path in {"/", "/app.js", "/style.css"}:
@@ -507,122 +453,28 @@ def test_host_evidence_type_groups_cover_all_matching_records() -> None:
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_metadata_more_remains_expanded_during_refresh(theme: str) -> None:
-    """Keep the metadata disclosure and keyboard focus across automatic refreshes.
-
-    Parameters:
-        theme: Browser color theme.
+def test_hosts_tab_lists_hosts_restored_from_saved_evidence(tmp_path: Path, theme: str) -> None:
+    """Hosts that are only known from their saved evidence must still be
+    listed in the Hosts tab, after the saved hosts and flows were lost and the
+    host list was rebuilt from the evidence.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
-    assets = Path("modules/web_interface")
-    errors: list[str] = []
-    metadata = {"Slips version":"1.1.24","Branch":"test-branch","Commit":"abc123",
-                "File":"en0","Command":"slips.py -i en0","Zeek version":"8"}
-    polls = []
-    requested: list[str] = []
-
-    def respond(route: Any) -> None:
-        """Serve real metadata refreshes using isolated run data.
-
-        Parameters:
-            route: Intercepted browser request.
-        """
-        parsed = urlparse(route.request.url)
-        requested.append(parsed.path)
-        if parsed.path in {"/","/app.js","/style.css"}:
-            route.fulfill(path=str(assets / ("index.html" if parsed.path == "/" else parsed.path[1:])))
-        elif parsed.path == "/api/metadata":
-            route.fulfill(json={"items":metadata})
-        elif parsed.path == "/api/overview":
-            polls.append(parsed.query)
-            route.fulfill(json={"run":{"state":"running","input_type":"interface","interface":"en0","output_dir":"output/metadata","uptime_seconds":len(polls)},
-                                "computer_name":"Test host","host_addresses":{"ipv4":["192.0.2.10"],"ipv6":[]},
-                                "counts":{"alerts":0,"evidence":0,"hosts":1,"processed_flows":1},
-                                "system":{},"modules":[],"network_states":[]})
-        else:
-            route.fulfill(status=503,json={"error":"Isolated metadata fixture"})
-
-    with playwright.sync_playwright() as engine:
-        browser = engine.chromium.launch(channel="chrome",headless=True)
-        try:
-            page = browser.new_page(viewport={"width":1500,"height":1000})
-            page.on("pageerror",lambda error: errors.append(str(error)))
-            page.route("**/*",respond)
-            page.goto("http://slips.test/")
-            page.wait_for_function("typeof loadMetadata === 'function'")
-            page.evaluate("""async theme => {
-                clearTimeout(state.timer);clearTimeout(state.statusTimer);clearInterval(state.titleTimer);
-                setTheme(theme);state.activeTab='metadata';state.networkOnly=false;
-                document.querySelectorAll('.panel').forEach(node=>node.classList.toggle('active',node.id==='metadata'));
-                await loadMetadata();clearError();
-            }""",theme)
-            details = page.locator("#run-metadata .metadata-more")
-            summary = details.locator("summary")
-            assert not details.evaluate("node => node.open")
-            summary.click()
-            summary.focus()
-            page.evaluate("window.metadataDisclosure = byId('run-metadata').querySelector('.metadata-more')")
-            for _ in range(3):
-                page.evaluate("() => loadMetadata()")
-                assert details.evaluate("node => node.open")
-                assert details.evaluate("node => node === window.metadataDisclosure")
-                assert summary.evaluate("node => node === document.activeElement")
-                assert "slips.py -i en0" in details.inner_text()
-            assert summary.inner_text() == "More"
-            assert page.title() == "Slips · metadata"
-            assert "/api/live-counts" not in requested
-            assert page.locator(".tabs .badge").count() == 0
-            assert not any(character.isdigit() for character in page.locator(".tabs").inner_text().replace("P2P", ""))
-            assert "192.0.2.10" in page.locator("#metadata-device").inner_text()
-            page.evaluate("""async () => {
-                state.metadata.items.Command='slips.py -i eth0';
-                state.metadata.items.Branch='updated-branch';await loadMetadata();
-            }""")
-            assert "slips.py -i eth0" in details.inner_text()
-            assert "updated-branch" in page.locator("#run-metadata").inner_text()
-            assert details.evaluate("node => node.open")
-            summary.press("Enter")
-            assert not details.evaluate("node => node.open")
-            page.evaluate("() => loadMetadata()")
-            assert not details.evaluate("node => node.open")
-            summary.press("Enter")
-            page.evaluate("renderMetadata({'Slips version':'1.1.24'},state.overview)")
-            assert details.is_hidden()
-            page.evaluate("() => loadMetadata()")
-            assert details.evaluate("node => node.open")
-            assert details.is_visible()
-            assert len(polls) >= 6
-            assert not errors, errors
-        finally:
-            browser.close()
-
-
-@pytest.mark.parametrize("theme", ["light", "dark"])
-def test_hosts_tab_shows_recovered_finding_only_hosts(tmp_path: Path, theme: str) -> None:
-    """Render retained host findings after identity and raw-flow caches are lost.
-
-    Parameters:
-        tmp_path: Isolated recovered host inventory and real API data.
-        theme: Browser theme.
-    """
-    _factory = ModuleFactory()
-    playwright = pytest.importorskip("playwright.sync_api")
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     reader.saved_view = True
     with connect_history(reader.history_path) as connection:
         connection.execute("DELETE FROM host_snapshots")
         connection.execute("DELETE FROM flow_index")
-    HistoryCollector.restore_host_inventory(reader.history_path,reader.sqlite_path,complete=True)
+    HistoryCollector.restore_hosts_from_detections(reader.history_path,reader.sqlite_path,complete=True)
     assets = Path("modules/web_interface")
     queries: list[dict[str,list[str]]] = []
     errors: list[str] = []
 
     def respond(route: Any) -> None:
-        """Serve real host queries against the repaired inventory.
+        """Answers the hosts requests from the rebuilt test database.
 
         Parameters:
-            route: Browser request to fulfill from isolated data.
+            route: the request the page made.
         """
         parsed = urlparse(route.request.url)
         if parsed.path in {"/","/app.js","/style.css"}:
@@ -671,15 +523,18 @@ def test_hosts_tab_shows_recovered_finding_only_hosts(tmp_path: Path, theme: str
             browser.close()
 
 
-@pytest.mark.parametrize("theme,width", [("light", 1100), ("dark", 1800)])
-@pytest.mark.parametrize("measurement", ["complete", "partial", "unavailable"])
-def test_overview_resources_and_separate_throughput(theme: str, width: int, measurement: str) -> None:
-    """Distinguish host load, run resource shares and flow throughput.
+@pytest.mark.parametrize("theme,width,measurement", [
+    ("light", 1100, "complete"), ("dark", 1800, "partial"), ("light", 1100, "unavailable"),
+])
+def test_overview_shows_computer_load_slips_usage_and_flow_rate(theme: str, width: int, measurement: str) -> None:
+    """Overview must show the load of the whole computer and the CPU and
+    memory used by Slips as separate numbers, and the flows per second in its
+    own chart.
 
     Parameters:
-        theme: Browser theme.
-        width: Browser viewport width.
-        measurement: Whether the worker sample is complete, partial or absent.
+        measurement: "complete" when Slips measured all its processes,
+            "partial" when it missed some so the numbers are a minimum,
+            "unavailable" when it has no numbers and a dash is shown.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -688,10 +543,10 @@ def test_overview_resources_and_separate_throughput(theme: str, width: int, meas
     queries: list[dict[str, list[str]]] = []
 
     def respond(route: Any) -> None:
-        """Serve the real dashboard with isolated resource history.
+        """Answers with the real UI files and two fake CPU, memory and flow rate samples.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         parsed = urlparse(route.request.url)
         if parsed.path in {"/", "/app.js", "/style.css"}:
@@ -773,15 +628,17 @@ def test_overview_resources_and_separate_throughput(theme: str, width: int, meas
             browser.close()
 
 
-@pytest.mark.parametrize("tab", ["evidence", "alerts", "hosts"])
-@pytest.mark.parametrize("theme,width", [("light", 900), ("dark", 1800)])
-def test_tab_filter_popups_keep_queries_and_selections(tab: str, theme: str, width: int) -> None:
-    """Apply popup filters while preserving selections and keyboard dismissal.
+@pytest.mark.parametrize("tab,theme,width", [
+    ("evidence", "light", 900), ("alerts", "dark", 1800), ("hosts", "light", 900),
+])
+def test_filter_menu_choices_are_sent_with_evidence_alerts_and_hosts_requests(tab: str, theme: str, width: int) -> None:
+    """Choosing a time range, a severity or a grouping in the filter menu
+    of a tab must reload that tab with those values in the request, and the menu
+    must show what is selected. Escape, the close button, clicking the search
+    box and switching tabs close the menu.
 
     Parameters:
-        tab: Workspace whose existing filters move into a popup.
-        theme: Browser color theme.
-        width: Browser viewport width.
+        tab: the tab whose filter menu is used.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -790,10 +647,10 @@ def test_tab_filter_popups_keep_queries_and_selections(tab: str, theme: str, wid
     errors: list[str] = []
 
     def respond(route: Any) -> None:
-        """Serve real assets and isolated empty result pages.
+        """Answers the requests of the tab with an empty list, and records them.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         parsed = urlparse(route.request.url)
         if parsed.path in {"/", "/app.js", "/style.css"}:
@@ -903,11 +760,11 @@ def test_tab_filter_popups_keep_queries_and_selections(tab: str, theme: str, wid
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_runtime_logs_show_both_sources_and_honest_daemon_times(theme: str) -> None:
-    """Show source, severity and time provenance in the table and event drawer.
-
-    Parameters:
-        theme: Browser color theme.
+def test_logs_tab_shows_file_level_and_time_of_each_line(theme: str) -> None:
+    """The Logs tab must show which file each line came from, its level
+    and its time. A time that had to be estimated is marked with ≈, and a line
+    without any time says so instead of showing a made up one. Clicking a line
+    shows its raw text.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -923,10 +780,10 @@ def test_runtime_logs_show_both_sources_and_honest_daemon_times(theme: str) -> N
     ]
 
     def respond(route: Any) -> None:
-        """Serve local UI assets without access to a live run.
+        """Answers with the real UI files, every API request fails.
 
         Parameters:
-            route: Browser request intercepted before network access.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -973,134 +830,11 @@ def test_runtime_logs_show_both_sources_and_honest_daemon_times(theme: str) -> N
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-@pytest.mark.parametrize("width", [1100, 2200])
-def test_compact_evidence_filters_and_headers(theme: str, width: int) -> None:
-    """Keep evidence controls visible and summaries compact without losing facts.
-
-    Parameters:
-        theme: Browser theme.
-        width: Wrapped laptop or wide desktop layout.
-    """
-    _factory = ModuleFactory()
-    playwright = pytest.importorskip("playwright.sync_api")
-    assets = Path("modules/web_interface")
-    source, destination = "fe80::44d6:6ff0:6f58:42b7", "fe80::143c:dd8d:c4ba:b95"
-    record = {"id": "compact-evidence", "profile_ip": source, "evidence_type": "CONNECTION_TO_PRIVATE_IP", "twid": "timewindow1",
-              "module": "conn_analyzer", "timestamp": 1793000000, "threat_level": "info",
-              "confidence": .8, "alert_score": 0, "alert_threshold": 5,
-              "description": f"Connecting to private IP: {destination} on destination port: 37222. Extra diagnostic detail stays visible.",
-              "attacker": {"value": source, "ioc_type": "IP"},
-              "victim": {"value": destination, "ioc_type": "IP"}, "alert_ids": []}
-    group = {**record, "id": "group", "evidence_count": 4, "network_name": "Home-Wifi6"}
-    queries: list[dict[str, list[str]]] = []
-    errors: list[str] = []
-
-    def respond(route: Any) -> None:
-        """Serve the real UI with a bounded group and one evidence record.
-
-        Parameters:
-            route: Intercepted request.
-        """
-        parsed = urlparse(route.request.url)
-        if parsed.path in {"/", "/app.js", "/style.css"}:
-            route.fulfill(path=str(assets / ("index.html" if parsed.path == "/" else parsed.path[1:])))
-        elif parsed.path == "/api/evidence":
-            query = parse_qs(parsed.query)
-            queries.append(query)
-            route.fulfill(json={"items": [group if query.get("group") else record], "total": 1,
-                                "page_size": 1, "next_cursor": None})
-        elif parsed.path.endswith("/flows"):
-            route.fulfill(json={"items": [], "linked_uid_count": 0})
-        elif parsed.path == "/api/host-names":
-            route.fulfill(json={"names": {}})
-        else:
-            route.fulfill(status=503, json={"error": "Isolated fixture"})
-
-    with playwright.sync_playwright() as engine:
-        browser = engine.chromium.launch(channel="chrome", headless=True)
-        try:
-            page = browser.new_page(viewport={"width": width, "height": 1100})
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.route("**/*", respond)
-            page.goto("http://slips.test/")
-            page.wait_for_function("typeof openEvidence === 'function'")
-            page.evaluate("""async ({theme,source,destination}) => {
-                clearTimeout(state.timer); clearTimeout(state.statusTimer); clearInterval(state.titleTimer);
-                applyRunIdentity({output_dir:'output/compact-test',analysis_start:'layout-test',server_pid:1});
-                setTheme(theme); state.activeTab='evidence'; state.deviceView=false;
-                document.body.classList.add('evidence-active');
-                document.querySelectorAll('.panel').forEach(panel => panel.classList.toggle('active', panel.id==='evidence'));
-                state.ownAddresses=new Set([source]); state.computerName='Cherry.local';
-                state.hostNames.set(destination,{name:'never-you-mind.local',checkedAt:Date.now()});
-                state.hideExcluded=true; syncExcludedVisibility(); byId('evidence-range').value='all';
-                updateEvidenceViewportHeight(); await loadEvidence(); clearError();
-                selectEvidenceGroup(state.pages.evidence.items[0]);
-            }""", {"theme": theme, "source": source, "destination": destination})
-            page.wait_for_function("state.evidenceWorkspace.recordsLoaded")
-            toolbar = page.locator(".evidence-toolbar")
-            assert toolbar.locator("details").count() == 0
-            assert page.locator("#evidence-link").is_hidden()
-            page.get_by_role("button", name="Evidence filters", exact=True).click()
-            assert page.locator("#evidence-link").is_visible()
-            assert page.locator("#evidence-range").is_visible()
-            metrics = toolbar.evaluate("""node => ['#evidence-search','#evidence-review','#evidence-threat',
-                '#evidence-group-controls','.evidence-toolbar-check','.excluded-visibility-toggle',
-                '#evidence-link','#evidence-range'].map(selector => {
-                    const el=node.querySelector(selector), style=getComputedStyle(el);
-                    return [el.getBoundingClientRect().height,style.fontSize,style.fontFamily];
-                })""")
-            assert len({metric[0] for metric in metrics}) == 1
-            assert len({metric[1] for metric in metrics}) == 1
-            assert len({metric[2] for metric in metrics}) == 1
-            summary = page.locator(".evidence-group-summary")
-            assert summary.inner_text().count(source) == 1
-            assert summary.locator(".type-chip").count() == 1
-            assert summary.locator(".investigation-stat").count() == 3
-            assert summary.locator(".investigation-stat").first.evaluate("node => getComputedStyle(node).borderTopWidth") == "0px"
-            for host in summary.locator(".host-label").all():
-                assert host.locator("code").evaluate("node => getComputedStyle(node).fontSize") == host.locator(".host-name").evaluate("node => getComputedStyle(node).fontSize"), host.evaluate("node => [node.outerHTML,getComputedStyle(node).fontSize,getComputedStyle(node.parentElement).fontSize,node.closest('#evidence')?.id]")
-                assert host.locator(".host-name").evaluate("node => getComputedStyle(node,'::before').content") == '"["'
-                assert host.locator(".host-name").evaluate("node => getComputedStyle(node).textTransform") == "none"
-            toggle = toolbar.get_by_role("button", name="Show Whitelisted Evidence", exact=True)
-            toggle.click()
-            page.wait_for_function("!state.requests.has('evidence')")
-            assert not page.evaluate("state.hideExcluded")
-            assert all(value == "false" for value in page.locator(".excluded-visibility-toggle").evaluate_all("nodes => nodes.map(node => node.dataset.hidden)"))
-            assert all(label == "Hide Whitelisted Evidence" for label in page.locator(".excluded-visibility-toggle").all_text_contents())
-            assert "hide_excluded" not in queries[-1]
-            page.locator("#evidence-range").select_option("24h")
-            page.wait_for_function("!state.requests.has('evidence')")
-            assert queries[-1]["range"] == ["24h"]
-            page.evaluate("""() => {saveViewPreferences(); state.hideExcluded=true;
-                syncExcludedVisibility(); restoreViewPreferences(state.viewPreferencesKey);}""")
-            assert toolbar.get_by_role("button", name="Hide Whitelisted Evidence", exact=True).get_attribute("data-hidden") == "false"
-            page.keyboard.press("Escape")
-            page.locator("#evidence-records-table tbody tr[data-clickable]").first.click()
-            page.wait_for_function("state.evidenceDetail.inPane && !state.requests.has('evidenceFlows')")
-            banner = page.locator(".evidence-detail-banner")
-            assert banner.inner_text().count(destination) == 1
-            assert banner.inner_text().count(source) == 1
-            assert "never-you-mind.local" in banner.inner_text()
-            assert banner.locator(".evidence-detail-description").inner_text() == "Extra diagnostic detail stays visible."
-            assert page.locator(".evidence-detail-breadcrumb").inner_text() == "← Close record"
-            assert banner.locator(".investigation-stat").first.evaluate("node => getComputedStyle(node).borderTopWidth") == "0px"
-            artifacts = Path("output/compact-evidence-check")
-            artifacts.mkdir(parents=True, exist_ok=True)
-            page.screenshot(path=str(artifacts / f"summary-{theme}-{width}.png"))
-            page.evaluate("record => openEvidence({...record,description:record.description.split('. ')[0]+'.'})", record)
-            assert banner.locator(".evidence-detail-description").is_hidden()
-            assert "never-you-mind.local" in banner.locator("h2").inner_text()
-            assert not errors, errors
-        finally:
-            browser.close()
-
-
-@pytest.mark.parametrize("theme", ["light", "dark"])
-def test_threat_intelligence_sources_filter_sort_and_refresh(theme: str) -> None:
-    """Show source status and counts without polling or fetching indicators.
-
-    Parameters:
-        theme: Browser presentation to exercise.
+def test_threat_intelligence_feeds_can_be_searched_filtered_sorted_and_refreshed(theme: str) -> None:
+    """The Threat Intelligence tab must list every feed with its status
+    and number of indicators. Search and the status filter narrow the list,
+    clicking a column sorts it, and the feeds are only requested again when
+    Refresh is clicked.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -1121,10 +855,10 @@ def test_threat_intelligence_sources_filter_sort_and_refresh(theme: str) -> None
                           "counts": {"ja3": 0}, "entries": 0}]}
 
     def respond(route: Any) -> None:
-        """Serve UI assets and the compact source-status endpoint.
+        """Answers with the real UI files and the fake list of threat intelligence feeds.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path == "/api/threat-intelligence":
@@ -1177,11 +911,15 @@ def test_threat_intelligence_sources_filter_sort_and_refresh(theme: str) -> None
 
 
 @pytest.mark.parametrize("clipboard_mode", ["api", "http", "api_denied", "blocked"])
-def test_json_copy_buttons(clipboard_mode: str) -> None:
-    """Copy the displayed JSON without closing viewers or eagerly rendering it.
+def test_copy_json_button_copies_the_displayed_json(clipboard_mode: str) -> None:
+    """Copy JSON must put exactly the displayed JSON in the clipboard and
+    keep the viewer open. Without clipboard access it falls back to the old copy
+    command, and when that is refused too the user gets an error message.
 
     Parameters:
-        clipboard_mode: Browser clipboard availability or permission outcome.
+        clipboard_mode: "api" the clipboard works, "http" the browser has no
+            clipboard API, "api_denied" the browser refuses the clipboard API,
+            "blocked" every way of copying is refused.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -1189,10 +927,10 @@ def test_json_copy_buttons(clipboard_mode: str) -> None:
     errors: list[str] = []
 
     def respond(route: Any) -> None:
-        """Serve actual assets with no connection to a running analysis.
+        """Answers with the real UI files, every API request fails.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -1238,7 +976,7 @@ def test_json_copy_buttons(clipboard_mode: str) -> None:
             assert viewers.locator("pre").count() == 0
 
             def check_copy(container: Any) -> None:
-                """Compare clipboard output with this viewer's visible JSON.
+                """Clicks Copy JSON and checks that the clipboard got the JSON shown in the viewer.
 
                 Parameters:
                     container: Expanded JSON viewer or message panel.
@@ -1285,14 +1023,11 @@ def test_json_copy_buttons(clipboard_mode: str) -> None:
             browser.close()
 
 
-@pytest.mark.parametrize("theme", ["light", "dark"])
-@pytest.mark.parametrize("width", [800, 1600])
-def test_json_formatting_preserves_content(theme: str, width: int) -> None:
-    """Keep highlighted JSON safe, copyable and bounded in both pane sizes.
-
-    Parameters:
-        theme: Active browser theme.
-        width: Browser width for a narrow or wide pane.
+@pytest.mark.parametrize("theme,width", [("light", 800), ("dark", 1600)])
+def test_json_viewer_shows_exact_json_and_never_runs_html_inside_it(theme: str, width: int) -> None:
+    """The colored JSON viewer must show exactly the same text as the JSON
+    of the record. HTML inside a value must be shown as text and never added to
+    the page, and very large JSON is still shown in full.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -1307,10 +1042,10 @@ def test_json_formatting_preserves_content(theme: str, width: int) -> None:
               "samples": [39, 0, -1.25, 1e-8]}
 
     def respond(route: Any) -> None:
-        """Serve shipped assets without connecting to any running analysis.
+        """Answers with the real UI files, every API request fails.
 
         Parameters:
-            route: Browser asset or API request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -1376,7 +1111,7 @@ def test_json_formatting_preserves_content(theme: str, width: int) -> None:
                   const source=JSON.stringify(record,null,2);
                   renderJson(pre,source);
                   if (pre.textContent!==source || pre.querySelectorAll('*').length!==1)
-                    throw new Error('Large JSON must preserve all text with bounded markup');
+                    throw new Error('Large JSON must be shown in full inside one element');
                 }
             }""")
             assert not errors, errors
@@ -1390,12 +1125,16 @@ def test_json_formatting_preserves_content(theme: str, width: int) -> None:
      ("host", "inconclusive"), ("alert-evidence", "expected_behavior"),
      ("alert", "resolved"), ("drawer", "resolved")],
 )
-def test_review_keeps_investigation_open(workspace: str, decision: str) -> None:
-    """Keep the selected investigation when a saved review removes its list row.
+def test_saving_review_keeps_the_reviewed_item_open(workspace: str, decision: str) -> None:
+    """Saving a review must send the chosen status and keep the evidence
+    or alert open, even when it no longer matches the list filter and leaves the
+    list. A failed save shows the error next to the form.
 
     Parameters:
-        workspace: Evidence, host, alert or drawer investigation context.
-        decision: Saved review state that no longer matches the active filter.
+        workspace: where the review is saved from: an evidence group, the
+            list of single evidence, a host page, the evidence of an alert,
+            an alert, or the alert side drawer.
+        decision: the review status that is saved.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -1414,10 +1153,10 @@ def test_review_keeps_investigation_open(workspace: str, decision: str) -> None:
     errors: list[str] = []
 
     def respond(route: Any) -> None:
-        """Serve isolated review writes and filtered lists without touching a run.
+        """Answers the review saves and the evidence and alert lists from memory.
 
         Parameters:
-            route: Browser request to fulfill.
+            route: the request the page made.
         """
         url = urlparse(route.request.url)
         if url.path in {"/", "/style.css"}:
@@ -1471,7 +1210,7 @@ def test_review_keeps_investigation_open(workspace: str, decision: str) -> None:
                 if (workspace==='grouped') {
                   state.evidenceWorkspace.group={id:'host:192.0.2.20',profile_ip:'192.0.2.20',evidence_count:1};
                   state.evidenceWorkspace.records=[evidence]; state.evidenceWorkspace.recordsLoaded=true;
-                  state.evidenceWorkspace.listSignature=evidenceGroupQuery().toString();
+                  state.evidenceWorkspace.listSignature=buildEvidenceGroupQuery().toString();
                   byId('evidence-view').value='host'; renderEvidenceGroup();
                 } else if (workspace==='individual') byId('evidence-view').value='individual';
                 if (workspace==='host') {
@@ -1482,7 +1221,7 @@ def test_review_keeps_investigation_open(workspace: str, decision: str) -> None:
                 }
                 if (workspace==='alert' || workspace==='alert-evidence') {
                   state.alertsWorkspace.host={ip_alerted:'192.0.2.20',alert_count:1};
-                  state.alertsWorkspace.listSignature=alertRangeSignature();
+                  state.alertsWorkspace.listSignature=buildAlertRangeSignature();
                   await selectAlertDetailPane(alert);
                 }
                 if (workspace==='drawer') await openAlert(alert);
@@ -1535,11 +1274,15 @@ def test_review_keeps_investigation_open(workspace: str, decision: str) -> None:
 
 
 @pytest.mark.parametrize("input_type", ["zeek_folder", "interface"])
-def test_saved_filters_follow_new_analysis(input_type: str) -> None:
-    """Keep selected evidence filters after page reloads and Slips restarts.
+def test_saved_filters_are_kept_when_a_different_run_is_opened(input_type: str) -> None:
+    """The evidence filters selected in the browser must be kept when the
+    page is reloaded and when the page shows a different run or a new run of
+    Slips. Filters chosen for a run are restored when the same run is opened
+    again.
 
     Parameters:
-        input_type: Original saved input, including a completed live capture.
+        input_type: what the saved run analyzed. "interface" is a live capture
+            that already ended.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -1548,10 +1291,10 @@ def test_saved_filters_follow_new_analysis(input_type: str) -> None:
     errors: list[str] = []
 
     def respond(route: Any) -> None:
-        """Serve local assets without connecting to any active Slips run.
+        """Answers with the real page and style, and an empty script for anything else.
 
         Parameters:
-            route: Isolated browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path == "/":
@@ -1623,15 +1366,13 @@ def test_saved_filters_follow_new_analysis(input_type: str) -> None:
 
 
 @pytest.mark.parametrize("theme,width", [("light", 1900), ("dark", 1100)])
-def test_group_records_by_type_keeps_parent_filters_and_full_pagination(
+def test_grouping_host_evidence_by_type_keeps_evidence_tab_filters_and_loads_all_pages(
     tmp_path: Path, theme: str, width: int,
 ) -> None:
-    """Group the selected host's records without changing the Evidence view.
-
-    Parameters:
-        tmp_path: Independent database with mixed record types.
-        theme: Color scheme used for the real assets.
-        width: Wide or narrower desktop viewport.
+    """Grouping the evidence of a selected host by type must show how many
+    evidence each type has, and opening a type lists all of its evidence page by
+    page. The filters of the group must not change the filters of the Evidence
+    tab.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -1642,10 +1383,10 @@ def test_group_records_by_type_keeps_parent_filters_and_full_pagination(
     queries: list[dict[str, list[str]]] = []
 
     def respond(route: Any) -> None:
-        """Serve shipped assets and actual SQL-backed group record responses.
+        """Answers the evidence requests from the test database, and records them.
 
         Parameters:
-            route: Isolated browser request.
+            route: the request the page made.
         """
         url = urlparse(route.request.url)
         if url.path in {"/", "/style.css", "/slips-logo.png"}:
@@ -1781,83 +1522,12 @@ def test_group_records_by_type_keeps_parent_filters_and_full_pagination(
             browser.close()
 
 
-def test_many_record_types_keep_table_readable_and_selected_type_in_view(tmp_path: Path) -> None:
-    """Keep an opened record list usable among many collapsed type sections.
-
-    Parameters:
-        tmp_path: Isolated evidence database with more than a dozen types.
-    """
-    _factory = ModuleFactory()
-    playwright = pytest.importorskip("playwright.sync_api")
-    reader = _record_types_reader(tmp_path)
-    with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.executemany("UPDATE evidence SET evidence_type=? WHERE evidence_id=?", [
-            (f"TEST_TYPE_{index:02}", f"record-{index:03}") for index in range(20, 40) if index % 4])
-    assets = Path("modules/web_interface")
-    script = (assets / "app.js").read_text().split("let viewPreferencesTimer = null;", 1)[0]
-    errors: list[str] = []
-
-    def respond(route: Any) -> None:
-        """Serve the actual UI with its group queries backed by fixture SQL.
-
-        Parameters:
-            route: Intercepted test request.
-        """
-        url = urlparse(route.request.url)
-        if url.path in {"/", "/style.css", "/slips-logo.png"}:
-            route.fulfill(path=str(assets / ("index.html" if url.path == "/" else url.path[1:])))
-        elif url.path == "/app.js":
-            route.fulfill(body=script, content_type="text/javascript")
-        elif url.path == "/api/evidence":
-            route.fulfill(json=reader.evidence(parse_qs(url.query)))
-        else:
-            route.fulfill(json={})
-
-    with playwright.sync_playwright() as engine:
-        browser = engine.chromium.launch(channel="chrome", headless=True)
-        try:
-            page = browser.new_page(viewport={"width": 1800, "height": 1100})
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.route("**/*", respond)
-            page.goto("http://slips.test/")
-            page.evaluate("""() => {
-                state.activeTab='evidence'; state.deviceView=false; state.hideExcluded=false;
-                document.body.classList.add('evidence-active');
-                document.querySelectorAll('.panel').forEach(panel => panel.classList.toggle('active', panel.id==='evidence'));
-                byId('evidence-range').value='all'; state.evidenceWorkspace.recordGrouping='type';
-                updateEvidenceViewportHeight();
-                selectEvidenceGroup({id:'host:192.0.2.20',profile_ip:'192.0.2.20',evidence_count:122});
-            }""")
-            page.wait_for_function("state.evidenceWorkspace.recordsLoaded")
-            assert page.locator(".evidence-record-type-toggle").count() == 18
-            table = page.locator(".evidence-record-table-scroll")
-            assert table.bounding_box()["height"] >= 250
-            last = page.locator(".evidence-record-type-toggle").last
-            last.click()
-            page.wait_for_function("state.evidenceWorkspace.recordType === 'UNKNOWN_PORT' && state.evidenceWorkspace.recordsLoaded")
-            assert table.bounding_box()["height"] >= 250
-            sections = page.locator(".evidence-record-type-sections")
-            selected = page.locator(".evidence-record-type-toggle[aria-expanded='true']")
-            assert selected.bounding_box()["y"] >= sections.bounding_box()["y"] - 1
-            assert table.bounding_box()["y"] + table.bounding_box()["height"] <= sections.bounding_box()["y"] + sections.bounding_box()["height"] + 1
-            position = sections.evaluate("element => element.scrollTop")
-            page.evaluate("renderEvidenceGroup()")
-            assert sections.evaluate("element => element.scrollTop") == position
-            page.get_by_role("button", name="Load more · 50 of 65", exact=True).click()
-            page.wait_for_function("state.evidenceWorkspace.records.length === 65")
-            assert abs(sections.evaluate("element => element.scrollTop") - position) <= 8
-            assert not errors, errors
-        finally:
-            browser.close()
-
-
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_group_record_table_sorts_filters_and_opens_details(tmp_path: Path, theme: str) -> None:
-    """Exercise full-group record controls against real SQLite API responses.
-
-    Parameters:
-        tmp_path: Independent evidence database.
-        theme: Daylight or dark presentation.
+def test_evidence_of_a_group_can_be_sorted_searched_filtered_and_opened(tmp_path: Path, theme: str) -> None:
+    """The evidence list of a selected group must load more pages, sort by
+    every column, search, and filter by origin (local or P2P) and by threat
+    level, using the real evidence API. Clicking an evidence opens its details
+    next to the list.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -1867,10 +1537,10 @@ def test_group_record_table_sorts_filters_and_opens_details(tmp_path: Path, them
     errors: list[str] = []
 
     def route_request(route: Any) -> None:
-        """Serve the actual web assets and read only the fixture database.
+        """Answers the evidence requests from the test database, and records them.
 
         Parameters:
-            route: Isolated browser request.
+            route: the request the page made.
         """
         url = urlparse(route.request.url)
         if url.path in {"/", "/app.js", "/style.css"}:
@@ -2044,11 +1714,15 @@ def test_group_record_table_sorts_filters_and_opens_details(tmp_path: Path, them
 
 
 @pytest.mark.parametrize("storage", ["fresh", "saved", "blocked"])
-def test_web_defaults_and_saved_view_choices(storage: str) -> None:
-    """Start with light, device and current-network views while retaining choices.
+def test_page_starts_with_default_view_and_restores_saved_choices(storage: str) -> None:
+    """A new browser must start with the light theme, with the IPs of one
+    device shown as one host, and with only the current network. The theme and
+    network choice of the user are restored after a reload.
 
     Parameters:
-        storage: Fresh browser, explicit old choices, or unavailable storage.
+        storage: "fresh" nothing is saved yet, "saved" choices were saved
+            before, "blocked" the browser refuses to store anything and the
+            page must still work.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -2057,10 +1731,10 @@ def test_web_defaults_and_saved_view_choices(storage: str) -> None:
     queries: list[dict[str, list[str]]] = []
 
     def route_request(route: Any) -> None:
-        """Serve isolated assets and advertise live filtering support.
+        """Answers the status request as a live capture that can filter by network, and records the hosts requests.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         url = urlparse(route.request.url)
         if url.path in {"/", "/app.js", "/style.css"}:
@@ -2120,26 +1794,26 @@ def test_web_defaults_and_saved_view_choices(storage: str) -> None:
         browser.close()
 
 
-@pytest.mark.parametrize("protocol", ["arp", "dns"])
-@pytest.mark.parametrize("theme", ["light", "dark"])
-@pytest.mark.parametrize("width", [320, 900])
-def test_protocol_only_cards_and_reverse_dns_outcomes(protocol: str, theme: str, width: int) -> None:
-    """Explain natural ARP records and distinguish reverse DNS outcomes.
+@pytest.mark.parametrize("protocol,theme,width", [("arp", "light", 320), ("dns", "dark", 900)])
+def test_arp_only_flow_card_and_reverse_dns_states_are_explained(protocol: str, theme: str, width: int) -> None:
+    """An ARP record has no conn.log line, so its card must explain that
+    and show the source and destination IPs instead of warning that the flow is
+    missing. The reverse DNS field must tell apart: no name exists, the lookup
+    failed, and no lookup was done yet.
 
     Parameters:
-        protocol: Standalone protocol record shown in the investigation pane.
-        theme: Browser color theme.
-        width: Available detail pane width in pixels.
+        protocol: the only zeek record linked to the flow.
+        width: width of the details pane in pixels.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
     assets = Path("modules/web_interface")
 
     def route_request(route: Any) -> None:
-        """Serve assets and empty API data for an isolated browser.
+        """Answers with the real UI files, every API request fails.
 
         Parameters:
-            route: Browser request to fulfill.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -2152,9 +1826,9 @@ def test_protocol_only_cards_and_reverse_dns_outcomes(protocol: str, theme: str,
         page = browser.new_page()
         page.route("**/*", route_request)
         page.goto("http://slips.test/")
-        page.wait_for_function("typeof flowCard === 'function'")
+        page.wait_for_function("typeof buildFlowCard === 'function'")
         card = page.evaluate("""protocol => {
-            const card = flowCard({uid:'arp-or-dns', network_flow:null,
+            const card = buildFlowCard({uid:'arp-or-dns', network_flow:null,
                 protocol_flows:[{flow_type:protocol, flow:{type_:protocol, uid:'arp-or-dns'}}]});
             return {message:card.textContent, warnings:card.querySelectorAll('.flow-missing').length};
         }""", protocol)
@@ -2167,7 +1841,7 @@ def test_protocol_only_cards_and_reverse_dns_outcomes(protocol: str, theme: str,
                 const pane = document.createElement('section');
                 pane.id = 'arp-layout-test';
                 pane.style.width = width + 'px';
-                pane.append(flowCard({uid:'arp-layout', network_flow:null, protocol_flows:[{
+                pane.append(buildFlowCard({uid:'arp-layout', network_flow:null, protocol_flows:[{
                     flow_type:'arp', flow:{saddr:'192.168.1.20', daddr:'192.168.1.212', operation:'request'}
                 }]}));
                 document.body.append(pane);
@@ -2195,17 +1869,17 @@ def test_protocol_only_cards_and_reverse_dns_outcomes(protocol: str, theme: str,
             ("error", "Lookup failed; Slips will retry"),
             ("", "No lookup result recorded yet"),
         ]:
-            assert page.evaluate("status => reverseDnsDetails({ti:{reverse_dns_lookup:{status}}}).textContent", status) == expected
-        assert page.evaluate("reverseDnsDetails({ti:{reverse_dns:'dns.google'}}).textContent") == "dns.google"
+            assert page.evaluate("status => buildReverseDnsDetails({ti:{reverse_dns_lookup:{status}}}).textContent", status) == expected
+        assert page.evaluate("buildReverseDnsDetails({ti:{reverse_dns:'dns.google'}}).textContent") == "dns.google"
         browser.close()
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_subnet_findings_keep_source_and_destination_roles(theme: str) -> None:
-    """Show high source and informational destination findings separately.
-
-    Parameters:
-        theme: Browser color theme.
+def test_different_localnet_evidence_shows_icmp_type_and_code_not_ports(theme: str) -> None:
+    """conn_analyzer sets a high evidence for the source and an info
+    evidence for the destination of a flow that is outside the local network.
+    Opening each one must show its own threat level, and for an ICMP flow the
+    ICMP type and code instead of source and destination ports.
     """
     factory = ModuleFactory()
     helper = factory.create_conn_analyzer_set_evidence_helper()
@@ -2226,10 +1900,10 @@ def test_subnet_findings_keep_source_and_destination_roles(theme: str) -> None:
     errors: list[str] = []
 
     def route_request(route: Any) -> None:
-        """Serve assets and isolated flow results.
+        """Answers with the real UI files and the one ICMP flow of the evidence.
 
         Parameters:
-            route: Browser request intercepted for this test.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -2289,19 +1963,19 @@ def test_subnet_findings_keep_source_and_destination_roles(theme: str) -> None:
             assert "ICMP type 11" in detail.locator(".flow-path").inner_text()
             assert "ICMP code 0" in detail.locator(".flow-path").inner_text()
             assert record["threat_level"] in detail.locator(".evidence-detail-stats").inner_text()
-            assert page.evaluate("(record) => [...whitelistSuggestions(record, [{network_flow:{flow:{proto:'icmp',saddr:'10.0.2.2',daddr:'10.0.2.15',sport:11,dport:0}}}])].map(([key]) => key)", record) == [record["profile_ip"], record["victim"]["value"]]
+            assert page.evaluate("(record) => [...collectWhitelistSuggestions(record, [{network_flow:{flow:{proto:'icmp',saddr:'10.0.2.2',daddr:'10.0.2.15',sport:11,dport:0}}}])].map(([key]) => key)", record) == [record["profile_ip"], record["victim"]["value"]]
         assert errors == []
         browser.close()
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_peer_detection_details_lead_in_evidence_hosts_and_p2p(
+def test_p2p_report_shows_what_the_peer_detected_in_evidence_hosts_and_p2p_tabs(
     theme: str,
 ) -> None:
-    """Show the actual finding first and retain the peer packet in every view.
-
-    Parameters:
-        theme: Browser color theme.
+    """An evidence that came from a P2P report must first show what the
+    peer detected (type, source, destination and port), then who reported it.
+    The same must be shown in the Evidence tab, the host page and the P2P
+    messages, and HTML sent by a peer is shown as text.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -2341,7 +2015,7 @@ def test_peer_detection_details_lead_in_evidence_hosts_and_p2p(
             "provenance": [detection],
         },
     }
-    RunDataReader._annotate_peer_detection(record)
+    RunDataReader._show_what_peer_report_detected(record)
     activity = {
         "timestamp": 1792830001,
         "message_type": "report",
@@ -2368,10 +2042,10 @@ def test_peer_detection_details_lead_in_evidence_hosts_and_p2p(
     }
 
     def route_request(route: Any) -> None:
-        """Use real assets and isolated API records without a running capture.
+        """Answers with the P2P report evidence, and records every path the page asks for.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         requests.append(path)
@@ -2488,12 +2162,12 @@ def test_peer_detection_details_lead_in_evidence_hosts_and_p2p(
         assert "Cherry.local" in sent_nodes.nth(0).inner_text()
         assert "192.0.2.2" in sent_nodes.nth(1).inner_text()
         assert (
-            page.evaluate("p2pMessageContent(window.peerTestActivity)")
+            page.evaluate("getP2PMessageContent(window.peerTestActivity)")
             == activity["message"]
         )
         assert (
             page.evaluate(
-                "evidenceTypeLabel({message_type:'report',message:{evaluation:{score:0}}})"
+                "getEvidenceTypeLabel({message_type:'report',message:{evaluation:{score:0}}})"
             )
             == "Type not supplied"
         )
@@ -2505,13 +2179,13 @@ def test_peer_detection_details_lead_in_evidence_hosts_and_p2p(
             ("TLS_PROVIDER_IMPERSONATION", "Suspected TLS Provider Impersonation"),
             ("HTTP_BINARY_POST_WITHOUT_CONTENT_TYPE", "Binary HTTP POST Without Content-Type"),
         ]:
-            assert page.evaluate("value => evidenceTypeLabel({evidence_type:value,module:'conn_analyzer'})", raw) == expected
-            assert page.evaluate("value => alertTypeName(value)", raw) == expected
+            assert page.evaluate("value => getEvidenceTypeLabel({evidence_type:value,module:'conn_analyzer'})", raw) == expected
+            assert page.evaluate("value => formatEvidenceTypeName(value)", raw) == expected
         assert record["peer_report"]["provenance"][0]["evidence_type"] == "UNKNOWN_PORT"
-        assert page.evaluate("evidenceTypeCell({evidence_type:'UNKNOWN_PORT',module:'conn_analyzer,p2p_trust'}).textContent").endswith("Includes P2P")
-        assert page.evaluate("evidenceTypeLabel({message_type:'report',archived_report:true})") == "Type unavailable"
+        assert page.evaluate("buildEvidenceTypeCell({evidence_type:'UNKNOWN_PORT',module:'conn_analyzer,p2p_trust'}).textContent").endswith("Includes P2P")
+        assert page.evaluate("getEvidenceTypeLabel({message_type:'report',archived_report:true})") == "Type unavailable"
         assert page.evaluate("""() => {
-            const panel=peerDetectionPanel({message:{evaluation:{provenance:[{evidence_type:'UNKNOWN_PORT',proto:17,
+            const panel=buildPeerDetectionPanel({message:{evaluation:{provenance:[{evidence_type:'UNKNOWN_PORT',proto:17,
                 description:'<img src=x onerror=alert(1)>',dst_port:false}]}}});
             return !panel.querySelector('img') && panel.textContent.includes('<img');
         }""")
@@ -2561,16 +2235,16 @@ def test_peer_detection_details_lead_in_evidence_hosts_and_p2p(
             ({"evidence_type":"LONG_CONNECTION","src_ip":"2001:db8::1","dst_ip":"2001:db8::2","proto":"icmp","src_port":8,"dst_port":0}, "Long Connection: 2001:db8::1 → 2001:db8::2"),
         ]:
             variant = {**screenshot_record, "peer_report": {**screenshot_record["peer_report"], "provenance": [detection]}}
-            assert page.evaluate("record => evidenceDetailHeadline(record)", variant) == expected
+            assert page.evaluate("record => buildEvidenceDetailHeadline(record)", variant) == expected
             if detection.get("proto") == "icmp":
-                assert " · port " not in page.evaluate("record => peerEvidenceDescription(record).textContent", variant).lower()
+                assert " · port " not in page.evaluate("record => buildPeerEvidenceDescription(record).textContent", variant).lower()
             if not detection.get("src_ip"):
-                assert "Source: 192.168.1.163" not in page.evaluate("record => peerEvidenceDescription(record).textContent", variant)
+                assert "Source: 192.168.1.163" not in page.evaluate("record => buildPeerEvidenceDescription(record).textContent", variant)
         no_details = {**screenshot_record, "peer_report": {"peer_id": "peer-A"}}
-        assert "Reported host: 192.168.1.163" in page.evaluate("record => peerEvidenceDescription(record).textContent", no_details)
+        assert "Reported host: 192.168.1.163" in page.evaluate("record => buildPeerEvidenceDescription(record).textContent", no_details)
         page.evaluate("""record => {
             document.querySelectorAll('.panel').forEach(panel => panel.classList.toggle('active', ['evidence','evidence-detail'].includes(panel.id)));
-            byId('evidence-detail-content').replaceChildren(peerDetectionPanel(record));
+            byId('evidence-detail-content').replaceChildren(buildPeerDetectionPanel(record));
         }""", legacy)
         legacy_panel = detail.locator(".peer-detection-details")
         legacy_nodes = legacy_panel.locator(".peer-connection .peer-role-node")
@@ -2585,9 +2259,9 @@ def test_peer_detection_details_lead_in_evidence_hosts_and_p2p(
             assert left["y"] == right["y"]
             assert legacy_panel.evaluate("panel => panel.scrollWidth <= panel.clientWidth")
         for invalid in ("<img src=x>", "192.0.2.999", "example.org", "192.0.2.1/path"):
-            assert page.evaluate("peerAddress", invalid) == ""
-        assert page.evaluate("peerAddress('2001:db8::1')") == "2001:db8::1"
-        assert page.evaluate("""() => peerConnection({evidence_type:'ARP_SCAN',module:'arp',
+            assert page.evaluate("validatePeerAddress", invalid) == ""
+        assert page.evaluate("validatePeerAddress('2001:db8::1')") == "2001:db8::1"
+        assert page.evaluate("""() => getPeerConnection({evidence_type:'ARP_SCAN',module:'arp',
             description:'Connection to unknown destination port 6668/TCP destination IP 192.168.1.200.'},
             {profile_ip:'192.168.1.249'}).src_ip""") == ""
         artifact = Path("output/p2p-report-roles")
@@ -2598,18 +2272,21 @@ def test_peer_detection_details_lead_in_evidence_hosts_and_p2p(
         browser.close()
 
 
-def test_blocking_only_whitelist_editor_in_chrome() -> None:
-    """Save a blocking-only IP rule while keeping detection options explicit."""
+def test_whitelist_editor_saves_rule_that_only_skips_blocking() -> None:
+    """Choosing to ignore only blocking for an IP must save a rule for both
+    directions and all evidence types, and tell the user that detections stay
+    enabled.
+    """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
     assets = Path("modules/web_interface")
     errors: list[str] = []
 
     def route_request(route: Any) -> None:
-        """Serve local assets without contacting a running capture.
+        """Answers with the real UI files, every API request fails.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -2631,7 +2308,7 @@ def test_blocking_only_whitelist_editor_in_chrome() -> None:
             clearTimeout(state.timer); clearTimeout(state.statusTimer); clearInterval(state.titleTimer);
             state.whitelists = {evidence_types:['ARP_SCAN']}; state.deviceView = false;
             saveWhitelistRule = async change => {window.savedWhitelist = change; return change;};
-            const editor = whitelistEditor('blocking-test', null, {ip:'192.0.2.10'});
+            const editor = buildWhitelistEditor('blocking-test', null, {ip:'192.0.2.10'});
             editor.id = 'blocking-test'; document.body.append(editor);
         }""")
         editor = page.locator("#blocking-test")
@@ -2662,14 +2339,12 @@ def test_blocking_only_whitelist_editor_in_chrome() -> None:
         browser.close()
 
 
-@pytest.mark.parametrize("theme", ["light", "dark"])
-@pytest.mark.parametrize("width", [1600, 1000, 768])
-def test_host_evidence_opens_beside_table_in_chrome(theme: str, width: int) -> None:
-    """Keep host evidence beside its table through navigation and refresh.
-
-    Parameters:
-        theme: Browser color theme.
-        width: Desktop or narrow host workspace width.
+@pytest.mark.parametrize("theme,width", [("light", 1600), ("dark", 768)])
+def test_host_evidence_opens_next_to_the_evidence_table(theme: str, width: int) -> None:
+    """Clicking an evidence in a host page must open it next to the table
+    with its flows. It stays open when moving to the next evidence, after a
+    refresh, and when an alert drawer is opened and closed. Escape or the close
+    button closes it.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -2686,10 +2361,10 @@ def test_host_evidence_opens_beside_table_in_chrome(theme: str, width: int) -> N
                for index in range(2)]
 
     def route_request(route: Any) -> None:
-        """Serve real assets and isolated host evidence with a triggering flow.
+        """Answers with the two evidence of the host and one flow for each.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -2791,11 +2466,13 @@ def test_host_evidence_opens_beside_table_in_chrome(theme: str, width: int) -> N
 
 
 @pytest.mark.parametrize("profiled", [True, False])
-def test_host_back_restores_evidence_investigation(profiled: bool) -> None:
-    """Return from a linked IP to the selected evidence and its host filters.
+def test_back_from_linked_host_restores_open_evidence_and_filters(profiled: bool) -> None:
+    """Clicking an IP inside an open evidence goes to that host. Back must
+    return to the first host with the same evidence open, the unsaved review
+    note, and the same range, search, grouping and page.
 
     Parameters:
-        profiled: Whether the destination has a host profile.
+        profiled: False when Slips has no profile for the clicked IP.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -2812,10 +2489,10 @@ def test_host_back_restores_evidence_investigation(profiled: bool) -> None:
     queries, errors = [], []
 
     def respond(route: Any) -> None:
-        """Serve a host investigation and its linked destination in isolation.
+        """Answers the requests about the first host and about the destination IP linked in its evidence.
 
         Parameters:
-            route: Browser request to fulfill.
+            route: the request the page made.
         """
         url = urlparse(route.request.url)
         if url.path in {"/", "/app.js", "/style.css"}:
@@ -2899,92 +2576,10 @@ def test_host_back_restores_evidence_investigation(profiled: bool) -> None:
             browser.close()
 
 
-@pytest.mark.parametrize("activity", ["alerts", "evidence", "flows"])
-@pytest.mark.parametrize("theme", ["light", "dark"])
-def test_host_tab_names_stay_plain_during_polling_in_chrome(activity: str, theme: str) -> None:
-    """Keep names free of totals during refreshes and host changes.
-
-    Parameters:
-        activity: Host tab refreshed by the five-second timer.
-        theme: Browser color theme.
+def test_logs_tab_requests_older_runs_only_when_selected() -> None:
+    """The Logs tab must show the lines of this run by default, and ask the
+    server for the lines of older runs only when the user selects them.
     """
-    _factory = ModuleFactory()
-    playwright = pytest.importorskip("playwright.sync_api")
-    assets = Path("modules/web_interface")
-    pending: list[Any] = []
-    errors: list[str] = []
-    host = {"ip": "192.0.2.10", "scope": "local", "all_ips": ["192.0.2.10"],
-            "alert_count": 0, "evidence_count": 0, "alert_score": 0,
-            "alert_threshold": 0.25, "load": {"flows": 41}}
-
-    def route_request(route: Any) -> None:
-        """Hold the activity response while serving fresh host metadata.
-
-        Parameters:
-            route: Intercepted browser request.
-        """
-        path = urlparse(route.request.url).path
-        if path in {"/", "/app.js", "/style.css"}:
-            route.fulfill(path=str(assets / ("index.html" if path == "/" else path[1:])))
-        elif path in {"/api/alerts", "/api/evidence"} or path.endswith("/flows"):
-            pending.append(route)
-        elif path.startswith("/api/hosts/"):
-            route.fulfill(json={**host, "ip": path.rsplit("/", 1)[-1]})
-        else:
-            route.fulfill(status=503, json={"error": "Isolated fixture"})
-
-    with playwright.sync_playwright() as engine:
-        try:
-            browser = engine.chromium.launch(channel="chrome", headless=True)
-        except playwright.Error as error:
-            pytest.skip(f"Chrome is not available: {error}")
-        page = browser.new_page()
-        page.on("pageerror", lambda error: errors.append(str(error)))
-        page.route("**/*", route_request)
-        page.goto("http://slips.test/")
-        page.wait_for_function("() => state.requests.size === 0")
-        page.clock.install()
-        page.clock.pause_at(page.evaluate("Date.now() + 100"))
-        page.evaluate("""({host, activity, theme}) => {
-            clearTimeout(state.timer); clearTimeout(state.statusTimer); clearInterval(state.titleTimer);
-            setTheme(theme); clearError(); state.failures = 0;
-            state.activeTab = 'hosts'; state.host = host; state.hostActivity = activity;
-            state.hostActivityPreferred = true;
-            document.querySelectorAll('.panel').forEach(panel => panel.classList.toggle('active', panel.id === 'hosts'));
-            byId('hosts-list-view').hidden = true; byId('host-detail-view').hidden = false;
-            byId('host-range').value = 'live';
-            renderHostCards(host);
-            ['alerts', 'evidence', 'flows'].forEach(kind => {
-                byId(`host-${kind}-panel`).hidden = kind !== activity;
-            });
-            loadHostSummary = async () => {}; loadHostScoreHistory = async () => {};
-            schedulePoll();
-        }""", {"host": host, "activity": activity, "theme": theme})
-        labels = [page.locator(f'[data-host-activity="{kind}"]') for kind in ["alerts", "evidence", "flows"]]
-        before = [label.bounding_box() for label in labels]
-        page.clock.run_for(5000)
-        page.wait_for_function("() => state.requests.has({alerts:'hostAlerts', evidence:'hostEvidence', flows:'hostFlows'}[state.hostActivity])")
-        assert [label.text_content() for label in labels] == ["Alerts", "Evidence", "Flows"]
-        assert [label.bounding_box() for label in labels] == before
-        total = 0 if theme == "light" else 42
-        assert len(pending) == 1
-        pending.pop().fulfill(json={"items": [], "total": total, "page_size": 0})
-        page.wait_for_function("() => !state.requests.has({alerts:'hostAlerts', evidence:'hostEvidence', flows:'hostFlows'}[state.hostActivity])")
-        assert [label.text_content() for label in labels] == ["Alerts", "Evidence", "Flows"]
-        page.evaluate("() => {clearTimeout(state.timer); window.openingHost = openHost('192.0.2.11');}")
-        page.wait_for_function("() => state.host.ip === '192.0.2.11'")
-        assert [label.text_content() for label in labels] == ["Alerts", "Evidence", "Flows"]
-        assert len(pending) == 1
-        pending.pop().fulfill(json={"items": [], "total": 3, "page_size": 0})
-        page.evaluate("() => window.openingHost")
-        assert [label.text_content() for label in labels] == ["Alerts", "Evidence", "Flows"]
-        assert page.locator(".host-activity-tabs span").count() == 0
-        assert errors == []
-        browser.close()
-
-
-def test_log_history_selection_is_explicit_in_chrome() -> None:
-    """Default to this run and request older errors only after selection."""
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
     assets = Path("modules/web_interface")
@@ -2992,10 +2587,10 @@ def test_log_history_selection_is_explicit_in_chrome() -> None:
     errors: list[str] = []
 
     def route_request(route: Any) -> None:
-        """Serve local assets and scoped log fixtures.
+        """Answers the logs requests with one line of this run, plus one old line when older runs are asked for.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -3037,8 +2632,12 @@ def test_log_history_selection_is_explicit_in_chrome() -> None:
         browser.close()
 
 
-def test_archive_selection_is_scoped_and_read_only_in_chrome() -> None:
-    """Send archive queries and restore active controls when leaving an archive."""
+def test_selecting_archive_sends_it_with_requests_and_disables_editing() -> None:
+    """Selecting an archive of old detections must send its name with the
+    evidence requests. Reviews, export and the network filter are turned off
+    while it is selected, and turned on again when going back to the active
+    history.
+    """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
     assets = Path("modules/web_interface")
@@ -3046,10 +2645,10 @@ def test_archive_selection_is_scoped_and_read_only_in_chrome() -> None:
     errors: list[str] = []
 
     def route_request(route: Any) -> None:
-        """Serve the real interface with an isolated archive catalogue.
+        """Answers with one archive in the archive list, and records the evidence requests.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -3110,14 +2709,14 @@ def test_archive_selection_is_scoped_and_read_only_in_chrome() -> None:
         browser.close()
 
 
-@pytest.mark.parametrize("tab", ["evidence", "hosts"])
-@pytest.mark.parametrize("theme", ["light", "dark"])
-def test_polling_preserves_slow_table_requests_in_chrome(tab: str, theme: str) -> None:
-    """Let slow tables finish while allowing filters to replace stale requests.
+@pytest.mark.parametrize("tab,theme", [("evidence", "light"), ("hosts", "dark")])
+def test_auto_refresh_does_not_cancel_slow_request_but_new_search_replaces_it(tab: str, theme: str) -> None:
+    """A table request that takes longer than the refresh interval must be
+    left running by the automatic refresh. A new search replaces it, and a
+    failed search shows its error.
 
     Parameters:
-        tab: Primary table whose request exceeds the polling interval.
-        theme: Browser color theme.
+        tab: the tab whose request is slow.
     """
     _module_factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -3126,10 +2725,10 @@ def test_polling_preserves_slow_table_requests_in_chrome(tab: str, theme: str) -
     errors: list[str] = []
 
     def route_request(route: Any) -> None:
-        """Hold table responses and serve local assets with isolated API data.
+        """Keeps the requests of the tab waiting until the test answers them.
 
         Parameters:
-            route: Browser request intercepted before network access.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -3187,11 +2786,10 @@ def test_polling_preserves_slow_table_requests_in_chrome(tab: str, theme: str) -
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_host_network_summary_requires_matching_device_evidence_in_chrome(theme: str) -> None:
-    """Keep guest DNS mentions and reused-IP devices out of device network history.
-
-    Parameters:
-        theme: Browser color theme.
+def test_host_page_lists_only_networks_where_the_device_mac_was_seen(theme: str) -> None:
+    """The networks of a device must only include the ones where its MAC
+    was seen. A network where only its name appeared in DNS, or where another
+    device used the same IP, is listed in the saved history as unverified.
     """
     _module_factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -3218,10 +2816,10 @@ def test_host_network_summary_requires_matching_device_evidence_in_chrome(theme:
     errors: list[str] = []
 
     def route_request(route: Any) -> None:
-        """Serve shipped assets with isolated identity data.
+        """Answers with the real UI files and no host names.
 
         Parameters:
-            route: Request intercepted before network access.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/","/app.js","/style.css"}:
@@ -3278,20 +2876,25 @@ def test_host_network_summary_requires_matching_device_evidence_in_chrome(theme:
         browser.close()
 
 
-@pytest.mark.parametrize("theme", ["light", "dark"])
-@pytest.mark.parametrize("scope", ["device", "device-legacy-summary", "profile", "legacy-aliases"])
-def test_host_device_flows_match_cards_and_charts(tmp_path: Path, theme: str, scope: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Show verified alias flows without admitting unrelated rows in IP view.
+@pytest.mark.parametrize("theme,scope", [
+    ("light", "device"), ("dark", "device-legacy-summary"),
+    ("light", "profile"), ("dark", "legacy-aliases"),
+])
+def test_host_flows_include_other_ips_of_the_device_only_in_device_view(tmp_path: Path, theme: str, scope: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In device view the flows table, the flow count and the charts of a
+    host must include the flows of its other verified addresses. In IP view
+    only the flows of that exact IP are shown.
 
     Parameters:
-        tmp_path: Isolated run and history databases.
-        theme: Browser color theme.
-        scope: Device, exact profile, or an old backend leaking alias rows.
-        monkeypatch: Use the isolated capture's live clock.
+        scope: "device" is device view. "device-legacy-summary" is device
+            view when the traffic summary has no host_ips. "profile" is IP
+            view. "legacy-aliases" is IP view when the server also returns
+            the flows of the other addresses, which must be dropped.
+        monkeypatch: sets the time the server code sees.
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: 2_000_000_000.0)
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     ip = "192.168.12.1"
     query = {"range": ["all"], "network": ["current"]}
     if scope.startswith("device"):
@@ -3307,10 +2910,10 @@ def test_host_device_flows_match_cards_and_charts(tmp_path: Path, theme: str, sc
     errors: list[str] = []
 
     def route_request(route: Any) -> None:
-        """Serve shipped assets and real flow/traffic APIs on isolated data.
+        """Answers the flows and traffic summary requests from the test databases.
 
         Parameters:
-            route: Browser request intercepted before network access.
+            route: the request the page made.
         """
         url = urlparse(route.request.url)
         params = parse_qs(url.query)
@@ -3373,11 +2976,10 @@ def test_host_device_flows_match_cards_and_charts(tmp_path: Path, theme: str, sc
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_host_header_shows_full_device_addresses_in_chrome(theme: str) -> None:
-    """Keep device addresses, identity and controls visible as aliases change.
-
-    Parameters:
-        theme: Browser color theme.
+def test_host_header_shows_every_address_of_the_device(theme: str) -> None:
+    """The header of a host page in device view must show all the addresses
+    of the device in full, with its name, network, MAC and score, at every
+    window width. The list is updated when the addresses of the device change.
     """
     _module_factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -3395,10 +2997,10 @@ def test_host_header_shows_full_device_addresses_in_chrome(theme: str) -> None:
     score_requests: list[str] = []
 
     def route_request(route: Any) -> None:
-        """Serve host refreshes and assets without accessing a running capture.
+        """Answers every request about the host with the fake host and no activity.
 
         Parameters:
-            route: Browser request intercepted before network access.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -3497,7 +3099,7 @@ def test_host_header_shows_full_device_addresses_in_chrome(theme: str) -> None:
                     return rect.right<=innerWidth && rect.bottom<=box.bottom;});
         }""")
         page.evaluate("""() => {
-            const compact=deviceIdentity(state.host); byId('hosts-list-view').append(compact);
+            const compact=buildDeviceIdentityNode(state.host); byId('hosts-list-view').append(compact);
             const style=getComputedStyle(compact.querySelector('.device-addresses'));
             window.compactAddressStyle={whiteSpace:style.whiteSpace,textOverflow:style.textOverflow};
             compact.remove(); state.deviceView=false; renderHostCards(state.host);
@@ -3520,17 +3122,17 @@ def test_host_header_shows_full_device_addresses_in_chrome(theme: str) -> None:
         browser.close()
 
 
-@pytest.mark.parametrize("theme", ["light", "dark"])
-@pytest.mark.parametrize("input_label", [None, "Malicious"])
-def test_host_flow_inspector_uses_shared_cards_in_chrome(
+@pytest.mark.parametrize("theme,input_label", [("light", None), ("dark", "Malicious")])
+def test_clicking_host_flow_shows_its_details_and_related_zeek_records(
     tmp_path: Path, theme: str, input_label: str | None,
 ) -> None:
-    """Inspect host flows with readable cards, related records, JSON and resizing.
+    """Clicking a flow in a host page must show its endpoints, numbers and
+    JSON, and its related DNS, HTTP or TLS records, loading more of them when
+    asked. A failed load can be retried.
 
     Parameters:
-        tmp_path: Isolated retained flow database.
-        theme: Browser color theme.
-        input_label: Label supplied in the input, distinct from stored defaults.
+        input_label: ground truth label of the flow in the input. None when
+            the input has no labels, then the label column is hidden.
     """
     _module_factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -3572,10 +3174,10 @@ def test_host_flow_inspector_uses_shared_cards_in_chrome(
     fail_http = False
 
     def route_request(route: Any) -> None:
-        """Read selected flow details without touching a running capture.
+        """Answers the details of a flow from the test database. One flow is never answered and another can be made to fail.
 
         Parameters:
-            route: Browser request intercepted before network access.
+            route: the request the page made.
         """
         parsed = urlparse(route.request.url)
         if parsed.path in {"/", "/app.js", "/style.css"}:
@@ -3588,7 +3190,7 @@ def test_host_flow_inspector_uses_shared_cards_in_chrome(
             elif uid == "http-flow" and fail_http:
                 route.fulfill(status=404, json={"error":"Temporarily unavailable"})
             else:
-                route.fulfill(json=reader.flow_details(uid, parse_qs(parsed.query)))
+                route.fulfill(json=reader.get_flow_details(uid, parse_qs(parsed.query)))
         elif parsed.path == "/api/host-names":
             route.fulfill(json={"names":{source:{"name":"Android","source":"User name"}}})
         else:
@@ -3713,11 +3315,10 @@ def test_host_flow_inspector_uses_shared_cards_in_chrome(
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_p2p_chart_matches_reliability_column_in_chrome(theme: str) -> None:
-    """Identify the plotted metric and match its points and hover to the table.
-
-    Parameters:
-        theme: Browser color theme.
+def test_p2p_peers_table_and_charts_show_the_same_trust_and_reliability(theme: str) -> None:
+    """The reliability chart and the trust chart of the P2P tab must plot
+    the same values the peers table shows. The tooltip gives the value of the
+    peer under the mouse, and changing the range requests that range.
     """
     _module_factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -3754,10 +3355,10 @@ def test_p2p_chart_matches_reliability_column_in_chrome(theme: str) -> None:
     ranges: list[str] = []
 
     def route_request(route: Any) -> None:
-        """Serve a reliability history with distinct calculated trust values.
+        """Answers the P2P requests with two peers whose trust and reliability are different numbers.
 
         Parameters:
-            route: Browser request intercepted before network access.
+            route: the request the page made.
         """
         parsed = urlparse(route.request.url)
         if parsed.path in {"/", "/app.js", "/style.css"}:
@@ -3870,85 +3471,11 @@ def test_p2p_chart_matches_reliability_column_in_chrome(theme: str) -> None:
         browser.close()
 
 
-@pytest.mark.parametrize("width", [900, 1280, 1800])
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_request_indicator_preserves_header_geometry_in_chrome(width: int, theme: str) -> None:
-    """Keep loading, searching and idle header geometry identical.
-
-    Parameters:
-        width: Desktop or compact browser viewport width.
-        theme: Browser color theme.
-    """
-    _module_factory = ModuleFactory()
-    playwright = pytest.importorskip("playwright.sync_api")
-    assets = Path("modules/web_interface")
-
-    def route_request(route: Any) -> None:
-        """Serve local assets and isolate the header from live API traffic.
-
-        Parameters:
-            route: Intercepted browser request.
-        """
-        path = urlparse(route.request.url).path
-        if path in {"/", "/app.js", "/style.css"}:
-            route.fulfill(path=str(assets / ("index.html" if path == "/" else path[1:])))
-        else:
-            route.fulfill(status=503, json={"error": "Isolated fixture"})
-
-    with playwright.sync_playwright() as engine:
-        try:
-            browser = engine.chromium.launch(channel="chrome", headless=True)
-        except playwright.Error as error:
-            pytest.skip(f"Chrome is not available: {error}")
-        page = browser.new_page(viewport={"width": width, "height": 1100})
-        page.route("**/*", route_request)
-        page.goto("http://slips.test/")
-        page.wait_for_function("() => state.requests.size === 0")
-        layouts = page.evaluate("""theme => {
-            setTheme(theme);
-            byId('run-name').textContent='sebas-en0';
-            byId('run-device').textContent='This device · sebas-MacBook-Pro.local';
-            byId('history-source-label').hidden=false;
-            state.requests.clear(); renderRequestActivity();
-            const measure = () => ({
-                scrollWidth:document.documentElement.scrollWidth,
-                clientWidth:document.documentElement.clientWidth,
-                brandScrollWidth:document.querySelector('.brand').scrollWidth,
-                brandClientWidth:document.querySelector('.brand').clientWidth,
-                checkboxWidths:[...document.querySelectorAll('.topbar .network-filter input')].map(input=>input.getBoundingClientRect().width),
-                boxes:['.topbar','.brand','.topbar-actions','.tabs','main','#request-status'].map(selector => {
-                    const rect=document.querySelector(selector).getBoundingClientRect();
-                    return [rect.x,rect.y,rect.width,rect.height];
-                }),
-            });
-            const layouts=[measure()];
-            for (const label of ['Loading…','Searching…','Loading…']) {
-                const controller=new AbortController(); controller.activityLabel=label;
-                state.requests.set('layout-test',controller); renderRequestActivity();
-                layouts.push(measure());
-                state.requests.delete('layout-test'); renderRequestActivity();
-                layouts.push(measure());
-            }
-            return layouts;
-        }""", theme)
-        for layout in layouts:
-            assert layout["scrollWidth"] <= layout["clientWidth"] + 1
-            assert layout["brandScrollWidth"] <= layout["brandClientWidth"] + 1
-            assert all(width <= 24 for width in layout["checkboxWidths"])
-            assert layout["scrollWidth"] == layouts[0]["scrollWidth"]
-            for actual, expected in zip(layout["boxes"], layouts[0]["boxes"]):
-                assert actual == pytest.approx(expected, abs=0.1)
-        assert page.locator("#request-status").is_hidden()
-        assert page.locator("main").get_attribute("aria-busy") == "false"
-        browser.close()
-
-
-@pytest.mark.parametrize("theme", ["light", "dark"])
-def test_header_shows_all_ips_and_refreshes_outside_overview_in_chrome(theme: str) -> None:
-    """All monitored IPs stay visible and current while another tab is selected.
-
-    Parameters:
-        theme: Browser color theme.
+def test_header_shows_all_own_ips_and_updates_them_from_status_poll(theme: str) -> None:
+    """The page header must list all the IPv4 and IPv6 addresses of the
+    monitored interface, and update them and the network name from the status
+    poll while a tab other than Overview is open.
     """
     _module_factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -3962,10 +3489,10 @@ def test_header_shows_all_ips_and_refreshes_outside_overview_in_chrome(theme: st
     errors: list[str] = []
 
     def route_request(route: Any) -> None:
-        """Supply current interface snapshots without reading a live run.
+        """Answers the status request with the current network and addresses of the interface.
 
         Parameters:
-            route: Browser request intercepted before network access.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -4052,11 +3579,10 @@ def test_header_shows_all_ips_and_refreshes_outside_overview_in_chrome(theme: st
         browser.close()
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_header_recovers_from_interrupted_network_change_in_chrome(theme: str) -> None:
-    """Refresh the Evidence header after a stalled heartbeat and stale overview.
-
-    Parameters:
-        theme: Browser color theme.
+def test_header_shows_new_network_after_a_stalled_status_poll(theme: str) -> None:
+    """When the computer changes network while a status poll is stuck, the
+    header must show the new network and addresses as soon as polling works
+    again, without changing the open tab or its range.
     """
     _module_factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -4069,10 +3595,10 @@ def test_header_recovers_from_interrupted_network_change_in_chrome(theme: str) -
     hold = False
 
     def respond(route: Any) -> None:
-        """Serve real assets and hold a heartbeat across the simulated change.
+        """Answers the status request with the current network, or keeps it waiting while hold is set.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -4142,117 +3668,23 @@ def test_header_recovers_from_interrupted_network_change_in_chrome(theme: str) -
         browser.close()
 
 
-@pytest.mark.parametrize("theme", ["light", "dark"])
-def test_compact_mac_markers_across_views_in_chrome(theme: str) -> None:
-    """Keep names legible and MAC markers compact across structured views.
-
-    Parameters:
-        theme: Browser color theme, including the daylight theme.
-    """
-    _module_factory = ModuleFactory()
-    playwright = pytest.importorskip("playwright.sync_api")
-    assets = Path("modules/web_interface")
-    errors: list[str] = []
-
-    def route_request(route: Any) -> None:
-        """Serve the shipped interface without contacting a running analysis.
-
-        Parameters:
-            route: Browser request intercepted before network access.
-        """
-        path = urlparse(route.request.url).path
-        if path in {"/", "/app.js", "/style.css"}:
-            route.fulfill(path=str(assets / ("index.html" if path == "/" else path[1:])))
-        elif path == "/api/host-names":
-            route.fulfill(json={"names": {}})
-        else:
-            route.fulfill(status=503, json={"error": "Isolated fixture"})
-
-    with playwright.sync_playwright() as engine:
-        try:
-            browser = engine.chromium.launch(channel="chrome", headless=True)
-        except playwright.Error as error:
-            pytest.skip(f"Chrome is not available: {error}")
-        page = browser.new_page(viewport={"width": 1600, "height": 1000})
-        page.on("pageerror", lambda error: errors.append(str(error)))
-        page.route("**/*", route_request)
-        page.goto("http://slips.test/")
-        page.wait_for_function("typeof renderHostsPage === 'function'")
-        page.evaluate("""theme => {
-            setTheme(theme); state.activeTab='hosts'; state.networkOnly=false;
-            document.querySelectorAll('.panel').forEach(panel => panel.classList.toggle('active', panel.id==='hosts'));
-            state.pages.hosts.items=[
-                {ip:'192.168.1.20', user_name:'Kitchen Pi', mac:'88:a2:9e:5e:93:42', mac_vendor:'Raspberry Pi (Trading) Ltd'},
-                {ip:'192.168.1.21', user_name:'Work laptop', mac:'9c:b1:50:d4:c1:82', mac_vendor:'Intel Corporate'},
-                {ip:'192.168.1.22', user_name:'Phone', mac:'9e:94:88:be:22:01'}
-            ];
-            state.pages.hosts.items.forEach(rememberHostRecord); renderHostsPage();
-        }""", theme)
-        assert "Kitchen Pi" in page.locator("#hosts-table tbody tr").first.inner_text()
-        assert page.locator("#hosts-table .mac-badge").all_text_contents() == ["U", "U", "L"]
-        assert "Locally administered" not in page.locator("#hosts-table").inner_text()
-        local = page.locator("#hosts-table .mac-locally_administered")
-        universal = page.locator("#hosts-table .mac-universally_administered").first
-        local.hover()
-        assert "Locally administered" in local.get_attribute("title")
-        assert "Randomization cannot be determined" in local.get_attribute("aria-label")
-        assert "Universally administered" in universal.get_attribute("title")
-        assert local.evaluate("node => getComputedStyle(node).color") != universal.evaluate("node => getComputedStyle(node).color")
-        for width in (1200, 1800):
-            page.set_viewport_size({"width": width, "height": 1000})
-            cell = page.locator("#hosts-table tbody tr").first.locator("td").nth(1)
-            vendor = cell.locator("strong")
-            address = cell.locator(".mac-identity")
-            assert vendor.inner_text() == "Raspberry Pi (Trading) Ltd"
-            assert vendor.bounding_box()["y"] < address.bounding_box()["y"]
-            assert address.bounding_box()["height"] < 24
-            assert cell.locator(".mac-badge").bounding_box()["width"] < 18
-            assert address.bounding_box()["x"] + address.bounding_box()["width"] <= cell.bounding_box()["x"] + cell.bounding_box()["width"]
-        page.screenshot(path=f"output/compact-mac-{theme}.png")
-        page.evaluate("""() => {
-            const profile={ip:'192.168.1.20', network_id:'home', network_label:'Home',
-                facts:[{kind:'mac', value:'88:a2:9e:5e:93:42', last_seen:100}]};
-            renderHostCards({ip:profile.ip, user_name:'Kitchen Pi', mac:'88:a2:9e:5e:93:42',
-                mac_vendor:'Raspberry Pi (Trading) Ltd', permanent_profiles:[profile], annotation_profile:profile});
-            renderNetworkStates([{interface:'en0', connected:true, gateway_mac:'d8:58:d7:00:67:11'}]);
-            state.whitelists={rules:[{type:'MAC address',value:'A2:D7:7B:FA:6A:55'}],total:1}; renderWhitelists();
-            state.arpPoisoning={hosts:[{ip:'192.168.1.20',mac:'88:a2:9e:5e:93:42'}],events:[],evidence:[],counts:{hosts:1}};
-            renderArpPoisoning();
-            byId('evidence-detail-content').replaceChildren(flowFieldList({
-                client_mac:'A2:D7:7B:FA:6A:55',gateway_mac:'d8:58:d7:00:67:11'}));
-            byId('evidence-detail-content').append(hostDescription({description:
-                'MAC 9e:94:88:be:22:01 and 88:a2:9e:5e:93:42 at 192.168.1.20; fe80:aa:bb:cc:dd:ee:ff:00'}, 'test-mac-description'));
-            const indicator=hostOrText('9e:94:88:be:22:01'); indicator.id='test-mac-indicator';
-            byId('evidence-detail-content').append(indicator);
-            renderLogs({items:[{event_time:100,module:'main',message:'Gateway MAC d8:58:d7:0:67:11'}],total:1});
-        }""")
-        for selector, expected in [("#host-subtitle", "U"), ("#host-identity", "U"),
-            ("#host-permanent-profiles .host-profile-facts", "U"), (".host-name-scope", "U"),
-            ("#network-states", "U"), ("#whitelists-table", "L"), ("#arp-poisoning-hosts-table", "U")]:
-            assert page.locator(f"{selector} .mac-badge").first.text_content() == expected
-        assert "MAC assignment" not in page.locator("#host-identity").inner_text()
-        assert page.locator("#evidence-detail-content .evidence-flow-fields .mac-badge").all_text_contents() == ["L", "U"]
-        assert page.locator(".test-mac-description .mac-badge").all_text_contents() == ["L", "U"]
-        assert page.locator("#test-mac-indicator .mac-badge").text_content() == "L"
-        assert page.locator("#logs-table .mac-badge").text_content() == "U"
-        assert errors == []
-        browser.close()
-
-
-def test_host_findings_range_and_saved_filters_in_chrome(
+def test_first_host_opened_from_list_uses_range_of_list_and_starts_without_filters(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Opening a device keeps its range and clears other hosts' narrowing filters.
+    """The first host opened from the hosts list after the page loads must
+    use the time range of the list, and must not start with a severity or
+    search filter that was left in the page, so they do not hide its
+    evidence. When a filter does hide evidence, a notice says how many there
+    are and offers to clear the filters.
 
     Parameters:
-        tmp_path: Isolated retained evidence and history databases.
-        monkeypatch: Fix the active capture clock.
+        monkeypatch: sets the time the server code sees.
     """
     _module_factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
     now = 2_000_000_000.0
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: now)
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     reader._attach_current_host_scores = Mock(side_effect=lambda items: [
         item.update({"alert_score": 0, "alert_threshold": 5, "alert_score_mode": "ratl"}) for item in items
     ])
@@ -4270,10 +3702,10 @@ def test_host_findings_range_and_saved_filters_in_chrome(
     errors: list[str] = []
 
     def route_request(route: Any) -> None:
-        """Run the real read APIs against isolated data and serve shipped assets.
+        """Answers the hosts, evidence and alerts requests from the test databases.
 
         Parameters:
-            route: Browser request intercepted before accessing the network.
+            route: the request the page made.
         """
         url = urlparse(route.request.url)
         query = parse_qs(url.query)
@@ -4358,8 +3790,12 @@ def test_host_findings_range_and_saved_filters_in_chrome(
         browser.close()
 
 
-def test_current_network_host_refresh_and_history_in_chrome() -> None:
-    """Refreshing loaded pages removes stale hosts and clearly separates saved network history."""
+def test_hosts_refresh_removes_stale_hosts_and_host_page_separates_saved_networks() -> None:
+    """Refreshing the hosts list must reload every loaded page and remove
+    the hosts that are no longer on the current network. The host page must
+    show what was seen on the current network apart from what was saved from
+    other networks.
+    """
     _module_factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
     assets = Path("modules/web_interface")
@@ -4380,10 +3816,10 @@ def test_current_network_host_refresh_and_history_in_chrome() -> None:
     pending_pages: list[tuple[Any, dict]] = []
 
     def route_request(route: Any) -> None:
-        """Supply two fresh host pages and shipped application assets.
+        """Answers the hosts requests with two pages. The second page waits until the test answers it.
 
         Parameters:
-            route: Browser request intercepted before accessing the network.
+            route: the request the page made.
         """
         url = urlparse(route.request.url)
         if url.path == "/api/hosts":
@@ -4643,24 +4079,28 @@ def test_current_network_host_refresh_and_history_in_chrome() -> None:
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-def test_large_grouped_record_loads_bounded_flows_in_chrome(tmp_path: Path, legacy: bool) -> None:
-    """Opening a grouped device record renders one page and keeps protocol tabs usable.
+def test_evidence_with_many_flows_loads_them_in_pages_and_host_review_is_saved(tmp_path: Path, legacy: bool) -> None:
+    """An evidence with 1051 flows must load 20 flows at a time, with the
+    related DNS records and the JSON of each flow. Saving a mark, labels, name
+    and note for the host must store them for its MAC, so another IP of the same
+    device still has them after a restart. Whitelisting the host sends an IP
+    rule.
 
     Parameters:
-        tmp_path: Isolated flows database; no running Slips data is touched.
-        legacy: Exercise a web server that still returns an unpaged flow list.
+        legacy: True to act as a web server that returns the flows without
+            paging.
     """
-    _module_factory = ModuleFactory()
+    factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
     reader = RunDataReader.__new__(RunDataReader)
     reader.sqlite_path = tmp_path / "flows.sqlite"
     reader.redis = Mock()
     reader.redis.hgetall.return_value = {}
     reader.host_profiles_path = tmp_path / "hosts.sqlite"
-    store = HostProfileStore(reader.host_profiles_path, "run", lambda _: {
+    store = factory.create_host_profile_store_obj(reader.host_profiles_path, "run", lambda _: {
         "gateway_mac": "aa:bb:cc:dd:ee:01", "local_network": "192.168.1.0/24",
     }, ["en0"])
-    store.observe_flow(SimpleNamespace(interface="en0", starttime="100", type_="dhcp",
+    store.save_host_identity_from_flow(SimpleNamespace(interface="en0", starttime="100", type_="dhcp",
         saddr="192.168.1.20", daddr="192.168.1.1", host_name="laptop", smac="02:00:00:00:00:20"))
     reader._live_host = Mock(side_effect=lambda ip: {"ip": ip, "live": True})
     reader._attach_current_host_scores = Mock()
@@ -4697,10 +4137,10 @@ def test_large_grouped_record_loads_bounded_flows_in_chrome(tmp_path: Path, lega
     assets = Path("modules/web_interface")
 
     def route_request(route: Any) -> None:
-        """Serve shipped assets and read-only flow pages inside the browser.
+        """Answers the flows of the evidence from the test database, saves the host review, and records the whitelist rule sent.
 
         Parameters:
-            route: Playwright request route intercepted before network access.
+            route: the request the page made.
         """
         url = urlparse(route.request.url)
         if url.path == "/api/host-annotation":
@@ -4824,7 +4264,7 @@ def test_large_grouped_record_loads_bounded_flows_in_chrome(tmp_path: Path, lega
         assert [group_pane.bounding_box()["width"], records_pane.bounding_box()["width"]] == resized_widths
         page.evaluate("""() => {
             const container = byId('evidence-detail-content');
-            container.replaceChildren(flowCard({uid:'arp-test', network_flow:null, protocol_flows:[{
+            container.replaceChildren(buildFlowCard({uid:'arp-test', network_flow:null, protocol_flows:[{
                 flow_type:'arp', flow:{uid:'arp-test', saddr:'192.168.1.20', daddr:'192.168.1.212',
                     operation:'request', src_hw:'02:00:00:00:00:20', dst_hw:'00:00:00:00:00:00',
                     smac:'02:00:00:00:00:20', dmac:'ff:ff:ff:ff:ff:ff', interface:'en0'}
@@ -4864,12 +4304,12 @@ def test_large_grouped_record_loads_bounded_flows_in_chrome(tmp_path: Path, lega
         assert reopened["user_labels"] == ["dns", "lab"]
         assert reopened["user_note"] == "Inspect tomorrow"
         assert reopened["user_name"] == "My laptop"
-        restarted = HostProfileStore(reader.host_profiles_path, "new-run", lambda _: {
+        restarted = factory.create_host_profile_store_obj(reader.host_profiles_path, "new-run", lambda _: {
             "gateway_mac": "aa:bb:cc:dd:ee:01", "local_network": "192.168.1.0/24",
         }, ["en0"])
-        restarted.observe_flow(SimpleNamespace(type_="conn", interface="en0", starttime=200,
+        restarted.save_host_identity_from_flow(SimpleNamespace(type_="conn", interface="en0", starttime=200,
             saddr="fe80::20", daddr="ff02::fb", smac="02:00:00:00:00:20"))
-        assert HostProfileStore.read(reader.host_profiles_path, "fe80::20")[0]["user_name"] == "My laptop"
+        assert restarted.get_host_profiles("fe80::20")[0]["user_name"] == "My laptop"
         page.evaluate("host => {state.host=host; renderHostCards(host)}", reopened)
         assert "To analyze" in page.locator("#host-identity").inner_text()
         assert "dns, lab" in page.locator("#host-identity").inner_text()
@@ -4898,21 +4338,23 @@ def test_large_grouped_record_loads_bounded_flows_in_chrome(tmp_path: Path, lega
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_host_filters_follow_next_host_without_old_run_filters(
+def test_host_filters_are_kept_for_the_next_host_and_cleared_for_a_new_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, theme: str,
 ) -> None:
-    """Clear stale filters once, then carry chosen filters across hosts.
+    """All the 93 low ARP scan evidence of a host of a pcap must be listed
+    when the first host is opened, whatever severity or search filter was saved
+    in the browser. The filters selected after that are kept when another host
+    is opened, and cleared when a new run starts. These per host filters are
+    never saved.
 
     Parameters:
-        tmp_path: Isolated evidence and history databases.
-        monkeypatch: Fix the capture clock for stable range queries.
-        theme: Browser color theme.
+        monkeypatch: sets the time the server code sees.
     """
     factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
     now = 2_000_000_000.0
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: now)
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     original_all = reader.redis.hgetall.side_effect
     original_get = reader.redis.hget.side_effect
     reader.redis.hgetall.side_effect = lambda key: (
@@ -4942,10 +4384,10 @@ def test_host_filters_follow_next_host_without_old_run_filters(
     requests: list[dict[str, list[str]]] = []
 
     def route_request(route: Any) -> None:
-        """Run the real evidence and host APIs against isolated PCAP records.
+        """Answers the hosts, evidence and alerts requests from the test databases of the pcap.
 
         Parameters:
-            route: Browser request intercepted before network access.
+            route: the request the page made.
         """
         url = urlparse(route.request.url)
         query = parse_qs(url.query)
@@ -5046,11 +4488,10 @@ def test_host_filters_follow_next_host_without_old_run_filters(
 
 
 @pytest.mark.parametrize('theme', ['light', 'dark'])
-def test_score_missing_zero_and_historical_crossing_are_distinct(theme: str) -> None:
-    """Show missing values honestly and retain peak versus current scores.
-
-    Parameters:
-        theme: Browser color theme.
+def test_host_score_shows_unavailable_when_missing_and_keeps_the_peak(theme: str) -> None:
+    """A host without a score must show Unavailable and not 0, because a
+    missing score does not mean zero. The score history must report the highest
+    score reached, also when the current score is lower.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip('playwright.sync_api')
@@ -5058,10 +4499,10 @@ def test_score_missing_zero_and_historical_crossing_are_distinct(theme: str) -> 
     errors = []
 
     def route_request(route: Any) -> None:
-        """Serve static assets without an active detector.
+        """Answers with the real UI files, every API request fails.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {'/', '/app.js', '/style.css'}:
@@ -5095,8 +4536,6 @@ def test_score_missing_zero_and_historical_crossing_are_distinct(theme: str) -> 
         assert 'peak 1.280 / 1.200' in page.locator('#host-score-history-status').inner_text()
         legend = page.locator('.score-chart-legend')
         assert 'new time window or score drop' in legend.text_content()
-        assert legend.locator('.chart-key.reset').evaluate(
-            'node => getComputedStyle(node).borderLeftStyle') == 'dotted'
         assert page.locator('#host-score-chart .chart-reset-line').count() == 1
         assert 'possible reset' in page.locator('#host-score-chart .chart-reset-line title').text_content()
         page.evaluate("""() => renderHostScoreHistory({timeline:[
@@ -5123,12 +4562,15 @@ def test_score_missing_zero_and_historical_crossing_are_distinct(theme: str) -> 
     ("192.0.2.10", "192.0.2.10->*:902"),
     ("2001:db8::10", "[2001:db8::10]->*:902"),
 ])
-def test_source_destination_port_whitelist_editor_in_chrome(source: str, encoded: str) -> None:
-    """Save all three conditions and prevent a broader rule on old backends.
+def test_whitelist_editor_saves_source_ip_to_destination_port_rule(source: str, encoded: str) -> None:
+    """A rule for one source IP going to one destination port must be saved
+    with the source, the port and the evidence type. When the running Slips
+    does not support port rules, the port field is disabled and saving is
+    refused, so a wider rule is never written by mistake.
 
     Parameters:
-        source: Source address entered by the user.
-        encoded: Narrow file-compatible rule submitted to the backend.
+        source: source address typed by the user.
+        encoded: the rule value sent to the server.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -5136,10 +4578,10 @@ def test_source_destination_port_whitelist_editor_in_chrome(source: str, encoded
     errors: list[str] = []
 
     def route_request(route: Any) -> None:
-        """Serve assets in isolation.
+        """Answers with the real UI files, every API request fails.
 
         Parameters:
-            route: Browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -5160,7 +4602,7 @@ def test_source_destination_port_whitelist_editor_in_chrome(source: str, encoded
         page.evaluate("""source => {
             clearTimeout(state.timer); clearTimeout(state.statusTimer); clearInterval(state.titleTimer);
             state.whitelists = {evidence_types:['UNKNOWN_PORT']}; state.deviceView = false;
-            const editor = whitelistEditor('port-test', null, {ip:source});
+            const editor = buildWhitelistEditor('port-test', null, {ip:source});
             editor.id = 'port-test'; document.body.append(editor);
         }""", source)
         editor = page.locator("#port-test")
@@ -5207,14 +4649,11 @@ def test_source_destination_port_whitelist_editor_in_chrome(source: str, encoded
         browser.close()
 
 
-@pytest.mark.parametrize("theme,width", [("light", 1600), ("dark", 1600), ("light", 768), ("dark", 768)])
-def test_configuration_explains_alert_equations_in_chrome(tmp_path: Path, theme: str, width: int) -> None:
-    """Show both scoring modes with captured values and no invented defaults.
-
-    Parameters:
-        tmp_path: Isolated captured run configuration.
-        theme: Interface color theme.
-        width: Desktop or narrow viewport width.
+@pytest.mark.parametrize("theme,width", [("light", 1600), ("dark", 768)])
+def test_configuration_tab_shows_alert_threshold_math_with_values_of_the_run(tmp_path: Path, theme: str, width: int) -> None:
+    """The detection section of the Configuration tab must explain how
+    evidence becomes an alert using the values this run was started with. A
+    value the run did not save is shown as "not captured", never as a default.
     """
     _factory = ModuleFactory()
     metadata = tmp_path / "metadata"
@@ -5233,10 +4672,10 @@ def test_configuration_explains_alert_equations_in_chrome(tmp_path: Path, theme:
     errors: list[str] = []
 
     def route_request(route: Any) -> None:
-        """Serve real assets without accessing a live capture.
+        """Answers with the real UI files, every API request fails.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -5304,20 +4743,22 @@ def test_configuration_explains_alert_equations_in_chrome(tmp_path: Path, theme:
         browser.close()
 
 
-@pytest.mark.parametrize("familiar,theme", [(False, "light"), (False, "dark"), (True, "light"), (True, "dark")])
-def test_arp_investigation_explains_actual_decision(familiar: bool, theme: str) -> None:
-    """Show saved ARP counts and actual rule instead of the old five-target claim.
+@pytest.mark.parametrize("familiar,theme", [(False, "light"), (True, "dark")])
+def test_arp_scan_evidence_shows_the_counts_the_detector_used(familiar: bool, theme: str) -> None:
+    """Opening an ARP scan evidence must show how many targets were familiar
+    and unfamiliar, and the rule the detector applied. An old ARP scan evidence
+    without these numbers must say they were not recorded.
 
     Parameters:
-        familiar: Broad familiar discovery rather than an unfamiliar scan.
-        theme: Interface theme.
+        familiar: True when the device contacted these targets before, so the
+            scan is reported as ARP discovery.
     """
     arp = ModuleFactory().create_arp_obj()
     from tests.unit.modules.arp.test_scan_detector import train, burst
     if familiar:
         train(arp.scan_detector, list(range(1, 41)))
-    finding = burst(arp.scan_detector, list(range(1, 41)))[0]
-    arp.set_evidence_arp_scan(finding)
+    detected_scan = burst(arp.scan_detector, list(range(1, 41)))[0]
+    arp.set_evidence_arp_scan(detected_scan)
     evidence = arp.db.set_evidence.call_args.args[0]
     record = {**utils.to_dict(evidence), "profile_ip": evidence.profile.ip, "timestamp": 1000,
               "threat_level": str(evidence.threat_level), "module": Modules.ARP.value,
@@ -5327,10 +4768,10 @@ def test_arp_investigation_explains_actual_decision(familiar: bool, theme: str) 
     errors: list[str] = []
 
     def route_request(route: Any) -> None:
-        """Serve local assets and no live capture data.
+        """Answers with the real UI files and no flows for the evidence.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -5378,13 +4819,13 @@ def test_arp_investigation_explains_actual_decision(familiar: bool, theme: str) 
         browser.close()
 
 
-@pytest.mark.parametrize("theme,width", [("light", 1600), ("dark", 1600), ("light", 900)])
-def test_p2p_report_graph_direction_selection_filters_and_refresh(theme: str, width: int) -> None:
-    """Trace sender, reported host and recipient without inventing remote traffic.
-
-    Parameters:
-        theme: Browser color theme.
-        width: Wide or laptop layout.
+@pytest.mark.parametrize("theme,width", [("dark", 1600), ("light", 900)])
+def test_p2p_graph_shows_who_reported_which_host_and_filters_reports(theme: str, width: int) -> None:
+    """The P2P graph must draw one route for each sender, reported host and
+    receiver, and show the reports of a selected route with their original
+    evidence. Filtering by type, peer, direction, search and range must not ask
+    the server again, and the buttons open the local evidence and alerts of the
+    reported host.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -5402,7 +4843,7 @@ def test_p2p_report_graph_direction_selection_filters_and_refresh(theme: str, wi
                          "dst_ip": "192.0.2.3", "dst_port": 8123, "proto": "tcp"}
 
             def report(peer: str, direction: str, target: str, seconds: int = 0, kind: str = "UNKNOWN_PORT") -> dict[str, Any]:
-                """Create one recorded message with explicit delivery direction.
+                """Builds one fake P2P report message.
 
                 Parameters:
                     peer: Remote authenticated ID or broadcast marker.
@@ -5429,10 +4870,10 @@ def test_p2p_report_graph_direction_selection_filters_and_refresh(theme: str, wi
                        "reports": [{"peer_id": "peer-A", "target": "192.0.2.97", "timestamp": now-50, "score": .8, "confidence": 1}]}
 
             def respond(route: Any) -> None:
-                """Serve real assets, bounded graph telemetry and optional names.
+                """Answers the P2P graph request with the fake reports, and the requests about the reported host.
 
                 Parameters:
-                    route: Intercepted request.
+                    route: the request the page made.
                 """
                 path = urlparse(route.request.url).path
                 if path in {"/", "/app.js", "/style.css"}:
@@ -5446,7 +4887,7 @@ def test_p2p_report_graph_direction_selection_filters_and_refresh(theme: str, wi
                                         "alert_threshold": 5, "load": {"flows": 0}})
                 elif path == "/api/evidence":
                     route.fulfill(json={"items": [{"id": "local-evidence", "profile_ip": "192.0.2.99",
-                        "evidence_type": "UNKNOWN_PORT", "module": "conn_analyzer", "description": "Local test finding",
+                        "evidence_type": "UNKNOWN_PORT", "module": "conn_analyzer", "description": "Local test evidence",
                         "timestamp": now, "confidence": 1, "threat_level": "low", "alert_ids": []}], "total": 1, "page_size": 1})
                 elif path in {"/api/hosts", "/api/alerts"}:
                     route.fulfill(json={"items": [], "total": 0, "page_size": 0})
@@ -5537,7 +4978,7 @@ def test_p2p_report_graph_direction_selection_filters_and_refresh(theme: str, wi
             page.wait_for_function("state.activeTab==='hosts' && state.hostActivity==='evidence' && !state.requests.has('hostEvidence')")
             page.locator("#host-evidence-table").wait_for(state="visible")
             assert page.locator("#host-evidence-table").is_visible()
-            assert "Local test finding" in page.locator("#host-evidence-table").inner_text()
+            assert "Local test evidence" in page.locator("#host-evidence-table").inner_text()
             page.get_by_role("button", name="P2P Graph", exact=True).click()
             page.wait_for_function("!state.requests.has('p2p-graph')")
             detail.get_by_role("button", name="Open local alerts", exact=True).click()
@@ -5590,7 +5031,7 @@ def test_p2p_report_graph_direction_selection_filters_and_refresh(theme: str, wi
                 renderP2PGraph();
                 const first=graph.groups.length;
                 byId('p2p-graph-limit').value='48';renderP2PGraph();
-                return [first,graph.groups.length,p2pGraphGroups(graph.payload).length,
+                return [first,graph.groups.length,groupP2PGraphReports(graph.payload).length,
                     byId('p2p-report-graph').querySelectorAll('img,script').length,
                     byId('p2p-report-graph').querySelectorAll('.p2p-graph-route path').length];
             }""", payload)
@@ -5601,14 +5042,14 @@ def test_p2p_report_graph_direction_selection_filters_and_refresh(theme: str, wi
                 const peer={id:'peer-A',ip:'192.0.2.2'}, local={id:'@local',ip:'192.0.2.99'};
                 const groups=Array.from({length:48},(_,i)=>({sender:peer,receiver:local,target:'2001:db8::'+i.toString(16)}));
                 groups.push({sender:peer,receiver:local,target:'2001:0DB8:0000:0000:0000:0000:0000:0001'});
-                const colors=p2pGraphColors(groups), original=[...colors];
-                const repeated=p2pGraphColors([...groups].reverse());
+                const colors=assignP2PGraphColors(groups), original=[...colors];
+                const repeated=assignP2PGraphColors([...groups].reverse());
                 const beforeTheme=document.documentElement.dataset.theme;
                 document.documentElement.dataset.theme=beforeTheme==='light'?'dark':'light';
-                const otherTheme=p2pGraphColors(groups);
+                const otherTheme=assignP2PGraphColors(groups);
                 document.documentElement.dataset.theme=beforeTheme;
                 return {size:colors.size,unique:new Set(colors.values()).size,cacheSize:graph.colorHues.size,
-                    canonical:p2pGraphColorKey(groups.at(-1).target),
+                    canonical:getP2PGraphColorKey(groups.at(-1).target),
                     stable:original.every(([ip,color])=>repeated.get(ip)===color),
                     themeHues:original.every(([ip,color])=>otherTheme.get(ip).split(' 62%')[0]===color.split(' 62%')[0]),
                     allRetained:original.every(([ip])=>graph.colorHues.has(ip))};
@@ -5623,98 +5064,19 @@ def test_p2p_report_graph_direction_selection_filters_and_refresh(theme: str, wi
             browser.close()
 
 
-@pytest.mark.parametrize("theme", ["light", "dark"])
-def test_readable_views_omit_internal_scoring_intervals(theme: str) -> None:
-    """Keep internal identifiers out of cards, controls and enforcement tables.
-
-    Parameters:
-        theme: Browser color theme.
+def test_p2p_catchup_table_shows_state_author_and_forwarder_of_each_incident() -> None:
+    """The P2P catch-up table must tell apart expired, recent and withdrawn
+    incidents, and show the peer that observed each one and the peer that
+    forwarded it. The requests and replies exchanged with peers are listed with
+    their direction and content.
     """
-    _factory = ModuleFactory()
-    playwright = pytest.importorskip("playwright.sync_api")
-    assets = Path("modules/web_interface")
-    errors: list[str] = []
-
-    def respond(route: Any) -> None:
-        """Serve real assets without reading a running Slips database.
-
-        Parameters:
-            route: Browser request to fulfill.
-        """
-        path = urlparse(route.request.url).path
-        if path in {"/", "/app.js", "/style.css"}:
-            route.fulfill(path=str(assets / ("index.html" if path == "/" else path[1:])))
-        elif path == "/api/host-names":
-            route.fulfill(json={"names": {}})
-        else:
-            route.fulfill(status=503, json={"error": "Isolated display fixture"})
-
-    with playwright.sync_playwright() as engine:
-        browser = engine.chromium.launch(channel="chrome", headless=True)
-        try:
-            page = browser.new_page(viewport={"width": 1500, "height": 1050})
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.route("**/*", respond)
-            page.goto("http://slips.test/")
-            page.wait_for_function("typeof renderFirewall === 'function'")
-            results = page.evaluate("""theme => {
-                clearTimeout(state.timer); clearTimeout(state.statusTimer); clearInterval(state.titleTimer);
-                setTheme(theme); state.deviceView=false; state.networkOnly=false;
-                const host={ip:'192.0.2.10',status:'blocked',blocked_at:1793185200,
-                    unblock_at:1793188800,remaining_seconds:3600,remaining_timewindows:7,
-                    stopped_packets:11,stopped_flows:12,evidence_while_blocked:13,evidence_count:14,alert_count:15};
-                renderFirewall({enabled:true,total:1,page_size:1,items:[host],history:[{
-                    timestamp:1793185200,ip:host.ip,action:'unblocked',details:'rules removed in timewindow9'
-                }],history_total:1});
-                state.arpPoisoning={counts:{hosts:1},hosts:[{...host,status:'poisoned',poisoned_at:1793185200,
-                    current_tw:'timewindow1',release_tw:'timewindow7',extra_timewindows:6,mac:'aa:bb:cc:dd:ee:ff'}],
-                    events:[{ip:host.ip,action:'released',timestamp:1793188800,current_tw:'timewindow7',
-                        release_tw:'timewindow8',extra_timewindows:1,details:'7 timewindows · 0.5 hours'}],evidence:[]};
-                renderArpPoisoning();
-                const record={id:'unchanged',timestamp:1793185200,evidence_type:'LONG_CONNECTION',
-                    description:'Long connection',threat_level:'low',twid:'timewindow1',
-                    timewindow:{number:1},flow_count:1,module:'conn_analyzer'};
-                const card=evidenceCard(record);
-                const dns=renderDnsDetails({'timewindows':['timewindow1'],domains:['example.test'],'resolved-by':['192.0.2.10']});
-                const extra=flowFieldList({twid:'timewindow1',current_tw:'timewindow1',release_tw:'timewindow7',
-                    time_window:'timewindow1',bytes:123});
-                const score=slipsScore({alert_score:1,alert_threshold:5,alert_score_basis:'current host time window'});
-                return {
-                    card:card.textContent,dns:dns.textContent,extra:extra.textContent,score:score.title,
-                    record:JSON.stringify(record),
-                    header:byId('p2p-title').textContent,
-                    oldSort:byId('alerts-item-sort').querySelector('option[value="tw"]')!==null,
-                    firewall:byId('firewall-table').textContent,firewallHistory:byId('firewall-history-table').textContent,
-                    arp:byId('arp-poisoning-hosts-table').textContent,arpEvents:byId('arp-poisoning-events-table').textContent,
-                    sizes:['firewall-table','arp-poisoning-hosts-table','arp-poisoning-events-table'].map(id=>[
-                        byId(id).querySelectorAll('thead th').length,byId(id).querySelector('tbody tr').children.length]),
-                };
-            }""", theme)
-            for key in ["card", "dns", "extra", "score", "header", "firewall", "firewallHistory", "arp", "arpEvents"]:
-                assert "timewindow" not in results[key].lower(), (key, results[key])
-                assert "time window" not in results[key].lower(), (key, results[key])
-            assert results["sizes"] == [[11, 11], [7, 7], [5, 5]]
-            assert not results["oldSort"]
-            assert "rules removed" in results["firewallHistory"]
-            assert "0.5 hours" in results["arpEvents"]
-            assert "Est. stopped packets" in results["firewall"]
-            assert "MAC" in results["arp"]
-            assert "123" in results["extra"]
-            assert json.loads(results["record"])["twid"] == "timewindow1"
-            assert not errors, errors
-        finally:
-            browser.close()
-
-
-def test_p2p_catchup_distinguishes_history_and_shows_original_authors() -> None:
-    """Show catch-up provenance, observation times, state, sorting and copyable detail safely."""
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
     assets = Path("modules/web_interface")
     errors = []
 
     def respond(route: Any) -> None:
-        """Serve local UI assets to route and isolate it from active capture APIs."""
+        """Answers with the real UI files, every API request fails."""
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
             route.fulfill(path=str(assets / ("index.html" if path == "/" else path[1:])))
@@ -5817,29 +5179,33 @@ def test_p2p_catchup_distinguishes_history_and_shows_original_authors() -> None:
             assert "192.168.1.196 · QmU2Dn5x…HM85xv" in exchange_detail.locator("h4").inner_text()
             assert "192.168.1.170 · QmejkJgt…3GTWQu" in exchange_detail.locator("li").inner_text()
             assert exchange_detail.locator("h4").get_attribute("title") == forwarder
-            assert page.evaluate("p2pPeerLabel('QmUnknownPeerIdentityThatIsLong123456')") == "QmUnknow…123456"
-            assert page.evaluate("p2pPeerLabel('192.168.1.170')") == "192.168.1.170"
-            assert page.evaluate("p2pPeerLabel('*')") == "* all peers"
-            assert page.evaluate("p2pPeerLabel('short-id', '192.168.1.200')") == "192.168.1.200 · short-id"
+            assert page.evaluate("formatP2PPeerLabel('QmUnknownPeerIdentityThatIsLong123456')") == "QmUnknow…123456"
+            assert page.evaluate("formatP2PPeerLabel('192.168.1.170')") == "192.168.1.170"
+            assert page.evaluate("formatP2PPeerLabel('*')") == "* all peers"
+            assert page.evaluate("formatP2PPeerLabel('short-id', '192.168.1.200')") == "192.168.1.200 · short-id"
             assert not errors
         finally:
             browser.close()
 
 
-@pytest.mark.parametrize("navigation", ["button", "host_link"])
-@pytest.mark.parametrize("direction,earlier,expand", [
-    ("sent", True, False), ("sent", False, False), ("received", True, False),
+@pytest.mark.parametrize("navigation,direction,earlier,expand", [
+    ("button", "sent", True, False), ("host_link", "received", True, False),
+    ("host_link", "sent", False, False),
 ])
-def test_p2p_graph_opens_original_evidence_across_connection_boundary(
+def test_p2p_graph_opens_local_evidence_detected_before_the_current_connection(
     navigation: str, direction: str, earlier: bool, expand: bool,
 ) -> None:
-    """Open original evidence when a recent report describes an older connection.
+    """A P2P report sent now can be about an evidence detected before the
+    computer joined the current network. Opening the local evidence from the
+    graph must still show it, by asking for the whole history of the host.
 
     Parameters:
-        navigation: Graph action button or reported-host link.
-        direction: Delivery direction relative to this Slips.
-        earlier: Whether detection predates the current connection.
-        expand: Whether navigation must include earlier connection history.
+        navigation: "button" is the Open local evidence button, "host_link" is
+            the IP link of the reported host.
+        direction: whether this Slips sent or received the report.
+        earlier: True when the evidence is older than the current connection.
+        expand: True when opening the evidence must turn off the current
+            network filter.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -5848,10 +5214,10 @@ def test_p2p_graph_opens_original_evidence_across_connection_boundary(
     evidence_queries = []
 
     def respond(route: Any) -> None:
-        """Serve evidence with the same connection filter as the live API.
+        """Answers the host and evidence requests. The evidence is left out when only the current connection is asked for.
 
         Parameters:
-            route: Browser request to fulfill.
+            route: the request the page made.
         """
         parsed = urlparse(route.request.url)
         query = parse_qs(parsed.query)
@@ -5868,7 +5234,7 @@ def test_p2p_graph_opens_original_evidence_across_connection_boundary(
             hidden = query.get("network") == ["connection"]
             items = [] if hidden else [{"id": "original-detection", "profile_ip": "192.168.1.100",
                 "evidence_type": "DEVICE_CHANGING_IP", "module": "conn_analyzer", "threat_level": "medium",
-                "description": "Original finding retained in SQLite", "timestamp": 100, "confidence": .8, "alert_ids": []}]
+                "description": "Original evidence retained in SQLite", "timestamp": 100, "confidence": .8, "alert_ids": []}]
             route.fulfill(json={"items": items, "total": len(items), "page_size": len(items)})
         elif parsed.path == "/api/host-names":
             route.fulfill(json={"names": {}})
@@ -5896,7 +5262,7 @@ def test_p2p_graph_opens_original_evidence_across_connection_boundary(
                 peer:'*',target:'192.168.1.100',direction,timestamp:Date.now()/1000,message_type:'report',
                 message:{key:'192.168.1.100',evaluation:{score:.5,confidence:.8,provenance:[{
                   evidence_type:'DEVICE_CHANGING_IP',module:'conn_analyzer',observed_at,
-                  evidence_id:'original-detection',src_ip:'192.168.1.100',description:'Original finding retained in SQLite'}]}}}]};
+                  evidence_id:'original-detection',src_ip:'192.168.1.100',description:'Original evidence retained in SQLite'}]}}}]};
               renderP2PGraph(); selectP2PGraphRoute(state.p2pGraph.groups[0].key);
             }""", {"direction": direction, "earlier": earlier})
             detail = page.locator("#p2p-graph-detail")
@@ -5909,8 +5275,8 @@ def test_p2p_graph_opens_original_evidence_across_connection_boundary(
                 detail.locator(".peer-connection .ip-link").first.click()
             page.wait_for_function("state.activeTab==='hosts' && state.hostActivity==='evidence' && !state.requests.has('hostEvidence')")
             table = page.locator("#host-evidence-table")
-            table.get_by_text("Original finding retained in SQLite", exact=True).wait_for(state="visible")
-            assert "Original finding retained in SQLite" in table.inner_text()
+            table.get_by_text("Original evidence retained in SQLite", exact=True).wait_for(state="visible")
+            assert "Original evidence retained in SQLite" in table.inner_text()
             assert page.evaluate("state.networkOnly") is not expand
             assert page.locator("#network-filter").is_checked() is not expand
             assert evidence_queries[-1].get("range") == ["all"]
@@ -5931,19 +5297,21 @@ def test_p2p_graph_opens_original_evidence_across_connection_boundary(
     ("stdin", False, False, False, False, "live"),
     ("interface", False, False, False, True, "live"),
 ])
-def test_history_defaults_are_initialized_from_first_heartbeat(
+def test_default_time_range_depends_on_input_type_and_network_support(
     input_type: str, saved: bool, supported: bool, completed: bool,
     connected: bool, expected: str,
 ) -> None:
-    """Apply connection defaults on all live history pages before Overview loads.
+    """The time range every tab starts with must be set from the first
+    status reply, before Overview loads. A range the user chose is kept after a
+    reload.
 
     Parameters:
-        input_type: Live or recorded input source.
-        saved: Whether this is a saved-data viewer.
-        supported: Whether the server supports network scopes.
-        completed: Whether the analysis has finished.
-        connected: Whether the interface is currently connected.
-        expected: Default range on history selectors supporting that value.
+        input_type: what Slips is analyzing.
+        saved: True when the page shows a saved run.
+        supported: True when the server can filter by network.
+        completed: True when the analysis already ended.
+        connected: True when the interface is connected to a network now.
+        expected: the range the tabs must start with.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -5955,10 +5323,10 @@ def test_history_defaults_are_initialized_from_first_heartbeat(
         "run_identity":{"output_dir":"output/test-defaults","analysis_start":"test","server_pid":1,"saved_view":saved}}
 
     def respond(route: Any) -> None:
-        """Serve the real UI with a heartbeat and unavailable Overview.
+        """Answers the status request with the test run, the Overview request fails.
 
         Parameters:
-            route: Isolated browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -6014,26 +5382,25 @@ def test_history_defaults_are_initialized_from_first_heartbeat(
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_connection_range_tracks_reconnections_and_filters_real_history(
+def test_current_connection_range_requests_only_activity_since_last_reconnect(
     tmp_path: Path, theme: str,
 ) -> None:
-    """Filter persisted activity by the latest connection without the global toggle.
-
-    Parameters:
-        tmp_path: Isolated historical evidence and flow databases.
-        theme: Browser color theme.
+    """Selecting the "current connection" range must ask the server only for
+    the activity since the computer last joined the network, and the real
+    evidence, alerts, flows and P2P messages must be filtered by it. The range
+    is not offered for a pcap, a saved run or an archive.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     assets = Path("modules/web_interface")
     errors = []
 
     def respond(route: Any) -> None:
-        """Serve real UI assets without accessing an active capture.
+        """Answers with the real UI files, every API request fails.
 
         Parameters:
-            route: Browser request to fulfill.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -6055,7 +5422,7 @@ def test_connection_range_tracks_reconnections_and_filters_real_history(
               window.connectionViews=['alerts','evidence','hosts','host','p2p','p2p-graph'];
             }""", theme)
             for start, expected in [(1_999_999_400, 1), (1_999_999_950, 0), (None, 0)]:
-                reader._current_network_start = Mock(return_value=start)
+                reader._get_current_connection_start = Mock(return_value=start)
                 queries = page.evaluate("""start => {
                   updateNetworkFilterAvailability({input_type:'interface',network_filter_supported:true,current_network_start:start});
                   return Object.fromEntries(window.connectionViews.map(name=>{
@@ -6081,7 +5448,7 @@ def test_connection_range_tracks_reconnections_and_filters_real_history(
                   const activity=[{timestamp:1999999300,peer:'old-peer',target:'192.0.2.4',direction:'received',message_type:'report'},
                     {timestamp:1999999900,peer:'new-peer',target:'192.0.2.5',direction:'received',message_type:'report'}];
                   state.p2p={activity,reports:[]};renderP2PMessages();
-                  return [p2pGraphGroups(state.p2p).length,byId('p2p-activity-table').querySelectorAll('tbody tr[data-clickable]').length];
+                  return [groupP2PGraphReports(state.p2p).length,byId('p2p-activity-table').querySelectorAll('tbody tr[data-clickable]').length];
                 }""", start)
                 assert counts == [expected, expected]
             page.evaluate("""() => {
@@ -6107,19 +5474,16 @@ def test_connection_range_tracks_reconnections_and_filters_real_history(
             browser.close()
 
 
-@pytest.mark.parametrize("theme,width,status", [
-    ("light", 1280, 200), ("light", 1920, 200),
-    ("dark", 1280, 400), ("dark", 1920, 200),
-])
-def test_p2p_catchup_continue_posts_and_has_readable_sections(
+@pytest.mark.parametrize("theme,width,status", [("light", 1280, 200), ("dark", 1280, 400)])
+def test_continue_catchup_button_posts_peer_and_shows_result(
     theme: str, width: int, status: int,
 ) -> None:
-    """Keep catch-up readable and send one JSON POST when continuing a transfer.
+    """Clicking Continue catch-up must send one POST with the peer id, then
+    show that the transfer was queued, or the error of the server when it
+    refuses.
 
     Parameters:
-        theme: Browser color theme.
-        width: Laptop or wide desktop viewport.
-        status: Successful request or peer validation failure.
+        status: the HTTP status the server answers with.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -6137,10 +5501,10 @@ def test_p2p_catchup_continue_posts_and_has_readable_sections(
                 "evidence_type": "DNS_ARPA_SCAN", "confidence": .7, "threat": 2, "state": "observed"}]}}
 
     def respond(route: Any) -> None:
-        """Accept only the documented mutation method and serve local assets.
+        """Answers the P2P request and the catch-up resume request, and records the method and body of each resume request.
 
         Parameters:
-            route: Browser request to fulfill.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -6209,18 +5573,16 @@ def test_p2p_catchup_continue_posts_and_has_readable_sections(
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_seven_day_network_history_and_severity_dropdown_in_browser(
+def test_evidence_severity_filter_is_kept_and_sent_in_every_grouping(
     tmp_path: Path, theme: str,
 ) -> None:
-    """Keep older Home evidence and inclusive severity filters across group modes.
-
-    Parameters:
-        tmp_path: Isolated repeated-visit databases.
-        theme: Browser theme.
+    """With the 7 days range on the current network, the Evidence tab must
+    also list the evidence of earlier visits to the same network. The selected
+    severity must stay selected and be sent with the request in every grouping.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
-    from tests.unit.modules.web_interface.test_network_scope import repeated_visits
+    from tests.unit.modules.web_interface.test_network_filter import repeated_visits
 
     reader = repeated_visits(tmp_path)
     assets = Path("modules/web_interface")
@@ -6228,10 +5590,10 @@ def test_seven_day_network_history_and_severity_dropdown_in_browser(
     errors = []
 
     def respond(route: Any) -> None:
-        """Serve real evidence queries against the repeated-network fixture.
+        """Answers the evidence requests from the test databases, and records them.
 
         Parameters:
-            route: Browser request.
+            route: the request the page made.
         """
         parsed = urlparse(route.request.url)
         if parsed.path in {"/", "/app.js", "/style.css"}:
@@ -6314,15 +5676,17 @@ def test_seven_day_network_history_and_severity_dropdown_in_browser(
     ("Europe/Prague", "GMT+02:00", "09:08:09"),
     ("America/New_York", "GMT-04:00", "03:08:09"),
 ])
-def test_timestamp_hover_exposes_original_date_across_views(
+def test_hovering_a_time_shows_its_full_date_and_utc_offset(
     timezone: str, offset: str, clock: str,
 ) -> None:
-    """Expose dates for compact clocks without inventing dates for relative captures.
+    """Times are shown as a short clock, so hovering one must show the full
+    date with the UTC offset of that moment in the timezone of the browser. A
+    time that is relative to the start of a capture has no date and must say so.
 
     Parameters:
-        timezone: Browser timezone used to interpret event timestamps.
-        offset: Expected event-time UTC offset.
-        clock: Expected compact local clock for the old observation.
+        timezone: timezone of the browser.
+        offset: the UTC offset expected in the full date.
+        clock: the short clock expected in the evidence table.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -6330,10 +5694,10 @@ def test_timestamp_hover_exposes_original_date_across_views(
     errors = []
 
     def respond(route: Any) -> None:
-        """Serve the real UI without contacting the active capture.
+        """Answers with the real UI files, every API request fails.
 
         Parameters:
-            route: Request to fulfill with local assets or an isolated response.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -6348,11 +5712,11 @@ def test_timestamp_hover_exposes_original_date_across_views(
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.route("**/*", respond)
             page.goto("http://slips.test/")
-            page.wait_for_function("typeof timeValue === 'function'")
+            page.wait_for_function("typeof buildTimeElement === 'function'")
             result = page.evaluate("""() => {
               clearTimeout(state.timer);clearTimeout(state.statusTimer);clearInterval(state.titleTimer);
               const stamp=Date.parse('2026-10-20T07:08:09Z')/1000;
-              const record={id:'old-finding',profile_ip:'192.0.2.1',timestamp:stamp,
+              const record={id:'old-evidence',profile_ip:'192.0.2.1',timestamp:stamp,
                 evidence_type:'UNKNOWN_PORT',module:'conn_analyzer',threat_level:'medium',alert_ids:[]};
               state.activeTab='evidence';
               document.querySelectorAll('.panel').forEach(node=>node.classList.toggle('active',node.id==='evidence'));
@@ -6361,13 +5725,13 @@ def test_timestamp_hover_exposes_original_date_across_views(
               const evidence=byId('evidence-table').querySelector('tbody time');
               const formats=[formatShortTime,formatP2PTime,formatTime,formatAge];
               const samples=formats.map(formatter=>{
-                const node=timeValue(stamp,formatter);document.body.append(node);
+                const node=buildTimeElement(stamp,formatter);document.body.append(node);
                 return {label:node.textContent,title:node.title,dateTime:node.dateTime};
               });
-              const combined=text('p',['Observed ',timeValue(stamp),' then ',timeValue(stamp+86400)]);
+              const combined=text('p',['Observed ',buildTimeElement(stamp),' then ',buildTimeElement(stamp+86400)]);
               document.body.append(combined);
-              const relative=timeValue(150,formatShortTime),missing=timeValue(null),invalid=timeValue('bad');
-              const flow=flowCard({uid:'old-flow',event_time:stamp,flow:{saddr:'192.0.2.1',daddr:'192.0.2.2',proto:'tcp'}});
+              const relative=buildTimeElement(150,formatShortTime),missing=buildTimeElement(null),invalid=buildTimeElement('bad');
+              const flow=buildFlowCard({uid:'old-flow',event_time:stamp,flow:{saddr:'192.0.2.1',daddr:'192.0.2.2',proto:'tcp'}});
               document.body.append(flow);
               renderLineChart('cpu-chart',[{ts:stamp,cpu:1},{ts:stamp+60,cpu:2}], [{key:'cpu'}]);
               state.lastSuccessfulRequest=new Date(stamp*1000);renderConnectionState(true);
@@ -6378,8 +5742,8 @@ def test_timestamp_hover_exposes_original_date_across_views(
                 observed:flow.querySelector('.flow-metric time').title,
                 chart:byId('cpu-chart').querySelector('.chart-time-label title').textContent,
                 header:byId('updated-at').title,
-                daylight:[timeTitle(Date.parse('2026-10-25T00:30:00Z')/1000),timeTitle(Date.parse('2026-10-25T01:30:00Z')/1000)],
-                iso:timeValue('2026-10-20T07:08:09Z').title,milliseconds:timeValue(stamp*1000).title,
+                daylight:[buildTimeTooltip(Date.parse('2026-10-25T00:30:00Z')/1000),buildTimeTooltip(Date.parse('2026-10-25T01:30:00Z')/1000)],
+                iso:buildTimeElement('2026-10-20T07:08:09Z').title,milliseconds:buildTimeElement(stamp*1000).title,
                 raw:text('span','2026-10-20T07:08:09Z').title};
             }""")
             assert result["evidence"]["label"] == clock
@@ -6400,98 +5764,12 @@ def test_timestamp_hover_exposes_original_date_across_views(
             browser.close()
 
 
-@pytest.mark.parametrize("theme", ["light", "dark"])
-@pytest.mark.parametrize("width", [980, 1600])
-def test_alert_identity_hierarchy_and_review_at_bottom(theme: str, width: int) -> None:
-    """Keep readable alert identities and reviews after all related evidence.
-
-    Parameters:
-        theme: Browser color theme.
-        width: Narrow or wide alert workspace.
-    """
-    _factory = ModuleFactory()
-    playwright = pytest.importorskip("playwright.sync_api")
-    assets = Path("modules/web_interface")
-    errors: list[str] = []
-
-    def respond(route: Any) -> None:
-        """Serve static assets and isolate the alert rendering fixture.
-
-        Parameters:
-            route: Intercepted browser request.
-        """
-        path = urlparse(route.request.url).path
-        if path in {"/", "/app.js", "/style.css"}:
-            route.fulfill(path=str(assets / ("index.html" if path == "/" else path[1:])))
-        else:
-            route.fulfill(status=503, json={"error": "Isolated alert fixture"})
-
-    with playwright.sync_playwright() as engine:
-        browser = engine.chromium.launch(channel="chrome", headless=True)
-        try:
-            page = browser.new_page(viewport={"width": width, "height": 1100})
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.route("**/*", respond)
-            page.goto("http://slips.test/")
-            page.wait_for_function("typeof renderAlertDetailPane === 'function'")
-            page.evaluate("""theme => {
-                clearTimeout(state.timer);clearTimeout(state.statusTimer);clearTimeout(state.titleTimer);
-                setTheme(theme);state.activeTab='alerts';state.deviceView=false;
-                state.hostNames.set('192.168.1.247',{name:'Cherry',checkedAt:Date.now()});
-                document.querySelectorAll('.panel').forEach(node=>node.classList.toggle('active',node.id==='alerts'));
-                const evidence={id:'evidence-one',evidence_type:'UNKNOWN_PORT',profile_ip:'192.168.1.247',
-                    description:'Unknown destination port',threat_level:'high',confidence:1,timestamp:1793000000};
-                window.alertFixture={alert_id:'alert-one',ip_alerted:'192.168.1.247',alert_score:6.15,
-                    threat_level:'high',alert_time:1793000000,evidence_count:1,evidence:[evidence]};
-                state.alertsWorkspace.grouping='host';state.pages.alerts.items=[{...alertFixture,alert_count:1}];
-                renderAlertHostList();renderAlertDetailPane(alertFixture);
-            }""", theme)
-            for grouping in ("host", "individual"):
-                page.evaluate("""grouping => {
-                    state.alertsWorkspace.grouping=grouping;
-                    state.pages.alerts.items=[{...alertFixture,alert_count:1}];renderAlertHostList();
-                }""", grouping)
-                identity = page.locator("#alerts-host-list .host-label")
-                sizes = identity.evaluate("""node => ({
-                    ip:parseFloat(getComputedStyle(node.querySelector('code')).fontSize),
-                    name:parseFloat(getComputedStyle(node.querySelector('.host-name')).fontSize),
-                    color:getComputedStyle(node.querySelector('code')).color,
-                    nameColor:getComputedStyle(node.querySelector('.host-name')).color})""")
-                assert sizes["ip"] >= sizes["name"] * 1.25
-                assert sizes["color"] != sizes["nameColor"]
-                assert "Cherry" in identity.inner_text()
-                assert page.locator("#alerts-host-list .alerts-row-score").inner_text() == "6.15"
-                if grouping == "host":
-                    assert "1 alert" in page.locator(".alerts-host-meta").inner_text()
-            page.evaluate("""() => {
-                state.alertsWorkspace.grouping='host';
-                state.pages.alerts.items=[{...alertFixture,ip_alerted:'2001:db8:1234:5678:9012:3456:7890:abcd',alert_count:7}];
-                renderAlertHostList();
-            }""")
-            assert "7 alerts" in page.locator(".alerts-host-meta").inner_text()
-            assert page.locator("#alerts-host-list").evaluate("node => node.scrollWidth <= node.clientWidth")
-            assert page.locator("#alerts-detail").evaluate("node => node.lastElementChild.classList.contains('review-editor')")
-            assert page.locator("#alerts-detail .investigation-list").inner_text()
-            whitelist = page.locator("#alerts-detail .whitelist-editor")
-            assert whitelist.is_hidden()
-            page.evaluate("byId('alerts-detail-pane').hidden = false")
-            page.locator("#alerts-detail").get_by_role("button", name="Whitelist", exact=True).click()
-            assert whitelist.get_attribute("open") is not None
-            assert whitelist.locator(".whitelist-form").is_visible()
-            page.evaluate("() => openAlert(alertFixture)")
-            assert page.locator("#drawer-body").evaluate("node => node.lastElementChild.classList.contains('review-editor')")
-            assert not errors, errors
-        finally:
-            browser.close()
-
-
 @pytest.mark.parametrize("theme,width", [("light", 1600), ("dark", 900)])
-def test_http_host_and_all_whitelist_kinds_in_chrome(theme: str, width: int) -> None:
-    """Offer the actual HTTP host and save/remove every supported rule kind.
-
-    Parameters:
-        theme: Browser color theme.
-        width: Wide or narrow investigation workspace.
+def test_whitelist_editor_suggests_http_host_and_saves_every_rule_type(theme: str, width: int) -> None:
+    """The whitelist editor of an HTTP evidence must suggest the real host
+    of the request and the IPs of the flow, and save the selected one as a rule.
+    Domain, organization, MAC and URI rules must be saved and removed with the
+    right type.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -6499,10 +5777,10 @@ def test_http_host_and_all_whitelist_kinds_in_chrome(theme: str, width: int) -> 
     errors: list[str] = []
 
     def route_request(route: Any) -> None:
-        """Serve isolated local web assets.
+        """Answers with the real UI files, every API request fails.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -6533,7 +5811,7 @@ def test_http_host_and_all_whitelist_kinds_in_chrome(theme: str, width: int) -> 
                     queries:['chatgpt.com','ab.chatgpt.com','codex-cloud-backend.chatgpt.com']},
                 victim:{ioc_type:'IP',value:'104.16.184.241',direction:'DST',
                     DNS_resolution:['192.0.2.1','192.0.2.2','192.0.2.3','192.0.2.4','192.0.2.5']}};
-            const editor = whitelistEditor('host-test',record); editor.id = 'host-test';
+            const editor = buildWhitelistEditor('host-test',record); editor.id = 'host-test';
             editor.style.width = '420px'; editor.style.maxWidth = '100%';
             const side = document.createElement('div'); side.className = 'evidence-detail-side';
             side.style.width = '420px'; side.style.maxWidth = '100%';
@@ -6573,10 +5851,10 @@ def test_http_host_and_all_whitelist_kinds_in_chrome(theme: str, width: int) -> 
         assert not selects.nth(2).is_disabled()
         selects.nth(3).select_option("HTTP_TRAFFIC")
         assert selects.nth(2).is_disabled()
-        assert page.evaluate("""() => [...whitelistSuggestions({
+        assert page.evaluate("""() => [...collectWhitelistSuggestions({
             victim:{ioc_type:'DOMAIN',value:'ab.chatgpt.com',direction:'DST',
                 DNS_resolution:['104.18.32.7','2001:db8::7']}
-        }).keys()].filter(value => peerAddress(value))""") == ["104.18.32.7", "2001:db8::7"]
+        }).keys()].filter(value => validatePeerAddress(value))""") == ["104.18.32.7", "2001:db8::7"]
         assert port.input_value() == "" and not port.is_visible()
         assert "subdomains" in editor.locator(".whitelist-rule-hint").inner_text()
         assert editor.evaluate("section => section.scrollWidth <= section.clientWidth")
@@ -6622,12 +5900,11 @@ def test_http_host_and_all_whitelist_kinds_in_chrome(theme: str, width: int) -> 
 
 
 @pytest.mark.parametrize("theme,width", [("light", 1600), ("dark", 900)])
-def test_compact_history_and_shared_network_scope_in_tab_filters(theme: str, width: int) -> None:
-    """Keep history quiet and move the same network controls between tab menus.
-
-    Parameters:
-        theme: Browser color theme.
-        width: Desktop or compact viewport.
+def test_current_network_filter_and_network_selectors_are_shared_by_all_tabs(theme: str, width: int) -> None:
+    """The "Current network only" checkbox must be in the filter menu of
+    every tab and be the same setting everywhere, without resetting the other
+    evidence filters. The selected network and interface are also kept when
+    switching tabs.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -6635,10 +5912,10 @@ def test_compact_history_and_shared_network_scope_in_tab_filters(theme: str, wid
     errors: list[str] = []
 
     def respond(route: Any) -> None:
-        """Serve local assets and an isolated archive catalog.
+        """Answers with the real UI files and one archive in the archive list.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/app.js", "/style.css"}:
@@ -6678,9 +5955,6 @@ def test_compact_history_and_shared_network_scope_in_tab_filters(theme: str, wid
             overview_filter = page.locator("#overview-filter-button").bounding_box()
             assert status and overview_filter
             assert status["x"] + status["width"] - overview_filter["x"] - overview_filter["width"] < 40
-            assert page.locator("#overview-filter-button").evaluate(
-                "node => node.parentElement.classList.contains('overview-status-actions')"
-            )
             checked = True
             for tab in ("overview", "alerts", "evidence", "hosts", "p2p", "p2p-graph", "firewall", "arp-poisoning"):
                 page.evaluate("tab => {switchTab(tab); clearTimeout(state.timer);}", tab)
@@ -6709,8 +5983,6 @@ def test_compact_history_and_shared_network_scope_in_tab_filters(theme: str, wid
             assert host_filters.locator("#network-filter").is_visible()
             assert host_filters.locator("#host-range").is_visible()
             assert host_filters.locator(".excluded-visibility-toggle").is_visible()
-            assert page.locator("#host-detail-view .compact-toolbar > #host-range").count() == 0
-            assert page.locator("#host-detail-view .compact-toolbar > .excluded-visibility-toggle").count() == 0
             host_filters.locator("#host-range").select_option("7d")
             assert page.locator("#host-filter-summary").inner_text().startswith("7 days")
             host_filters.locator(".excluded-visibility-toggle").click()

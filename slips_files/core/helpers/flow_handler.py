@@ -56,7 +56,10 @@ class FlowHandler:
         self.db.add_altflow(self.flow, self.profileid, self.twid, "benign")
 
     def handle_http(self) -> None:
-        """Persist HTTP before notifying detectors that may look up its UID."""
+        """
+        saves the http flow before telling the detectors about it, because
+        some of them look it up by uid right away.
+        """
         self.db.add_altflow(self.flow, self.profileid, self.twid, "benign")
         self.db.add_out_http(
             self.profileid,
@@ -225,7 +228,10 @@ class FlowHandler:
         self.db.add_altflow(self.flow, self.profileid, self.twid, "benign")
 
     def handle_smb(self) -> None:
-        """Store each SMB event before publishing its connection-linked metadata."""
+        """
+        Saves a line of the SMB related zeek logs and sends it to the
+        modules. It is saved first so that evidence can point to it.
+        """
         self.db.add_altflow(self.flow, self.profileid, self.twid, "benign")
         self.db.publish(
             "new_smb",

@@ -9,6 +9,7 @@ import uuid
 from collections import defaultdict, deque
 from datetime import datetime
 
+from modules.supported_module_names import Modules
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.output_paths import get_alerts_path_inside_output_dir
 from slips_files.common.parsers.config_parser import ConfigParser
@@ -161,6 +162,42 @@ class AlertSummary(IModule):
             return False
         return True
 
+    def should_stop(self) -> bool:
+        """
+        Keep summarizing the queued and in-flight alerts during shutdown.
+
+        The process manager stops this module only after the evidence
+        handler (see shutdown_interactive()), so no more alerts can arrive
+        at this point and waiting for the ones already received cannot
+        deadlock. The default should_stop() only looks at new channel
+        messages, so it would stop while an LLM reply is still pending,
+        which with local LLMs can take minutes.
+
+        The wait ends as soon as llm_proxy is gone, because then no reply can
+        arrive; shutdown_gracefully() reports the remaining alerts as
+        unsummarized.
+        """
+        if self._has_pending_work() and self._is_llm_proxy_alive():
+            return False
+        return super().should_stop()
+
+    def _has_pending_work(self) -> bool:
+        """
+        :return: True while alerts are queued or being summarized.
+        """
+        return bool(
+            self.active_job or self.pending_request or self.pending_alerts
+        )
+
+    def _is_llm_proxy_alive(self) -> bool:
+        """
+        :return: True when the shared llm_proxy module process is running.
+        """
+        llm_proxy_pid = self.db.get_pid_of(Modules.LLM_PROXY)
+        if not llm_proxy_pid:
+            return False
+        return self._is_process_alive(llm_proxy_pid)
+
     def shutdown_gracefully(self):
         """Flush unresolved work to the summary file and close log handles."""
         self.print("Shutting down.")
@@ -199,6 +236,12 @@ class AlertSummary(IModule):
             self._handle_pending_response()
             if self.pending_request:
                 return
+        else:
+            # with no request pending, any llm_response is meant for another
+            # module. read it anyway: the channel tracker only marks the
+            # channel as idle when get_msg() finds no message, so without
+            # this the last reply would keep should_stop() False forever.
+            self.get_msg(self.db.channels.LLM_RESPONSE)
 
         if self.active_job:
             self._advance_active_job()
@@ -224,24 +267,6 @@ class AlertSummary(IModule):
             return
 
         self._start_next_alert_job(backend)
-
-    def should_stop(self) -> bool:
-        """Drain alerts after the evidence handler finishes publishing them.
-
-        Returns:
-            True when shutdown was requested and all summary work is done.
-        """
-        if not self.termination_event.is_set():
-            return False
-        pid = self.db.get_pid_of("evidence_handler")
-        if isinstance(pid, int) and pid > 0 and self._is_process_alive(pid):
-            return False
-        if self.pending_alerts or self.active_job or self.pending_request:
-            return False
-        pending = self.db.get_pending_llm_request_count(self.name)
-        if isinstance(pending, (int, float)) and pending > 0:
-            return False
-        return super().should_stop()
 
     def _init_operation_log_file(self):
         """Create or clear the per-run alert summary operation log file."""
@@ -1439,9 +1464,6 @@ class AlertSummary(IModule):
                 return
 
             self._finalize_request(response)
-            self.channel_tracker[self.db.channels.LLM_RESPONSE][
-                "msg_received"
-            ] = False
             return
 
         if not self._is_response_timed_out():

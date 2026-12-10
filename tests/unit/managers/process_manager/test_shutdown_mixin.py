@@ -170,6 +170,8 @@ def test_warn_about_pending_modules(
 @pytest.mark.parametrize(
     "blocking_enabled, exporting_alerts_disabled, "
     "expected_kill_first, expected_kill_last",
+    # alert_summary (6) and llm_proxy (7) are always in the last group,
+    # shutdown_interactive() stops them after the rest of that group
     [  # Testcase1: blocking enabled, exporting_alerts enabled
         (True, False, [1, 2, 9], [3, 8, 4, 5, 6, 7]),
         # Testcase2: blocking disabled, exporting_alerts enabled
@@ -204,7 +206,7 @@ def test_get_hitlist_in_order(
         "blocking": 4,
         "exporting_alerts": 5,
         "alert_summary": 6,
-        Modules.LLM_PROXY: 7,
+        "llm_proxy": 7,
         Modules.T_CELL: 8,
     }.get(x)
     process_manager.main.args.blocking = blocking_enabled
@@ -883,7 +885,6 @@ def test_shutdown_gracefully_handles_core_module_failure() -> None:
     process_manager.core_module_failure = True
     process_manager.main.args.stopdaemon = False
     process_manager.main.args.blocking = False
-    process_manager.main.args.save = False
     process_manager.main.input_information = "test_input"
     process_manager.main.conf.wait_for_modules_to_finish.return_value = 1
     process_manager.main.conf.export_labeled_flows.return_value = False
@@ -1090,6 +1091,86 @@ def test_shutdown_interactive_does_not_signal_evidence_handler_while_modules_are
     mock_wait.assert_called_once_with([pending_process], None)
     mock_warn.assert_called_once_with([pending_process, last_process])
     mock_set.assert_not_called()
+
+
+def test_shutdown_interactive_signals_llm_stack_after_evidence_handler_stops():
+    """Stop alert_summary and llm_proxy only after the evidence handler."""
+    process_manager = ModuleFactory().create_process_manager_obj()
+    first_process = Mock(pid=1)
+    evidence_handler = Mock(pid=3)
+    alert_summary = Mock(pid=6)
+    llm_proxy = Mock(pid=7)
+    process_manager._get_llm_stack_pids = Mock(return_value=[6, 7])
+
+    with (
+        patch.object(
+            process_manager,
+            "wait_for_processes_to_finish",
+            side_effect=[[], [], []],
+        ) as mock_wait,
+        patch.object(
+            process_manager.evidence_handler_termination_event, "set"
+        ) as mock_evidence_set,
+        patch.object(
+            process_manager.llm_termination_event, "set"
+        ) as mock_llm_set,
+    ):
+        result = process_manager.shutdown_interactive(
+            [first_process], [evidence_handler, alert_summary, llm_proxy]
+        )
+
+    assert result == (None, None)
+    assert mock_wait.call_args_list == [
+        call([first_process], None),
+        call([evidence_handler], None),
+        call([alert_summary, llm_proxy], None),
+    ]
+    mock_evidence_set.assert_called_once_with()
+    mock_llm_set.assert_called_once_with()
+
+
+def test_shutdown_interactive_does_not_signal_llm_stack_while_evidence_handler_runs():
+    """Keep the LLM modules running while the evidence handler can still
+    generate alerts."""
+    process_manager = ModuleFactory().create_process_manager_obj()
+    evidence_handler = Mock(pid=3)
+    alert_summary = Mock(pid=6)
+    process_manager._get_llm_stack_pids = Mock(return_value=[6])
+
+    with (
+        patch.object(
+            process_manager,
+            "wait_for_processes_to_finish",
+            side_effect=[[], [evidence_handler]],
+        ) as mock_wait,
+        patch.object(
+            process_manager, "warn_about_pending_modules"
+        ) as mock_warn,
+        patch.object(
+            process_manager.llm_termination_event, "set"
+        ) as mock_llm_set,
+    ):
+        result = process_manager.shutdown_interactive(
+            [], [evidence_handler, alert_summary]
+        )
+
+    assert result == ([], [evidence_handler, alert_summary])
+    assert mock_wait.call_args_list == [
+        call([], None),
+        call([evidence_handler], None),
+    ]
+    mock_warn.assert_called_once_with([evidence_handler, alert_summary])
+    mock_llm_set.assert_not_called()
+
+
+def test_get_llm_stack_pids_skips_modules_that_did_not_start():
+    process_manager = ModuleFactory().create_process_manager_obj()
+    process_manager.main.db.get_pid_of.side_effect = lambda module_name: {
+        Modules.ALERT_SUMMARY: None,
+        Modules.LLM_PROXY: 7,
+    }.get(module_name)
+
+    assert process_manager._get_llm_stack_pids() == [7]
 
 
 @pytest.mark.parametrize(

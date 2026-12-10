@@ -100,6 +100,8 @@ class ZeekFileRemover:
                 # we can safely delete them and close their handle
                 changed_files = json.loads(msg["data"])
                 self.process_rotation_message(changed_files)
+            # delete the rotated files whose time is up on every loop, so
+            # they don't have to wait for zeek to rotate its logs again
             self.zeek_utils.check_if_time_to_del_rotated_files()
             if not msg:
                 time.sleep(0.25)

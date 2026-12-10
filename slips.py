@@ -44,31 +44,58 @@ os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
 warnings.filterwarnings("ignore")
 
 
-####################
-# Main
-####################
-if __name__ == "__main__":
-    if sys.version_info[0] < 3:
-        sys.exit("Slips can only run on python3+ .. Stopping.")
+def run_command_that_skips_slips_startup(arguments: list[str]) -> int | None:
+    """
+    Runs the commands that do their job and exit, without starting a new
+    slips run.
 
-    status = handle_instance_command(sys.argv[1:])
-    if status is not None:
-        sys.exit(status)
+    We check for them first, before the config, logs and Redis
+    are set up, because a normal start would create a new capture and
+    output folder, which these commands must not do.
+
+    The commands are:
+        --list-instances: prints the slips instances that are running.
+        --stop [PID|all]: stops one or all running instances.
+        --restart [PID]: stops a running daemon and starts it again.
+        --view <output folder>: opens the web interface for the results
+            of a run that was already saved, without analyzing anything.
+
+    Parameters:
+        arguments: the command line arguments, without the program name.
+
+    Returns:
+        The exit code of the command that ran, so slips.py can exit with
+        it. None if none of these commands was given, which means this is
+        a normal slips run and startup should continue.
+    """
+    exit_code = handle_instance_command(arguments)
+    if exit_code is not None:
+        return exit_code
 
     from managers.process_manager.saved_run_viewer import handle_view_command
 
-    status = handle_view_command(sys.argv[1:])
-    if status is not None:
-        sys.exit(status)
+    return handle_view_command(arguments)
 
+
+def start_slips() -> None:
+    """
+    Starts slips as a daemon if the user asked for one, and in the
+    terminal otherwise.
+    """
     from slips.main import Main
     from slips.daemon import Daemon
 
     slips = Main()
-
     if slips.args.daemon:
         print("Slips daemon starting..", flush=True)
         Daemon(slips).start()
     else:
-        # interactive mode
         slips.start()
+
+
+if __name__ == "__main__":
+    exit_code = run_command_that_skips_slips_startup(sys.argv[1:])
+    if exit_code is not None:
+        sys.exit(exit_code)
+
+    start_slips()

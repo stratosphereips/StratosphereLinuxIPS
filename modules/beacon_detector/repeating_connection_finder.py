@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 from statistics import median
 from typing import Any
 
-from modules.anomaly_detection_services.utils import get_median_and_spread
+from modules.service_anomaly_detector.utils import get_median_and_spread
 from slips_files.common.flow_direction import is_tcp_initiator_known
 
 from .detection_settings_reader import RepeatingConnectionSettings

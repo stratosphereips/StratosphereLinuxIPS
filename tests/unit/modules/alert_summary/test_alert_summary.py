@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
+
 from modules.alert_summary.alert_summary import (
     PROMPT_VERSION,
     REDUCTION_SYSTEM_PROMPT,
@@ -502,8 +504,6 @@ def test_handle_pending_response_writes_one_paragraph_summary(
 
     evidence = _build_evidence()
     alert = _build_alert(evidence)
-    alert_summary.channel_tracker = alert_summary.init_channel_tracker()
-    alert_summary.channel_tracker["llm_response"]["msg_received"] = True
     alert_summary.active_job = {
         "alert": alert,
         "evidences": [evidence],
@@ -536,7 +536,6 @@ def test_handle_pending_response_writes_one_paragraph_summary(
     }
 
     alert_summary._handle_pending_response()
-    assert not alert_summary.channel_tracker["llm_response"]["msg_received"]
 
     with open(alert_summary.summary_log_path, "r", encoding="utf-8") as handle:
         content = handle.read()
@@ -643,6 +642,8 @@ def test_main_flushes_pending_alerts_without_backend_on_shutdown(
     }
     alert_summary.termination_event.is_set.return_value = True
     alert_summary._queue_new_alert = lambda: None
+    alert_summary.channel_tracker = alert_summary.init_channel_tracker()
+    alert_summary.db.get_message.return_value = None
 
     alert_summary.main()
 
@@ -657,17 +658,69 @@ def test_main_flushes_pending_alerts_without_backend_on_shutdown(
     alert_summary.shutdown_gracefully()
 
 
-def test_should_stop_waits_for_pending_alerts_during_shutdown():
+@pytest.mark.parametrize("llm_proxy_alive, expected", [(True, False), (False, True)])
+def test_should_stop_waits_for_pending_alerts_during_shutdown(
+    llm_proxy_alive, expected, mocker
+):
+    """Queued alerts keep the module running while llm_proxy can answer."""
     alert_summary = ModuleFactory().create_alert_summary_obj()
+    alert_summary.channel_tracker = alert_summary.init_channel_tracker()
     alert_summary.pending_alerts.append(
         {"alert": _build_alert(_build_evidence())}
     )
     alert_summary.termination_event.is_set.return_value = True
+    mocker.patch.object(
+        alert_summary, "_is_llm_proxy_alive", return_value=llm_proxy_alive
+    )
+
+    assert alert_summary.should_stop() is expected
+
+
+def test_should_stop_waits_for_in_flight_llm_request_during_shutdown(mocker):
+    """An LLM reply that is still pending keeps the module running."""
+    alert_summary = ModuleFactory().create_alert_summary_obj()
+    alert_summary.channel_tracker = alert_summary.init_channel_tracker()
+    alert_summary.active_job = {"alert": _build_alert(_build_evidence())}
+    alert_summary.pending_request = {"request_id": "req-1", "sent_at": 0}
+    alert_summary.termination_event.is_set.return_value = True
+    mocker.patch.object(alert_summary, "_is_llm_proxy_alive", return_value=True)
 
     assert alert_summary.should_stop() is False
 
 
-def test_should_stop_waits_for_active_llm_response_channel():
+def test_main_reads_llm_response_channel_when_no_request_is_pending():
+    """The last LLM reply must not leave the channel marked as busy,
+    otherwise should_stop() never returns True after the work is done."""
+    alert_summary = ModuleFactory().create_alert_summary_obj()
+    alert_summary.channel_tracker = alert_summary.init_channel_tracker()
+    alert_summary.channel_tracker["llm_response"]["msg_received"] = True
+    alert_summary.termination_event.is_set.return_value = True
+    alert_summary._queue_new_alert = lambda: None
+    alert_summary.db.get_message.return_value = None
+
+    alert_summary.main()
+
+    assert alert_summary.channel_tracker["llm_response"]["msg_received"] is (
+        False
+    )
+    assert alert_summary.should_stop() is True
+
+
+@pytest.mark.parametrize(
+    "llm_proxy_pid, process_alive, expected",
+    [(4321, True, True), (4321, False, False), (None, True, False)],
+)
+def test_is_llm_proxy_alive(llm_proxy_pid, process_alive, expected, mocker):
+    alert_summary = ModuleFactory().create_alert_summary_obj()
+    alert_summary.db.get_pid_of.return_value = llm_proxy_pid
+    mocker.patch.object(
+        alert_summary, "_is_process_alive", return_value=process_alive
+    )
+
+    assert alert_summary._is_llm_proxy_alive() is expected
+
+
+def test_should_stop_ignores_stale_llm_response_channel_after_work_finishes():
     alert_summary = ModuleFactory().create_alert_summary_obj()
     alert_summary.channel_tracker = alert_summary.init_channel_tracker()
     alert_summary.termination_event.is_set.return_value = True
@@ -684,10 +737,12 @@ def test_should_stop_waits_for_pending_shared_llm_request_count():
     alert_summary.channel_tracker["new_alert"]["msg_received"] = False
     alert_summary.db.get_pending_llm_request_count.return_value = 2
 
-    assert alert_summary.should_stop() is False
+    assert alert_summary.should_stop() is True
 
 
-def test_should_stop_waits_for_alive_evidence_handler_on_shutdown(mocker):
+def test_should_stop_does_not_wait_for_evidence_handler_on_shutdown(mocker):
+    """The process manager stops this module after the evidence handler,
+    so the module itself must not wait for it (that would deadlock)."""
     alert_summary = ModuleFactory().create_alert_summary_obj()
     alert_summary.channel_tracker = alert_summary.init_channel_tracker()
     alert_summary.termination_event.is_set.return_value = True
@@ -699,7 +754,7 @@ def test_should_stop_waits_for_alive_evidence_handler_on_shutdown(mocker):
         return_value=True,
     )
 
-    assert alert_summary.should_stop() is False
+    assert alert_summary.should_stop() is True
 
 
 def test_get_alert_evidence_handles_mixed_timestamp_types_without_crashing():

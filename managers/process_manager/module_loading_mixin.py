@@ -23,6 +23,25 @@ PluginMap = Dict[Modules, Dict[str, Any]]
 class ModuleLoadingMixin:
     """Provide helpers for discovery and startup of detection modules."""
 
+    # modules that use llm_termination_event instead of termination_event,
+    # so they stop after the evidence handler (see shutdown_interactive())
+    LLM_STACK_MODULES = (Modules.ALERT_SUMMARY, Modules.LLM_PROXY)
+
+    def get_termination_event_of(self, module_short_name: str) -> object:
+        """
+        Get the termination event a module should stop on.
+
+        Parameters:
+            module_short_name: Module short name, e.g. "alert_summary".
+
+        Returns:
+            llm_termination_event for the LLM modules, termination_event
+            for every other module.
+        """
+        if module_short_name in self.LLM_STACK_MODULES:
+            return self.llm_termination_event
+        return self.termination_event
+
     def is_abstract_module(self, obj: type) -> bool:
         """
         Check whether a discovered class is an abstract module base.
@@ -284,7 +303,7 @@ class ModuleLoadingMixin:
                 self.main.logger,
                 self.main.args.output,
                 self.main.redis_port,
-                self.termination_event,
+                self.get_termination_event_of(short_name),
                 self.main.args,
                 self.main.conf,
                 self.main.pid,

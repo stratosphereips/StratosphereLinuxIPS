@@ -121,6 +121,8 @@ class Iris(IModule):
         """
 
         conf = ConfigParser()
+        # iris is started from inside modules/iris (see cwd= below), so the
+        # paths of the binary and its config have to be relative to that dir
         full_cwd = Path("modules") / "iris"
         iris_exe_path = os.path.relpath(
             conf.read_configuration(
@@ -183,6 +185,8 @@ class Iris(IModule):
             # Fides send something to the network (Iris)
             # FORWARD to Iris
             payload = json.loads(msg["data"])
+            # this is the version of the iris protocol, not the slips
+            # channel version, so slips should not add its own
             payload["version"] = 1
             self.db.publish(
                 "iris_internal", json.dumps(payload), add_version=False
@@ -201,26 +205,33 @@ class Iris(IModule):
             # else: pass, message was just an echo from F -> I forwarding
 
     def is_msg_version_compatible(self, message: dict, channel: str) -> bool:
-        """Accept Iris protocol messages and validate internal Slips versions.
-
-        Parameters:
-            message: Redis message from one of this module's channels.
-            channel: Channel on which the message was received.
-
-        Returns:
-            Whether the message matches its channel's protocol version.
+        """
+        msgs in iris_internal come from the iris binary, not from slips, so
+        they don't have the slips channel version. for them we check the
+        version of the iris protocol instead.
+        msgs of all other channels are checked the usual way.
         """
         if message and channel == "iris_internal":
             try:
                 payload = json.loads(message["data"])
             except (KeyError, TypeError, ValueError):
                 return False
-            return (
-                isinstance(payload, dict)
-                and payload.get("version") == 1
-                and str(payload.get("type", "")).startswith("nl2tl_")
-            )
+            return self._is_msg_from_iris_to_fides(payload)
         return super().is_msg_version_compatible(message, channel)
+
+    @staticmethod
+    def _is_msg_from_iris_to_fides(payload) -> bool:
+        """
+        True if the given iris_internal msg uses version 1 of the iris
+        protocol and its type starts with "nl2tl_" (network layer to trust
+        layer). the msgs we forward to iris are echoed back to us in the same
+        channel, this is how we skip them.
+        """
+        return (
+            isinstance(payload, dict)
+            and payload.get("version") == 1
+            and str(payload.get("type", "")).startswith("nl2tl_")
+        )
 
     def _check_iris_status(self):
         if self.process.poll() is None:

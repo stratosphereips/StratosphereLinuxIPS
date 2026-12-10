@@ -1230,6 +1230,13 @@ class RedisDB(
         """returns the pid of the current redis server"""
         return int(self.r.info()["process_id"])
 
+    def get_cache_redis_pid(self) -> int:
+        """
+        Returns the pid of the redis server that has the cache db. The web
+        interface uses it to plot the cpu and memory of that server.
+        """
+        return int(self.rcache.info("server")["process_id"])
+
     def get_dns_resolution(self, ip: str):
         """
         IF this IP was resolved by slips

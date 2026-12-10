@@ -579,16 +579,44 @@ class ZeekInputUtils:
 
         cmd = builder.build(pcap_or_interface, tcpdump_filter=tcpdump_filter)
         cmd.extend(self._get_packet_timing_zeek_args())
-        smb_enabled = self.input.conf.read_configuration(
-            Modules.SMB_ANALYZER.value, "enabled", True
-        )
+        cmd.extend(self._get_smb_logging_zeek_args())
+        return cmd
+
+    def _get_smb_logging_zeek_args(self) -> List[str]:
+        """
+        Returns the extra zeek arguments that turn off the extra SMB logging
+        the user doesn't want. Returns an empty list when all of it is on,
+        which is how zeek-scripts/smb-logging.zeek starts.
+        """
+        conf = self.input.conf
+        is_smb_analyzer_going_to_run = self._is_smb_analyzer_going_to_run()
+        zeek_args = []
         for option in ("log_file_operations", "log_authentication_failures"):
-            enabled = self.input.conf.read_configuration(
+            is_option_on = conf.read_configuration(
                 Modules.SMB_ANALYZER.value, option, True
             )
-            if smb_enabled is False or enabled is False:
-                cmd.extend(["-e", f"redef SMB::slips_{option}=F;"])
-        return cmd
+            if not is_smb_analyzer_going_to_run or is_option_on is False:
+                zeek_args.extend(["-e", f"redef SMB::slips_{option}=F;"])
+        return zeek_args
+
+    def _is_smb_analyzer_going_to_run(self) -> bool:
+        """
+        Returns True if smb_analyzer.enabled is true or not set in
+        slips.yaml and the module is not listed in modules.disable.
+        """
+        conf = self.input.conf
+        disabled_modules = conf.read_configuration("modules", "disable", [])
+        disabled_names = {
+            utils.normalize_module_name(str(module_name))
+            for module_name in disabled_modules
+        }
+        smb_analyzer_name = utils.normalize_module_name(
+            Modules.SMB_ANALYZER.value
+        )
+        return (
+            conf.is_smb_analyzer_enabled()
+            and smb_analyzer_name not in disabled_names
+        )
 
     def _is_beacon_detector_going_to_run(self) -> bool:
         """
