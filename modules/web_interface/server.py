@@ -560,14 +560,6 @@ class RunDataReader:
         settings = config.get("alert_summary", {})
         settings = settings if isinstance(settings, dict) else {}
         enabled = settings.get("enabled") is True
-        flags = {
-            name: enabled and settings.get(name, True) is True
-            for name in (
-                "explain_alerts",
-                "explain_evidence",
-                "explain_evidence_groups",
-            )
-        }
         registry = self._loads(
             self.redis.get(Constants.AVAILABLE_LLM_BACKENDS), {}
         )
@@ -584,7 +576,9 @@ class RunDataReader:
             )
             backend = candidate if candidate in backends else ""
         return {
-            **flags,
+            "enabled": enabled,
+            "explain_alerts": enabled
+            and settings.get("explain_alerts", True) is True,
             "ready": bool(backend),
             "backend": backend,
             "prompt_style": settings.get("prompt_style", "standard"),
@@ -725,16 +719,8 @@ class RunDataReader:
         if kind not in {"evidence", "group"}:
             raise ValueError("Expected evidence or group")
         status = self.explanation_status()
-        if not status[
-            (
-                "explain_evidence"
-                if kind == "evidence"
-                else "explain_evidence_groups"
-            )
-        ]:
-            raise ValueError(
-                "This explanation type is disabled in alert_summary settings"
-            )
+        if not status["enabled"]:
+            raise ValueError("Alert summaries are disabled")
         if not status["ready"]:
             raise ValueError("The shared LLM backend is not ready")
         if kind == "evidence":
@@ -6603,7 +6589,8 @@ class RunDataReader:
             live_identity: Optional freshly read profile fields to verify MACs.
         """
         network_ids = self._annotation_networks(query)
-        stored = read_host_profiles(HostProfileStore.get_identities_of_ips,
+        stored = read_host_profiles(
+            HostProfileStore.get_identities_of_ips,
             getattr(
                 self,
                 "host_profiles_path",
@@ -6647,7 +6634,9 @@ class RunDataReader:
                 host["hostname"] = (
                     fields.get("host_name", "")
                     if not scoped_local
-                    or HostProfileStore._normalize_unicast_mac(fields.get("MAC", ""))
+                    or HostProfileStore._normalize_unicast_mac(
+                        fields.get("MAC", "")
+                    )
                     == identity.get("mac")
                     else ""
                 )
@@ -6775,7 +6764,8 @@ class RunDataReader:
         if not ips:
             return {"names": {}}
         network_ids = self._annotation_networks(query)
-        annotations = read_host_profiles(HostProfileStore.get_annotations_of_ips,
+        annotations = read_host_profiles(
+            HostProfileStore.get_annotations_of_ips,
             getattr(
                 self,
                 "host_profiles_path",
@@ -6841,7 +6831,9 @@ class RunDataReader:
             trusted_snapshot = bool(
                 stored.get(ip, {}).get("mac")
                 and stored[ip]["mac"]
-                == HostProfileStore._normalize_unicast_mac(snapshot.get("mac", ""))
+                == HostProfileStore._normalize_unicast_mac(
+                    snapshot.get("mac", "")
+                )
             )
             identity_changed = (
                 bool(stored.get(ip, {}).get("identity_changed"))

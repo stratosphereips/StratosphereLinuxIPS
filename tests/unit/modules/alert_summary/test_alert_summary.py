@@ -67,8 +67,6 @@ def test_alert_summary_config_defaults():
 
     assert parser.alert_summary_enabled() is False
     assert parser.alert_summary_explain_alerts() is True
-    assert parser.alert_summary_explain_evidence() is True
-    assert parser.alert_summary_explain_evidence_groups() is True
     assert parser.alert_summary_allowed_backends() == []
     assert parser.alert_summary_prompt_style() == "standard"
     assert parser.alert_summary_log_verbosity() == 2
@@ -87,8 +85,6 @@ def test_alert_summary_config_sanitization():
         "alert_summary": {
             "enabled": "true",
             "explain_alerts": "false",
-            "explain_evidence": "false",
-            "explain_evidence_groups": "false",
             "allowed_backends": "local_qwen",
             "log_verbosity": 99,
             "llm_temperature": "bad",
@@ -103,8 +99,6 @@ def test_alert_summary_config_sanitization():
 
     assert parser.alert_summary_enabled() is True
     assert parser.alert_summary_explain_alerts() is False
-    assert parser.alert_summary_explain_evidence() is False
-    assert parser.alert_summary_explain_evidence_groups() is False
     assert parser.alert_summary_allowed_backends() == []
     assert parser.alert_summary_log_verbosity() == 3
     assert parser.alert_summary_llm_temperature() == 0.2
