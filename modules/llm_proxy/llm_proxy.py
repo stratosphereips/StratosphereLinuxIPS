@@ -425,8 +425,11 @@ class LLMProxy(IModule):
             request, backend.config
         )
         saved_response = self._read_saved_response(response_key)
-        if saved_response and not self._find_unrelated_detector_in_answer(
-            saved_response, payload
+        if (
+            saved_response
+            and not self._find_unrelated_evidence_type_in_answer(
+                saved_response, payload
+            )
         ):
             # no tokens were used this time
             return {**saved_response, "usage": {}}, True
@@ -437,8 +440,8 @@ class LLMProxy(IModule):
 
     def _ask_model(self, backend, request: dict, payload: dict) -> dict:
         """
-        Asks the model, and refuses an explanation that talks about a
-        detector the user didn't select.
+        Asks the model. Small models sometimes talk about a detection the user
+        didn't select, we throw those answers away.
 
         Parameters:
             backend: the backend that gets the request.
@@ -449,19 +452,21 @@ class LLMProxy(IModule):
             What the backend returned.
         """
         result = backend.generate(request)
-        if unrelated := self._find_unrelated_detector_in_answer(
+        if unrelated := self._find_unrelated_evidence_type_in_answer(
             result, payload
         ):
             raise LLMRequestError(
-                f"LLM explanation mentioned an unrelated detector: {unrelated}"
+                f"The LLM explanation mentioned {unrelated}, which is not part "
+                "of the selected evidence"
             )
         return result
 
-    def _find_unrelated_detector_in_answer(
+    def _find_unrelated_evidence_type_in_answer(
         self, result: dict, payload: dict
     ) -> str:
         """
-        Only web interface explanations are checked.
+        Checks the answers of web interface explanations. Other requests are
+        not checked.
 
         Parameters:
             result: the saved or new answer of the model.
@@ -474,7 +479,7 @@ class LLMProxy(IModule):
             return ""
 
         metadata = payload.get("metadata") or {}
-        return self._find_unrelated_evidence_type(
+        return self._find_unrelated_evidence_type_in_text(
             str(result.get("text") or ""),
             metadata.get("allowed_evidence_types"),
         )
@@ -525,22 +530,27 @@ class LLMProxy(IModule):
             self._log_operation(f"Could not save the LLM answer: {exc}")
 
     @staticmethod
-    def _find_unrelated_evidence_type(text: str, allowed: object) -> str:
-        """Find a detector name in a web reply that was absent from its evidence.
+    def _find_unrelated_evidence_type_in_text(
+        text: str, allowed: object
+    ) -> str:
+        """
+        Looks for the name of an evidence type that the user didn't select,
+        written like PORT_SCAN or like "Port Scan".
 
         Parameters:
-            text: Generated explanation.
-            allowed: Detector identifiers attached to the selected records.
+            text: the explanation the model wrote.
+            allowed: evidence types of the selected evidence.
 
         Returns:
-            Unexpected detector identifier, or an empty string.
+            The first evidence type that shouldn't be there, or an empty
+            string.
         """
         if not isinstance(allowed, list):
             return ""
-        selected = {str(name).upper() for name in allowed}
+        selected_types = {str(name).upper() for name in allowed}
         for evidence_type in EvidenceType:
             name = evidence_type.name
-            if name in selected:
+            if name in selected_types:
                 continue
             display_name = name.replace("_", " ").title()
             if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text, re.I):
