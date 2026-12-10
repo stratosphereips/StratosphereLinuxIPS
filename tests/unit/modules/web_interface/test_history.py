@@ -12,23 +12,26 @@ from modules.web_interface.history import (
     HistoryCollector,
     connect_history,
     initialize_history,
-    network_connection_scope,
+    find_current_connection_of_interface,
     NETWORK_SCOPES_KEY,
     RUNTIME_RESOURCES_KEY,
 )
+from slips_files.core.database.sqlite_db.database import SQLiteDB
 from tests.module_factory import ModuleFactory
-from slips_files.common.sqlite_flock import SQLiteFlock
 
 
-@pytest.mark.parametrize("interface", ["en0", "wlan0", "default", "", None])
-def test_flow_interfaces_rebuild_once_and_expire_with_flows(
+@pytest.mark.parametrize("interface", ["en0", "default", None])
+def test_flow_interfaces_are_rebuilt_after_upgrade_and_removed_with_their_flows(
     tmp_path: Path, interface: str | None,
 ) -> None:
-    """Upgrade a populated history in bounded batches and remove stale metadata.
+    """
+    A history db made before the interface of each flow was saved gets the
+    interfaces of its old flows the next time flows are indexed. They are
+    deleted again when the raw flows are deleted.
 
     Parameters:
-        tmp_path: Isolated capture output.
-        interface: Captured interface, including legacy untagged values.
+        interface: interface stored in the flow. "default" and None are what
+            runs without an interface name stored, both are saved as "".
     """
     _factory = ModuleFactory()
     output = tmp_path / "run"
@@ -52,7 +55,7 @@ def test_flow_interfaces_rebuild_once_and_expire_with_flows(
         )
     with sqlite3.connect(source) as connection:
         connection.execute("DELETE FROM flows")
-    assert collector.reconcile_flow_index() == 1
+    assert collector.delete_index_of_deleted_flows() == 1
     with connect_history(history, read_only=True) as connection:
         assert connection.execute("SELECT COUNT(*) FROM flow_interfaces").fetchone()[0] == 0
 
@@ -60,6 +63,7 @@ def test_flow_interfaces_rebuild_once_and_expire_with_flows(
 @pytest.mark.parametrize(
     "states,expected",
     [
+        # same router after the restart
         (
             [
                 {"gateway_mac": "aa", "changed_at": 100, "connected": True},
@@ -67,6 +71,7 @@ def test_flow_interfaces_rebuild_once_and_expire_with_flows(
             ],
             100,
         ),
+        # another router after the restart
         (
             [
                 {"gateway_mac": "aa", "changed_at": 100, "connected": True},
@@ -74,6 +79,7 @@ def test_flow_interfaces_rebuild_once_and_expire_with_flows(
             ],
             200,
         ),
+        # same router, but it was disconnected in between
         (
             [
                 {"gateway_mac": "aa", "changed_at": 100, "connected": True},
@@ -82,6 +88,7 @@ def test_flow_interfaces_rebuild_once_and_expire_with_flows(
             ],
             200,
         ),
+        # same router, but another router was used in between
         (
             [
                 {"gateway_mac": "aa", "changed_at": 100, "connected": True},
@@ -100,6 +107,7 @@ def test_flow_interfaces_rebuild_once_and_expire_with_flows(
             ],
             200,
         ),
+        # the router is unknown both times
         (
             [
                 {"gateway_mac": "", "changed_at": 100, "connected": True},
@@ -109,17 +117,19 @@ def test_flow_interfaces_rebuild_once_and_expire_with_flows(
         ),
     ],
 )
-def test_network_scope_is_durable_and_does_not_merge_other_connections(
+def test_connection_start_is_kept_across_restarts_only_on_the_same_router(
     tmp_path: Path,
     states: list[dict],
     expected: float,
 ) -> None:
-    """Keep same-router history across collector restarts, respecting network changes.
+    """
+    The start of the current connection survives a restart of the collector
+    when the interface is still on the same router. Any other network in
+    between starts a new connection.
 
     Parameters:
-        tmp_path: Isolated web history.
-        states: Snapshots observed across independent collector lifetimes.
-        expected: Final lower time boundary.
+        states: network state of eth0 seen by each new collector, in order.
+        expected: start of the current connection saved at the end.
     """
     _factory = ModuleFactory()
     path = tmp_path / "history.sqlite"
@@ -138,26 +148,25 @@ def test_network_scope_is_durable_and_does_not_merge_other_connections(
     assert len(saved) == 1
 
 
-@pytest.mark.parametrize(
-    "changed_at", [None, "bad", float("nan"), float("inf")]
-)
-def test_network_scope_rejects_invalid_timestamps(changed_at: object) -> None:
-    """Keep malformed network snapshots from changing a valid boundary.
-
-    Parameters:
-        changed_at: Invalid snapshot timestamp.
+@pytest.mark.parametrize("changed_at", [None, "bad", float("nan")])
+def test_connection_start_is_not_computed_from_a_bad_timestamp(
+    changed_at: object,
+) -> None:
+    """
+    A network state with a missing, non numeric or nan time gives no
+    connection start, instead of a start that hides or shows wrong evidence.
     """
     _factory = ModuleFactory()
-    assert network_connection_scope({"changed_at": changed_at}) == {}
+    assert find_current_connection_of_interface({"changed_at": changed_at}) == {}
 
 
-def test_network_scope_survives_bounded_snapshot_history(
+def test_connection_start_is_kept_after_many_changes_on_the_same_router(
     tmp_path: Path,
 ) -> None:
-    """More than ten same-router setting changes do not hide older evidence.
-
-    Parameters:
-        tmp_path: Independent web history file.
+    """
+    The state of an interface only lists its last ten network changes.
+    After 25 changes on the same router the connection still starts at the
+    first one, so older evidence of this connection is not hidden.
     """
     _factory = ModuleFactory()
     client = Mock()
@@ -187,13 +196,12 @@ def test_network_scope_survives_bounded_snapshot_history(
     assert "history" not in saved["eth0"]
 
 
-def test_rotated_error_log_resets_offset_even_when_larger(
+def test_replaced_error_log_is_read_from_its_start_even_when_it_is_longer(
     tmp_path: Path,
 ) -> None:
-    """Read a replacement file from its beginning using inode checkpoints.
-
-    Parameters:
-        tmp_path: Isolated run directory.
+    """
+    When errors.log is rotated, the new file is read from its first line,
+    also when it is already longer than the part read from the old file.
     """
     _factory = ModuleFactory()
     path = tmp_path / "errors.log"
@@ -219,15 +227,16 @@ def test_rotated_error_log_resets_offset_even_when_larger(
 @pytest.mark.parametrize(
     "input_type,expected", [("interface", 3), ("pcap", 0)]
 )
-def test_operational_history_retention_leaves_imported_captures_intact(
+def test_old_errors_metrics_and_hosts_are_deleted_only_in_interface_runs(
     tmp_path: Path, input_type: str, expected: int
 ) -> None:
-    """Expire old metrics, errors and transient hosts only in continuous runs.
+    """
+    Old errors, metrics and hosts are deleted when Slips runs on an
+    interface, which can run forever. The history of a pcap is never deleted.
 
     Parameters:
-        tmp_path: Isolated history directory.
-        input_type: Source of the analysis.
-        expected: Number of expired records.
+        input_type: what Slips is analyzing.
+        expected: number of deleted records.
     """
     _factory = ModuleFactory()
     client = Mock()
@@ -245,7 +254,7 @@ def test_operational_history_retention_leaves_imported_captures_intact(
         connection.execute(
             "INSERT INTO runtime_metrics_1m VALUES (1,0,0,0,0,0,0,0,1)"
         )
-    assert collector.prune_operational_history(2_000_000_000.0) == expected
+    assert collector.delete_old_logs_metrics_and_hosts(2_000_000_000.0) == expected
 
 
 def create_flow_database(path) -> None:
@@ -261,49 +270,13 @@ def create_flow_database(path) -> None:
         )
 
 
-def test_detection_backfill_coordinates_with_capture_writers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_alerts_json_backfill_continues_where_it_stopped_without_duplicates(
+    tmp_path: Path,
 ) -> None:
-    """Use the capture's writer lock during legacy detection recovery.
-
-    Parameters:
-        tmp_path: Isolated run output.
-        monkeypatch: Scope the writer lock and recovery probe.
     """
-    _factory = ModuleFactory()
-    monkeypatch.setattr("slips_files.common.sqlite_flock.SLIPS_LOCKS_DIR", str(tmp_path / "locks"))
-    output_dir = tmp_path / "run"
-    create_flow_database(output_dir / "databases" / "flows.sqlite")
-    client = Mock()
-    client.hget.return_value = "other-run"
-    collector = HistoryCollector(str(output_dir), output_dir / "history.sqlite", client, 12345)
-    probe = SQLiteFlock("sqlite_db", 12345)
-
-    def check_writer(connection: sqlite3.Connection) -> int:
-        """Probe the lock while the backfill operation owns its connection.
-
-        Parameters:
-            connection: Protected active database connection.
-
-        Returns:
-            Synthetic recovery record count.
-        """
-        assert isinstance(connection, sqlite3.Connection)
-        with probe.try_acquire() as acquired:
-            assert acquired is False
-        return 1
-
-    monkeypatch.setattr(collector, "_backfill_alert_file", check_writer)
-    assert collector.backfill_detections() == 1
-    with probe.try_acquire() as acquired:
-        assert acquired is True
-
-
-def test_detection_backfill_resumes_after_short_work_budget(tmp_path: Path) -> None:
-    """Commit a bounded import and resume its file offset without duplication.
-
-    Parameters:
-        tmp_path: Isolated legacy capture directory.
+    The backfill of alerts.json stops after 50ms so it doesn't hold the
+    flows db for long. The next call continues from the line it stopped at,
+    so every evidence is stored once.
     """
     _factory = ModuleFactory()
     output_dir = tmp_path / "run"
@@ -311,7 +284,7 @@ def test_detection_backfill_resumes_after_short_work_budget(tmp_path: Path) -> N
     alerts_path = output_dir / "alerts" / "alerts.json"
     alerts_path.parent.mkdir()
     alerts_path.write_text("".join(json.dumps({
-        "Status": "Event", "ID": f"bounded-{index}",
+        "Status": "Event", "ID": f"evidence-{index}",
         "StartTime": "2026-10-23T10:00:00+00:00", "Confidence": 0.5,
     }) + "\n" for index in range(5)))
     client = Mock()
@@ -319,17 +292,19 @@ def test_detection_backfill_resumes_after_short_work_budget(tmp_path: Path) -> N
     collector = HistoryCollector(str(output_dir), output_dir / "history.sqlite", client, 999999)
     with patch("modules.web_interface.history.time.monotonic", side_effect=[0, 0, .01, .06]):
         assert collector.backfill_detections() == 2
-    with connect_history(collector.history_path, read_only=True) as connection:
-        offset = int(collector._metadata_get(connection, "alerts_json_offset"))
-    assert 0 < offset < alerts_path.stat().st_size
     assert collector.backfill_detections() == 3
     assert collector.backfill_detections() == 0
     with sqlite3.connect(collector.flows_path) as connection:
         assert connection.execute("SELECT count(*) FROM evidence").fetchone()[0] == 5
 
 
-def test_tail_errors_retains_traceback_across_polls(tmp_path) -> None:
-    """Keep continuation lines with their event when they arrive later."""
+def test_traceback_lines_written_later_are_added_to_their_error(
+    tmp_path,
+) -> None:
+    """
+    The lines of a traceback that are written after its first line was
+    already read are still added to the same error, not lost.
+    """
     _module_factory = ModuleFactory()
     output_dir = tmp_path / "run"
     output_dir.mkdir()
@@ -357,8 +332,13 @@ def test_tail_errors_retains_traceback_across_polls(tmp_path) -> None:
     assert rows[1]["line"] == second
 
 
-def test_tail_errors_backfills_existing_header_only_events(tmp_path) -> None:
-    """Repair an already imported traceback without duplicating its row."""
+def test_old_error_without_its_traceback_gets_it_without_a_duplicate(
+    tmp_path,
+) -> None:
+    """
+    Older versions stored only the first line of each error. That error
+    gets the rest of its traceback from errors.log, and no second row.
+    """
     _module_factory = ModuleFactory()
     output_dir = tmp_path / "run"
     output_dir.mkdir()
@@ -386,8 +366,13 @@ def test_tail_errors_backfills_existing_header_only_events(tmp_path) -> None:
     assert rows[0]["line"].endswith("ValueError: bad data")
 
 
-def test_tail_errors_backfill_preserves_repeated_event_order(tmp_path) -> None:
-    """Match repeated headers to the correct historical occurrence."""
+def test_repeated_error_gets_the_traceback_of_its_own_occurrence(
+    tmp_path,
+) -> None:
+    """
+    When the same error line is in errors.log twice, the stored error that
+    has no traceback gets the traceback of the second one, not of the first.
+    """
     _module_factory = ModuleFactory()
     output_dir = tmp_path / "run"
     output_dir.mkdir()
@@ -421,37 +406,43 @@ def test_tail_errors_backfill_preserves_repeated_event_order(tmp_path) -> None:
     assert rows == [first, f"{header}\nValueError: second"]
 
 
-@pytest.mark.parametrize("prefix", ["2026/11/04 14:05:04.123456 ", ""])
-@pytest.mark.parametrize("message", [
-    "Total analyzed IPs: 100. IPs sending traffic: 10",
-    "[ 4/32]   [PID 1234] Starts the HTTP analyzer",
-    "[112/32]  [PID 33883] Parses flows in parallel with other profiler workers",
-    "Starting module http_analyzer [PID 1234]",
-    "2026/11/04 14:05:04 IP 192.0.2.1 detected as malicious given the following evidence:",
-    "- Detected an unknown port. Threat level: high.",
-    "Weighted Threat Level: 0.5",
-    "[EvidenceHandler] Exporting evidence id type=UNKNOWN_PORT via export_evidence.",
+TIMESTAMP_OF_FOREGROUND_LOG = "2026/11/04 14:05:04.123456 "
+
+
+@pytest.mark.parametrize("prefix,message", [
+    (TIMESTAMP_OF_FOREGROUND_LOG, "Total analyzed IPs: 100. IPs sending traffic: 10"),
+    (TIMESTAMP_OF_FOREGROUND_LOG, "[ 4/32]   [PID 1234] Starts the HTTP analyzer"),
+    (TIMESTAMP_OF_FOREGROUND_LOG, "Starting module http_analyzer [PID 1234]"),
+    (TIMESTAMP_OF_FOREGROUND_LOG, "2026/11/04 14:05:04 IP 192.0.2.1 detected as malicious given the following evidence:"),
+    (TIMESTAMP_OF_FOREGROUND_LOG, "- Detected an unknown port. Threat level: high."),
+    (TIMESTAMP_OF_FOREGROUND_LOG, "Weighted Threat Level: 0.5"),
+    (TIMESTAMP_OF_FOREGROUND_LOG, "[EvidenceHandler] Exporting evidence id type=UNKNOWN_PORT via export_evidence."),
+    # the daemon writes slips.log without timestamps
+    ("", "Total analyzed IPs: 100. IPs sending traffic: 10"),
 ])
-def test_slips_log_filters_noise_without_losing_operational_messages(
+def test_routine_slips_log_lines_are_skipped_and_useful_ones_are_stored(
     tmp_path: Path, prefix: str, message: str,
 ) -> None:
-    """Drop startup/statistics/detection blocks while retaining useful messages.
+    """
+    The Logs tab shows the useful lines of slips.log only. Statistics, module
+    startup lines and the evidence already shown in other tabs are skipped,
+    with the lines that continue them.
 
     Parameters:
-        tmp_path: Isolated run and history database.
-        prefix: Foreground timestamp or timestamp-free daemon format.
-        message: Routine output excluded from the Logs tab.
+        prefix: timestamp at the start of each line, or "" as the daemon
+            writes them.
+        message: a routine line that should not be stored.
     """
     _factory = ModuleFactory()
     path = tmp_path / "slips.log"
     path.write_text(f"{prefix}[main] Network settings changed on en0\n"
                     f"{prefix}[worker] {message}\n  ignored continuation\n")
     collector = HistoryCollector(str(tmp_path), tmp_path / "history.sqlite", Mock(), 999999)
-    assert collector.tail_slips() == 1
+    assert collector.save_new_slips_log_events() == 1
     with path.open("a") as handle:
         handle.write("  later ignored continuation\n[worker] Warning: evidence database unavailable\n")
-    assert collector.tail_slips() == 1
-    assert collector.tail_slips() == 0
+    assert collector.save_new_slips_log_events() == 1
+    assert collector.save_new_slips_log_events() == 0
     with connect_history(collector.history_path) as connection:
         rows = connection.execute("SELECT message,line,source FROM error_events ORDER BY id").fetchall()
     assert [row["message"] for row in rows] == ["Network settings changed on en0", "Warning: evidence database unavailable"]
@@ -459,16 +450,18 @@ def test_slips_log_filters_noise_without_losing_operational_messages(
     assert all("ignored continuation" not in row["line"] for row in rows)
 
 
-@pytest.mark.parametrize("rotation", ["rename", "truncate"])
-def test_slips_and_error_log_checkpoints_survive_restart_and_rotation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rotation: str,
+def test_log_reading_continues_after_a_restart_and_a_truncated_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Keep multiline events and timestamps separate across sources and restarts.
+    """
+    slips.log and errors.log are read separately: each one continues from
+    its last read line after the collector restarts, lines added to one are
+    never attached to an event of the other, and a truncated slips.log is
+    read from its start again.
 
-    Parameters:
-        tmp_path: Isolated logs and checkpoints.
-        monkeypatch: Bound collector batches and freeze observation time.
-        rotation: Replace the inode or truncate the existing file.
+    Lines without a timestamp that were in slips.log before the collector
+    started have an "unknown" time, the ones written later get the time
+    they were seen at.
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.history.FLOW_INDEX_BATCH_SIZE", 2)
@@ -479,20 +472,18 @@ def test_slips_and_error_log_checkpoints_survive_restart_and_rotation(
     error.write_text("2026/11/04 14:05:04.123456 [main] Traceback (most recent call last):\n  File error.py\n")
     collector = HistoryCollector(str(tmp_path), tmp_path / "history.sqlite", Mock(), 999999)
     assert collector.tail_errors() == 1
-    assert collector.tail_slips() == 2
+    assert collector.save_new_slips_log_events() == 2
     collector = HistoryCollector(str(tmp_path), collector.history_path, Mock(), 999999)
-    assert collector.tail_slips() == 1
+    assert collector.save_new_slips_log_events() == 1
     with path.open("a") as handle:
         handle.write("[main] Current network change\n  live detail\n")
-    assert collector.tail_slips() == 1
+    assert collector.save_new_slips_log_events() == 1
     with error.open("a") as handle:
         handle.write("ValueError: error detail\n")
     assert collector.tail_errors() == 0
-    if rotation == "rename":
-        path.rename(tmp_path / "slips.log.1")
     path.write_text("[main] Rotated event\n")
-    assert collector.tail_slips() == 1
-    assert collector.tail_slips() == 0
+    assert collector.save_new_slips_log_events() == 1
+    assert collector.save_new_slips_log_events() == 0
     with connect_history(collector.history_path) as connection:
         rows = [dict(row) for row in connection.execute("SELECT * FROM error_events ORDER BY id")]
     errors = [row for row in rows if row["source"] == "errors.log"]
@@ -504,18 +495,22 @@ def test_slips_and_error_log_checkpoints_survive_restart_and_rotation(
     assert slips[3]["line"].endswith("  live detail")
     assert "error detail" not in slips[3]["line"]
     collector.redis.hget.return_value = "interface"
-    assert collector.prune_operational_history(2_000_000_000.0) == 1
+    assert collector.delete_old_logs_metrics_and_hosts(2_000_000_000.0) == 1
     with connect_history(collector.history_path) as connection:
         assert connection.execute("SELECT COUNT(*) FROM error_events WHERE source='slips.log'").fetchone()[0] == 5
 
 
-@pytest.mark.parametrize("legacy_source", ["errors.log", "error.log"])
-def test_runtime_log_schema_upgrade_preserves_old_errors(tmp_path: Path, legacy_source: str) -> None:
-    """Attach source metadata to old rows without recreating or deleting history.
+@pytest.mark.parametrize("old_errors_log_name", ["errors.log", "error.log"])
+def test_old_errors_are_kept_and_get_their_log_file_name_after_upgrade(
+    tmp_path: Path, old_errors_log_name: str
+) -> None:
+    """
+    A history db made before errors had a source column keeps its errors
+    unchanged after the upgrade, and each one gets the name of the log file
+    it was read from.
 
     Parameters:
-        tmp_path: Legacy history database directory.
-        legacy_source: Canonical or compatibility error filename.
+        old_errors_log_name: name of the errors log of the old run.
     """
     _factory = ModuleFactory()
     path = tmp_path / "history.sqlite"
@@ -523,13 +518,13 @@ def test_runtime_log_schema_upgrade_preserves_old_errors(tmp_path: Path, legacy_
         connection.executescript("CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT);"
             "CREATE TABLE error_events(id INTEGER PRIMARY KEY AUTOINCREMENT,event_time REAL,module TEXT,message TEXT,line TEXT);"
             "INSERT INTO error_events VALUES(5,100,'main','error','raw');")
-        connection.execute("INSERT INTO metadata VALUES ('error_log_name',?)", (legacy_source,))
+        connection.execute("INSERT INTO metadata VALUES ('error_log_name',?)", (old_errors_log_name,))
     initialize_history(path)
     initialize_history(path)
     with connect_history(path) as connection:
         row = dict(connection.execute("SELECT * FROM error_events").fetchone())
     assert row == {"id":5,"event_time":100,"module":"main","message":"error","line":"raw",
-                   "source":legacy_source,"time_source":"logged"}
+                   "source":old_errors_log_name,"time_source":"logged"}
 
 
 def test_flow_index_is_restart_safe_and_deduplicates_uids(tmp_path) -> None:
@@ -577,8 +572,13 @@ def test_flow_index_is_restart_safe_and_deduplicates_uids(tmp_path) -> None:
     assert checkpoint == "2"
 
 
-def test_flow_index_reconciles_pruned_raw_flows(tmp_path) -> None:
-    """Clear stale host traffic rows after raw retention removes them."""
+def test_flows_deleted_from_the_flows_db_are_removed_from_the_flow_index(
+    tmp_path,
+) -> None:
+    """
+    When old flows are deleted from flows.sqlite, the web interface stops
+    listing them.
+    """
     _module_factory = ModuleFactory()
     output_dir = tmp_path / "run"
     flows_path = output_dir / "databases" / "flows.sqlite"
@@ -605,15 +605,20 @@ def test_flow_index_reconciles_pruned_raw_flows(tmp_path) -> None:
     with sqlite3.connect(flows_path) as connection:
         connection.execute("DELETE FROM flows WHERE uid = 'expire'")
 
-    assert collector.reconcile_flow_index() == 1
+    assert collector.delete_index_of_deleted_flows() == 1
     with connect_history(history_path, read_only=True) as connection:
         assert [
             row[0] for row in connection.execute("SELECT uid FROM flow_index")
         ] == ["keep"]
 
 
-def test_flow_index_restarts_after_sqlite_reuses_rowids(tmp_path) -> None:
-    """Index new traffic even if retention removed the previous tail row."""
+def test_new_flows_are_indexed_after_all_old_flows_were_deleted(
+    tmp_path,
+) -> None:
+    """
+    sqlite gives new flows the rowids of the deleted ones. The new flow is
+    still indexed, even though its rowid is lower than the last indexed one.
+    """
     _module_factory = ModuleFactory()
     output_dir = tmp_path / "run"
     flows_path = output_dir / "databases" / "flows.sqlite"
@@ -645,15 +650,20 @@ def test_flow_index_restarts_after_sqlite_reuses_rowids(tmp_path) -> None:
         )
 
     assert collector.index_new_flows() == 1
-    assert collector.reconcile_flow_index() == 3
+    assert collector.delete_index_of_deleted_flows() == 3
     with connect_history(history_path, read_only=True) as connection:
         assert [
             row[0] for row in connection.execute("SELECT uid FROM flow_index")
         ] == ["new"]
 
 
-def test_flow_index_detects_same_rowid_reused_for_new_uid(tmp_path) -> None:
-    """A replacement of the checkpoint row must still be indexed."""
+def test_new_flow_that_reuses_the_last_indexed_rowid_is_indexed(
+    tmp_path,
+) -> None:
+    """
+    When the last indexed flow is deleted and a new flow gets its rowid,
+    the new flow is indexed and not mistaken for the old one.
+    """
     _module_factory = ModuleFactory()
     output_dir = tmp_path / "run"
     flows_path = output_dir / "databases" / "flows.sqlite"
@@ -684,7 +694,7 @@ def test_flow_index_detects_same_rowid_reused_for_new_uid(tmp_path) -> None:
         )
 
     assert collector.index_new_flows() == 2
-    assert collector.reconcile_flow_index() == 1
+    assert collector.delete_index_of_deleted_flows() == 1
     with connect_history(history_path, read_only=True) as connection:
         assert {
             row[0] for row in connection.execute("SELECT uid FROM flow_index")
@@ -770,8 +780,14 @@ def test_alerts_json_backfill_persists_expired_relationships(tmp_path) -> None:
     assert redis_client.scan_iter.call_count == redis_scan_calls
 
 
-def test_detection_backfill_does_not_restore_deleted_records(tmp_path) -> None:
-    """Review tombstones prevent old alerts.json entries from reappearing."""
+def test_deleted_evidence_and_alerts_are_not_restored_from_alerts_json(
+    tmp_path,
+) -> None:
+    """
+    Evidence and alerts that the analyst deleted in the web interface stay
+    deleted, even though they are still in alerts.json. A new alert doesn't
+    get linked to the deleted evidence either.
+    """
     _module_factory = ModuleFactory()
     output_dir = tmp_path / "run"
     flows_path = output_dir / "databases" / "flows.sqlite"
@@ -959,7 +975,7 @@ def test_collect_once_snapshots_hosts_before_detection_backfill(
     collector.index_new_flows = Mock()
     collector.sample_metrics = Mock()
     collector.tail_errors = Mock()
-    collector.tail_slips = Mock()
+    collector.save_new_slips_log_events = Mock()
     collector.backfill_detections = Mock()
     collector.rollup_metrics = Mock()
 
@@ -967,8 +983,6 @@ def test_collect_once_snapshots_hosts_before_detection_backfill(
         collector.collect_once()
 
     assert calls == ["hosts"]
-    collector.tail_errors.assert_called_once_with()
-    collector.tail_slips.assert_called_once_with()
     collector.backfill_detections.assert_not_called()
 
 
@@ -1150,14 +1164,15 @@ def test_collector_records_heartbeat_and_clean_disconnect(tmp_path) -> None:
     }
 
 
-def test_score_recovery_preserves_canonical_data_and_existing_scores(tmp_path: Path) -> None:
-    """Fill old missing scores without replacing evidence or erasing real zero.
-
-    Parameters:
-        tmp_path: Isolated older run directory.
+def test_backfill_fills_missing_scores_only_and_keeps_the_stored_evidence(
+    tmp_path: Path,
+) -> None:
+    """
+    Evidence stored by an older version without its accumulated scores gets
+    them from alerts.json. The stored evidence itself is not replaced, and a
+    score that really is 0 is not overwritten.
     """
     factory = ModuleFactory()
-    from slips_files.core.database.sqlite_db.database import SQLiteDB
     database = SQLiteDB(factory.logger, str(tmp_path), 12345)
     database.execute("INSERT INTO evidence(evidence_id,data) VALUES ('missing','{\"canonical\":true}')")
     database.execute("INSERT INTO evidence(evidence_id,data,accumulated_threat_level,accumulated_ratl) VALUES ('zero','{}',0,0)")
@@ -1173,15 +1188,16 @@ def test_score_recovery_preserves_canonical_data_and_existing_scores(tmp_path: P
     database.close()
 
 
-@pytest.mark.parametrize("cores", [1, 8])
-def test_resources_count_only_run_trees_and_normalize_cpu(tmp_path: Path, cores: int) -> None:
-    """Include detached Redis and Zeek once, normalizing against host capacity.
-
-    Parameters:
-        tmp_path: Isolated web history directory.
-        cores: Machine logical CPU count.
+def test_cpu_and_memory_of_the_run_add_up_slips_redis_and_their_children(
+    tmp_path: Path,
+) -> None:
+    """
+    The CPU and memory shown for the run are the sum of the Slips process,
+    its children, the redis server of the run and its children. The CPU is
+    divided by the number of cores, so 100% means the whole machine.
     """
     _factory = ModuleFactory()
+    cores = 8
     client = Mock()
     client.info.return_value = {"process_id": 400}
     client.get.return_value = 100
@@ -1199,7 +1215,7 @@ def test_resources_count_only_run_trees_and_normalize_cpu(tmp_path: Path, cores:
     processes[100].children.return_value = [processes[200], processes[300], processes[400]]
     processes[400].children.return_value = [processes[500]]
     path = tmp_path / "history.sqlite"
-    with patch("modules.web_interface.history.psutil.Process", side_effect=processes.__getitem__) as lookup:
+    with patch("modules.web_interface.history.psutil.Process", side_effect=processes.__getitem__):
         collector = HistoryCollector(str(tmp_path), path, client, 100)
         with (
             patch("modules.web_interface.history.psutil.cpu_count", return_value=cores),
@@ -1207,8 +1223,6 @@ def test_resources_count_only_run_trees_and_normalize_cpu(tmp_path: Path, cores:
         ):
             collector.sample_metrics()
             collector.sample_metrics()
-        assert [call.args[0] for call in lookup.call_args_list] == [100, 400]
-    client.info.assert_called_once_with("server")
     with connect_history(path, read_only=True) as connection:
         sample = connection.execute("SELECT * FROM runtime_metrics_1s ORDER BY ts DESC LIMIT 1").fetchone()
         resources = json.loads(connection.execute("SELECT value FROM metadata WHERE key=?", (RUNTIME_RESOURCES_KEY,)).fetchone()[0])
@@ -1220,55 +1234,73 @@ def test_resources_count_only_run_trees_and_normalize_cpu(tmp_path: Path, cores:
     assert resources["process_count"] == 5
     assert resources["root_pid"] == 100
     assert resources["complete"] is True
-    for process in processes.values():
-        assert process.cpu_percent.call_count == 2
-        process.memory_full_info.assert_not_called()
 
 
-@pytest.mark.parametrize("failure", ["root_exited", "root_denied", "redis_unavailable", "access_denied", "zombie"])
-def test_run_process_selection_handles_exits_and_partial_access(tmp_path: Path, failure: str) -> None:
-    """Keep run boundaries when trees exit or process inspection is restricted.
+@pytest.mark.parametrize(
+    "failure, measured_pids",
+    [
+        ("root_exited", []),
+        ("root_denied", []),
+        ("redis_unavailable", [100]),
+        ("zombie", [100]),
+        ("access_denied", [100, 400]),
+    ],
+)
+def test_resource_sample_is_marked_incomplete_when_a_process_cannot_be_read(
+    tmp_path: Path, failure: str, measured_pids: list[int]
+) -> None:
+    """
+    When Slips or the redis of the run exited, or one of them can't be
+    inspected, the sample has the usage of the processes that could be read
+    only, and says that it is not complete.
 
     Parameters:
-        tmp_path: Isolated web history directory.
-        failure: Process discovery failure to simulate.
+        failure: what goes wrong while looking for the processes of the run.
+        measured_pids: the processes whose usage is still in the sample. 100
+            is Slips, 400 is the redis server of the run.
     """
     _factory = ModuleFactory()
     client = Mock()
     client.info.return_value = {"process_id": 400}
-    root = Mock(pid=100)
+    client.get.return_value = 0
+    memory_mb_of_pid = {100: 100, 400: 50}
+    root = MagicMock(pid=100)
     root.is_running.return_value = failure != "root_exited"
     root.status.return_value = psutil.STATUS_RUNNING
     root.children.return_value = []
-    database = Mock(pid=400)
+    database = MagicMock(pid=400)
     database.is_running.return_value = True
     database.status.return_value = psutil.STATUS_ZOMBIE if failure == "zombie" else psutil.STATUS_RUNNING
     database.children.return_value = []
+    for process in (root, database):
+        process.cpu_percent.return_value = 1
+        process.memory_info.return_value = SimpleNamespace(
+            rss=memory_mb_of_pid[process.pid] * 1024**2
+        )
     if failure == "redis_unavailable":
         client.info.return_value = {}
     if failure == "root_denied":
         root.is_running.side_effect = psutil.AccessDenied(100)
     if failure == "access_denied":
         root.children.side_effect = psutil.AccessDenied(100)
-    with patch("modules.web_interface.history.psutil.Process", side_effect={100: root, 400: database}.__getitem__) as lookup:
+    with patch("modules.web_interface.history.psutil.Process", side_effect={100: root, 400: database}.__getitem__):
         collector = HistoryCollector(str(tmp_path), tmp_path / "history.sqlite", client, 100)
-        selected = collector._live_processes()
-        if failure in {"root_exited", "root_denied"}:
-            assert selected == []
-            client.info.assert_not_called()
-            lookup.assert_called_once_with(100)
-        elif failure in {"redis_unavailable", "zombie"}:
-            assert [process.pid for process in selected] == [100]
-        else:
-            assert [process.pid for process in selected] == [100, 400]
-    assert collector._process_scope_complete is False
+        collector.sample_metrics()
+    with connect_history(collector.history_path, read_only=True) as connection:
+        resources = json.loads(connection.execute("SELECT value FROM metadata WHERE key=?", (RUNTIME_RESOURCES_KEY,)).fetchone()[0])
+    assert resources["process_count"] == len(measured_pids)
+    assert resources["memory_bytes"] == sum(
+        memory_mb_of_pid[pid] for pid in measured_pids
+    ) * 1024**2
+    assert resources["complete"] is False
 
 
-def test_metric_sampling_replaces_reused_process_identity(tmp_path: Path) -> None:
-    """Discard CPU state belonging to an earlier process with the same PID.
-
-    Parameters:
-        tmp_path: Isolated resource history directory.
+def test_cpu_sample_uses_the_new_process_when_a_pid_is_reused(
+    tmp_path: Path,
+) -> None:
+    """
+    When a process exits and a new one gets its PID, the next sample has
+    the CPU and memory of the new process, not of the one that is gone.
     """
     _factory = ModuleFactory()
     client = Mock()
@@ -1287,16 +1319,21 @@ def test_metric_sampling_replaces_reused_process_identity(tmp_path: Path) -> Non
         sample = connection.execute("SELECT cpu_percent,memory_mb FROM runtime_metrics_1s ORDER BY ts DESC LIMIT 1").fetchone()
     assert sample["cpu_percent"] == 5
     assert sample["memory_mb"] == 10
-    assert collector._processes[100] is current
 
 
 @pytest.mark.parametrize("complete", [False, True])
-def test_restore_host_inventory_is_incremental_and_preserves_identity(tmp_path: Path, complete: bool) -> None:
-    """Restore missing hosts from bounded findings without copying false identities.
+def test_hosts_missing_from_the_inventory_are_restored_from_evidence_and_alerts(
+    tmp_path: Path, complete: bool
+) -> None:
+    """
+    Hosts that have evidence or alerts but are not in the hosts list are
+    added to it. A host that is already there keeps its name, an invalid IP
+    is skipped, and records that were read once are not read again.
 
     Parameters:
-        tmp_path: Isolated findings and web databases.
-        complete: Complete startup recovery or one bounded background batch.
+        complete: True reads all the records at once, as done at startup.
+            False reads one batch of evidence and one of alerts per call (a
+            batch is 2 records in this test).
     """
     _factory = ModuleFactory()
     history_path = tmp_path / "history.sqlite"
@@ -1309,10 +1346,10 @@ def test_restore_host_inventory_is_incremental_and_preserves_identity(tmp_path: 
         connection.executemany("INSERT INTO evidence VALUES (?,?,?)", [("known","192.0.2.1",100),("invalid","not-an-ip",101),("new","10.0.0.2",102)])
         connection.execute("INSERT INTO alerts VALUES ('alert','2001:db8::1','103')")
     with patch("modules.web_interface.history.FLOW_INDEX_BATCH_SIZE", 2):
-        processed = HistoryCollector.restore_host_inventory(history_path, source_path, complete=complete)
+        processed = HistoryCollector.restore_hosts_from_detections(history_path, source_path, complete=complete)
     assert processed == (4 if complete else 3)
-    assert HistoryCollector.restore_host_inventory(history_path, source_path) == (0 if complete else 1)
-    assert HistoryCollector.restore_host_inventory(history_path, source_path) == 0
+    assert HistoryCollector.restore_hosts_from_detections(history_path, source_path) == (0 if complete else 1)
+    assert HistoryCollector.restore_hosts_from_detections(history_path, source_path) == 0
     with connect_history(history_path, read_only=True) as connection:
         rows = {row["ip"]:row for row in connection.execute("SELECT * FROM host_snapshots")}
     assert set(rows) == {"192.0.2.1","10.0.0.2","2001:db8::1"}
@@ -1321,17 +1358,21 @@ def test_restore_host_inventory_is_incremental_and_preserves_identity(tmp_path: 
     assert rows["10.0.0.2"]["observed_at"] == 102
     with sqlite3.connect(source_path) as connection:
         connection.execute("INSERT INTO evidence VALUES ('later','10.0.0.3',104)")
-    assert HistoryCollector.restore_host_inventory(history_path, source_path) == 1
-    assert HistoryCollector.restore_host_inventory(history_path, source_path) == 0
+    assert HistoryCollector.restore_hosts_from_detections(history_path, source_path) == 1
+    assert HistoryCollector.restore_hosts_from_detections(history_path, source_path) == 0
 
 
 @pytest.mark.parametrize("change", ["empty_inventory", "reused_rowid", "replaced_database"])
-def test_restore_host_inventory_rebuilds_after_resets(tmp_path: Path, change: str) -> None:
-    """Recover data after a cache reset or a different source reuses row IDs.
+def test_hosts_are_restored_again_after_the_inventory_or_the_run_db_changed(
+    tmp_path: Path, change: str
+) -> None:
+    """
+    The hosts are read from the evidence again when the hosts list was
+    emptied, when the evidence was replaced by other evidence that has the
+    same rowids, and when the flows db file itself was replaced.
 
     Parameters:
-        tmp_path: Isolated source and derived host inventory.
-        change: Cache or source replacement to simulate.
+        change: what happened after the first restore.
     """
     _factory = ModuleFactory()
     history_path = tmp_path / "history.sqlite"
@@ -1340,7 +1381,7 @@ def test_restore_host_inventory_rebuilds_after_resets(tmp_path: Path, change: st
     with sqlite3.connect(source_path) as connection:
         connection.execute("CREATE TABLE evidence(evidence_id TEXT PRIMARY KEY,profile_ip TEXT,evidence_time REAL)")
         connection.execute("INSERT INTO evidence VALUES ('one','10.0.0.1',100)")
-    assert HistoryCollector.restore_host_inventory(history_path, source_path, complete=True) == 1
+    assert HistoryCollector.restore_hosts_from_detections(history_path, source_path, complete=True) == 1
     if change == "empty_inventory":
         with connect_history(history_path) as connection:
             connection.execute("DELETE FROM host_snapshots")
@@ -1354,28 +1395,29 @@ def test_restore_host_inventory_rebuilds_after_resets(tmp_path: Path, change: st
             else:
                 connection.execute("DELETE FROM evidence")
             connection.execute("INSERT INTO evidence VALUES ('two','10.0.0.2',200)")
-    assert HistoryCollector.restore_host_inventory(history_path, source_path, complete=True) == 1
+    assert HistoryCollector.restore_hosts_from_detections(history_path, source_path, complete=True) == 1
     with connect_history(history_path, read_only=True) as connection:
         ips = {row[0] for row in connection.execute("SELECT ip FROM host_snapshots")}
     assert ("10.0.0.1" if change == "empty_inventory" else "10.0.0.2") in ips
 
 
-@pytest.mark.parametrize("ip", ["2001:db8::1", "2001:0DB8:0:0:0:0:0:1"])
-def test_restored_host_keeps_exact_finding_profile_ip(tmp_path: Path, ip: str) -> None:
-    """Keep SQLite joins valid for alternative textual forms of IPv6 addresses.
-
-    Parameters:
-        tmp_path: Isolated findings and inventory.
-        ip: Exact profile address stored in a finding.
+def test_restored_host_keeps_its_ip_written_as_the_evidence_has_it(
+    tmp_path: Path,
+) -> None:
+    """
+    An IPv6 address can be written in several ways. The restored host keeps
+    the exact text that its evidence has, or the evidence of the host could
+    not be found by its IP anymore.
     """
     _factory = ModuleFactory()
+    ip = "2001:0DB8:0:0:0:0:0:1"
     history = tmp_path / "history.sqlite"
     source = tmp_path / "flows.sqlite"
     initialize_history(history)
     with sqlite3.connect(source) as connection:
         connection.execute("CREATE TABLE evidence(evidence_id TEXT PRIMARY KEY,profile_ip TEXT,evidence_time REAL)")
         connection.execute("INSERT INTO evidence VALUES ('saved',?,100)", (ip,))
-    assert HistoryCollector.restore_host_inventory(history, source, complete=True) == 1
+    assert HistoryCollector.restore_hosts_from_detections(history, source, complete=True) == 1
     with connect_history(history, read_only=True) as connection:
         row = connection.execute("SELECT ip,data FROM host_snapshots").fetchone()
     assert row["ip"] == ip

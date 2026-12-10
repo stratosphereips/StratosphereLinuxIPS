@@ -161,7 +161,7 @@ def test_pre_main_starts_iris_with_runtime_config(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "version,kind,expected",
+    "version,msg_type,is_accepted",
     [
         (1, "nl2tl_alert", True),
         (2, "nl2tl_alert", False),
@@ -169,26 +169,22 @@ def test_pre_main_starts_iris_with_runtime_config(tmp_path):
         ("1.1.23", "nl2tl_alert", False),
     ],
 )
-def test_iris_protocol_version(
-    version: object, kind: str, expected: bool
+def test_iris_internal_msg_is_accepted_only_from_iris_protocol_v1(
+    version: object, msg_type: str, is_accepted: bool
 ) -> None:
-    """Validate external messages using Iris's numeric protocol version.
-
-    Parameters:
-        version: Version received from the Go peer.
-        kind: Incoming protocol message type.
-        expected: Expected acceptance decision.
-    """
+    """Only nl2tl msgs with iris protocol version 1 are accepted."""
     iris = ModuleFactory().create_iris_obj()
     message = {
         "channel": "iris_internal",
-        "data": json.dumps({"version": version, "type": kind}),
+        "data": json.dumps({"version": version, "type": msg_type}),
     }
-    assert iris.is_msg_version_compatible(message, "iris_internal") is expected
+    assert (
+        iris.is_msg_version_compatible(message, "iris_internal") is is_accepted
+    )
 
 
-def test_iris_translates_versions_at_protocol_boundary() -> None:
-    """Preserve the payload while using each side's own version field."""
+def test_translator_swaps_version_for_iris_and_forwards_replies() -> None:
+    """Msgs to iris get version 1, replies go to fides unchanged."""
     iris = ModuleFactory().create_iris_obj()
     outgoing = {
         "version": iris.slips_version,
@@ -214,8 +210,8 @@ def test_iris_translates_versions_at_protocol_boundary() -> None:
     assert calls[1].args == ("network2fides", json.dumps(incoming))
 
 
-def test_iris_native_binary_keeps_module_working_directory() -> None:
-    """Resolve a custom native executable and config from the module cwd."""
+def test_pre_main_runs_custom_iris_binary_from_module_dir() -> None:
+    """Paths of a custom binary and its config are relative to modules/iris."""
     iris = ModuleFactory().create_iris_obj()
     iris._iris_configurator = Mock(return_value="output/iris_config.yaml")
     iris.get_module_specific_output_path = Mock(return_value="iris_logs.txt")

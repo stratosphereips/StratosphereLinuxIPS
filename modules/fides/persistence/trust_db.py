@@ -92,13 +92,11 @@ class SlipsTrustDatabase(TrustDatabase):
     def get_peers_with_geq_service_trust(
         self, minimal_service_trust: float
     ) -> List[PeerInfo]:
-        """Return peers whose service trust meets the minimum.
-
-        Parameters:
-            minimal_service_trust: Lowest accepted service trust.
-
-        Returns:
-            Matching peers from the live list or durable database.
+        """
+        Returns the peers that have a service trust >= minimal_service_trust.
+        geq = greater than or equal.
+        Checks the peers that are connected now. if no peer is connected, it
+        returns the matching peers stored in the sqlite db instead.
         """
         connected_peers = self.get_connected_peers()
         if not connected_peers:
@@ -106,15 +104,15 @@ class SlipsTrustDatabase(TrustDatabase):
                 minimal_service_trust
             )
 
-        peers = []
+        trusted_peers = []
         for peer in connected_peers:
-            trust = self.get_peer_trust_data(peer.id)
+            trust_data = self.get_peer_trust_data(peer.id)
             if (
-                trust is not None
-                and trust.service_trust >= minimal_service_trust
+                trust_data is not None
+                and trust_data.service_trust >= minimal_service_trust
             ):
-                peers.append(peer)
-        return peers
+                trusted_peers.append(peer)
+        return trusted_peers
 
     def store_peer_trust_data(self, trust_data: PeerTrustData):
         """

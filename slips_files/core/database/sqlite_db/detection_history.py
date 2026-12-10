@@ -700,22 +700,9 @@ class DetectionHistory:
                         )
                     )
                     if table == "evidence_reviews":
-                        source_columns = {
-                            column[1]
-                            for column in self.connection.execute(
-                                "PRAGMA table_info(evidence_reviews)"
-                            )
-                        }
-                        archive_columns = {
-                            column[1]
-                            for column in archive_db.execute(
-                                "PRAGMA table_info(evidence_reviews)"
-                            )
-                        }
-                        if "ignored" in source_columns - archive_columns:
-                            archive_db.execute(
-                                "ALTER TABLE evidence_reviews ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0"
-                            )
+                        self._add_ignored_column_to_archived_reviews(
+                            archive_db
+                        )
             archive_only_schema = (
                 "CREATE TABLE IF NOT EXISTS archive_metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL)",
                 "CREATE INDEX IF NOT EXISTS evidence_time_cover_idx ON evidence(evidence_time,evidence_id,"
@@ -731,6 +718,40 @@ class DetectionHistory:
         except Exception:
             archive_db.close()
             raise
+
+    def _add_ignored_column_to_archived_reviews(
+        self, archive_db: sqlite3.Connection
+    ) -> None:
+        """
+        Adds the "ignored" column to the evidence_reviews table of an
+        archive that was created before the web interface added that
+        column to flows.sqlite. Without it, copying a review to the old
+        archive fails, because the rows are copied with all the columns
+        they have in flows.sqlite.
+
+        Does nothing if flows.sqlite doesn't have the column yet, or the
+        archive already has it.
+
+        Parameters:
+            archive_db: open connection to the monthly archive.
+        """
+        flows_db_columns = {
+            column[1]
+            for column in self.connection.execute(
+                "PRAGMA table_info(evidence_reviews)"
+            )
+        }
+        archive_columns = {
+            column[1]
+            for column in archive_db.execute(
+                "PRAGMA table_info(evidence_reviews)"
+            )
+        }
+        if "ignored" in flows_db_columns - archive_columns:
+            archive_db.execute(
+                "ALTER TABLE evidence_reviews "
+                "ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0"
+            )
 
     def _copy_row_to_archive(
         self,

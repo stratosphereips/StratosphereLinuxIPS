@@ -44,8 +44,6 @@ ALLOWED_RANGES = {
     "scan_max_targets": (2, 4096),
     "scan_max_relationships": (1, 65536),
 }
-# settings that count things, so they can't be fractions
-WHOLE_NUMBER_SUFFIXES = ("targets", "sources", "relationships")
 
 
 @dataclass(frozen=True)
@@ -53,6 +51,7 @@ class ARPScanSettings:
     """
     The settings of ARP scan detection, read from the arp section of
     slips.yaml. ARP_SCAN_EXPLANATIONS says what each one does.
+    Settings annotated as int count things, so they can't be fractions.
     """
 
     scan_window_seconds: float = 30
@@ -80,9 +79,9 @@ class ARPScanSettings:
             conf: the slips ConfigParser.
 
         Returns:
-            the settings, after checking that their values are allowed.
+            the settings.
         """
-        settings = cls(
+        return cls(
             **{
                 setting.name: conf.read_configuration(
                     Modules.ARP.value, setting.name, setting.default
@@ -90,8 +89,10 @@ class ARPScanSettings:
                 for setting in fields(cls)
             }
         )
-        settings.validate()
-        return settings
+
+    def __post_init__(self) -> None:
+        """Refuses to create settings with values that aren't allowed."""
+        self.validate()
 
     def _check_value(self, name: str, minimum: float, maximum: float) -> None:
         """
@@ -113,7 +114,8 @@ class ARPScanSettings:
             raise ValueError(
                 f"arp.{name} must be between {minimum} and {maximum}"
             )
-        if name.endswith(WHOLE_NUMBER_SUFFIXES) and not isinstance(value, int):
+        is_count = type(self).__annotations__[name] is int
+        if is_count and not isinstance(value, int):
             raise ValueError(f"arp.{name} must be a whole number")
 
     def validate(self) -> None:

@@ -30,18 +30,18 @@ def test_arp_request_does_not_confirm_target_presence(
     path = tmp_path / "hosts.sqlite"
     network = {"local_network": "192.168.1.0/24",
                "gateway_mac": "aa:bb:cc:dd:ee:01"}
-    store = HostProfileStore(path, "run", lambda _: network, ["en0"])
-    store.observe_flow(SimpleNamespace(type_="arp", operation=operation,
+    store = _module_factory.create_host_profile_store_obj(
+        path, "run", lambda _: network, ["en0"]
+    )
+    store.save_host_identity_from_flow(SimpleNamespace(type_="arp", operation=operation,
         interface="en0", starttime=100, saddr="192.168.1.20",
         daddr="192.168.1.248", src_hw="02:00:00:00:00:20",
         dst_hw="02:00:00:00:00:48" if expected_target else
         "00:00:00:00:00:00"))
-    seen = HostProfileStore.observation_times(
-        path, ["gateway:aa:bb:cc:dd:ee:01"]
-    )
+    seen = store.get_last_observation_times(["gateway:aa:bb:cc:dd:ee:01"])
     assert seen["192.168.1.20"] == 100
     assert ("192.168.1.248" in seen) is expected_target
-    facts = HostProfileStore.read(path, "192.168.1.248")[0]["facts"]
+    facts = store.get_host_profiles("192.168.1.248")[0]["facts"]
     assert any(
         fact["kind"] == "arp_requested_by"
         and fact["value"] == "192.168.1.20"

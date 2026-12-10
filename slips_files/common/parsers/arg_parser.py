@@ -90,6 +90,30 @@ def create_instance_parser() -> argparse.ArgumentParser:
     return parser
 
 
+VIEW_HELP = (
+    "Open the web interface of a saved run without analyzing its traffic "
+    "again. Give it the output folder of that run. The folder must have "
+    "databases/dump.rdb and databases/flows.sqlite."
+)
+
+
+def create_view_parser() -> argparse.ArgumentParser:
+    """
+    Builds a small parser that only knows the options that can be used
+    with --view. The viewer of a saved run uses it before slips loads
+    anything else, so every other option is rejected right away.
+
+    Returns:
+        The parser.
+    """
+    parser = argparse.ArgumentParser(prog="slips.py", allow_abbrev=False)
+    parser.add_argument("--view", metavar="OUTPUT_FOLDER", help=VIEW_HELP)
+    parser.add_argument("--web-port", type=parse_web_port)
+    parser.add_argument("-c", "--config", default="config/slips.yaml")
+    parser.add_argument("-D", "--daemon", action="store_true")
+    return parser
+
+
 def create_launch_parser() -> argparse.ArgumentParser:
     """Build a parser that knows every option of slips.py.
 
@@ -450,8 +474,7 @@ class ArgumentParser(argparse.ArgumentParser):
         self.add_argument(
             "--view",
             metavar="OUTPUT_FOLDER",
-            help="Open a saved run's webpage without analyzing traffic again. "
-            "Restores databases/dump.rdb alongside the saved SQLite data.",
+            help=VIEW_HELP,
         )
         self.add_argument(
             "--web-port",
