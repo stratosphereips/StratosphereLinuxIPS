@@ -97,18 +97,17 @@ is only an optional override for that chosen backend.
 
 ## Saved responses
 
-Requests with `"cache": true` reuse a successful response when the normalized
-messages, backend, model, temperature, and token limit match. Slips saves these
-responses in `permanent/databases/llm_responses.sqlite` (or the configured
-`parameters.permanent_dir`). This survives Slips restarts. The cache holds at
-most 50,000 responses or 256 MiB of response data and removes the oldest when
-full. It stores generated text, not the input prompt. Failed and empty replies
-are never saved. A changed prompt or model gets a new response.
+A request with `"cache": true` gets the saved answer of an earlier identical
+request, without calling the model.
 
-Alert summaries and on-click evidence explanations opt in. Regex generation
-does not, because each request must be able to produce a new pattern. The web
-can retrieve a saved explanation from this database after its seven-day Redis
-result expires.
+- Identical means: same messages, backend, model, temperature and token limit.
+- Used by: alert summaries and evidence explanations. Not by regex generation,
+  which needs a new pattern every time.
+- Where: `llm_responses.sqlite` in the `databases` directory of
+  `parameters.permanent_dir` (`permanent/` by default).
+- What is stored: the answer, not the prompt.
+- Not stored: failed and empty answers.
+- Limit: 50,000 answers or 256 MiB. The oldest ones are deleted first.
 
 ## Implementation Layout
 
