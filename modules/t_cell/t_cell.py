@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
+
 from modules.regex_generator.match_strength import (
     compute_match_strength,
     measure_regex_specificity,

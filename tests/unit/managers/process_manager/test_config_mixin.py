@@ -24,6 +24,15 @@ def test_service_anomaly_module_can_be_turned_off(enabled: bool) -> None:
     assert (Modules.SERVICE_ANOMALY_DETECTOR in disabled) is not enabled
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_t_cell_module_can_be_turned_off(enabled: bool) -> None:
+    """T cell is disabled only when it is turned off in the config."""
+    manager = ModuleFactory().create_process_manager_obj()
+    manager.main.conf.t_cell_enabled.return_value = enabled
+    disabled = manager._get_feature_toggled_disabled_modules()
+    assert (Modules.T_CELL in disabled) is (not enabled)
+
+
 @pytest.mark.parametrize(
     "module_name, modules_to_ignore, expected",
     [
@@ -65,6 +74,7 @@ def test_get_user_disabled_modules(
     process_manager.main.conf.llm_enabled.return_value = True
     process_manager.main.conf.alert_summary_enabled.return_value = True
     process_manager.main.conf.regex_generator_enabled.return_value = True
+    process_manager.main.conf.t_cell_enabled.return_value = True
     process_manager.main.conf.read_configuration.reset_mock()
     process_manager.main.conf.read_configuration.side_effect = None
     process_manager.main.conf.read_configuration.return_value = (
@@ -141,6 +151,7 @@ def test_get_disabled_modules(
     process_manager.main.conf.llm_enabled.return_value = True
     process_manager.main.conf.alert_summary_enabled.return_value = True
     process_manager.main.conf.regex_generator_enabled.return_value = True
+    process_manager.main.conf.t_cell_enabled.return_value = True
     process_manager.main.input_type = input_type
     process_manager.main.args.clearblocking = False
     process_manager.main.args.blocking = False
@@ -196,6 +207,7 @@ def test_get_user_disabled_modules_includes_feature_toggled_modules(
     process_manager.main.conf.regex_generator_enabled.return_value = (
         regex_generator_enabled
     )
+    process_manager.main.conf.t_cell_enabled.return_value = True
 
     assert process_manager.get_user_disabled_modules() == expected
 

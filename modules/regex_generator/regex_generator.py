@@ -22,7 +22,6 @@ from slips_files.core.database.sqlite_db.regex_generator_db import (
     RegexGeneratorStorage,
 )
 
-
 PROMPT_VERSION = "regex-generator-v2"
 SYSTEM_PROMPT = """
 Return exactly one regex line.
@@ -106,6 +105,7 @@ class RegexGenerator(IModule):
         self.benign_match_strength_threshold = 75.0
         self.type_weights = {regex_type: 1.0 for regex_type in REGEX_TYPES}
         self.pending_request = None
+        self.is_paused_for_full_store = False
         self.next_generation_at = 0.0
         self._rng = random.Random()
         self.read_configuration()
@@ -198,6 +198,53 @@ class RegexGenerator(IModule):
             self.storage.close()
         return True
 
+    def should_stop(self) -> bool:
+        """
+        Don't stop while the LLM still owes us a reply.
+
+        Returns:
+            True when slips is stopping and no reply is pending.
+        """
+        if self.termination_event.is_set() and self.pending_request:
+            return False
+        return super().should_stop()
+
+    def _log_pause_for_full_store(self) -> None:
+        """Says that generation is paused, only once per pause."""
+        if self.is_paused_for_full_store:
+            return
+        self.is_paused_for_full_store = True
+        message = (
+            "Regex generation paused: persistent store reached its size limit; "
+            "saved patterns are preserved."
+        )
+        self.log_detail(message)
+        self.print(message, 1, 0)
+
+    def _wait_while_store_is_full(self, now: float) -> bool:
+        """
+        There's no point asking the LLM for a regex that can't be stored, so
+        check again in a minute.
+
+        Parameters:
+            now: current unix timestamp.
+
+        Returns:
+            True if the store is full and nothing should be generated now.
+        """
+        if self.storage is not None and self.storage.is_store_full():
+            self._log_pause_for_full_store()
+            self.next_generation_at = now + 60
+            time.sleep(0.5)
+            return True
+
+        if self.is_paused_for_full_store:
+            message = "Regex generation resumed: persistent store is below its limit."
+            self.log_detail(message)
+            self.print(message, 1, 0)
+            self.is_paused_for_full_store = False
+        return False
+
     def main(self):
         self._handle_one_tw_closed_message()
 
@@ -206,8 +253,14 @@ class RegexGenerator(IModule):
             self._handle_pending_response(now)
             return
 
+        if self.termination_event.is_set():
+            return
+
         if now < self.next_generation_at:
             time.sleep(min(0.5, self.next_generation_at - now))
+            return
+
+        if self._wait_while_store_is_full(now):
             return
 
         available_backends = self.db.get_available_llm_backends()
@@ -496,6 +549,11 @@ class RegexGenerator(IModule):
         )
         self._finalize_request(response)
         self.pending_request = None
+        # the reply is handled. without this should_stop() thinks there's
+        # still a message to read and never lets this module stop
+        self.channel_tracker[self.db.channels.LLM_RESPONSE][
+            "msg_received"
+        ] = False
         self.next_generation_at = (
             time.time() + self.generation_interval_seconds
         )
@@ -744,7 +802,13 @@ class RegexGenerator(IModule):
         record["status"] = "accepted"
         record["rejection_reason"] = None
         record["matched_benign_value"] = None
-        self.storage.store_generated_regex(record)
+        if not self.storage.store_generated_regex(record):
+            self._log_pause_for_full_store()
+            self.log_detail(
+                f"Could not store accepted regex request_id={record['request_id']}: "
+                "generated regex store size limit reached."
+            )
+            return
         self.log_detail(
             f"Accepted regex request_id={record['request_id']} "
             f"regex_type={record['regex_type']} regex={record['regex']}"

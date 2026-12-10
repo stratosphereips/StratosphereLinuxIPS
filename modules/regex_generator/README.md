@@ -41,6 +41,7 @@ regex_generator:
     certificate_cn: 1
   store_dir: output/regex_generator
   persistent_store_dir: databases/regex_store
+  max_store_size_mb: 2048
   store_rejected_regexes: false
   max_stored_rejected_regexes: 10000
   seed_benign_samples: true
@@ -89,6 +90,11 @@ Configuration reference:
     or a growing Zeek directory).
   - When Slips analyses a finished file, such as a pcap, it is ignored and
     `store_dir` is used instead.
+- `max_store_size_mb`: the biggest `generated_regexes.sqlite` may get, in MiB.
+  - Default: 2048. `0` means no limit.
+  - When it is full, no new regexes are generated and the old ones are kept.
+  - The pause is written to the Slips log.
+  - The benign corpus database doesn't count.
 - `store_rejected_regexes`: stores rejected regexes in SQLite for audit/debug
   purposes. Default `false` so discarded candidates do not fill the disk.
 - `max_stored_rejected_regexes`: retention cap for rejected rows when

@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import queue
+import re
 import threading
 import time
 import uuid
@@ -13,7 +14,6 @@ from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
 
-from modules.supported_module_names import Modules
 from modules.llm_proxy.anthropic_backend_mixin import MixinAnthropicBackend
 from modules.llm_proxy.llm_backend import LLMBackend
 from modules.llm_proxy.llm_backend_config import LLMBackendConfig
@@ -21,10 +21,13 @@ from modules.llm_proxy.llm_errors import LLMConfigurationError, LLMRequestError
 from modules.llm_proxy.ollama_backend_mixin import MixinOllamaBackend
 from modules.llm_proxy.openai_backend_mixin import MixinOpenAIBackend
 
-
 AnthropicBackend = MixinAnthropicBackend
 OllamaBackend = MixinOllamaBackend
 OpenAIBackend = MixinOpenAIBackend
+
+
+# the requester name the web interface uses to ask for explanations
+WEB_EXPLANATION_REQUESTER = "web_explain"
 
 
 class LLMProxy(IModule):
@@ -203,15 +206,10 @@ class LLMProxy(IModule):
 
     def should_stop(self) -> bool:
         """
-        Keep serving requests during shutdown until no more can arrive.
-
-        The process manager stops this module together with alert_summary,
-        after the evidence handler (see shutdown_interactive()). The default
-        should_stop() only looks at new channel messages, so it would stop
-        while a request is still being answered by the backend, or between
-        two requests of alert_summary.
+        Don't stop while a request is queued or still with the backend. The
+        default only looks at new channel messages.
         """
-        if self._has_pending_requests() or self._is_alert_summary_alive():
+        if self._has_pending_requests():
             return False
         return super().should_stop()
 
@@ -220,24 +218,6 @@ class LLMProxy(IModule):
         :return: True while requests are queued or being handled by a worker.
         """
         return self.request_queue.unfinished_tasks > 0
-
-    def _is_alert_summary_alive(self) -> bool:
-        """
-        :return: True when the alert_summary module process is running and
-        may still send requests.
-        """
-        alert_summary_pid = self.db.get_pid_of(Modules.ALERT_SUMMARY)
-        if not alert_summary_pid:
-            return False
-        try:
-            os.kill(int(alert_summary_pid), 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-        except OSError:
-            return False
-        return True
 
     def shutdown_gracefully(self):
         self._store_empty_available_backends_registry()
@@ -456,9 +436,39 @@ class LLMProxy(IModule):
             return ""
         return str(content).strip()
 
+    def _save_explanation_for_web_interface(self, response: dict) -> None:
+        """
+        The web interface asks the LLM to explain evidence when you click
+        "Explain with AI". It can't wait for the reply on a channel, so
+        the reply is saved in redis where it keeps looking for it.
+
+        Parameters:
+            response: the reply that is about to be published.
+        """
+        metadata = response.get("metadata") or {}
+        explanation_id = str(metadata.get("cache_key") or "")
+        # the ID becomes part of a redis key, so only accept a sha256
+        if not re.fullmatch(r"[0-9a-f]{64}", explanation_id):
+            return
+
+        explanation = {
+            "success": bool(response.get("success")),
+            "text": str(response.get("text") or "")[:10000],
+            "error": str(response.get("error") or "")[:1000],
+            "backend": str(response.get("backend") or ""),
+        }
+        try:
+            self.db.save_web_explanation(explanation_id, explanation)
+        except Exception as error:
+            self._log_operation(
+                f"Could not save web explanation {explanation_id}: {error}"
+            )
+
     def _publish_response(self, payload: dict):
         requester = str(payload.get("requester") or "").strip()
         try:
+            if requester == WEB_EXPLANATION_REQUESTER:
+                self._save_explanation_for_web_interface(payload)
             self._log_operation(
                 "Published llm_response "
                 f"request_id={payload.get('request_id')} "

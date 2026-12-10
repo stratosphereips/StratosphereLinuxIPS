@@ -50,6 +50,7 @@
   - [Alerts and evidence](#alerts-and-evidence)
   - [Hosts](#hosts)
   - [MAC address markers](#mac-address-markers)
+- [Immune modules and AI explanations](#immune-modules-and-ai-explanations)
 - [Historical API](#historical-api)
   - [Tests](#tests)
 
@@ -1414,6 +1415,13 @@ What it does not tell you:
 
 References: [IEEE EUI/OUI/CID guidelines](https://standards-support.ieee.org/hc/en-us/articles/4888705676564-Guidelines-for-Use-of-Extended-Unique-Identifier-EUI-Organizationally-Unique-Identifier-OUI-and-Company-ID-CID)
 and [RFC 9797, Section 2](https://www.rfc-editor.org/rfc/rfc9797.html#section-2).
+
+## Immune modules and AI explanations
+
+- The **Regex Generator** and **T Cell** tabs only show what those modules saved. Opening them doesn't start the modules.
+- AI explanations need the `llm_proxy` and `alert_summary` modules enabled, with a ready LLM backend.
+- Evidence is only sent to the LLM when you ask for an explanation.
+- You can turn each kind of explanation off with the `alert_summary.explain_*` settings.
 
 ## Historical API
 

@@ -348,6 +348,7 @@ class RegexGeneratorStorage:
         self.main_pid = main_pid
         self.db = db
         self.store_dir = self._resolve_store_dir()
+        self.max_store_size_mb = self._read_max_store_size_mb()
         self.store_rejected_regexes = self._read_store_rejected_regexes()
         self.max_stored_rejected_regexes = (
             self._read_max_stored_rejected_regexes()
@@ -513,6 +514,54 @@ class RegexGeneratorStorage:
                 except ValueError:
                     pass
         return 10000
+
+    def _read_max_store_size_mb(self) -> int:
+        """
+        Reads max_store_size_mb from slips.yaml.
+
+        Returns:
+            the size limit in MiB, 0 means no limit.
+        """
+        size_limit_mb = self._read_int_config(
+            "get_regex_generator_max_store_size_mb"
+        )
+        if size_limit_mb is not None:
+            return max(0, size_limit_mb)
+        return ConfigParser().get_regex_generator_max_store_size_mb()
+
+    def get_generated_store_size_bytes(self) -> int:
+        """
+        Returns:
+            the size of the generated regexes db on disk, including the extra
+            -wal and -shm files sqlite creates next to it.
+        """
+        db_path = str(self.generated_db.db_path)
+        total_bytes = 0
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                total_bytes += Path(f"{db_path}{suffix}").stat().st_size
+            except OSError:
+                # that file doesn't exist right now
+                pass
+        return total_bytes
+
+    def is_store_full(self) -> bool:
+        """
+        The store counts as full a bit before the limit, so the next write
+        doesn't go over it.
+
+        Returns:
+            True if no more regexes should be stored.
+        """
+        if self.max_store_size_mb <= 0:
+            return False
+        limit_bytes = self.max_store_size_mb * 1024 * 1024
+        # 8 MiB, or 5% of the limit for small limits
+        bytes_kept_free = min(8 * 1024 * 1024, limit_bytes // 20)
+        return (
+            self.get_generated_store_size_bytes() + bytes_kept_free
+            >= limit_bytes
+        )
 
     def _read_enable_local_whitelist(self) -> bool:
         value = self._read_bool_config("enable_local_whitelist")
@@ -783,14 +832,27 @@ class RegexGeneratorStorage:
     def was_rejected_in_current_run(self, regex_hash: str) -> bool:
         return regex_hash in self.rejected_regex_filter
 
-    def store_generated_regex(self, record: dict):
+    def store_generated_regex(self, record: dict) -> bool:
+        """
+        Stores one generated regex, if the store has room for it.
+
+        Parameters:
+            record: the regex and how it was generated.
+
+        Returns:
+            False if it wasn't stored, because the store is full or
+            rejected regexes aren't kept.
+        """
         regex_hash = record["regex_hash"]
         status = record.get("status", "")
 
         if status == "rejected":
             self.rejected_regex_filter.add(regex_hash)
             if not self.store_rejected_regexes:
-                return
+                return False
+
+        if self.is_store_full():
+            return False
 
         self.generated_db.insert_generated_regex(record)
         self.generated_regex_filter.add(regex_hash)
@@ -799,6 +861,7 @@ class RegexGeneratorStorage:
                 self.max_stored_rejected_regexes
             )
             self.generated_regex_filter = self._build_generated_regex_filter()
+        return True
 
     def close(self):
         self.benign_db.close()

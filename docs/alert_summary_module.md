@@ -4,6 +4,9 @@ The `AlertSummary` module creates one analyst-facing summary paragraph for every
 
 It listens for generated alerts, gathers the evidence that caused each alert, queries the shared `LLM` module, and writes one summary line per alert to `output/alerts/alerts_summary.log`.
 
+Each summary is also saved in `output/alerts/alert_summaries.sqlite`, so the
+web interface can find the summary of an old alert quickly.
+
 ## What it does
 
 For each alert, the module:
@@ -45,6 +48,9 @@ Example section in `config/slips.yaml`:
 ```yaml
 alert_summary:
   enabled: false
+  explain_alerts: true
+  explain_evidence: true
+  explain_evidence_groups: true
   log_verbosity: 2
   allowed_backends: []
   llm_temperature: 0.2
@@ -55,6 +61,12 @@ alert_summary:
 Configuration reference:
 
 - `enabled`: enables or disables the module.
+- `explain_alerts`: summarize every new alert automatically.
+- `explain_evidence`: let you ask for an explanation of one evidence in the
+  web interface.
+- `explain_evidence_groups`: same, for a group of evidence. At most 20 of its
+  records are sent to the LLM.
+- Explanations also need the `llm_proxy` module enabled with a ready backend.
 - `log_verbosity`: controls how much operational detail is written to
   `<output-dir>/llm-summary/alert_summary.log`. Use `0` for an empty file,
   `1` for startup, shutdown, and failures, `2` for per-alert queueing and

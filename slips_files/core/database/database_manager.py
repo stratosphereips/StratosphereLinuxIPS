@@ -1243,6 +1243,9 @@ class DBManager:
     def get_enabled_modules(self, *args, **kwargs):
         return self.rdb.get_enabled_modules(*args, **kwargs)
 
+    def save_web_explanation(self, *args, **kwargs):
+        return self.rdb.save_web_explanation(*args, **kwargs)
+
     def set_available_llm_backends(self, *args, **kwargs):
         return self.rdb.set_available_llm_backends(*args, **kwargs)
 

@@ -1,9 +1,16 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
 import json
+import sqlite3
 import time
+from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
+
+from slips_files.core.database.sqlite_db.alert_summaries_db import (
+    AlertSummariesDB,
+)
 
 from modules.alert_summary.alert_summary import (
     PROMPT_VERSION,
@@ -65,6 +72,9 @@ def test_alert_summary_config_defaults():
     parser.config = {}
 
     assert parser.alert_summary_enabled() is False
+    assert parser.is_alert_explanation_enabled() is True
+    assert parser.is_evidence_explanation_enabled() is True
+    assert parser.is_evidence_group_explanation_enabled() is True
     assert parser.alert_summary_allowed_backends() == []
     assert parser.alert_summary_log_verbosity() == 2
     assert parser.alert_summary_llm_temperature() == 0.2
@@ -81,6 +91,9 @@ def test_alert_summary_config_sanitization():
     parser.config = {
         "alert_summary": {
             "enabled": "true",
+            "explain_alerts": "false",
+            "explain_evidence": "false",
+            "explain_evidence_groups": "false",
             "allowed_backends": "local_qwen",
             "log_verbosity": 99,
             "llm_temperature": "bad",
@@ -94,6 +107,9 @@ def test_alert_summary_config_sanitization():
     }
 
     assert parser.alert_summary_enabled() is True
+    assert parser.is_alert_explanation_enabled() is False
+    assert parser.is_evidence_explanation_enabled() is False
+    assert parser.is_evidence_group_explanation_enabled() is False
     assert parser.alert_summary_allowed_backends() == []
     assert parser.alert_summary_log_verbosity() == 3
     assert parser.alert_summary_llm_temperature() == 0.2
@@ -103,6 +119,31 @@ def test_alert_summary_config_sanitization():
     assert parser.alert_summary_history_max_alerts() == 3
     assert parser.alert_summary_history_max_tokens() == 0
     assert parser.alert_summary_history_patterns_per_alert() == 2
+
+
+def test_alert_summary_is_saved_by_alert_id(tmp_path: Path) -> None:
+    """The web interface looks up a summary using the alert ID."""
+    alert_summary = ModuleFactory().create_alert_summary_obj()
+    alert = _build_alert(_build_evidence())
+    log_path = tmp_path / "alerts_summary.log"
+    db_path = tmp_path / "alert_summaries.sqlite"
+    alert_summary.summary_log_path = str(log_path)
+    alert_summary.summary_log = open(log_path, "w", encoding="utf-8")
+    alert_summary.db.get_hostname_from_profile = Mock(return_value="")
+    alert_summary.summaries_db = AlertSummariesDB(Mock(), str(db_path), 12345)
+    try:
+        alert_summary._write_summary_entry(
+            alert, "LLM summary: Network scan observed."
+        )
+    finally:
+        alert_summary.summary_log.close()
+
+    with sqlite3.connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT text, available FROM summaries WHERE alert_id=?",
+            (str(alert.id),),
+        ).fetchone()
+    assert row == ("Network scan observed.", 1)
 
 
 def test_build_prompt_messages_uses_incident_metadata_and_digest():

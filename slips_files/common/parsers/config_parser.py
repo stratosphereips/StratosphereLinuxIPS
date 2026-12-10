@@ -1605,6 +1605,20 @@ class ConfigParser(object):
             return ""
         return value.strip()
 
+    def get_regex_generator_max_store_size_mb(self) -> int:
+        """
+        Returns:
+            how big the generated regexes db may get in MiB, 0 means no
+            limit.
+        """
+        value = self.read_configuration(
+            "regex_generator", "max_store_size_mb", 2048
+        )
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            return 2048
+
     def regex_generator_store_rejected_regexes(self) -> bool:
         value = self.read_configuration(
             "regex_generator", "store_rejected_regexes", False
@@ -1635,6 +1649,36 @@ class ConfigParser(object):
         value = self.read_configuration("alert_summary", "enabled", False)
         if isinstance(value, bool):
             return value
+        return str(value).strip().lower() in ("true", "1", "yes", "on")
+
+    def is_alert_explanation_enabled(self) -> bool:
+        """
+        Returns:
+            True if new alerts should be summarized automatically.
+        """
+        value = self.read_configuration(
+            "alert_summary", "explain_alerts", True
+        )
+        return str(value).strip().lower() in ("true", "1", "yes", "on")
+
+    def is_evidence_explanation_enabled(self) -> bool:
+        """
+        Returns:
+            True if you can ask for an explanation of one evidence.
+        """
+        value = self.read_configuration(
+            "alert_summary", "explain_evidence", True
+        )
+        return str(value).strip().lower() in ("true", "1", "yes", "on")
+
+    def is_evidence_group_explanation_enabled(self) -> bool:
+        """
+        Returns:
+            True if you can ask for an explanation of a group of evidence.
+        """
+        value = self.read_configuration(
+            "alert_summary", "explain_evidence_groups", True
+        )
         return str(value).strip().lower() in ("true", "1", "yes", "on")
 
     def alert_summary_allowed_backends(self) -> list:

@@ -26,6 +26,7 @@ def _build_storage_conf(
     seed_benign_samples: bool = True,
     store_rejected_regexes: bool = False,
     max_stored_rejected_regexes: int = 10000,
+    max_store_size_mb: int = 2048,
     enable_local_whitelist: bool = True,
     local_whitelist_path: str = "config/whitelist.conf",
     tranco_top_benign_limit: int = 1000,
@@ -43,6 +44,9 @@ def _build_storage_conf(
     )
     conf.regex_generator_max_stored_rejected_regexes = Mock(
         return_value=max_stored_rejected_regexes
+    )
+    conf.get_regex_generator_max_store_size_mb = Mock(
+        return_value=max_store_size_mb
     )
     conf.enable_local_whitelist = Mock(return_value=enable_local_whitelist)
     conf.local_whitelist_path = Mock(return_value=local_whitelist_path)
@@ -74,6 +78,7 @@ def test_regex_generator_config_defaults():
     )
     assert parser.regex_generator_store_rejected_regexes() is False
     assert parser.regex_generator_max_stored_rejected_regexes() == 10000
+    assert parser.get_regex_generator_max_store_size_mb() == 2048
     assert parser.regex_generator_seed_benign_samples() is True
     assert parser.tranco_top_benign_limit() == 1000
 
@@ -106,6 +111,7 @@ def test_regex_generator_config_sanitization():
             "persistent_store_dir": " /tmp/regex-db ",
             "store_rejected_regexes": "true",
             "max_stored_rejected_regexes": "bad",
+            "max_store_size_mb": "bad",
             "seed_benign_samples": "false",
         },
     }
@@ -133,6 +139,7 @@ def test_regex_generator_config_sanitization():
     assert parser.regex_generator_persistent_store_dir() == "/tmp/regex-db"
     assert parser.regex_generator_store_rejected_regexes() is True
     assert parser.regex_generator_max_stored_rejected_regexes() == 10000
+    assert parser.get_regex_generator_max_store_size_mb() == 2048
     assert parser.regex_generator_seed_benign_samples() is False
     assert parser.tranco_top_benign_limit() == 1000
 
@@ -234,6 +241,58 @@ def test_main_waits_when_no_runtime_ready_backend(tmp_path, mocker):
     regex_generator.db.publish.assert_not_called()
     assert regex_generator.next_generation_at > 0
     regex_generator.shutdown_gracefully()
+
+
+def test_main_pauses_generation_when_regex_store_is_full(
+    tmp_path, mocker
+) -> None:
+    """A full store sends no LLM requests and warns only once."""
+    generator = ModuleFactory().create_regex_generator_obj(
+        store_dir=str(tmp_path / "regex_generator")
+    )
+    generator.storage = Mock()
+    generator.storage.is_store_full.return_value = True
+    generator.log_detail = Mock()
+    mocker.patch.object(generator, "_handle_one_tw_closed_message")
+    mocker.patch("modules.regex_generator.regex_generator.time.sleep")
+
+    for _ in range(2):
+        generator.next_generation_at = 0
+        generator.main()
+
+    generator.print.assert_called_once()
+    generator.db.get_available_llm_backends.assert_not_called()
+    generator.db.publish.assert_not_called()
+
+
+def test_shutdown_waits_for_llm_reply_then_stops() -> None:
+    """Wait for the reply we asked for, then stop without asking again."""
+    generator = ModuleFactory().create_regex_generator_obj()
+    generator.termination_event.is_set.return_value = True
+    generator.channel_tracker = generator.init_channel_tracker()
+    reply_channel = generator.db.channels.LLM_RESPONSE
+    reply = {"data": json.dumps({"request_id": "req-1"})}
+    generator.get_msg = Mock(
+        side_effect=lambda channel: (
+            reply if channel == reply_channel else None
+        )
+    )
+    generator.channel_tracker[reply_channel]["msg_received"] = True
+    generator.pending_request = {
+        "request_id": "req-1",
+        "regex_type": "dns_domain",
+        "backend": "local_qwen",
+        "sent_at": time.time(),
+    }
+    generator._finalize_request = Mock()
+    assert generator.should_stop() is False
+
+    generator.main()
+    generator.next_generation_at = 0
+    generator.main()
+
+    generator.db.get_available_llm_backends.assert_not_called()
+    assert generator.should_stop() is True
 
 
 def test_create_log_file_writes_progress_log(tmp_path, mocker):
@@ -683,6 +742,50 @@ def test_storage_prefers_persistent_store_dir_when_configured(tmp_path):
     )
 
     assert storage.store_dir == str(persistent_dir)
+    storage.close()
+
+
+def test_full_regex_store_keeps_old_regexes_and_adds_no_new_ones(
+    tmp_path, mocker
+) -> None:
+    """Reaching the size limit stops new writes and deletes nothing."""
+    storage = RegexGeneratorStorage(
+        Mock(),
+        _build_storage_conf(
+            str(tmp_path / "regex_generator"), max_store_size_mb=1
+        ),
+        str(tmp_path),
+        12345,
+    )
+    record = {
+        "regex_type": "dns_domain",
+        "regex": "^first$",
+        "regex_hash": "hash-first",
+        "status": "accepted",
+        "rejection_reason": None,
+        "matched_benign_value": None,
+        "backend_alias": "local_qwen",
+        "provider": "ollama",
+        "model": "qwen2.5:3b",
+        "temperature": 1.2,
+        "prompt_version": PROMPT_VERSION,
+        "request_id": "req-first",
+        "created_at": 1.0,
+    }
+    assert storage.store_generated_regex(record) is True
+    mocker.patch.object(
+        storage, "get_generated_store_size_bytes", return_value=1024 * 1024
+    )
+    assert storage.is_store_full() is True
+    assert (
+        storage.store_generated_regex(
+            {**record, "regex": "^second$", "regex_hash": "hash-second"}
+        )
+        is False
+    )
+    assert [row["regex"] for row in storage.get_generated_regexes()] == [
+        "^first$"
+    ]
     storage.close()
 
 

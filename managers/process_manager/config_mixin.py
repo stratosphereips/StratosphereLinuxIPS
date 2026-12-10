@@ -22,6 +22,7 @@ class ConfigMixin:
         (Modules.LLM_PROXY, "llm_enabled"),
         (Modules.ALERT_SUMMARY, "alert_summary_enabled"),
         (Modules.REGEX_GENERATOR, "regex_generator_enabled"),
+        (Modules.T_CELL, "t_cell_enabled"),
         (
             Modules.SERVICE_ANOMALY_DETECTOR,
             "is_service_anomaly_detector_enabled",

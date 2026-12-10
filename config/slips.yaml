@@ -390,6 +390,14 @@ alert_summary:
   # Enable the analyst-facing alert summary module.
   enabled: false
 
+  # What the LLM explains:
+  # explain_alerts: summarize every new alert automatically.
+  # explain_evidence: let you ask about one evidence in the web interface.
+  # explain_evidence_groups: same, for a group of evidence.
+  explain_alerts: true
+  explain_evidence: true
+  explain_evidence_groups: true
+
   # Write operational logs for this module to:
   # <output-dir>/llm_proxy-summary/alert_summary.log
   # log_verbosity levels:
@@ -498,6 +506,11 @@ regex_generator:
   # When Slips analyses a file/pcap with -m -f, this is ignored and
   # store_dir (inside the output dir) is used, so the live DBs are not changed.
   persistent_store_dir: databases/regex_store
+
+  # The biggest the generated regexes database may get, in MiB.
+  # When it is full, no new regexes are generated and the old ones are kept.
+  # 0 means no limit.
+  max_store_size_mb: 2048
 
   # Persist rejected regexes in generated_regexes.sqlite.
   # Leave this disabled unless you need audit/debug history, otherwise disk
