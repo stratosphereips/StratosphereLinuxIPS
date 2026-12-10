@@ -58,6 +58,35 @@ def rotate_log(
     return True
 
 
+def trim_oversized_log(path: Path, policy: dict[str, int | bool]) -> None:
+    """Keep the newest complete lines when adopting a previously unbounded log.
+
+    Parameters:
+        path: Log owned by a stopped or initializing writer.
+        policy: Shared log rotation settings.
+    """
+    if (
+        not policy.get("enabled", True)
+        or not path.is_file()
+        or path.is_symlink()
+    ):
+        return
+    maximum_bytes = int(policy["log_max_size_mb"]) * 1024 * 1024
+    if path.stat().st_size <= maximum_bytes:
+        return
+    with path.open("r+b") as log_file:
+        log_file.seek(-maximum_bytes, 2)
+        newest_lines = log_file.read()
+        first_newline = newest_lines.find(b"\n")
+        if first_newline >= 0:
+            newest_lines = newest_lines[first_newline + 1 :]
+        else:
+            newest_lines = b""
+        log_file.seek(0)
+        log_file.write(newest_lines)
+        log_file.truncate()
+
+
 def expire_rotated_logs(
     output_dir: Path, policy: dict[str, int | bool], now: float | None = None
 ) -> int:
@@ -79,6 +108,10 @@ def expire_rotated_logs(
         (output_dir, ("slips.log", "errors.log")),
         (output_dir / "alerts", ("alerts.log", "alerts.json")),
         (output_dir / "web_interface", ("server.log",)),
+        (
+            output_dir / Modules.T_CELL.value,
+            ("t_cell.log", "t_cell_trace.jsonl"),
+        ),
         (
             output_dir / Modules.HTTPS_ANOMALY_DETECTOR.value,
             (f"{Modules.HTTPS_ANOMALY_DETECTOR.value}.log",),
