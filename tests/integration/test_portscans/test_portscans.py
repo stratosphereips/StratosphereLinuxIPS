@@ -95,7 +95,7 @@ def test_vertical(
     success = False
     try:
         expected_evidence = (
-            "vertical port scan to IP 45.33.32.156 from 192.168.1.9."
+            "Vertical port scan from 192.168.1.9 to 45.33.32.156"
         )
 
         output_file = os.path.join(output_dir, "slips_output.txt")

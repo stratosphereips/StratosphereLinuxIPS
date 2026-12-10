@@ -25,7 +25,7 @@ alerts_file = "alerts.log"
             "dataset/test8-malicious.pcap",
             3,
             "test8/",
-            "performing an arp scan",
+            "ARP scan pattern confirmed",
         ),
     ],
 )

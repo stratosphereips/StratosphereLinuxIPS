@@ -4,9 +4,11 @@
 
 from tests.module_factory import ModuleFactory
 from tests.unit.modules.arp.test_scan_detector import (
-    SCOPE,
+    NETWORK_ID,
     SOURCE,
     burst,
+    connection,
+    reply,
     request,
     train,
 )
@@ -233,8 +235,8 @@ def test_check_arp_scan_sets_evidence(
     """
     arp = ModuleFactory().create_arp_obj()
     if familiar:
-        scope = arp._get_scan_context("eth0", 1000)[0]
-        train(arp.scan_detector, list(range(1, count + 1)), scope)
+        network_id = arp._get_network_info("eth0", 1000)[0]
+        train(arp.scan_detector, list(range(1, count + 1)), network_id)
 
     for target in range(1, count + 1):
         arp.check_arp_scan(
@@ -276,9 +278,9 @@ def test_packet_is_matched_to_the_network_it_was_sent_on() -> None:
         ],
     }
 
-    before_the_move = arp._get_scan_context("default", 100)[0]
-    after_the_move = arp._get_scan_context("default", 300)[0]
-    before_any_known_network = arp._get_scan_context("default", 10)[0]
+    before_the_move = arp._get_network_info("default", 100)[0]
+    after_the_move = arp._get_network_info("default", 300)[0]
+    before_any_known_network = arp._get_network_info("default", 10)[0]
 
     assert before_the_move.startswith("gateway:02:00:00:00:00:01")
     assert after_the_move.startswith("gateway:02:00:00:00:00:02")
@@ -360,10 +362,12 @@ def test_recorded_arp_scan_is_detected() -> None:
         if flow.operation == "request":
             arp.check_arp_scan(f"profile_{flow.saddr}", "timewindow1", flow)
         else:
-            scope = arp._get_scan_context(
+            network_id = arp._get_network_info(
                 flow.interface, float(flow.starttime)
             )[0]
-            arp.scan_detector.process_reply(flow, scope)
+            arp.scan_detector.note_that_a_requested_ip_was_answered(
+                flow, network_id
+            )
     arp.shutdown_gracefully()
 
     scans = [
@@ -404,7 +408,7 @@ def test_saved_contacts_are_only_loaded_on_live_traffic(
         arp.pre_main()
         try:
             findings = burst(
-                arp.scan_detector, list(range(1, 16)), scope=SCOPE
+                arp.scan_detector, list(range(1, 16)), network_id=NETWORK_ID
             )
             is_scan = any(finding.scan for finding in findings)
             assert is_scan is (not live)
@@ -421,6 +425,15 @@ def test_main_skips_malformed_msgs(channel: str) -> None:
         {"data": "null"},
         {"data": "bad-json"},
         {"data": '{"flow": []}'},
+        # a connection with missing fields
+        {
+            "data": json.dumps(
+                {
+                    "profileid": f"profile_{SOURCE}",
+                    "flow": {"type_": "conn", "saddr": SOURCE},
+                }
+            )
+        },
     ]
     arp.get_msg = Mock(
         side_effect=lambda name: (
@@ -434,32 +447,18 @@ def test_main_skips_malformed_msgs(channel: str) -> None:
     arp.db.set_evidence.assert_not_called()
 
 
-def test_scan_details_survive_evidence_and_p2p_serialization() -> None:
-    """Keep ARP decision facts through the actual evidence facade's annotation."""
+def test_connections_from_new_flow_are_learned() -> None:
+    """
+    A connection received in new_flow as a dict reaches the scan detector
+    and is remembered as a contact of both devices.
+    """
     arp = ModuleFactory().create_arp_obj()
-    from unittest.mock import Mock
-    from tests.unit.modules.arp.test_scan_detector import burst
-    from slips_files.core.database.database_manager import DBManager
-    from slips_files.core.structures.evidence import dict_to_evidence
-    from slips_files.common.slips_utils import utils
-    findings = burst(arp.scan_detector, list(range(1, 16)))
-    arp.set_evidence_arp_scan(findings[0])
-    evidence = arp.db.set_evidence.call_args.args[0]
-    manager = DBManager.__new__(DBManager)
-    manager.rdb = Mock()
-    manager.rdb.get_network_state.return_value = {"gateway_mac": "02:00:00:00:00:01", "local_network": "192.168.1.0/24"}
-    manager.sqlite = Mock()
-    manager.sqlite.is_evidence_whitelisted.return_value = False
-    manager.conf = Mock()
-    manager.conf.disabled_detections.return_value = []
-    manager.trust_db = Mock()
-    manager.output_dir = "output/arp-scan-context"
-    manager.main_pid = 1234
-    manager.source_module = arp.name
-    manager._get_evidence_interface = Mock(return_value="eth0")
-    manager.update_threat_level = Mock()
-    assert manager.set_evidence(evidence)
-    restored = dict_to_evidence(utils.to_dict(evidence))
-    assert restored.detection_details["arp_scan"]["targets"] == 15
-    assert restored.detection_provenance["module"] == arp.name
-    assert restored.detection_provenance["evidence_type"] == "ARP_SCAN"
+    network_id, _, _ = arp._get_network_info("default", 100)
+    detector = arp.scan_detector
+    detector.process_request(request(1, 50), network_id, f"profile_{SOURCE}", twid)
+    detector.note_that_a_requested_ip_was_answered(reply(1, 51), network_id)
+    msg = {"profileid": f"profile_{SOURCE}", "flow": asdict(connection(1, 100))}
+
+    arp._learn_from_new_flow({"data": json.dumps(msg)})
+
+    assert len(detector.contacts) == 2

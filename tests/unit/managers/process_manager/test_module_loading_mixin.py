@@ -74,6 +74,34 @@ def test_load_modules_starts_a_process_per_enabled_module() -> None:
 
 
 @pytest.mark.parametrize(
+    "module_name, expected_stage",
+    [
+        ("modules.t_cell.t_cell", 1),
+        ("modules.alert_summary.alert_summary", 2),
+        ("modules.llm_proxy.llm_proxy", 3),
+        ("modules.arp.arp", None),
+    ],
+)
+def test_load_modules_gives_late_modules_their_stage_stop_event(
+    module_name, expected_stage
+) -> None:
+    """Modules that stop late get the stop event of their stage."""
+    process_manager = ModuleFactory().create_process_manager_obj()
+    process_manager.get_enabled_module_names = Mock(return_value=[module_name])
+    module_class = Mock(name="module_class", return_value=Mock(pid=1234))
+    process_manager._import_module = Mock(return_value=Mock())
+    process_manager._find_module_class = Mock(return_value=module_class)
+
+    process_manager.load_modules()
+
+    passed_event = module_class.call_args.args[3]
+    if expected_stage is None:
+        assert passed_event is process_manager.termination_event
+    else:
+        assert passed_event is process_manager.late_stop_events[expected_stage]
+
+
+@pytest.mark.parametrize(
     "should_bootstrap, module_name, disabled_modules, expected",
     [
         (True, "modules.fides.fides", [], True),

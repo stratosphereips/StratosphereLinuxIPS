@@ -45,7 +45,7 @@ def test_isolated_configuration_preserves_detection_settings(tmp_path: Path) -> 
     """
     _factory = ModuleFactory()
     source = {"parameters": {"permanent_dir": "live", "time_window_width": 120},
-              "beaconing": {"min_flows": 7}, "web_interface": {"bind": "interface", "port": 55000},
+              "beacon_detector": {"min_flows": 7}, "web_interface": {"bind": "interface", "port": 55000},
               "update": {"auto_update_slips": True},
               "ml_online_model": {"model_load_path": "trained/model.bin"}}
     before = deepcopy(source)
@@ -56,7 +56,7 @@ def test_isolated_configuration_preserves_detection_settings(tmp_path: Path) -> 
     assert effective["parameters"]["time_window_width"] == 120
     assert effective["parameters"]["store_zeek_files_in_the_output_dir"] is True
     assert effective["parameters"]["metadata_dir"] is True
-    assert effective["beaconing"] == source["beaconing"]
+    assert effective["beacon_detector"] == source["beacon_detector"]
     assert effective["web_interface"] == {"bind": "localhost", "port": 55000}
     assert effective["update"]["auto_update_slips"] is False
     assert effective["ml_online_model"] == source["ml_online_model"]
@@ -115,7 +115,7 @@ def test_each_process_reconstructs_same_analysis_configuration(tmp_path: Path, m
     """
     _factory = ModuleFactory()
     source = tmp_path / "slips.yaml"
-    original = {"parameters": {"permanent_dir": "permanent"}, "beaconing": {"min_flows": 7}}
+    original = {"parameters": {"permanent_dir": "permanent"}, "beacon_detector": {"min_flows": 7}}
     source.write_text(yaml.safe_dump(original))
     arguments = ["slips.py", "-c", str(source), "-m", "-f", "capture.pcap",
                  "-o", str(tmp_path / "analysis"), "--web-port", "55012"]

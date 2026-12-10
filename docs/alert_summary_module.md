@@ -3,9 +3,9 @@
 The `AlertSummary` module creates one analyst-facing summary paragraph for every Slips alert.
 
 It listens for generated alerts, gathers the evidence that caused each alert, queries the shared `LLM` module, and writes one summary line per alert to `output/alerts/alerts_summary.log`.
-New summaries are also indexed by alert ID in
-`output/alerts/alert_summaries.sqlite`, so the web can load an older alert
-without scanning the whole log.
+
+Each summary is also saved in `output/alerts/alert_summaries.sqlite`, so the
+web interface can find the summary of an old alert quickly.
 
 ## What it does
 
@@ -59,12 +59,11 @@ alert_summary:
 Configuration reference:
 
 - `enabled`: enables or disables the module.
-- `explain_alerts`: generate summaries automatically for new alerts. Set to
-  `false` to leave automatic alert summaries off while keeping web explanations.
-- When `enabled` is `true`, analysts can request explanations in the Evidence
-  tab. These never generate on page load. Group
-  explanations sample at most 20 matching records and state the sample size.
-  The shared `llm_proxy` module must also be enabled with a ready backend.
+- `explain_alerts`: summarize every new alert automatically.
+- When `enabled` is `true`, you can ask for an explanation of one evidence or
+  a group of evidence in the web interface. At most 20 records of a group are
+  sent to the LLM.
+- Explanations also need the `llm_proxy` module enabled with a ready backend.
 - `log_verbosity`: controls how much operational detail is written to
   `<output-dir>/llm-summary/alert_summary.log`. Use `0` for an empty file,
   `1` for startup, shutdown, and failures, `2` for per-alert queueing and

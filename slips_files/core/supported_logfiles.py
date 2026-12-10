@@ -1,3 +1,12 @@
+# zeek logs about SMB, logins and remote calls, read by the smb_analyzer
+SMB_LOG_TYPES = (
+    "smb_mapping",
+    "smb_files",
+    "smb_cmd",
+    "ntlm",
+    "dce_rpc",
+)
+
 SUPPORTED_LOGFILES = (
     "conn",
     "dns",
@@ -14,10 +23,6 @@ SUPPORTED_LOGFILES = (
     "software",
     "weird",
     "login",
-    "smb_mapping",
-    "smb_files",
-    "smb_cmd",
-    "ntlm",
-    "dce_rpc",
+    *SMB_LOG_TYPES,
     "packet_timing",
 )

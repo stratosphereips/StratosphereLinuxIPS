@@ -1,4 +1,4 @@
-> - This old RNN module is disabled by default. The `beaconing` module replaces it. See [its documentation](../../docs/beaconing.md).
+> - This old RNN module is disabled by default. The `beacon_detector` module replaces it. See [its documentation](../../docs/beacon_detector.md).
 > - Some bugs in how this module reads flows were fixed, but the model itself was not trained again.
 > - The results below are old. They were not measured on separate C2 captures, so don't rely on them.
 > - To train a new model, see [Training a new model](#training-a-new-model).
@@ -212,13 +212,14 @@ Model: "sequential"
   - `split` is `train`, `validation` or `test`.
   - `label` is `benign` or `c2`. A flow is not C2 just because its old label says `Botnet` or `Malware`.
   - Give the same `group` to rows that come from the same capture, and keep each capture in one split.
-- More details are in [docs/beaconing.md](../../docs/beaconing.md#the-old-rnn-module).
+- More details are in [docs/detection_modules.md](../../docs/detection_modules.md#rnn-cc-detection-module).
 
 ```bash
 python -m modules.rnn_cc_detection.training_code.train_optimization_optuna \
-  -D reviewed-labels.tsv -S output/beaconing/rnn_model.h5 --epochs 30 --trials 10
+  -D reviewed-labels.tsv -S output/beacon_detector/rnn_model.h5 --epochs 30 --trials 10
 ```
 
+- `--trials` above 0 needs `optuna`, which is not in `install/requirements.txt`. Install it first with `pip install optuna`.
 - The new model uses the number zero only for padding. The letter numbers are saved in a `.h5.json` file next to the model.
 - Test the new model on other data first, then use the `.h5` and the `.h5.json` files together.
 - The `.h5` model that comes with Slips keeps its old letter numbers.
@@ -234,7 +235,7 @@ python -m modules.rnn_cc_detection.training_code.train_optimization_optuna \
 # Stratosphere Letters
 Slips detects network behaviors. The behavior is represented by how a specific user interacts with a specific service, and is more than just connections or flows. The behavior is constructed by getting together all the flows that share 4 pieces of data: `source IP`, `destination IP`, `destination port`, and `protocol`. It ignores the source port. This aggregation is called an `4-tuple`.
 
-For each `4-tuple` this module analyzes the `periodicity`, `size` and `duration` of each flow (the periodicity is a ratio computed by three consecutive flows, see the code).
+For each `4-tuple` Slips analyzes the `periodicity`, `size` and `duration` of each flow (the periodicity is a ratio computed by three consecutive flows, see [symbols_handler.py](../../slips_files/core/helpers/symbols_handler.py)). This module only reads the resulting letters.
 
 These features are then discretized in ranges of values so to avoid work with continual variables. The size can be `small`, `medium` or `large`, the duration `short`, `medium`, or `long`, the periodicity `strong periodicty`, `weak periodicity`, `weak non-periodicity`, `strong non-periodicity` or `no data` (no data for when there are not still three flows minimum to compute it). Each combination of `size`, `duration` and `frequency` is assigned an ASCII symbol that uniquely represents the combination. See Figure 1.
 
@@ -258,4 +259,4 @@ This chain of states that we call the `behavioral model` highlight some of the c
 Looking at the letters it can be seen that this is a rather periodic connection, and effectively checking its flows we confirm that hypothesis. Using these type of models we are able to generate the behavioral characteristics of a large number of malicious actions.
 
 - This module only checks TCP flows.
-- The `beaconing` module also reports UDP connections that repeat, but its C2 model was trained on TCP only.
+- The `beacon_detector` module also reports UDP connections that repeat, but its C2 model was trained on TCP only.

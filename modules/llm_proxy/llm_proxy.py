@@ -13,7 +13,6 @@ from typing import Any, Dict, List
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
-from modules.supported_module_names import Modules
 
 from modules.llm_proxy.anthropic_backend_mixin import MixinAnthropicBackend
 from modules.llm_proxy.llm_backend import LLMBackend
@@ -22,10 +21,13 @@ from modules.llm_proxy.llm_errors import LLMConfigurationError, LLMRequestError
 from modules.llm_proxy.ollama_backend_mixin import MixinOllamaBackend
 from modules.llm_proxy.openai_backend_mixin import MixinOpenAIBackend
 
-
 AnthropicBackend = MixinAnthropicBackend
 OllamaBackend = MixinOllamaBackend
 OpenAIBackend = MixinOpenAIBackend
+
+
+# the requester name the web interface uses to ask for explanations
+WEB_EXPLANATION_REQUESTER = "web_explain"
 
 
 class LLMProxy(IModule):
@@ -198,33 +200,24 @@ class LLMProxy(IModule):
             0,
         )
 
-    def should_stop(self) -> bool:
-        """Keep the backend available until its callers and requests finish.
-
-        Returns:
-            True when shutdown was requested and the shared LLM is idle.
-        """
-        if not self.termination_event.is_set():
-            return False
-        for requester in (Modules.REGEX_GENERATOR, Modules.ALERT_SUMMARY):
-            pid = self.db.get_pid_of(requester)
-            if not isinstance(pid, int) or pid <= 0:
-                continue
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                pass
-            except PermissionError:
-                return False
-            else:
-                return False
-        if self.request_queue.unfinished_tasks:
-            return False
-        return super().should_stop()
-
     def main(self):
         if msg := self.get_msg(self.db.channels.LLM_REQUEST):
             self._enqueue_request(msg)
+
+    def should_stop(self) -> bool:
+        """
+        Don't stop while a request is queued or still with the backend. The
+        default only looks at new channel messages.
+        """
+        if self._has_pending_requests():
+            return False
+        return super().should_stop()
+
+    def _has_pending_requests(self) -> bool:
+        """
+        :return: True while requests are queued or being handled by a worker.
+        """
+        return self.request_queue.unfinished_tasks > 0
 
     def shutdown_gracefully(self):
         self._store_empty_available_backends_registry()
@@ -443,31 +436,39 @@ class LLMProxy(IModule):
             return ""
         return str(content).strip()
 
+    def _save_explanation_for_web_interface(self, response: dict) -> None:
+        """
+        The web interface asks the LLM to explain evidence when you click
+        "Explain with AI". It can't wait for the reply on a channel, so
+        the reply is saved in redis where it keeps looking for it.
+
+        Parameters:
+            response: the reply that is about to be published.
+        """
+        metadata = response.get("metadata") or {}
+        explanation_id = str(metadata.get("cache_key") or "")
+        # the ID becomes part of a redis key, so only accept a sha256
+        if not re.fullmatch(r"[0-9a-f]{64}", explanation_id):
+            return
+
+        explanation = {
+            "success": bool(response.get("success")),
+            "text": str(response.get("text") or "")[:10000],
+            "error": str(response.get("error") or "")[:1000],
+            "backend": str(response.get("backend") or ""),
+        }
+        try:
+            self.db.save_web_explanation(explanation_id, explanation)
+        except Exception as error:
+            self._log_operation(
+                f"Could not save web explanation {explanation_id}: {error}"
+            )
+
     def _publish_response(self, payload: dict):
         requester = str(payload.get("requester") or "").strip()
         try:
-            if requester == "web_explain":
-                digest = str(
-                    (payload.get("metadata") or {}).get("cache_key") or ""
-                )
-                if re.fullmatch(r"[0-9a-f]{64}", digest):
-                    result = {
-                        "success": bool(payload.get("success")),
-                        "text": str(payload.get("text") or "")[:10000],
-                        "error": str(payload.get("error") or "")[:1000],
-                        "backend": str(payload.get("backend") or ""),
-                    }
-                    try:
-                        self.db.rdb.r.setex(
-                            f"web:explain:result:{digest}",
-                            7 * 86400,
-                            json.dumps(result),
-                        )
-                        self.db.rdb.r.delete(f"web:explain:pending:{digest}")
-                    except Exception as error:
-                        self._log_operation(
-                            f"Could not cache web explanation {digest}: {error}"
-                        )
+            if requester == WEB_EXPLANATION_REQUESTER:
+                self._save_explanation_for_web_interface(payload)
             self._log_operation(
                 "Published llm_response "
                 f"request_id={payload.get('request_id')} "
