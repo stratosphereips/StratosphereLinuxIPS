@@ -10,6 +10,7 @@ from slips_files.common.log_rotation import (
     RotatingTextLog,
     expire_rotated_logs,
     rotate_log,
+    trim_oversized_log,
 )
 
 
@@ -52,7 +53,7 @@ def test_rotation_preserves_full_log_and_active_permissions(
 
 
 @pytest.mark.parametrize("enabled,expected", [(True, 2), (False, 0)])
-@pytest.mark.parametrize("log_path", ["alerts/alerts.json", "anomaly_detection_https/anomaly_detection_https.log"])
+@pytest.mark.parametrize("log_path", ["alerts/alerts.json", "anomaly_detection_https/anomaly_detection_https.log", "t_cell/t_cell.log", "t_cell/t_cell_trace.jsonl"])
 def test_quiet_segments_expire_by_age_and_count(
     tmp_path: Path, enabled: bool, expected: int, log_path: str
 ) -> None:
@@ -102,3 +103,25 @@ def test_web_stream_keeps_writing_after_rotation(tmp_path: Path) -> None:
     print("traceback continuation", file=stream, flush=True)
     assert path.read_text() == "traceback continuation\n"
     assert len(list((path.parent / "rotated").iterdir())) == 1
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_adopting_legacy_log_keeps_newest_complete_lines(tmp_path: Path, enabled: bool) -> None:
+    """Discard old oversized diagnostics without splitting the retained final record.
+
+    Parameters:
+        tmp_path: Isolated log directory.
+        enabled: Whether shared log rotation is enabled.
+    """
+    _factory = ModuleFactory()
+    path = tmp_path / "t_cell.log"
+    original = b"old\n" * (1024 * 1024) + "newest ünicode record\n".encode()
+    path.write_bytes(original)
+    policy = {"enabled": enabled, "log_max_size_mb": 1}
+    trim_oversized_log(path, policy)
+    if enabled:
+        assert path.stat().st_size <= 1024 * 1024
+        assert path.read_text().endswith("newest ünicode record\n")
+        assert not path.read_text().startswith("ld\n")
+    else:
+        assert path.read_bytes() == original

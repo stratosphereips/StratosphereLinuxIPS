@@ -579,6 +579,10 @@ t_cell:
   # Keep processed evidence observations for this many seconds.
   observation_retention_seconds: 604800
 
+  # Limit T-cell database files to 1 GiB, removing oldest records first.
+  # Generated regex patterns are kept separately and are not removed.
+  max_store_size_mb: 1024
+
   # How long a cell remains anergic after a PAMP does not match any accepted
   # regex for its antigen.
   anergy_ttl_seconds: 21600

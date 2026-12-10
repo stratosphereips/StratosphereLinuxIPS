@@ -4,6 +4,7 @@ import json
 import os
 import re
 import time
+from pathlib import Path
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -13,6 +14,7 @@ from modules.regex_generator.match_strength import (
 from modules.t_cell.observation_history import ObservationHistory
 from modules.t_cell.regex_matcher import RegexMatcher
 from slips_files.common.abstracts.imodule import IModule
+from slips_files.common.log_rotation import rotate_log, trim_oversized_log
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
 from slips_files.core.structures.evidence import (
@@ -184,6 +186,7 @@ class TCell(IModule):
             if hasattr(self.conf, "t_cell_enabled")
             else ConfigParser()
         )
+        self.log_rotation_policy = conf.detection_history_policy()
         self.enabled = conf.t_cell_enabled()
         self.create_log_file = conf.t_cell_create_log_file()
         self.log_colors = conf.t_cell_log_colors()
@@ -280,6 +283,7 @@ class TCell(IModule):
         return super().should_stop()
 
     def main(self):
+        self.storage.enforce_retention(time.time())
         if msg := self.get_msg("evidence_added"):
             self._process_evidence_message(msg)
 
@@ -395,6 +399,8 @@ class TCell(IModule):
                 "raw_evidence": raw_evidence,
             }
         )
+        if not observation_id:
+            return
         history = ObservationHistory(
             self.storage, responsible_ip, observation_id
         )
@@ -2321,6 +2327,7 @@ class TCell(IModule):
         trace_dir = os.path.dirname(self.trace_file_path)
         if trace_dir:
             os.makedirs(trace_dir, exist_ok=True)
+        rotate_log(Path(self.trace_file_path), self.log_rotation_policy)
         with open(self.trace_file_path, "a", encoding="utf-8") as trace_file:
             trace_file.write(json.dumps(entry, sort_keys=True))
             trace_file.write("\n")
@@ -2815,24 +2822,35 @@ class TCell(IModule):
             return ""
         return filename
 
-    def _prune_observations(self, now: float):
-        cutoff = now - self.observation_retention_seconds
-        self.storage.prune_observations(cutoff)
+    def _prune_observations(self, now: float) -> None:
+        """Let the store age out observations and reclaim space on its schedule.
 
-    def _init_log_file(self):
-        if not self.create_log_file:
-            return
-        with open(self.log_file_path, "w", encoding="utf-8") as log_file:
-            log_file.write("")
+        Parameters:
+            now: Current processing time in seconds.
+        """
+        self.storage.enforce_retention(now)
 
-    def _init_trace_file(self):
-        if self.decision_trace_mode == TRACE_MODE_OFF:
-            return
-        trace_dir = os.path.dirname(self.trace_file_path)
-        if trace_dir:
-            os.makedirs(trace_dir, exist_ok=True)
-        with open(self.trace_file_path, "w", encoding="utf-8") as trace_file:
-            trace_file.write("")
+    def _init_log_file(self) -> None:
+        """Resume the text log without erasing retained diagnostics."""
+        if self.create_log_file:
+            self._prepare_log_path(self.log_file_path)
+
+    def _init_trace_file(self) -> None:
+        """Resume the decision trace with the same limits as other Slips logs."""
+        if self.decision_trace_mode != TRACE_MODE_OFF:
+            self._prepare_log_path(self.trace_file_path)
+
+    def _prepare_log_path(self, log_path: str) -> None:
+        """Bound legacy logs before starting the module's sole writer.
+
+        Parameters:
+            log_path: Text log or configured decision trace path.
+        """
+        log_file = Path(log_path)
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        trim_oversized_log(log_file, self.log_rotation_policy)
+        rotate_log(log_file, self.log_rotation_policy)
+        log_file.touch(exist_ok=True)
 
     def _resolve_trace_file_path(self, raw_path: str) -> str:
         normalized = str(raw_path or "").strip()
@@ -2936,5 +2954,6 @@ class TCell(IModule):
     def _log_detail(self, text: str):
         if not self.create_log_file:
             return
+        rotate_log(Path(self.log_file_path), self.log_rotation_policy)
         with open(self.log_file_path, "a", encoding="utf-8") as log_file:
             log_file.write(f"{text}\n")

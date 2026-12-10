@@ -492,6 +492,24 @@ Tables:
 
 The DB is accessed through `DBManager.get_t_cell_storage()`.
 
+`t_cell.max_store_size_mb` defaults to **1024 MiB (1 GiB)**, including SQLite's
+WAL and shared-memory files. Maintenance runs in the T-cell worker, at most once
+per 30 seconds. It expires observations using `observation_retention_seconds`.
+Near the disk limit, it removes the oldest observations and transitions first.
+If that is insufficient, it removes the least recently updated cells and immune
+memories. Evicted context is no longer available for future T-cell decisions.
+Newer history is retained where space permits; this is a rolling store, not an
+archive. The accepted regex store is separate and is never pruned by this limit.
+
+Cleanup checkpoints the WAL and returns free pages to disk. Older databases
+need a one-time SQLite rebuild when space pressure first requires compaction;
+this requires temporary free disk space. New stores use incremental compaction.
+If a long-running reader or insufficient free disk space prevents reclamation,
+T-cell storage pauses before accepting records that would exhaust its budget,
+logs the pause, and retries after 30 seconds. Capture and other detectors keep
+running. Individual records too large for the remaining budget are skipped.
+
+
 ## Logging
 
 If `create_log_file` is enabled, the module writes:
@@ -499,6 +517,13 @@ If `create_log_file` is enabled, the module writes:
 ```text
 <run_output_dir>/t_cell/t_cell.log
 ```
+
+The text log and decision trace both use `detection_history.log_max_size_mb`,
+`log_backup_count` and `archive_retention_days`, like other Slips logs. Rotated
+files live in `t_cell/rotated/`. Startup preserves existing logs; previously
+unbounded files are trimmed to their newest complete lines before use. If
+`detection_history.enabled` is false, log rotation is disabled too. Rotation does
+not change the selected log verbosity or enable tracing.
 
 The log is intentionally short and human-readable. It writes one line per
 decision or transition, with:
@@ -663,6 +688,7 @@ t_cell:
   store_dir: output/t_cell
   persistent_store_dir: ""
   observation_retention_seconds: 604800
+  max_store_size_mb: 1024
   anergy_ttl_seconds: 21600
   related_lookback_seconds: 3600
   related_pamps_saturation: 5

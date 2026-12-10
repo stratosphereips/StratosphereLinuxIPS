@@ -615,3 +615,17 @@ def test_ml_lite_preserves_detector_settings_and_explicit_opt_outs(live: bool) -
     assert not profile_configuration[Modules.ML_LINEAR_MODEL.value]["create_performance_metrics_log_files"]
     assert profile_configuration[Modules.ANOMALY_DETECTION_HTTPS.value]["training_hours"] == 4
     assert profile_configuration[Modules.ANOMALY_DETECTION_SERVICES.value]["enabled"] is False
+
+
+@pytest.mark.parametrize("value,expected", [(1024, 1024), ("32", 32), (0, 1), (None, 1024), ("invalid", 1024)])
+def test_t_cell_disk_limit_is_validated(value: object, expected: int) -> None:
+    """Keep a positive T-cell budget and fall back to one GiB for invalid values.
+
+    Parameters:
+        value: Configured size in MiB.
+        expected: Validated size.
+    """
+    _factory = ModuleFactory()
+    parser = ConfigParser.__new__(ConfigParser)
+    parser.config = {"t_cell": {"max_store_size_mb": value}}
+    assert parser.t_cell_max_store_size_mb() == expected
