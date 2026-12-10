@@ -43,6 +43,9 @@ class ServiceHabitTracker:
         self.settings = settings
         # {service key: habits}
         self.services: dict[str, ServiceHabits] = {}
+        # keys of the services that run on a computer of our network. when
+        # memory is full, these are kept and services outside are dropped
+        self.local_service_keys: set[str] = set()
         self.total_client_count = 0
         self.checked_uids: OrderedDict[str, None] = OrderedDict()
         # services that changed or were forgotten since the last save
@@ -78,6 +81,40 @@ class ServiceHabitTracker:
                 self.latest_timestamp, service.last_seen
             )
             self.unsaved_keys.add(service_key)
+
+    def forget_local_services_missing_clients(self) -> int:
+        """
+        Drops the local services that couldn't remember all their clients
+        because memory was full, when they have room for more clients now.
+        they are learned again from scratch. we can't just mark their client
+        list as complete, the clients we missed would be reported as new.
+
+        Returns:
+            how many services were dropped.
+        """
+        dropped_services_count = 0
+        for service_key in tuple(self.local_service_keys):
+            service = self.services.get(service_key)
+            if service is None or not self._can_learn_missing_clients(service):
+                continue
+            self._forget_service(service_key)
+            dropped_services_count += 1
+        return dropped_services_count
+
+    def _can_learn_missing_clients(self, service: ServiceHabits) -> bool:
+        """
+        Parameters:
+            service: what is known about a service.
+
+        Returns:
+            True if the client list of the service is incomplete and the
+            service has room for more clients.
+        """
+        return (
+            not service.is_client_list_complete
+            and len(service.clients)
+            < self.settings.max_clients_kept_per_service
+        )
 
     def is_already_checked(self, uid: str) -> bool:
         """
@@ -121,6 +158,7 @@ class ServiceHabitTracker:
         service_key: str,
         client_id: str,
         allow_learning: bool = True,
+        is_local_service: bool = False,
     ) -> list[dict]:
         """
         Checks a connection first and learns from it after, so an unusual or
@@ -131,6 +169,9 @@ class ServiceHabitTracker:
             service_key: network, server, protocol and port.
             client_id: the client's MAC address, or its IP.
             allow_learning: False for connections that must not be learned.
+            is_local_service: True if the server is a computer of our
+                network. when memory is full, services outside our network
+                are dropped to make room for it.
 
         Returns:
             the reasons to set an evidence, or an empty list.
@@ -139,9 +180,13 @@ class ServiceHabitTracker:
             return []
         self._remember_checked_uid(connection.uid)
         self.forget_inactive_services(connection.start_time)
-        service = self._get_or_add_service(connection, service_key)
+        service = self._get_or_add_service(
+            connection, service_key, is_local_service
+        )
         if service is None:
             return []
+        if is_local_service:
+            self.local_service_keys.add(service_key)
         is_training = (
             self.settings.mode == "train"
             or not service.has_learned_enough(
@@ -158,7 +203,9 @@ class ServiceHabitTracker:
         if allow_learning and self._should_learn(
             connection, client, is_training, reasons
         ):
-            self._learn_connection(connection, service_key, client_id)
+            self._learn_connection(
+                connection, service_key, client_id, is_local_service
+            )
         if reasons and service.count_evidence_if_allowed(
             client_id, connection.start_time, reasons, self.settings
         ):
@@ -176,12 +223,17 @@ class ServiceHabitTracker:
             self.checked_uids.popitem(last=False)
 
     def _get_or_add_service(
-        self, connection: ServiceConnection, service_key: str
+        self,
+        connection: ServiceConnection,
+        service_key: str,
+        is_local_service: bool,
     ) -> ServiceHabits | None:
         """
         Parameters:
             connection: the connection.
             service_key: the service it goes to.
+            is_local_service: True if the server is a computer of our
+                network.
 
         Returns:
             the service habits. None if the service is unknown and can't be
@@ -192,8 +244,7 @@ class ServiceHabitTracker:
             return service
         if not connection.server_replied or self.settings.mode == "detect":
             return None
-        if len(self.services) >= self.settings.max_services_kept_in_memory:
-            self.skipped_because_full_count += 1
+        if not self._make_room_for_new_service(service_key, is_local_service):
             return None
         service = ServiceHabits(
             connection.start_time,
@@ -204,6 +255,81 @@ class ServiceHabitTracker:
         self.unsaved_keys.add(service_key)
         self.forgotten_keys.discard(service_key)
         return service
+
+    def _make_room_for_new_service(
+        self, service_key: str, is_local_service: bool
+    ) -> bool:
+        """
+        When memory is full, a service outside our network is dropped to
+        learn a local one. a new service outside our network is just not
+        learned, so busy internet traffic can't use the memory that local
+        services need.
+
+        Parameters:
+            service_key: the service we want to add.
+            is_local_service: True if its server is a computer of our
+                network.
+
+        Returns:
+            True if the service can be added.
+        """
+        if len(self.services) < self.settings.max_services_kept_in_memory:
+            return True
+        if not is_local_service:
+            return False
+        if self._forget_one_remote_service(service_key):
+            return True
+        self.skipped_because_full_count += 1
+        return False
+
+    def _forget_one_remote_service(
+        self, service_key_to_keep: str, must_have_clients: bool = False
+    ) -> bool:
+        """
+        Drops 1 service that is outside our network to free memory for a
+        local one. services that didn't finish training go first, then the
+        one that wasn't seen for the longest time.
+
+        Parameters:
+            service_key_to_keep: the service we are making room for.
+            must_have_clients: True to only drop a service that has learned
+                clients, used when the clients are what fills the memory.
+
+        Returns:
+            True if a service was dropped.
+        """
+        remote_services = [
+            (key, service)
+            for key, service in self.services.items()
+            if key != service_key_to_keep
+            and key not in self.local_service_keys
+            and (service.clients or not must_have_clients)
+        ]
+        if not remote_services:
+            return False
+        key_to_forget, _ = min(
+            remote_services,
+            key=lambda key_and_service: (
+                self._has_enough_connections(key_and_service[1]),
+                key_and_service[1].last_seen,
+            ),
+        )
+        self._forget_service(key_to_forget)
+        return True
+
+    def _has_enough_connections(self, service: ServiceHabits) -> bool:
+        """
+        Parameters:
+            service: what is known about a service.
+
+        Returns:
+            True if the service has the number of connections needed
+            before we start checking it.
+        """
+        return (
+            service.all_clients_habits.connection_count
+            >= self.settings.min_connections_before_checking
+        )
 
     def _find_evidence_reasons(
         self,
@@ -354,16 +480,19 @@ class ServiceHabitTracker:
         connection: ServiceConnection,
         service_key: str,
         client_id: str,
+        is_local_service: bool,
     ) -> None:
         """
         Parameters:
             connection: the connection to learn from.
             service_key: the service it goes to.
             client_id: the client.
+            is_local_service: True if the server is a computer of our
+                network.
         """
         service = self.services[service_key]
         client = service.clients.get(client_id) or self._add_client(
-            service, client_id
+            service_key, client_id, is_local_service
         )
         service.record_service_connection(connection, self.settings)
         if client:
@@ -371,29 +500,51 @@ class ServiceHabitTracker:
         self.unsaved_keys.add(service_key)
 
     def _add_client(
-        self, service: ServiceHabits, client_id: str
+        self, service_key: str, client_id: str, is_local_service: bool
     ) -> ConnectionTimingHabits | None:
         """
         Parameters:
-            service: the service the client connects to.
+            service_key: the service the client connects to.
             client_id: the new client.
+            is_local_service: True if the server is a computer of our
+                network. a service outside our network is then dropped if
+                that's what it takes to remember this client.
 
         Returns:
             empty habits for the client, or None if memory is full. The
             service's client list is then marked as incomplete.
         """
+        service = self.services[service_key]
+        has_room_for_client = (
+            len(service.clients) < self.settings.max_clients_kept_per_service
+        )
         if (
-            len(service.clients) >= self.settings.max_clients_kept_per_service
-            or self.total_client_count
-            >= self.settings.max_clients_kept_in_memory
+            is_local_service
+            and has_room_for_client
+            and self._is_client_memory_full()
         ):
+            self._forget_one_remote_service(
+                service_key, must_have_clients=True
+            )
+        if not has_room_for_client or self._is_client_memory_full():
+            # warn once per local service, not for every client we skip
+            if is_local_service and service.is_client_list_complete:
+                self.skipped_because_full_count += 1
             service.is_client_list_complete = False
-            self.skipped_because_full_count += 1
             return None
         client = ConnectionTimingHabits()
         service.clients[client_id] = client
         self.total_client_count += 1
         return client
+
+    def _is_client_memory_full(self) -> bool:
+        """
+        Returns True if no more clients can be remembered, counting the
+        clients of all services.
+        """
+        return (
+            self.total_client_count >= self.settings.max_clients_kept_in_memory
+        )
 
     def forget_inactive_services(self, timestamp: float) -> None:
         """
@@ -421,6 +572,7 @@ class ServiceHabitTracker:
         """
         self.total_client_count -= len(self.services[service_key].clients)
         del self.services[service_key]
+        self.local_service_keys.discard(service_key)
         self.unsaved_keys.discard(service_key)
         self.forgotten_keys.add(service_key)
 

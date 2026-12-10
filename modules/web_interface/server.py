@@ -94,6 +94,10 @@ from modules.web_interface.history import (
     initialize_history,
     find_current_connection_of_interface,
 )
+from slips_files.core.database.sqlite_db.detection_history import (
+    EVIDENCE_INTERFACE_SQL,
+    EVIDENCE_NETWORK_ID_SQL,
+)
 from modules.p2p_trust.catchup_exchanger import build_network_id_from_gateway
 from modules.p2p_trust.catchup_incidents_keeper import CatchupIncidentsKeeper
 from slips_files.core.database.redis_db.redis_auth import (
@@ -341,6 +345,7 @@ class RunDataReader:
             permanent_dir: parameters.permanent_dir of this run.
         """
         self.redis_port = redis_port
+        self.cache_redis_port = cache_redis_port
         self.output_dir = Path(output_dir)
         self.permanent_dir = Path(permanent_dir)
         self.sqlite_path = self.output_dir / "databases" / "flows.sqlite"
@@ -6565,8 +6570,14 @@ class RunDataReader:
                     clauses.append(f"profile_ip IN ({placeholders})")
                     params.extend(profiles)
                 if device_id:
-                    clauses.append("device_key(profile_ip) = ?")
-                    params.append(device_id)
+                    device_ips = self._get_ips_with_device_key(device_id)
+                    if device_ips:
+                        ip_placeholders = ",".join("?" for _ in device_ips)
+                        clauses.append(f"profile_ip IN ({ip_placeholders})")
+                        params.extend(device_ips)
+                    else:
+                        # no IP belongs to this device, so nothing matches
+                        clauses.append("0 = 1")
                 if evidence_type:
                     clauses.append("evidence_type = ?")
                     params.append(evidence_type)
@@ -6630,9 +6641,7 @@ class RunDataReader:
                         ).fetchone():
                             source = (
                                 "evidence"
-                                + self._pick_evidence_index_hint(
-                                    connection, start is not None
-                                )
+                                + self._pick_evidence_index_hint(connection)
                             )
                     type_groups_page = self._get_evidence_type_counts_page(
                         connection,
@@ -6810,6 +6819,36 @@ class RunDataReader:
             "sort": sort_key,
             "order": direction.lower(),
         }
+
+    def _get_ips_with_device_key(self, device_id: str) -> List[str]:
+        """
+        Returns the profile IPs that belong to the given device, so
+        evidence() can find the evidence of a device with
+        "profile_ip IN (...)". sqlite can use an index for that, and it
+        can't when every row has to go through the device_key() SQL
+        function.
+
+        Parameters:
+            device_id: the device key of the device ("mac:<mac>", see
+                _map_ips_to_device_keys()). a host that is not grouped
+                with other IPs has its own IP as its device key.
+
+        Returns:
+            the IPs that have that device key. device_id itself is added
+            at the end unless it is an IP of a device with several IPs.
+            so the list is empty only when device_id is such an IP,
+            because that IP is not the key of any device.
+        """
+        device_keys = self._map_ips_to_device_keys()
+        device_ips = [
+            ip
+            for ip, device_key in device_keys.items()
+            if device_key == device_id
+        ]
+        if device_id not in device_keys:
+            # an IP that is not in device_keys is its own device key
+            device_ips.append(device_id)
+        return device_ips
 
     def _alert_evidence(
         self,
@@ -8737,14 +8776,21 @@ class RunDataReader:
         (hosts.sqlite) remembers about them. Redis forgets the host name
         and MAC of a profile after some time, the hosts db does not.
 
-        If the IP now belongs to another device, the name and DNS name
-        that the host still shows from the old device are removed first.
+        If the IP now belongs to another device, the name, DNS name and
+        MAC vendor that the host still shows from the old device are
+        removed first.
+
+        The same local IP can be a different device on every network
+        slips captured from. So when a network is selected, the name, MAC
+        and vendor that a local host shows are also removed first, unless
+        its MAC is the one the hosts db has for that IP (it looks on the
+        selected network first).
 
         Parameters:
             hosts: the hosts that are about to be shown or exported, each
                 a dict with "ip". hostname, hostname_source, dns_name,
-                dns_name_source, mac and mac_address_type are changed in
-                these dicts.
+                dns_name_source, mac, mac_vendor and mac_address_type are
+                changed in these dicts.
             query: the request. Its network filter decides which networks
                 the saved names are taken from.
             live_identity: ip -> {"fields": the profile fields that were
@@ -8752,6 +8798,16 @@ class RunDataReader:
                 IP has right now.
         """
         live_identity = live_identity or {}
+        network_ids = self._get_networks_of_saved_host_names(query)
+        # with a network selected, the MAC that redis has now for an IP may
+        # have been learned on another network, so the hosts db is not told
+        # about it
+        live_macs: Dict[str, str] = {}
+        if not network_ids:
+            live_macs = {
+                ip: (live_record.get("fields") or {}).get("MAC", "")
+                for ip, live_record in live_identity.items()
+            }
         saved_identities = run_read_only_host_profiles_query(
             HostProfileStore.get_identities_of_ips,
             getattr(
@@ -8760,18 +8816,26 @@ class RunDataReader:
                 Path("permanent/host_profiles/hosts.sqlite"),
             ),
             [host["ip"] for host in hosts],
-            self._get_networks_of_saved_host_names(query),
-            {
-                ip: (live_record.get("fields") or {}).get("MAC", "")
-                for ip, live_record in live_identity.items()
-            },
+            network_ids,
+            live_macs,
         )
         for host in hosts:
             saved_identity = saved_identities.get(host["ip"], {})
             live_fields = live_identity.get(host["ip"], {}).get("fields") or {}
+            must_match_selected_network = (
+                bool(network_ids) and host.get("scope") == "local"
+            )
+            matches_selected_network = self._is_mac_saved_for_ip(
+                saved_identity, host.get("mac", "")
+            )
+            if must_match_selected_network and not matches_selected_network:
+                self._clear_host_identity(host)
             if self._is_ip_of_another_device(saved_identity, host.get("mac")):
-                host["hostname"] = live_fields.get("host_name", "")
+                host["hostname"] = self._get_live_host_name(
+                    must_match_selected_network, live_fields, saved_identity
+                )
                 host["dns_name"] = ""
+                host["mac_vendor"] = ""
                 host["dns_name_source"] = ""
             if saved_identity.get("name"):
                 host["hostname"] = saved_identity["name"]
@@ -8804,6 +8868,83 @@ class RunDataReader:
         if not saved_mac or not shown_mac:
             return False
         return saved_mac != HostProfileStore._normalize_unicast_mac(shown_mac)
+
+    @staticmethod
+    def _is_mac_saved_for_ip(
+        saved_identity: Dict[str, Any], shown_mac: Any
+    ) -> bool:
+        """
+        Returns True if the hosts db saved a MAC for the IP and it is the
+        same MAC we are about to show for it.
+
+        When a network is selected, the hosts db looks for the IP on that
+        network first. So the same MAC tells us that what we have for a
+        local IP (name, MAC, vendor) is about the device the hosts db
+        knows, and not about a device that has the same IP on another
+        network.
+
+        Parameters:
+            saved_identity: what the hosts db returned for the IP. It can
+                have mac.
+            shown_mac: the MAC we have for this IP from redis or from the
+                web history db. May be empty.
+        """
+        saved_mac = saved_identity.get("mac")
+        return bool(
+            saved_mac
+            and saved_mac == HostProfileStore._normalize_unicast_mac(shown_mac)
+        )
+
+    @staticmethod
+    def _clear_host_identity(host: Dict[str, Any]) -> None:
+        """
+        Empties the name, DNS name, MAC and MAC vendor of a host, because
+        they may belong to the device that has the same IP on a network
+        that is not selected.
+
+        Parameters:
+            host: the host that is about to be shown, changed in place.
+        """
+        host["hostname"] = ""
+        host["hostname_source"] = ""
+        host["dns_name"] = ""
+        host["dns_name_source"] = ""
+        host["mac"] = ""
+        host["mac_vendor"] = ""
+
+    @staticmethod
+    def _get_live_host_name(
+        must_match_selected_network: bool,
+        live_fields: Dict[str, Any],
+        saved_identity: Dict[str, Any],
+    ) -> str:
+        """
+        Returns the host name that redis has now for an IP whose device
+        changed, if we can show it.
+
+        Parameters:
+            must_match_selected_network: True if a network is selected and
+                the IP is a local one, so the name has to be about the
+                device the hosts db knows for this IP.
+            live_fields: the profile fields of the IP that were just read
+                from redis, with host_name and MAC.
+            saved_identity: what the hosts db returned for the IP. It can
+                have mac.
+
+        Returns:
+            the host name in redis. empty when redis has none, or when
+            must_match_selected_network is True and the MAC in redis is not
+            the one the hosts db saved for the IP.
+        """
+        live_name = live_fields.get("host_name", "")
+        if not must_match_selected_network:
+            return live_name
+        live_mac = HostProfileStore._normalize_unicast_mac(
+            live_fields.get("MAC", "")
+        )
+        if live_mac == saved_identity.get("mac"):
+            return live_name
+        return ""
 
     def _get_networks_of_saved_host_names(
         self, query: Dict[str, List[str]]
@@ -9009,24 +9150,31 @@ class RunDataReader:
             "host_profiles_path",
             Path("permanent/host_profiles/hosts.sqlite"),
         )
+        network_ids = self._get_networks_of_saved_host_names(query)
         user_annotations = run_read_only_host_profiles_query(
             HostProfileStore.get_annotations_of_ips,
             host_profiles_path,
             ips,
-            self._get_networks_of_saved_host_names(query),
+            network_ids,
         )
         snapshots = self._read_host_snapshots(ips)
         live_fields = self._read_live_host_fields(ips)
+        # with a network selected, the MAC that redis has now for an IP may
+        # have been learned on another network, so the hosts db is not told
+        # about it
+        live_macs: Dict[str, str] = {}
+        if not network_ids:
+            live_macs = {
+                ip: fields_of_ip["mac"]
+                for ip, fields_of_ip in live_fields.items()
+                if "mac" in fields_of_ip
+            }
         saved_identities = run_read_only_host_profiles_query(
             HostProfileStore.get_identities_of_ips,
             host_profiles_path,
             ips,
-            self._get_networks_of_saved_host_names(query),
-            {
-                ip: fields_of_ip["mac"]
-                for ip, fields_of_ip in live_fields.items()
-                if "mac" in fields_of_ip
-            },
+            network_ids,
+            live_macs,
         )
         names: Dict[str, Dict[str, str]] = {}
         for ip in ips:
@@ -9036,6 +9184,7 @@ class RunDataReader:
                 saved_identities.get(ip, {}),
                 snapshots.get(ip, {}),
                 live_fields[ip],
+                network_ids,
             )
         names.update(
             self._get_organization_names_of_ips(
@@ -9144,6 +9293,7 @@ class RunDataReader:
         saved_identity: Dict[str, Any],
         snapshot: Dict[str, Any],
         live_fields: Dict[str, Any],
+        network_ids: List[str],
     ) -> Dict[str, str]:
         """
         Chooses the name to show for one IP. The first of these that
@@ -9157,7 +9307,12 @@ class RunDataReader:
 
         If the IP now belongs to another device, everything the web
         history db saved and the host name in redis are about the old
-        device, so they are not used, and step 4 is skipped.
+        device, so they are not used, and steps 4 and 5 are skipped.
+
+        The same is done for a local IP when a network is selected and the
+        MAC in the web history db is not the one the hosts db has for the
+        IP, because the same local IP can be a different device on every
+        network.
 
         Parameters:
             ip: the IP to name.
@@ -9167,6 +9322,9 @@ class RunDataReader:
                 have name, source, mac and identity_changed.
             snapshot: the host record of the web history db, or {}.
             live_fields: what redis knows now, see _read_live_host_fields.
+            network_ids: the networks the saved names are taken from, see
+                _get_networks_of_saved_host_names. empty when no network
+                is selected.
 
         Returns:
             {"name": ..., "source": ...}. name is empty if nothing is
@@ -9175,6 +9333,16 @@ class RunDataReader:
         device_changed = self._is_ip_of_another_device(
             saved_identity, snapshot.get("mac")
         )
+        must_match_selected_network = (
+            bool(network_ids) and not ipaddress.ip_address(ip).is_global
+        )
+        matches_selected_network = self._is_mac_saved_for_ip(
+            saved_identity, snapshot.get("mac", "")
+        )
+        if must_match_selected_network and not matches_selected_network:
+            # what the web history db and redis have may be about a device
+            # that has this IP on another network
+            device_changed = True
         live_name = live_fields.get("host_name", "")
         if device_changed:
             snapshot = {}
@@ -9191,7 +9359,7 @@ class RunDataReader:
             name, source = self._find_name_in_ip_info(
                 ip, live_fields.get("dns"), snapshot
             )
-        if not name:
+        if not name and not device_changed:
             vendor = live_fields.get("mac_vendor", "") or snapshot.get(
                 "mac_vendor"
             )
@@ -9680,9 +9848,6 @@ class RunDataReader:
         selected_networks = getattr(self, "_active_network_filter", None)
         if selected_networks:
             self._attach_run_db_to_history(connection)
-            selected_networks.save_filtered_evidence_ids(
-                connection, "run_db", "scoped_"
-            )
         newest_flow_sql = self._build_newest_flow_time_sql(selected_networks)
         last_seen_sqls = [newest_flow_sql]
         if current_network:
@@ -10061,9 +10226,11 @@ class RunDataReader:
         if table == "evidence":
             if self._should_hide_excluded_evidence(query, table_columns):
                 filters_sql += " AND COALESCE(whitelisted, 0)=0"
-            index_hint = self._pick_evidence_index_hint(
-                connection, start is not None
-            )
+            # with a network selected, "evidence" is a view of the evidence
+            # of that network, and sqlite can't be told which index to use
+            # for a view
+            if not getattr(self, "_active_network_filter", None):
+                index_hint = self._pick_evidence_index_hint(connection)
         elif self._table_exists(connection, "alert_reviews"):
             # alerts that the user resolved are not counted
             filters_sql += (
@@ -10132,11 +10299,7 @@ class RunDataReader:
         )
 
     @staticmethod
-    def _pick_evidence_index_hint(
-        connection: sqlite3.Connection,
-        has_start_time: bool = False,
-        schema: str = "",
-    ) -> str:
+    def _pick_evidence_index_hint(connection: sqlite3.Connection) -> str:
         """
         Picks the index of the evidence table that makes counting the
         evidence of each host fast, because SQLite doesn't always pick the
@@ -10144,28 +10307,20 @@ class RunDataReader:
 
         Parameters:
             connection: connection to the db of the run.
-            has_start_time: True if the query filters evidence by a start
-                time.
-            schema: "main" when the query reads "main.evidence", empty when
-                it reads "evidence". anything else raises ValueError.
 
         Returns:
-            " INDEXED BY <index>" to put right after the table name, or an
-            empty string when the db has none of the indexes (older dbs).
+            " INDEXED BY <index>" to put right after the table name:
+            evidence_group_cover_idx, or evidence_profile_time_idx when the
+            db doesn't have it. an empty string when the db has none of
+            the 2 indexes (older dbs).
         """
-        if schema not in {"", "main"}:
-            raise ValueError("Unsupported detection schema")
         evidence_indexes = {
             str(index_info[1])
-            for index_info in connection.execute(
-                f"PRAGMA {schema + '.' if schema else ''}index_list(evidence)"
-            )
+            for index_info in connection.execute("PRAGMA index_list(evidence)")
         }
-        if has_start_time and "evidence_time_cover_idx" in evidence_indexes:
-            index_name = "evidence_time_cover_idx"
-        else:
+        if "evidence_group_cover_idx" in evidence_indexes:
             index_name = "evidence_group_cover_idx"
-        if index_name not in evidence_indexes and has_start_time:
+        else:
             index_name = "evidence_profile_time_idx"
         if index_name not in evidence_indexes:
             return ""
@@ -10231,41 +10386,52 @@ class RunDataReader:
                 the IPs that have evidence are changed.
         """
         selected_networks = getattr(self, "_active_network_filter", None)
-        if selected_networks:
-            selected_networks.save_filtered_evidence_ids(connection)
         evidence_columns = self._get_table_columns(connection, "evidence")
         if "profile_ip" not in evidence_columns:
             return
         start, end = self._get_evidence_stats_time_bounds(
             connection, query, evidence_columns
         )
-        if selected_networks:
-            # "evidence" is now a view of the selected networks, read the
-            # real table so the index can be used
-            evidence_table = "main.evidence AS evidence"
-            index_schema = "main"
-        else:
-            evidence_table = "evidence"
-            index_schema = ""
-        index_hint = self._pick_evidence_index_hint(
-            connection, start is not None, index_schema
-        )
+        # with a network selected, "evidence" is a view of the evidence of
+        # that network, and sqlite can't be told which index to use for a
+        # view
+        index_hint = ""
+        if not selected_networks:
+            index_hint = self._pick_evidence_index_hint(connection)
         filters_sql, filter_arguments = self._build_evidence_stats_filters(
-            query, evidence_columns, start, end, bool(selected_networks)
+            query, evidence_columns, start, end
         )
         score_sql, threat_rank_sql = self._build_evidence_stats_columns(
             evidence_columns
         )
+        # when the db has the network index, the evidence of the IPs is read
+        # through it and the network of each evidence is checked here.
+        # without it, the slower "evidence" view is read
+        use_network_index = False
+        if selected_networks:
+            use_network_index = self._has_evidence_network_index(connection)
         # ask for 300 IPs at a time, sqlite limits the number of "?" in 1
         # query
         for offset in range(0, len(ips), 300):
             ips_batch = ips[offset : offset + 300]
             placeholders = ",".join("?" for _ in ips_batch)
+            if use_network_index:
+                self._read_evidence_stats_with_network_index(
+                    connection,
+                    selected_networks,
+                    ips_batch,
+                    score_sql,
+                    threat_rank_sql,
+                    filters_sql,
+                    filter_arguments,
+                    evidence_stats,
+                )
+                continue
             for stats_row in connection.execute(
                 "SELECT profile_ip, COUNT(*) AS count, "
                 f"MAX({score_sql}) AS peak, "
                 f"MAX({threat_rank_sql}) AS rank "
-                f"FROM {evidence_table}{index_hint} "
+                f"FROM evidence{index_hint} "
                 f"WHERE profile_ip IN ({placeholders}){filters_sql} "
                 "GROUP BY profile_ip",
                 (*ips_batch, *filter_arguments),
@@ -10275,6 +10441,172 @@ class RunDataReader:
                     "peak": stats_row[2],
                     "threat_rank": int(stats_row[3]),
                 }
+
+    @staticmethod
+    def _has_evidence_network_index(connection: sqlite3.Connection) -> bool:
+        """
+        Returns True if the evidence table of the run has the
+        evidence_network_time_idx index. it has the network id and the
+        interface of each evidence next to its IP, time, score and threat
+        level. the dbs of older slips versions don't have it.
+
+        Parameters:
+            connection: connection to the db of the run.
+        """
+        evidence_indexes = {
+            str(index_info[1])
+            for index_info in connection.execute(
+                "PRAGMA main.index_list(evidence)"
+            )
+        }
+        return "evidence_network_time_idx" in evidence_indexes
+
+    def _read_evidence_stats_with_network_index(
+        self,
+        connection: sqlite3.Connection,
+        selected_networks: SelectedNetworksFilter,
+        ips_batch: List[str],
+        score_sql: str,
+        threat_rank_sql: str,
+        filters_sql: str,
+        filter_arguments: List[Any],
+        evidence_stats: Dict[str, Dict[str, Any]],
+    ) -> None:
+        """
+        Reads the evidence stats of the given IPs when a network is
+        selected, counting only the evidence that was seen on it. the
+        evidence is read through the evidence_network_time_idx index, and
+        the network of each evidence is checked here.
+
+        Parameters:
+            connection: connection to the db of the run. its "evidence"
+                view has the evidence of the selected networks only.
+            selected_networks: the SelectedNetworksFilter of this request.
+            ips_batch: profile IPs to read the stats of, at most 300.
+            score_sql: see _build_evidence_stats_columns().
+            threat_rank_sql: see _build_evidence_stats_columns().
+            filters_sql: see _build_evidence_stats_filters().
+            filter_arguments: the values of the "?" in filters_sql.
+            evidence_stats: dict of IP -> stats, changed in place. only
+                the IPs that have evidence are changed.
+        """
+        network_id_sql = EVIDENCE_NETWORK_ID_SQL.format(alias="")
+        interface_sql = EVIDENCE_INTERFACE_SQL.format(alias="")
+        placeholders = ",".join("?" for _ in ips_batch)
+        evidence_rows = connection.execute(
+            "SELECT evidence_id,profile_ip,evidence_time,"
+            f"{score_sql} AS score,{threat_rank_sql} AS rank,"
+            f"{network_id_sql} AS network_id,{interface_sql} AS interface "
+            "FROM main.evidence INDEXED BY evidence_network_time_idx "
+            f"WHERE profile_ip IN ({placeholders}){filters_sql}",
+            (*ips_batch, *filter_arguments),
+        )
+        # evidence id -> row of the evidence that don't store the interface
+        # they were seen on. their network is looked up 300 at a time,
+        # sqlite limits the number of "?" in 1 query
+        evidence_without_interface: Dict[str, sqlite3.Row] = {}
+        for evidence_row in evidence_rows:
+            if evidence_row["evidence_time"] is None:
+                continue
+            if evidence_row["interface"]:
+                self._add_evidence_with_interface_to_stats(
+                    selected_networks, evidence_row, evidence_stats
+                )
+                continue
+            evidence_id = str(evidence_row["evidence_id"])
+            evidence_without_interface[evidence_id] = evidence_row
+            if len(evidence_without_interface) < 300:
+                continue
+            self._add_evidence_without_interface_to_stats(
+                connection, evidence_without_interface, evidence_stats
+            )
+            evidence_without_interface.clear()
+        if evidence_without_interface:
+            self._add_evidence_without_interface_to_stats(
+                connection, evidence_without_interface, evidence_stats
+            )
+
+    def _add_evidence_with_interface_to_stats(
+        self,
+        selected_networks: SelectedNetworksFilter,
+        evidence_row: sqlite3.Row,
+        evidence_stats: Dict[str, Dict[str, Any]],
+    ) -> None:
+        """
+        Counts the given evidence, which stores the interface it was seen
+        on, if it was seen on one of the selected networks.
+
+        Parameters:
+            selected_networks: the SelectedNetworksFilter of this request.
+            evidence_row: row with the evidence_time, network_id and
+                interface of the evidence, and what
+                _add_evidence_to_stats() needs.
+            evidence_stats: dict of IP -> stats, changed in place.
+        """
+        is_on_selected_networks = selected_networks.is_seen_on_network(
+            float(evidence_row["evidence_time"]),
+            str(evidence_row["network_id"] or ""),
+            str(evidence_row["interface"]),
+        )
+        if is_on_selected_networks:
+            self._add_evidence_to_stats(evidence_stats, evidence_row)
+
+    def _add_evidence_without_interface_to_stats(
+        self,
+        connection: sqlite3.Connection,
+        evidence_without_interface: Dict[str, sqlite3.Row],
+        evidence_stats: Dict[str, Dict[str, Any]],
+    ) -> None:
+        """
+        Counts, from the given evidence that don't store the interface
+        they were seen on, the ones that were seen on the selected
+        networks.
+
+        The network of such an evidence can only be known from the flows
+        that caused it. the "evidence" view of the connection already
+        does that, so it is asked which of the ids it has.
+
+        Parameters:
+            connection: connection to the db of the run. its "evidence"
+                view has the evidence of the selected networks only.
+            evidence_without_interface: evidence id -> row of the
+                evidence, at most 300 so the ids fit in 1 query.
+            evidence_stats: dict of IP -> stats, changed in place.
+        """
+        evidence_ids = list(evidence_without_interface)
+        ids_on_selected_networks = connection.execute(
+            "SELECT evidence_id FROM evidence WHERE evidence_id IN ("
+            + ",".join("?" for _ in evidence_ids)
+            + ")",
+            evidence_ids,
+        )
+        for id_row in ids_on_selected_networks:
+            self._add_evidence_to_stats(
+                evidence_stats, evidence_without_interface[str(id_row[0])]
+            )
+
+    @staticmethod
+    def _add_evidence_to_stats(
+        evidence_stats: Dict[str, Dict[str, Any]], evidence_row: sqlite3.Row
+    ) -> None:
+        """
+        Adds 1 evidence to the stats of the IP it belongs to.
+
+        Parameters:
+            evidence_stats: dict of IP -> stats, see
+                _get_evidence_stats_of_ips(). changed in place.
+            evidence_row: row with the profile_ip of the evidence, its
+                score (None when it has none) and its rank (the threat
+                rank, see _build_evidence_stats_columns()).
+        """
+        stats_of_ip = evidence_stats[str(evidence_row["profile_ip"])]
+        stats_of_ip["evidence"] += 1
+        if evidence_row["score"] is not None:
+            score = float(evidence_row["score"])
+            stats_of_ip["peak"] = max(stats_of_ip["peak"] or score, score)
+        stats_of_ip["threat_rank"] = max(
+            stats_of_ip["threat_rank"], int(evidence_row["rank"])
+        )
 
     def _get_evidence_stats_time_bounds(
         self,
@@ -10314,7 +10646,6 @@ class RunDataReader:
         evidence_columns: set[str],
         start: Optional[float],
         end: Optional[float],
-        only_selected_networks: bool,
     ) -> tuple[str, List[Any]]:
         """
         Builds the SQL filters that choose which evidence
@@ -10327,10 +10658,6 @@ class RunDataReader:
                 no limit.
             end: unix timestamp, newer evidence is left out. None for no
                 limit.
-            only_selected_networks: True to count only the evidence whose
-                id is in scope_evidence_ids, the temp table that
-                save_filtered_evidence_ids() fills with the evidence of the
-                selected networks.
 
         Returns:
             (filters_sql, filter_arguments). filters_sql is empty or
@@ -10338,11 +10665,6 @@ class RunDataReader:
             "?".
         """
         filters_sql = ""
-        if only_selected_networks:
-            filters_sql = (
-                " AND evidence_id IN "
-                "(SELECT evidence_id FROM scope_evidence_ids)"
-            )
         filter_arguments: List[Any] = []
         if "evidence_time" in evidence_columns:
             if start is not None:
@@ -11252,15 +11574,23 @@ class RunDataReader:
                     any filter.
                 latest_event_time: see _get_latest_host_event_time().
         """
+        requested_scope = self._query_value(query, "scope")
         with self._connect_to_history_db() as connection:
+            host_scope_rows = connection.execute(
+                "SELECT ip,json_extract(data,'$.scope') AS scope "
+                "FROM host_snapshots"
+            ).fetchall()
             full_total = len(
                 {
                     device_keys.get(str(row[0]), str(row[0]))
-                    for row in connection.execute(
-                        "SELECT ip FROM host_snapshots"
-                    )
+                    for row in host_scope_rows
                 }
             )
+            scope_filter_sql = ""
+            if requested_scope:
+                scope_filter_sql = self._save_ips_of_devices_in_scope(
+                    connection, host_scope_rows, device_keys, requested_scope
+                )
             latest_event_time = self._get_latest_host_event_time(connection)
             range_start, _, _ = self._time_bounds(query, latest_event_time)
             earliest_last_seen = self._get_start_time_for_network_filter(
@@ -11281,16 +11611,68 @@ class RunDataReader:
                 snapshot_rows = connection.execute(
                     f"SELECT hs.ip, {last_seen_sql} AS observed_at, hs.data "
                     "FROM host_snapshots hs "
-                    f"WHERE hs.ip IN ({active_hosts_sql}) "
+                    f"WHERE hs.ip IN ({active_hosts_sql}){scope_filter_sql} "
                     f"AND {last_seen_sql} >= :live_start",
                     {"live_start": earliest_last_seen, "live_end": 1e300},
                 ).fetchall()
             else:
                 snapshot_rows = connection.execute(
                     f"SELECT hs.ip, {last_seen_sql} AS observed_at, hs.data "
-                    "FROM host_snapshots hs"
+                    "FROM host_snapshots hs "
+                    f"WHERE 1=1{scope_filter_sql}"
                 ).fetchall()
         return snapshot_rows, full_total, latest_event_time
+
+    @staticmethod
+    def _save_ips_of_devices_in_scope(
+        connection: sqlite3.Connection,
+        host_scope_rows: List[sqlite3.Row],
+        device_keys: Dict[str, str],
+        requested_scope: str,
+    ) -> str:
+        """
+        Saves the IPs of the devices that have at least 1 IP in the scope
+        the request asks for in the scope_device_ips temp table, and
+        builds the SQL filter that keeps only those IPs.
+
+        The last seen time of a host is slow to compute, so the hosts of
+        the devices that the scope filter drops later anyway are left out
+        before it is computed. a temp table is used because there can be
+        more IPs than the number of "?" sqlite allows in 1 query.
+
+        Parameters:
+            connection: connection to the web history db. the temp table
+                is created in it.
+            host_scope_rows: 1 row per saved host, with its ip and scope.
+            device_keys: dict of IP -> device key, see
+                _map_ips_to_device_keys().
+            requested_scope: the "scope" value of the request, for example
+                "local".
+
+        Returns:
+            SQL that starts with " AND ", to add to the WHERE of a query
+            on "host_snapshots hs".
+        """
+        device_keys_in_scope = {
+            device_keys.get(str(row["ip"]), str(row["ip"]))
+            for row in host_scope_rows
+            if row["scope"] == requested_scope
+        }
+        ips_of_devices_in_scope = [
+            str(row["ip"])
+            for row in host_scope_rows
+            if device_keys.get(str(row["ip"]), str(row["ip"]))
+            in device_keys_in_scope
+        ]
+        connection.execute(
+            "CREATE TEMP TABLE scope_device_ips(ip TEXT PRIMARY KEY) "
+            "WITHOUT ROWID"
+        )
+        connection.executemany(
+            "INSERT INTO scope_device_ips VALUES (?)",
+            ((ip,) for ip in ips_of_devices_in_scope),
+        )
+        return " AND hs.ip IN (SELECT ip FROM scope_device_ips)"
 
     def _filter_snapshots_by_search_and_scope(
         self,
@@ -11774,11 +12156,36 @@ class RunDataReader:
         return device["threat_rank"] == wanted_rank
 
     @staticmethod
+    def _get_device_member_preference(
+        member: tuple[str, Dict[str, Any], float],
+    ) -> tuple[bool, float]:
+        """
+        Returns how much we prefer to show a device as the given member
+        (1 of its IPs). the member with the highest value is the one the
+        Hosts table shows the device as.
+
+        An IPv4 address is preferred over an IPv6 one, the same as host()
+        does when it opens a device. between 2 addresses of the same IP
+        version, the one that was seen last is preferred.
+
+        Parameters:
+            member: (ip, snapshot dict, last seen time), as
+                _group_hosts_by_device() saves it.
+
+        Returns:
+            (True if the ip is IPv4, last seen time), to be used as a sort
+            key.
+        """
+        member_ip, _, member_last_seen = member
+        return ":" not in member_ip, member_last_seen
+
+    @staticmethod
     def _get_device_sort_value(device: Dict[str, Any], sort_key: str) -> Any:
         """
         Returns what a device is sorted by for the chosen column of the
         Hosts table. columns that describe 1 host (ip, scope, hostname,
-        mac) use the member of the device that was seen last.
+        mac) use the member the device is shown as, see
+        _get_device_member_preference().
 
         Parameters:
             device: device dict made by _group_hosts_by_device().
@@ -11787,8 +12194,11 @@ class RunDataReader:
         Returns:
             lowercase str for the text columns, float for the others.
         """
-        last_seen_member = max(device["members"], key=lambda member: member[2])
-        member_ip, member_snapshot, _ = last_seen_member
+        shown_member = max(
+            device["members"],
+            key=RunDataReader._get_device_member_preference,
+        )
+        member_ip, member_snapshot, _ = shown_member
         sort_values = {
             "ip": member_ip,
             "review": device["user_status"],
@@ -11958,8 +12368,8 @@ class RunDataReader:
     ) -> Dict[str, Any]:
         """
         Builds the record that the Hosts page shows for 1 device. the
-        device is shown as its IP that was seen last, with the totals of
-        all its IPs.
+        device is shown as its IPv4 address that was seen last (an IPv6
+        one only when it has no IPv4), with the totals of all its IPs.
 
         Parameters:
             device: device dict made by _group_hosts_by_device().
@@ -11967,12 +12377,14 @@ class RunDataReader:
             identities: see _read_identities_of_ips().
 
         Returns:
-            the snapshot of the last seen IP of the device as a dict, plus
-            device_id, device_ips (last seen first) and the same fields
-            that hosts() gives each host.
+            the snapshot of that IP as a dict, plus device_id, device_ips
+            (IPv4 before IPv6, and last seen first in each of them) and
+            the same fields that hosts() gives each host.
         """
         members = sorted(
-            device["members"], key=lambda member: member[2], reverse=True
+            device["members"],
+            key=self._get_device_member_preference,
+            reverse=True,
         )
         ip, host_snapshot, ip_last_seen = members[0]
         has_evidence = device["threat_rank"] >= 0
@@ -12804,6 +13216,44 @@ class RunDataReader:
                 host["mac"] = interface_mac
                 host["mac_source"] = f"Monitored interface {interface}"
 
+    @staticmethod
+    def _get_first_ipv4(ips: List[str], default_ip: str) -> str:
+        """
+        Returns the first IPv4 address in the given IPs.
+
+        Parameters:
+            ips: IPv4 and IPv6 addresses, for example the IPs of a device.
+            default_ip: what to return when none of them is IPv4.
+        """
+        for ip in ips:
+            if ":" not in ip:
+                return ip
+        return default_ip
+
+    @staticmethod
+    def _sort_ips_of_device(device_ips: List[str], first_ip: str) -> List[str]:
+        """
+        Sorts the IPs of a device in the order we prefer to use them:
+        the IPv4 addresses, then the IPv6 ones. in each of the 2 groups
+        first_ip comes first and the rest are sorted as text.
+
+        Parameters:
+            device_ips: the IPs of the device, see _host_ips().
+            first_ip: the IP of the device that the user opened, or the
+                one the device is shown as.
+
+        Returns:
+            a new list with the same IPs, sorted.
+        """
+        return sorted(
+            device_ips,
+            key=lambda device_ip: (
+                ":" in device_ip,
+                device_ip != first_ip,
+                device_ip,
+            ),
+        )
+
     @filter_by_selected_network
     def host(
         self, ip: str, query: Optional[Dict[str, List[str]]] = None
@@ -12812,11 +13262,17 @@ class RunDataReader:
         network_start = self._get_start_time_for_network_filter(
             query or {}, None
         )
+        host_ips = self._host_ips(ip, query)
+        if self._query_value(query or {}, "device") == "1":
+            # a device with several IPs is opened as its IPv4 address when
+            # it has one. the score, load and TI shown are the ones of
+            # that IP
+            ip = self._get_first_ipv4(host_ips, ip)
+            host_ips = self._sort_ips_of_device(host_ips, ip)
         host = self._live_host(ip)
         if not host.get("observed_at") and not host.get("live"):
             raise KeyError(ip)
         self._attach_current_host_scores([host])
-        host_ips = self._host_ips(ip, query)
         host["all_ips"] = host_ips
         if self._query_value(query or {}, "device") == "1":
             host["device_id"] = self._map_ips_to_device_keys().get(ip, ip)
@@ -13387,6 +13843,62 @@ class RunDataReader:
             "host_ips": ips,
         }
 
+    def _find_scored_ip_of_device(
+        self,
+        connection: sqlite3.Connection,
+        ip: str,
+        device_ips: List[str],
+        score_column: str,
+        should_hide_excluded: bool,
+        start: Optional[float],
+        end: Optional[float],
+    ) -> str:
+        """
+        Chooses the IP of a device whose score history is drawn. it is the
+        first of its IPs that has an evidence with a score in the time
+        range. the IPs are tried in the order of _sort_ips_of_device(), so
+        an IPv4 address is preferred.
+
+        Parameters:
+            connection: connection to the db of the run.
+            ip: the IP of the device that the user opened.
+            device_ips: all the IPs of the device, see _host_ips().
+            score_column: accumulated_ratl or accumulated_threat_level,
+                the evidence column with the score of the score mode in
+                use.
+            should_hide_excluded: True to ignore whitelisted evidence.
+            start: unix timestamp, older evidence is ignored. None for no
+                limit.
+            end: unix timestamp, newer evidence is ignored. None for no
+                limit.
+
+        Returns:
+            the chosen IP, or the given ip when none of the IPs of the
+            device has an evidence with a score.
+        """
+        evidence_filters = ["profile_ip = ?", f"{score_column} IS NOT NULL"]
+        time_arguments: List[Any] = []
+        if should_hide_excluded:
+            evidence_filters.append("COALESCE(whitelisted,0)=0")
+        if start is not None:
+            evidence_filters.append("evidence_time >= ?")
+            time_arguments.append(start)
+        if end is not None:
+            evidence_filters.append("evidence_time <= ?")
+            time_arguments.append(end)
+        has_scored_evidence_sql = (
+            "SELECT 1 FROM evidence WHERE "
+            + " AND ".join(evidence_filters)
+            + " LIMIT 1"
+        )
+        for device_ip in self._sort_ips_of_device(device_ips, ip):
+            scored_evidence = connection.execute(
+                has_scored_evidence_sql, [device_ip, *time_arguments]
+            ).fetchone()
+            if scored_evidence:
+                return device_ip
+        return ip
+
     @filter_by_selected_network
     def score_history(
         self, ip: str, query: Dict[str, List[str]]
@@ -13406,11 +13918,12 @@ class RunDataReader:
         except ValueError:
             max_points = 600
         max_points = max(10, min(max_points, MAX_CHART_POINTS))
-        # Slips accumulators are profile/IP-specific. MAC-derived aliases can
-        # include unrelated public IPs that share a gateway MAC, so combining
-        # their scores would fabricate a value that Slips never calculated.
-        ips = [ip]
-        placeholders = ",".join("?" for _ in ips)
+        # slips keeps a separate score for each IP. for a device with
+        # several IPs we draw the score of 1 of them, the scores of
+        # different IPs are never added together
+        device_ips = [ip]
+        if self._query_value(query, "device") == "1":
+            device_ips = self._host_ips(ip, query)
         score_column = (
             "accumulated_ratl"
             if getattr(self, "score_mode", "ratl") == "ratl"
@@ -13431,6 +13944,18 @@ class RunDataReader:
             latest = float(latest_row["latest"] or 0)
             start, end, range_name = self._time_bounds(query, latest)
             start = self._get_start_time_for_network_filter(query, start)
+            if score_column in columns and len(device_ips) > 1:
+                ip = self._find_scored_ip_of_device(
+                    connection,
+                    ip,
+                    device_ips,
+                    score_column,
+                    self._should_hide_excluded_evidence(query, columns),
+                    start,
+                    end,
+                )
+            ips = [ip]
+            placeholders = ",".join("?" for _ in ips)
             clauses = [f"profile_ip IN ({placeholders})"]
             params: List[Any] = list(ips)
             hide_excluded = self._query_value(query, "hide_excluded") == "1"
@@ -13563,6 +14088,7 @@ class RunDataReader:
             "range": range_name,
             "bucket_seconds": bucket,
             "host_ips": ips,
+            "score_profile_ip": ip,
         }
 
     def metrics(self, query: Dict[str, List[str]]) -> Dict[str, Any]:
@@ -13612,8 +14138,17 @@ class RunDataReader:
                 "GROUP BY CAST(bucket_ts / ? AS INTEGER) ORDER BY ts",
                 (older_bucket, older_bucket, start, older_bucket),
             ).fetchall()
+            redis_metric_rows = self._read_redis_metrics(
+                connection, bucket, older_bucket, start
+            )
         merged = {float(row["ts"]): dict(row) for row in older}
         merged.update({float(row["ts"]): dict(row) for row in recent})
+        # the redis numbers are added to the point of the same time. a
+        # time that has no slips sample gets no point
+        for redis_metric_row in redis_metric_rows:
+            metrics_point = merged.get(float(redis_metric_row["ts"]))
+            if metrics_point is not None:
+                metrics_point.update(dict(redis_metric_row))
         points = [merged[key] for key in sorted(merged)][-max_points:]
         return {
             "items": points,
@@ -13621,7 +14156,63 @@ class RunDataReader:
             "range": range_name,
             "max_points": max_points,
             "raw_retention_seconds": 24 * 60 * 60,
+            # the chart names each redis line by its port, and draws 1 line
+            # when the run and the cache use the same redis server
+            "redis_run_port": self.redis_port,
+            "redis_cache_port": self.cache_redis_port,
+            "redis_shared": self.redis_port == self.cache_redis_port,
         }
+
+    @staticmethod
+    def _read_redis_metrics(
+        connection: sqlite3.Connection,
+        bucket: int,
+        older_bucket: int,
+        start: float,
+    ) -> List[sqlite3.Row]:
+        """
+        Reads the cpu and memory that the redis server of the run and the
+        cache redis server used, so metrics() can add them to the points of
+        the resources chart.
+
+        Parameters:
+            connection: connection to the web history db.
+            bucket: number of seconds that 1 point of the chart covers.
+                the per-second samples are averaged into it.
+            older_bucket: the same for the per-minute samples, which is
+                what is left of the samples older than 24 hours. 60 or
+                more.
+            start: unix timestamp, older samples are left out.
+
+        Returns:
+            rows with ts (unix timestamp of the start of the bucket),
+            run_redis_cpu and cache_redis_cpu (percent, 100 is all the
+            cores), run_redis_memory and cache_redis_memory (MB). a number
+            is None when that redis process could not be sampled. the rows
+            of the per-minute samples come first, then the ones of the
+            per-second samples.
+        """
+        per_second_rows = connection.execute(
+            "SELECT CAST(ts / ? AS INTEGER) * ? AS ts, "
+            "AVG(run_cpu) AS run_redis_cpu, "
+            "AVG(run_memory) AS run_redis_memory, "
+            "AVG(cache_cpu) AS cache_redis_cpu, "
+            "AVG(cache_memory) AS cache_redis_memory "
+            "FROM redis_metrics_1s WHERE ts >= ? "
+            "GROUP BY CAST(ts / ? AS INTEGER) ORDER BY ts",
+            (bucket, bucket, start, bucket),
+        ).fetchall()
+        per_minute_rows = connection.execute(
+            "SELECT CAST(bucket_ts / ? AS INTEGER) * ? AS ts, "
+            "AVG(run_cpu) AS run_redis_cpu, "
+            "AVG(run_memory) AS run_redis_memory, "
+            "AVG(cache_cpu) AS cache_redis_cpu, "
+            "AVG(cache_memory) AS cache_redis_memory "
+            "FROM redis_metrics_1m WHERE bucket_ts >= ? "
+            "GROUP BY CAST(bucket_ts / ? AS INTEGER) ORDER BY ts",
+            (older_bucket, older_bucket, start, older_bucket),
+        ).fetchall()
+        return per_minute_rows + per_second_rows
 
     def _module_rows(
         self,

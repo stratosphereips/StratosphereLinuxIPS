@@ -68,6 +68,29 @@ def test_remove_old_zeek_files_closes_and_schedules_cleanup():
     ]
 
 
+def test_rotated_logs_are_deleted_when_their_time_is_up_without_a_new_rotation() -> None:
+    """A rotated zeek log whose keep time is over is deleted even when zeek
+    doesn't rotate its logs again. Before, it stayed on disk until the next
+    rotation message came.
+    """
+    input_process = ModuleFactory().create_input_obj(
+        "", InputType.ZEEK_LOG_FILE
+    )
+    input_process.should_stop = MagicMock(side_effect=[False, False, True])
+    # no rotation message comes while the remover runs
+    input_process.get_msg = MagicMock(return_value=None)
+    delete_after = 100.0
+    input_process.zeek_utils.rotated_files_to_delete = [("old.log", delete_after)]
+    remover = ZeekFileRemover(input_process, input_process.zeek_utils)
+
+    with patch("time.time", return_value=delete_after + 50), patch("os.remove") as os_remove:
+        with patch("time.sleep"):
+            remover.remove_old_zeek_files()
+
+    os_remove.assert_called_once_with("old.log")
+    assert input_process.zeek_utils.rotated_files_to_delete == []
+
+
 @pytest.mark.parametrize("now,expected_deleted", [(50.0, []), (150.0, ["older.log"])])
 def test_rotated_cleanup_keeps_future_deadlines_and_deletes_oldest_first(
     now: float, expected_deleted: list[str],

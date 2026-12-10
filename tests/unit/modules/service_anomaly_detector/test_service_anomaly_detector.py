@@ -1,7 +1,7 @@
 """Check how the module reads flows, tells devices apart and sets evidence."""
 
 import json
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -34,6 +34,20 @@ def fit(module: object, **changes: object) -> None:
                     "flow": flow(day, uid=f"normal-{day}-{index}", **changes),
                 }
             )
+
+
+def test_full_memory_warning_is_only_printed_for_new_skips() -> None:
+    """The warning says how much wasn't learned since the last warning, and
+    isn't printed again when nothing else was skipped."""
+    module = ModuleFactory().create_service_anomaly_detector_obj()
+    module.saver = Mock()
+    module.habit_tracker.skipped_because_full_count = 2
+
+    module._save_learned_habits(force=True)
+    assert "2 services or clients" in module.print.call_args.args[0]
+    assert module.habit_tracker.skipped_because_full_count == 0
+    module._save_learned_habits(force=True)
+    assert module.print.call_count == 1
 
 
 @pytest.mark.parametrize("accepted", [True, False])

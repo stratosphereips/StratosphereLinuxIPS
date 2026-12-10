@@ -1101,7 +1101,7 @@ service_anomaly_detector:
   # Report a local port that first answers after its computer's training.
   detect_new_services: true
   # Local computers whose answering ports are remembered. Extra computers are skipped.
-  max_hosts_kept_in_memory: 1024
+  max_hosts_kept_in_memory: 2048
   # New service evidence allowed per computer per hour.
   max_new_service_evidence_per_host_per_hour: 10
   # A service also needs this many successful connections before checking clients, hours and lengths.
@@ -1134,9 +1134,10 @@ service_anomaly_detector:
   # Forget computers, services, ports and clients inactive for this many days.
   days_before_forgetting_inactive: 90
   # Services with learned clients, and separately the ports remembered across all computers.
-  max_services_kept_in_memory: 4096
+  # When full, services outside your network are forgotten first to keep learning local ones.
+  max_services_kept_in_memory: 8192
   # Clients across all services. One computer using 2 services counts twice.
-  max_clients_kept_in_memory: 4096
+  max_clients_kept_in_memory: 8192
   # Clients remembered per service.
   max_clients_kept_per_service: 64
   # Seconds before repeating the same evidence. 0 = no wait.

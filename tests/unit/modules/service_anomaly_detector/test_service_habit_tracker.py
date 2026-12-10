@@ -392,6 +392,110 @@ def test_repeated_flows_service_limit_and_expiry() -> None:
     assert "a" not in module.habit_tracker.forgotten_keys
 
 
+@pytest.mark.parametrize("full_list", ["services", "clients"])
+def test_remote_service_is_dropped_to_learn_a_local_one(
+    full_list: str,
+) -> None:
+    """When memory is full, a service outside our network is forgotten so a
+    local service, or a new client of a local service, can still be learned.
+
+    Parameters:
+        full_list: which limit is reached, the services or the clients.
+    """
+    module = ModuleFactory().create_service_anomaly_detector_obj(
+        max_services_kept_in_memory=2 if full_list == "services" else 3,
+        max_clients_kept_in_memory=2,
+    )
+    tracker = module.habit_tracker
+    tracker.check_connection(
+        ServiceConnection.build_from_zeek_flow(flow(uid="local-first")),
+        "local-a",
+        "client-a",
+        is_local_service=True,
+    )
+    tracker.check_connection(
+        ServiceConnection.build_from_zeek_flow(flow(uid="remote-first")),
+        "remote",
+        "client-a",
+    )
+    learned_service = "local-b" if full_list == "services" else "local-a"
+    tracker.check_connection(
+        ServiceConnection.build_from_zeek_flow(flow(uid="local-new")),
+        learned_service,
+        "client-b",
+        is_local_service=True,
+    )
+
+    assert "remote" not in tracker.services
+    assert "remote" in tracker.forgotten_keys
+    assert tracker.total_client_count == 2
+    assert tracker.services[learned_service].is_client_list_complete
+    assert tracker.skipped_because_full_count == 0
+
+
+@pytest.mark.parametrize(
+    "is_local_service,expected_skipped_count", [(True, 1), (False, 0)]
+)
+def test_full_services_list_keeps_the_service_it_has(
+    is_local_service: bool, expected_skipped_count: int
+) -> None:
+    """A local service is never dropped for another local one, and a service
+    outside our network is never dropped for another one outside. Only the
+    local service that couldn't be learned is counted for the warning.
+
+    Parameters:
+        is_local_service: whether both services are in our network.
+        expected_skipped_count: services counted as not learned.
+    """
+    module = ModuleFactory().create_service_anomaly_detector_obj(
+        max_services_kept_in_memory=1
+    )
+    tracker = module.habit_tracker
+    for service_key in ("first", "second"):
+        tracker.check_connection(
+            ServiceConnection.build_from_zeek_flow(flow(uid=service_key)),
+            service_key,
+            "client",
+            is_local_service=is_local_service,
+        )
+
+    assert list(tracker.services) == ["first"]
+    assert not tracker.forgotten_keys
+    assert tracker.skipped_because_full_count == expected_skipped_count
+
+
+def test_local_service_missing_clients_is_learned_again() -> None:
+    """A local service whose client list is incomplete is forgotten and
+    trained again, so the clients we missed are not reported as new."""
+    module = ModuleFactory().create_service_anomaly_detector_obj(
+        training_hours=24,
+        min_connections_before_checking=1,
+        min_days_before_checking=1,
+    )
+    tracker = module.habit_tracker
+    tracker.check_connection(
+        ServiceConnection.build_from_zeek_flow(flow(uid="known")),
+        "local",
+        "client-a",
+        is_local_service=True,
+    )
+    tracker.services["local"].is_client_list_complete = False
+
+    assert tracker.forget_local_services_missing_clients() == 1
+    assert tracker.total_client_count == 0
+    assert "local" in tracker.forgotten_keys
+
+    reasons = tracker.check_connection(
+        ServiceConnection.build_from_zeek_flow(flow(2, uid="returning")),
+        "local",
+        "client-b",
+        is_local_service=True,
+    )
+    assert reasons == []
+    assert tracker.services["local"].is_client_list_complete
+    assert "local" not in tracker.forgotten_keys
+
+
 def test_detect_mode_limits_reports_and_does_not_learn() -> None:
     """Detect mode learns nothing and caps the reports per service."""
     module = ModuleFactory().create_service_anomaly_detector_obj(

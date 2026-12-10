@@ -305,7 +305,7 @@ What to know about it:
 - Searches, time ranges, severity and review filters belong to one analysis (its output folder and start time). A different analysis on the same web port starts with fresh filters. The layout and the theme are shared by all of them.
 - Reopening the same analysis with `--view` brings its filters back.
 - The Alerts tab always opens with half of the width for the lists and half for the details.
-- The search and the threat filter inside a host page are not saved. Opening a host clears them.
+- The search and the threat filter inside a host page are not saved. Opening the first host clears them. After that they, and the time range, are kept while you move from one host to another.
 
 ### Charts, times and JSON
 
@@ -580,8 +580,9 @@ The **Host load** card:
 | **Output disk** | How full the disk of the output directory is, and its free space. |
 
 - The ⓘ buttons explain each row when you hover or focus them.
-- This run means the main Slips process and everything it started (Zeek and the modules), plus the Redis server of this run. Other Slips instances and other Redis servers are not counted.
+- This run means the main Slips process and everything it started (Zeek and the modules), plus the Redis server of this run and the cache Redis server that all Slips runs share. Other Slips instances and their Redis servers are not counted.
 - Slips memory is the sum of the resident memory of each process. Memory shared by several processes can be counted more than once.
+- The CPU and memory plots also draw the Redis server of this run and the cache Redis server on their own lines. Both are already part of the Slips line. When the run and the cache use the same Redis server, one **Run + cache Redis** line is drawn, because Redis can't tell how much each database uses. Runs saved by older versions only have the Slips line.
 - **—** means there is no fresh sample: the last one is older than 15 seconds, the page is disconnected, or you are viewing a saved run.
 - **≥** means some processes could not be read, so the real value is at least the one shown.
 - The line under the rows shows the load average of the computer and the size of `flows.sqlite`.
@@ -1136,6 +1137,8 @@ plot.
 - Scores that are missing in older runs can be read back from `alerts/alerts.json`. This only fills the gaps. It never replaces a saved score or evidence.
 - For a PCAP or a Zeek folder, the chart stays on the clock of the capture. The last score is not drawn at the date of today, which would squeeze an old capture into the edge of the chart.
 - A single score is drawn as a point, not as a flat line.
+- The line breaks where no score was saved, and the caption gives the longest gap. A gap alone does not tell if the host was silent or if the capture missed traffic. Check the saved flows of that period.
+- A device with several addresses gets the score of one IP, named next to the title. IPv4 is preferred. When that address has no saved score in the chosen range, an address that has one is used.
 
 Evidence creation and evidence scoring are separate pipeline stages. The plot
 therefore reports how many durable evidence records have a persisted score
@@ -1283,7 +1286,9 @@ Which hosts are listed:
 - Hosts that Redis already forgot stay in the list.
 - A host stays in the list after its flows were deleted, as long as it has evidence or alerts in the chosen range.
 - A new flow adds its source IP to the list right away. A destination IP alone does not add a host, so a probe that got no answer does not make up a host.
-- With **Current network only**, a host is listed when a flow, a detection or a discovery of it was really seen on this network. Learning its hostname does not bring an old host back.
+- With **Current network only**, a host is listed when a flow, a detection or a discovery of it was really seen on this network, also in an earlier session on the same network. Learning its hostname does not bring an old host back.
+- An ARP request proves that its sender is there, not the IP it asks for. Slips saves who asked for which IP on that network, but an IP that never answered is not listed as a host.
+- An IP seen on this network without a MAC or a name of its own does not get the device identity that the same IP had on another network.
 - An IP outside the local subnet can be listed when its traffic was captured on this network. This does not mean the IP belongs to the local subnet.
 - When you open a run or use `--view`, Slips adds the hosts that are missing from the list from the saved evidence. This does not run the analysis again and does not change the evidence.
 

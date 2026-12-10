@@ -2222,16 +2222,30 @@ class HostProfileStore(ISQLite):
                 transaction_cursor,
             )
 
-        for endpoint_ip, endpoint_facts in (
-            (source_ip, source_facts),
-            (destination_ip, destination_facts),
+        # an ARP request proves that its sender is there, not the IP it
+        # asks for. so that IP isn't marked as seen, we only save who asked
+        # for it
+        arp_operation = str(getattr(flow, "operation", "") or "").lower()
+        destination_was_only_asked_for = (
+            flow_type == "arp" and arp_operation != "reply"
+        )
+        if flow_type == "arp" and arp_operation == "request" and source_ip:
+            destination_facts.append(("arp_requested_by", source_ip))
+        for endpoint_ip, endpoint_facts, observed_traffic in (
+            (source_ip, source_facts, True),
+            (
+                destination_ip,
+                destination_facts,
+                not destination_was_only_asked_for,
+            ),
         ):
             self._save_host_facts(
                 endpoint_ip,
                 interface,
                 observed_at,
                 endpoint_facts,
-                observed_traffic=True,
+                observed_traffic=observed_traffic,
+                from_packet=not observed_traffic,
                 capture_network_state=capture_network_state,
                 transaction_cursor=transaction_cursor,
             )

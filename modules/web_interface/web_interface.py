@@ -408,6 +408,7 @@ class WebInterface(IModule):
             redis_client,
             self.ppid,
             host_profiles_path=self.db.get_host_profiles_db_path(),
+            get_cache_redis_pid=self.db.get_cache_redis_pid,
         )
         # Publish live hosts before the HTTP server accepts requests. Detection
         # backfill runs separately so it cannot delay live host refreshes.

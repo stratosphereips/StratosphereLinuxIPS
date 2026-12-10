@@ -43,6 +43,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from slips_files.core.database.sqlite_db.database import SQLiteDB
 from slips_files.core.database.sqlite_db.detection_history import (
     DetectionHistory,
+    EVIDENCE_NETWORK_INDEX_SQL,
 )
 
 
@@ -344,6 +345,16 @@ def test_host_list_score_and_threat_match_the_evidence_of_the_host(
              **({"network": ["current"]} if network else {}), **({"device": ["1"]} if device else {})}
     inventory = reader.hosts(query)
     row = next(item for item in inventory["items"] if ip in item.get("device_ips", [item["ip"]]))
+    if device:
+        # a device is shown with its IPv4 address
+        assert row["ip"] == ip
+        assert reader.host(alias, query)["ip"] == ip
+        if expected_count:
+            # its score plot is the one of its IPv4 address, or of its IPv6
+            # address when only that one has evidence with a score
+            score_history = reader.score_history(ip, query)
+            assert score_history["scored_evidence"] > 0
+            assert score_history["score_profile_ip"] == (alias if recent else ip)
     assert row["peak_alert_score"] == expected_peak
     assert row["max_threat_level"] == expected_threat
     assert row["evidence_count"] == expected_count
@@ -817,6 +828,72 @@ def test_host_page_of_current_network_excludes_traffic_from_before_the_connectio
         }
     )
     assert reader.score_history("192.168.12.1", query)["timeline"] == []
+
+
+def test_host_page_of_current_network_counts_only_evidence_seen_on_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the current network filter, the host page counts the evidence
+    that was seen on this network and says when the host was last seen on
+    it. A host that only has evidence from before this connection shows no
+    evidence. The evidence table has the network index that the db of every
+    run has, because the count is read in another way when it is there.
+    """
+    _module_factory = ModuleFactory()
+    now = 2_000_000_000.0
+    monkeypatch.setattr("modules.web_interface.server.time.time", lambda: now)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
+    with sqlite3.connect(reader.sqlite_path) as connection:
+        connection.execute(
+            "ALTER TABLE evidence ADD COLUMN accumulated_threat_level REAL"
+        )
+        connection.execute(EVIDENCE_NETWORK_INDEX_SQL)
+        connection.execute(
+            "UPDATE evidence SET data=? WHERE evidence_id='new'",
+            (json.dumps({"interface": "en0"}),),
+        )
+    query = {"network": ["current"], "range": ["7d"]}
+
+    host_of_current_network = reader.host("192.168.1.22", query)
+    host_of_older_network = reader.host("192.168.12.1", query)
+
+    assert host_of_current_network["evidence_count"] == 1
+    # its only evidence was seen 100 seconds ago
+    assert host_of_current_network["last_seen"] == now - 100
+    assert host_of_older_network["evidence_count"] == 0
+
+
+def test_device_evidence_of_current_connection_includes_all_its_addresses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When only the current connection is shown, the evidence page of a
+    device lists the evidence of its IPv4 and its IPv6 address. The evidence
+    that an address of the device got before this connection is left out.
+    """
+    _module_factory = ModuleFactory()
+    now = 2_000_000_000.0
+    monkeypatch.setattr("modules.web_interface.server.time.time", lambda: now)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
+    with sqlite3.connect(reader.sqlite_path) as connection:
+        connection.executemany(
+            "INSERT INTO evidence VALUES (?, ?, ?, 'timewindow1','low','ARP_SCAN','arp','scan',0.8,'{}',1,0)",
+            [
+                ("current-v4-evidence", now - 30, "192.168.1.20"),
+                ("current-v6-evidence", now - 30, "fe80::20"),
+            ],
+        )
+
+    page = reader.evidence({
+        "range": ["7d"], "network": ["connection"],
+        "device_id": ["mac:02:00:00:00:00:20"],
+        "include_full_total": ["0"],
+    })
+
+    # "old", the evidence of 192.168.12.1 of this device, is from before
+    # the connection
+    assert {item["id"] for item in page["items"]} == {
+        "current-v4-evidence", "current-v6-evidence"
+    }
 
 
 @pytest.mark.parametrize("device", [False, True])
@@ -1843,7 +1920,7 @@ def test_primary_tables_render_real_slips_score_column(tab: str) -> None:
             in app_source
         )
         assert "(row) => slipsScore(row)" in section
-        assert "openHost(row.ip, row)" in section
+        assert "openHost(getPreferredHostIp(row), row)" in section
         host_workspace = app_source.split("async function openHost", 1)[
             1
         ].split("async function refreshHostWorkspace", 1)[0]
@@ -4569,6 +4646,64 @@ def test_host_names_come_from_redis_then_saved_history_then_rdns(
     )
 
 
+def test_local_ip_of_current_network_does_not_get_name_and_mac_it_had_on_another_network(
+    tmp_path: Path,
+) -> None:
+    """A local IP can belong to one device at home and to another device at
+    the office. When the IP was only seen as an address on the current
+    network, without a MAC, it must not be shown with the name, MAC and
+    vendor that the same IP had on another network.
+    """
+    _module_factory = ModuleFactory()
+    ip = "192.168.1.248"
+    mac_on_other_network = "d8:3a:dd:bb:1d:6d"
+    host_profiles_path = tmp_path / "hosts.sqlite"
+    network_state = {"local_network": "192.168.1.0/24",
+                     "gateway_mac": "aa:bb:cc:dd:ee:01"}
+    store = ModuleFactory().create_host_profile_store_obj(
+        host_profiles_path, "run", lambda _: network_state, ["en0"]
+    )
+    # on the first network the IP is seen with its MAC
+    store.save_host_identity_from_flow(SimpleNamespace(type_="conn", interface="en0",
+        starttime=100, saddr=ip, daddr="8.8.8.8", smac=mac_on_other_network))
+    # the computer moves to another network, where another host only asks
+    # who has this IP
+    network_state["gateway_mac"] = "aa:bb:cc:dd:ee:02"
+    store.save_host_identity_from_flow(SimpleNamespace(type_="arp", operation="request",
+        interface="en0", starttime=200, saddr="192.168.1.20",
+        daddr=ip, src_hw="02:00:00:00:00:20",
+        dst_hw="00:00:00:00:00:00"))
+    reader = RunDataReader.__new__(RunDataReader)
+    reader.host_profiles_path = host_profiles_path
+    reader.history_path = tmp_path / "history.sqlite"
+    reader._get_networks_of_saved_host_names = Mock(
+        return_value=["gateway:aa:bb:cc:dd:ee:02"]
+    )
+    initialize_history(reader.history_path)
+    host_on_other_network = {
+        "ip": ip, "scope": "local", "hostname": "rpi5-1.local",
+        "hostname_source": "mDNS", "mac": mac_on_other_network,
+        "mac_vendor": "Raspberry Pi",
+    }
+    with sqlite3.connect(reader.history_path) as connection:
+        connection.execute("INSERT INTO host_snapshots VALUES (?, ?, ?)",
+                           (ip, 100, json.dumps(host_on_other_network)))
+    host = dict(host_on_other_network)
+
+    reader._restore_host_identities([host], {"network": ["current"]})
+
+    assert host["hostname"] == host["mac"] == host["mac_vendor"] == ""
+    # redis still has the name, vendor and MAC of the other network
+    reader.redis = Mock()
+    reader.redis.pipeline.return_value.execute.return_value = [
+        "rpi5-1.local", None, "Raspberry Pi", mac_on_other_network,
+    ]
+    reader.cache = Mock()
+    assert reader.get_host_names({"network": ["current"], "ip": [ip]})[
+        "names"
+    ][ip] == {"name": "", "source": ""}
+
+
 def test_host_names_use_the_name_the_user_saved_then_the_mac_vendor(tmp_path: Path) -> None:
     """
     A name that the user saved for a host is shown instead of the learned
@@ -5380,6 +5515,8 @@ def test_host_flows_exclude_mac_alias_addresses(tmp_path) -> None:
 def test_metrics_response_never_exceeds_requested_points(tmp_path) -> None:
     _module_factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
+    reader.redis_port = 6381
+    reader.cache_redis_port = 6379
     reader.history_path = tmp_path / "history.sqlite"
     initialize_history(reader.history_path)
     now = time.time()
@@ -5402,6 +5539,46 @@ def test_metrics_response_never_exceeds_requested_points(tmp_path) -> None:
 
     assert result["page_size"] <= 100
     assert result["max_points"] == 100
+
+
+@pytest.mark.parametrize("cache_port", [6379, 6381])
+def test_metrics_response_has_cpu_and_memory_of_run_and_cache_redis_servers(
+    tmp_path, cache_port: int,
+) -> None:
+    """The metrics of a run include the CPU and memory that the Redis server
+    of the run and the cache Redis server used, with the port of each. The
+    response also says when both databases are in the same Redis server, so
+    the page shows its usage once.
+
+    Parameters:
+        cache_port: port of the cache Redis server. The Redis server of the
+            run is on 6381, so 6381 here means one server has both.
+    """
+    _module_factory = ModuleFactory()
+    reader = RunDataReader.__new__(RunDataReader)
+    reader.redis_port = 6381
+    reader.cache_redis_port = cache_port
+    reader.history_path = tmp_path / "history.sqlite"
+    initialize_history(reader.history_path)
+    sampled_at = time.time() - 5
+    with connect_history(reader.history_path) as connection:
+        connection.execute(
+            "INSERT INTO runtime_metrics_1s VALUES (?, ?, ?, ?, ?)",
+            (sampled_at, 15, 150, 1, 1),
+        )
+        connection.execute(
+            "INSERT INTO redis_metrics_1s VALUES (?, ?, ?, ?, ?)",
+            (sampled_at, 10, 100, 5, 50),
+        )
+
+    result = reader.metrics({"range": ["15m"]})
+
+    assert result["redis_shared"] is (cache_port == 6381)
+    assert result["redis_run_port"] == 6381
+    assert result["redis_cache_port"] == cache_port
+    sample = result["items"][0]
+    assert (sample["run_redis_cpu"], sample["run_redis_memory"]) == (10, 100)
+    assert (sample["cache_redis_cpu"], sample["cache_redis_memory"]) == (5, 50)
 
 
 def test_durable_module_counts_survive_redis_window_expiry(tmp_path) -> None:
@@ -5895,6 +6072,7 @@ def test_device_view_groups_local_addresses_with_the_same_mac(
     assert reader._host_ips("8.8.8.8", query) == ["8.8.8.8"]
     assert inventory["total"] == 2
     grouped = next(item for item in inventory["items"] if item["device_id"] == device_id)
+    assert grouped["ip"] == "10.0.0.1"
     assert set(grouped["device_ips"]) == {"10.0.0.1", "fe80::1"}
     assert alert_groups["total"] == 1
     assert alert_groups["items"][0]["alert_count"] == 2
@@ -8282,8 +8460,12 @@ def test_host_workspace_range_is_used_for_evidence_and_reset() -> None:
     host_binding = app_source.split('bindRange("host", "hostFlows"', 1)[
         1
     ].split("bindTableSort", 1)[0]
+    evidence_query = app_source.split("function buildHostEvidenceQuery()", 1)[
+        1
+    ].split("\n}\n", 1)[0]
 
-    assert "const params = buildHostRangeParams();" in evidence_loader
+    assert "const params = buildHostRangeParams();" in evidence_query
+    assert "const params = buildHostEvidenceQuery();" in evidence_loader
     assert 'range: "all"' not in evidence_loader
     assert 'resetPage("host-evidence");' in host_binding
 

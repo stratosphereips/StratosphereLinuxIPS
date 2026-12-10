@@ -110,7 +110,7 @@ What can teach Slips that a client is normal:
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `detect_new_services` | `true` | Reports new services. `false` keeps only the other three checks. |
-| `max_hosts_kept_in_memory` | `1024` | Hosts whose answering ports are remembered. Extra hosts are skipped. |
+| `max_hosts_kept_in_memory` | `2048` | Hosts whose answering ports are remembered. Extra hosts are skipped. |
 | `max_new_service_evidence_per_host_per_hour` | `10` | New service evidence allowed per host in each UTC hour of connection time, for all its ports together. |
 
 - A port answers when a TCP connection is established or a SYN gets a SYN-ACK, or
@@ -182,8 +182,8 @@ What can teach Slips that a client is normal:
 | `keep_learning_from_known_clients` | `true` | After training, keeps learning from successful connections of known clients when nothing unusual was found. It adds no new clients or ports. `train` mode learns even if this is `false`. |
 | `days_of_connection_hours_kept` | `56` | Days of connection times kept, from `1` to `90`. Known clients and lengths are not affected. |
 | `days_before_forgetting_inactive` | `90` | Days of connection time after which inactive hosts, ports, services and clients are forgotten. |
-| `max_services_kept_in_memory` | `4096` | Maximum services with learned clients. Separately, also the maximum ports remembered across all hosts. |
-| `max_clients_kept_in_memory` | `4096` | Maximum clients across all services. One computer using two services counts twice. |
+| `max_services_kept_in_memory` | `8192` | Maximum services with learned clients. Separately, also the maximum ports remembered across all hosts. |
+| `max_clients_kept_in_memory` | `8192` | Maximum clients across all services. One computer using two services counts twice. |
 | `max_clients_kept_per_service` | `64` | Maximum clients remembered for one service. |
 
 - `min_days_before_checking`, `unusual_hour_min_days` and
@@ -200,12 +200,31 @@ What keeps something from being forgotten:
 - A returning host is trained again. A forgotten port or client may be reported
   as new.
 
-When a limit is full, Slips logs a warning and avoids guessing:
+When a limit is full, Slips avoids guessing:
 
-- Services full: extra services are not learned.
+- Services full, new service is outside your network: it is not learned, and
+  the services already learned are kept.
+- Services full, new service is local: Slips forgets a service outside your
+  network to learn it. Services still in training go first, then the one not
+  seen for the longest time.
+- Clients full, new client of a local service: Slips forgets a service outside
+  your network that has clients, to remember this one.
+- A local service is never forgotten to make room. If only local services fill
+  the limit, the new one is not learned and Slips logs a warning.
 - Ports of a host full: no new service evidence for that host.
-- Clients full: no unknown client evidence for the affected service. Hour and
-  length checks still work.
+- Client list of a service incomplete: no unknown client evidence for that
+  service. Hour and length checks still work.
+
+The warning says how many services, clients, hosts or ports were not learned
+since the last warning, and the current limits.
+
+On restart, a local service that was saved with an incomplete client list is
+trained again if it has room for more clients:
+
+- Its old client list is deleted, so the clients Slips missed are not reported
+  as new.
+- The ports its host answers on are kept.
+- This is skipped in `detect` mode.
 
 ### Repeated evidence and saving
 

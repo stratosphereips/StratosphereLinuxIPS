@@ -101,8 +101,44 @@ class ServiceAnomalyDetector(IModule):
         self._open_learned_habits_saver()
         self.habit_tracker.restore_saved_services(self.saver.load_services())
         self.new_service_finder.restore_saved_hosts(self.saver.load_hosts())
+        self._mark_restored_local_services()
+        relearned_services_count = 0
+        if self.settings.mode != "detect":
+            relearned_services_count = (
+                self.habit_tracker.forget_local_services_missing_clients()
+            )
         self._record_capture_host_activity()
-        self._print_startup_summary()
+        self._print_startup_summary(relearned_services_count)
+
+    def _mark_restored_local_services(self) -> None:
+        """
+        Tells the habit tracker which of the services loaded from disk run
+        on a local computer. a service is local when the new service finder
+        knows its server, by its device id or by its IP.
+        """
+        for service_key in self.habit_tracker.services:
+            network_id, server_id, _, _ = json.loads(service_key)
+            if self._is_restored_local_host(network_id, server_id):
+                self.habit_tracker.local_service_keys.add(service_key)
+
+    def _is_restored_local_host(self, network_id: str, server_id: str) -> bool:
+        """
+        Parameters:
+            network_id: the network of a saved service.
+            server_id: "mac:..." or "ip:..." id of its server.
+
+        Returns:
+            True if the server is one of the local computers loaded from
+            disk.
+        """
+        host_key = json.dumps([network_id, server_id], separators=(",", ":"))
+        if host_key in self.new_service_finder.hosts:
+            return True
+        return (
+            server_id.startswith("ip:")
+            and (network_id, server_id[3:])
+            in self.new_service_finder.host_key_per_ip
+        )
 
     def _open_learned_habits_saver(self) -> None:
         """
@@ -140,8 +176,14 @@ class ServiceAnomalyDetector(IModule):
         )
         return root / self.name / DATABASE_FILE_NAME
 
-    def _print_startup_summary(self) -> None:
-        """Prints the main settings and how much was loaded."""
+    def _print_startup_summary(self, relearned_services_count: int) -> None:
+        """
+        Prints the main settings and how much was loaded.
+
+        Parameters:
+            relearned_services_count: local services that are learned
+                again because their client list was incomplete.
+        """
         self.print(
             f"Service anomaly mode={self.settings.mode}; "
             f"restored {len(self.habit_tracker.services)} services and "
@@ -149,7 +191,12 @@ class ServiceAnomalyDetector(IModule):
             f"timezone={self.settings.timezone}; "
             f"new services={self.settings.detect_new_services}; "
             f"host training={self.settings.training_hours:g} hours; "
-            f"restored {len(self.new_service_finder.hosts)} local hosts",
+            f"restored {len(self.new_service_finder.hosts)} local hosts; "
+            f"learning {relearned_services_count} local services again, "
+            f"their client list was incomplete; "
+            f"limits={self.settings.max_services_kept_in_memory} services, "
+            f"{self.settings.max_clients_kept_in_memory} clients, "
+            f"{self.settings.max_hosts_kept_in_memory} hosts",
             1,
             0,
         )
@@ -335,7 +382,7 @@ class ServiceAnomalyDetector(IModule):
         Returns:
             why the connection is unusual, or an empty list.
         """
-        network_id, _ = network_context
+        network_id, state = network_context
         client_id, server_id = device_ids
         service_key = json.dumps(
             [network_id, server_id, connection.proto, connection.server_port],
@@ -353,6 +400,9 @@ class ServiceAnomalyDetector(IModule):
             service_key,
             client_id,
             allow_learning=allow_learning and not is_port_new,
+            is_local_service=self.device_identifier.is_local_host(
+                connection.server_ip, state
+            ),
         )
         if new_service_reason:
             return [new_service_reason, *habit_reasons]
@@ -460,16 +510,38 @@ class ServiceAnomalyDetector(IModule):
             return
         self.next_save_time = now + self.settings.seconds_between_saves
         self._try_saving(now)
-        if (
+        self._warn_about_full_memory(now)
+
+    def _warn_about_full_memory(self, now: float) -> None:
+        """
+        Prints how many things weren't learned because memory was full since
+        the last warning, and the limits to raise in slips.yaml.
+
+        Parameters:
+            now: the current monotonic time.
+        """
+        skipped_services_or_clients = (
             self.habit_tracker.skipped_because_full_count
-            or self.new_service_finder.skipped_because_full_count
-        ):
-            self._print_warning_once_a_minute(
-                now,
-                "Service anomaly memory limit reached. New client or new "
-                "service evidence is not set where the list is incomplete. "
-                "Check the max_* options in slips.yaml.",
-            )
+        )
+        skipped_hosts_or_ports = (
+            self.new_service_finder.skipped_because_full_count
+        )
+        if not skipped_services_or_clients and not skipped_hosts_or_ports:
+            return
+        was_printed = self._print_warning_once_a_minute(
+            now,
+            "Service anomaly memory limit reached: "
+            f"{skipped_services_or_clients} services or clients and "
+            f"{skipped_hosts_or_ports} hosts or ports were not learned. "
+            f"Limits: {self.settings.max_services_kept_in_memory} services, "
+            f"{self.settings.max_clients_kept_in_memory} clients, "
+            f"{self.settings.max_hosts_kept_in_memory} hosts. New client or "
+            "new service evidence is not set where the list is incomplete. "
+            "Check the max_* options in slips.yaml.",
+        )
+        if was_printed:
+            self.habit_tracker.skipped_because_full_count = 0
+            self.new_service_finder.skipped_because_full_count = 0
 
     def _try_saving(self, now: float) -> None:
         """
@@ -506,16 +578,21 @@ class ServiceAnomalyDetector(IModule):
             "database is busy",
         }
 
-    def _print_warning_once_a_minute(self, now: float, text: str) -> None:
+    def _print_warning_once_a_minute(self, now: float, text: str) -> bool:
         """
         Parameters:
             now: the current monotonic time.
             text: the warning.
+
+        Returns:
+            True if the warning was printed, False if another warning was
+            printed less than a minute ago.
         """
         if now < self.next_allowed_warning_time:
-            return
+            return False
         self.print(text, 0, 1)
         self.next_allowed_warning_time = now + WARNING_INTERVAL_SECONDS
+        return True
 
     def main(self) -> None:
         """Handles waiting flows and saves when it is time."""

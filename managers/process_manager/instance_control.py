@@ -78,6 +78,9 @@ class RunningInstance:
     pid: int
     created: float
     arguments: tuple[str, ...]
+    # the Slips directory this instance runs from. only filled when the
+    # instances of every Slips directory are listed
+    slips_directory: Path | None = None
 
 
 def _get_slips_script_index(command: list[str]) -> int | None:
@@ -154,17 +157,19 @@ def get_slips_run_arguments(
 
 
 def get_verified_instance(
-    process: psutil.Process, slips_script: Path
+    process: psutil.Process, slips_script: Path | None
 ) -> RunningInstance | None:
-    """Check that a process is a Slips instance started from this Slips folder.
+    """Check that a process is a Slips instance started from this Slips
+    directory, or from any Slips directory when no slips.py is given.
 
     Parameters:
         process: The process to check.
-        slips_script: Path of the slips.py in this Slips folder.
+        slips_script: Path of the slips.py in this Slips directory. None to
+            accept the slips.py of any Slips directory on this computer.
 
     Returns:
         The running instance, or None if the process is not Slips, runs
-        the slips.py of another folder, is a worker of another Slips
+        the slips.py of another directory, is a worker of another Slips
         instance, is dead, or can't be inspected.
     """
     try:
@@ -176,9 +181,15 @@ def get_verified_instance(
         script = Path(command[position])
         if not script.is_absolute():
             script = Path(process.cwd()) / script
-
-        if script.resolve() != slips_script.resolve():
-            return None
+        script = script.resolve()
+        if slips_script is None:
+            if not _is_inside_a_slips_directory(script):
+                return None
+            expected_script = script
+        else:
+            expected_script = slips_script.resolve()
+            if script != expected_script:
+                return None
 
         if process.status() in {psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD}:
             return None
@@ -192,13 +203,35 @@ def get_verified_instance(
                 parent_script = Path(parent_command[parent_position])
                 if not parent_script.is_absolute():
                     parent_script = Path(parent.cwd()) / parent_script
-                if parent_script.resolve() == slips_script.resolve():
+                if parent_script.resolve() == expected_script:
                     return None
             except (psutil.Error, OSError):
                 continue
-        return RunningInstance(process.pid, process.create_time(), arguments)
+        slips_directory = None
+        if slips_script is None:
+            slips_directory = script.parent
+        return RunningInstance(
+            process.pid, process.create_time(), arguments, slips_directory
+        )
     except (psutil.Error, OSError):
         return None
+
+
+def _is_inside_a_slips_directory(script: Path) -> bool:
+    """Tell a real slips.py from any other file that has the same name.
+
+    Parameters:
+        script: Full path of a slips.py.
+
+    Returns:
+        True if the file exists and its directory also has slips_files/ and
+        modules/.
+    """
+    return (
+        script.is_file()
+        and (script.parent / "slips_files").is_dir()
+        and (script.parent / "modules").is_dir()
+    )
 
 
 def is_daemon(arguments: tuple[str, ...]) -> bool:
@@ -210,12 +243,14 @@ def is_daemon(arguments: tuple[str, ...]) -> bool:
     return any(arg in ARGS.daemon for arg in arguments)
 
 
-def list_instances(slips_script: Path) -> list[RunningInstance]:
-    """Find the running Slips instances started from this Slips folder.
+def list_instances(slips_script: Path | None) -> list[RunningInstance]:
+    """Find the running Slips instances started from this Slips directory, or
+    from every Slips directory on this computer.
 
     Parameters:
-        slips_script: Path of the slips.py in this Slips folder. Processes
-            are matched on it, wherever they were started from.
+        slips_script: Path of the slips.py in this Slips directory. Processes
+            are matched on it, wherever they were started from. None to
+            list the instances of every Slips directory.
 
     Returns:
         The instances sorted by PID, without the process running this
@@ -361,17 +396,30 @@ def _get_web_ports_of_instance(instance: RunningInstance) -> list[int]:
     return sorted(ports)
 
 
-def _print_running_slips_instances(instances: list[RunningInstance]) -> None:
+def _print_running_slips_instances(
+    instances: list[RunningInstance], show_slips_directory: bool = False
+) -> None:
     """Print a table of running instances so the user can pick one.
 
     Parameters:
         instances: The running Slips instances.
+        show_slips_directory: True when the instances of every Slips
+            directory on this computer are listed. Adds a column with the
+            directory each one runs from.
     """
+    started_from = "from this Slips directory"
+    if show_slips_directory:
+        started_from = "on this computer"
     if not instances:
-        print("No accessible running Slips instances.")
+        print(f"No accessible running Slips instances {started_from}.")
         return
-    print("Running Slips instances:")
-    print(f"{'PID':<9} {'MODE':<9} {'WEB PORT':<12} {'INPUT':<24} OUTPUT")
+    print(f"Running Slips instances {started_from}:")
+    header = (
+        f"{'PID':<9} {'MODE':<9} {'WEB PORT':<12} {'INPUT':<24} {'OUTPUT':<24}"
+    )
+    if show_slips_directory:
+        header += " DIRECTORY"
+    print(header.rstrip())
     for instance in instances:
         args = instance.arguments
         mode = "daemon" if is_daemon(args) else "normal"
@@ -387,7 +435,27 @@ def _print_running_slips_instances(instances: list[RunningInstance]) -> None:
         ports = (
             ",".join(map(str, _get_web_ports_of_instance(instance))) or NOT_SET
         )
-        print(f"{instance.pid:<9} {mode:<9} {ports:<12} {source:<24} {output}")
+        row = (
+            f"{instance.pid:<9} {mode:<9} {ports:<12} "
+            f"{source:<24} {output:<24}"
+        )
+        if show_slips_directory:
+            row += f" {_get_printable_slips_directory(instance)}"
+        print(row.rstrip())
+
+
+def _get_printable_slips_directory(instance: RunningInstance) -> str:
+    """
+    Parameters:
+        instance: A running Slips instance.
+
+    Returns:
+        The Slips directory the instance runs from, relative to the current
+        directory. "—" if it isn't known.
+    """
+    if instance.slips_directory is None:
+        return "—"
+    return os.path.relpath(instance.slips_directory, Path.cwd())
 
 
 def _signal_instance_to_stop(
@@ -398,7 +466,7 @@ def _signal_instance_to_stop(
 
     Parameters:
         instance: The instance to stop.
-        slips_script: Path of the slips.py in this Slips folder.
+        slips_script: Path of the slips.py in this Slips directory.
 
     Returns:
         The instance and its workers (the processes to wait for), and
@@ -507,7 +575,7 @@ def stop_instances(
 
     Parameters:
         instances: The instances to stop.
-        slips_script: Path of the slips.py in this Slips folder.
+        slips_script: Path of the slips.py in this Slips directory.
         timeout: Maximum seconds to wait for all instances and their
             workers together.
 
@@ -539,7 +607,7 @@ def _restart_instance(instance: RunningInstance, slips_script: Path) -> int:
 
     Parameters:
         instance: The daemon to restart.
-        slips_script: Path of the slips.py in this Slips folder.
+        slips_script: Path of the slips.py in this Slips directory.
 
     Returns:
         The exit code of the new launch, or 1 if reading the daemon,
@@ -625,9 +693,9 @@ def _restart_selected_daemon(
     """Restart the daemon that the user asked for.
 
     Parameters:
-        instances: The running instances from this Slips folder.
+        instances: The running instances from this Slips directory.
         target: The daemon's PID, or "auto" to pick the only running daemon.
-        slips_script: Path of the slips.py in this Slips folder.
+        slips_script: Path of the slips.py in this Slips directory.
 
     Returns:
         The exit code of the new launch, or 1 if there isn't exactly
@@ -641,7 +709,7 @@ def _restart_selected_daemon(
     ]
     if not daemons:
         print(
-            "No matching running Slips daemon from this Slips folder to restart."
+            "No matching running Slips daemon from this Slips directory to restart."
         )
         return 1
     if len(daemons) > 1:
@@ -656,10 +724,10 @@ def _stop_selected_instances(
     """Stop the instances that the user asked for.
 
     Parameters:
-        instances: The running instances from this Slips folder.
+        instances: The running instances from this Slips directory.
         target: An instance's PID, "all", or "auto" to pick the only
             running instance.
-        slips_script: Path of the slips.py in this Slips folder.
+        slips_script: Path of the slips.py in this Slips directory.
 
     Returns:
         0 if everything stopped. 1 if the target is unclear, not found,
@@ -682,7 +750,7 @@ def _stop_selected_instances(
     )
     if not selected:
         print(
-            f"PID {target} is not an accessible Slips instance from this Slips folder."
+            f"PID {target} is not an accessible Slips instance from this Slips directory."
         )
         return 1
     return stop_instances(selected, slips_script)
@@ -714,8 +782,15 @@ def handle_instance_command(arguments: list[str]) -> int | None:
 
     options = _validate_instance_command(arguments)
     slips_script = Path(__file__).resolve().parents[2] / "slips.py"
-    instances = list_instances(slips_script)
-    _print_running_slips_instances(instances)
+    # listing shows the instances of every Slips directory. stopping and
+    # restarting only ever touch the instances of this directory
+    if options.list_instances:
+        instances = list_instances(None)
+    else:
+        instances = list_instances(slips_script)
+    _print_running_slips_instances(
+        instances, show_slips_directory=options.list_instances
+    )
     if options.list_instances:
         return 0
 

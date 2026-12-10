@@ -56,15 +56,14 @@ def add_instance_arguments(parser: argparse.ArgumentParser) -> None:
     commands.add_argument(
         "--list-instances",
         action="store_true",
-        help="List running Slips instances from this Slips folder without "
-        "starting a run or connecting to Redis.",
+        help="List the running Slips instances of every Slips directory on this computer.",
     )
     commands.add_argument(
         "--stop",
         nargs="?",
         const="auto",
         metavar="PID|all",
-        help="Gracefully stop a Slips instance in any mode from this Slips folder. "
+        help="Gracefully stop a Slips instance in any mode from this Slips directory. "
         "Omit PID when only one is running, or use all to stop every instance.",
     )
     commands.add_argument(

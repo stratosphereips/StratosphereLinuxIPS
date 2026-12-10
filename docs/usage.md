@@ -168,15 +168,15 @@ What to expect:
 
 ### Find, stop and restart running instances
 
-Run these from the Slips folder, using the same Python environment you used to
+Run these from the Slips directory, using the same Python environment you used to
 start Slips:
 
 | Command | What it does |
 | --- | --- |
-| `./slips.py --list-instances` | Shows every running Slips instance started from this folder. |
+| `./slips.py --list-instances` | Shows every running Slips instance on this computer. |
 | `./slips.py --stop` | Stops Slips if only one instance is running. |
 | `./slips.py --stop 12345` | Stops the instance with PID `12345`. |
-| `./slips.py --stop all` | Stops every running instance from this folder. |
+| `./slips.py --stop all` | Stops every running instance from this directory. |
 | `./slips.py --restart` | Restarts the running daemon. |
 | `./slips.py --restart 12345` | Restarts the daemon with PID `12345`. |
 
@@ -188,7 +188,8 @@ start Slips:
 `--list-instances` shows each instance's PID, how it was started, web port, input and output folder.
 
 - Finds daemons, terminal runs, and runs started with `&` or `nohup`.
-- Skips Slips' internal workers and runs from other Slips folders.
+- Skips Slips' internal workers.
+- Lists the runs of every Slips directory on this computer. The **DIRECTORY** column shows the Slips directory of each run.
 - A `-` in **WEB PORT** means no web interface was found.
 - Read-only: starts nothing and touches no database.
 
@@ -961,9 +962,9 @@ or
 - ```-d``` or  ```--db``` Read an analysed file (rdb) from disk.
 - ```-D``` or  ```--daemon``` Run slips in daemon mode
 - ```-k``` or  ```--killall``` Kill all unused redis servers
-- `--list-instances` List accessible running Slips instances from this Slips folder.
-- `--stop [PID|all]` Stop the only running instance, a chosen PID, or all instances from this folder.
-- `--restart [PID]` Stop a running daemon and start it again with its original arguments.
+- `--list-instances` List the running Slips instances of every Slips directory on this computer.
+- `--stop [PID|all]` Stop the only running instance, a chosen PID, or all instances from this directory.
+- `--restart [PID]` Stop a running daemon and start it again with its original arguments and folder, using the Python that runs this command.
 - ```-m``` or  ```--multiinstance``` Run multiple instances of slips, don't overwrite the old one
 - ```-P``` or  ```--port``` The redis-server port to use
 - ```--keep-history``` Keep the previous live run's detections and web history in the same `-o` folder (starts fresh if there is none). Redis DB 0 is cleared.

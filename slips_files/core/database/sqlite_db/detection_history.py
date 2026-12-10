@@ -22,6 +22,12 @@ MAX_MAINTENANCE_PASS_DURATION_MS = 250
 SECONDS_PER_HOUR = 3600
 SECONDS_PER_DAY = 86400
 BYTES_PER_MB = 1024 * 1024
+# limits of 1 batch of evidence archived together
+MAX_EVIDENCE_PER_ARCHIVE_BATCH = 500
+MIN_FLOWS_PER_ARCHIVE_BATCH = 200
+FLOWS_PER_EVIDENCE_IN_ARCHIVE_BATCH = 8
+# how many unused pages of flows.sqlite 1 maintenance pass gives back
+PAGES_FREED_PER_VACUUM = 256
 
 
 class ArchivableTable(NamedTuple):
@@ -785,6 +791,176 @@ class DetectionHistory:
         )
         return True
 
+    def _archive_evidence_batch(
+        self,
+        archive_older_than: float,
+        batch_size: int,
+        now: float,
+        archive_filename: str,
+    ) -> int:
+        """
+        Moves several old evidence to the archive at once. Moving them 1 by
+        1 is too slow to bring flows.sqlite back under its size limit when a
+        lot of evidence is waiting.
+        Evidence with a lot of flows is left for the slower 1 by 1 path of
+        archive_next_batch(), which can stop in the middle of an evidence
+        and continue later.
+
+        Parameters:
+            archive_older_than: evidence with a time before this unix time
+                is archived.
+            batch_size: how much work 1 maintenance step may do. decides
+                how many evidence and flows are moved here.
+            now: current unix time, saved as the archive's update time.
+            archive_filename: the archive file to copy to.
+
+        Returns:
+            number of evidence moved. 0 if there are less than 2 evidence
+            to move, then the caller archives 1 evidence its usual way.
+        """
+        evidence_ids = self._get_ids_of_old_evidence_without_recent_alert(
+            archive_older_than, min(batch_size, MAX_EVIDENCE_PER_ARCHIVE_BATCH)
+        )
+        evidence_ids = self._drop_ids_over_the_flows_limit(
+            evidence_ids,
+            max(
+                MIN_FLOWS_PER_ARCHIVE_BATCH,
+                batch_size * FLOWS_PER_EVIDENCE_IN_ARCHIVE_BATCH,
+            ),
+        )
+        if len(evidence_ids) < 2:
+            return 0
+        self._copy_evidence_batch_to_archive(
+            evidence_ids, archive_filename, now
+        )
+        self._delete_archived_evidence_batch(evidence_ids, now)
+        return len(evidence_ids)
+
+    def _get_ids_of_old_evidence_without_recent_alert(
+        self, archive_older_than: float, max_evidence: int
+    ) -> list[str]:
+        """
+        Parameters:
+            archive_older_than: only evidence with a time before this unix
+                time is returned.
+            max_evidence: how many ids to return at most.
+
+        Returns:
+            ids of the oldest evidence, oldest first. evidence of an alert
+            that is newer than archive_older_than is skipped, or that alert
+            would lose its evidence.
+        """
+        return [
+            row[0]
+            for row in self.connection.execute(
+                "SELECT evidence_id FROM evidence INDEXED BY evidence_time_cover_idx "
+                "WHERE evidence_time<? AND NOT EXISTS "
+                "(SELECT 1 FROM alert_evidence ae JOIN alerts a ON a.alert_id=ae.alert_id "
+                "WHERE ae.evidence_id=evidence.evidence_id AND a.alert_time>=?) "
+                "ORDER BY evidence_time,evidence_id LIMIT ?",
+                (archive_older_than, archive_older_than, max_evidence),
+            )
+        ]
+
+    def _drop_ids_over_the_flows_limit(
+        self, evidence_ids: list[str], max_flows: int
+    ) -> list[str]:
+        """
+        Keeps 1 archive write small, so it doesn't hold the database for
+        long.
+
+        Parameters:
+            evidence_ids: ids of the evidence to archive, oldest first.
+            max_flows: how many flows all the returned evidence may have
+                together.
+
+        Returns:
+            the first ids of the list, up to the evidence that would take
+            the total number of flows over max_flows.
+        """
+        ids_within_limit = []
+        total_flows_count = 0
+        for evidence_id in evidence_ids:
+            flows_count = self.connection.execute(
+                "SELECT COUNT(*) FROM evidence_flows WHERE evidence_id=?",
+                (evidence_id,),
+            ).fetchone()[0]
+            if total_flows_count + flows_count > max_flows:
+                break
+            ids_within_limit.append(evidence_id)
+            total_flows_count += flows_count
+        return ids_within_limit
+
+    def _copy_evidence_batch_to_archive(
+        self, evidence_ids: list[str], archive_filename: str, now: float
+    ) -> None:
+        """
+        Copies the evidence, their reviews and the uids of their flows to
+        the archive in 1 commit. Nothing is deleted from flows.sqlite here.
+
+        Parameters:
+            evidence_ids: ids of the evidence to copy.
+            archive_filename: the archive file to copy to.
+            now: current unix time, saved as the archive's update time.
+        """
+        question_marks = ",".join("?" for _ in evidence_ids)
+        evidence_flows = self.connection.execute(
+            f"SELECT evidence_id,uid FROM evidence_flows WHERE evidence_id IN ({question_marks}) "
+            "ORDER BY evidence_id,uid",
+            evidence_ids,
+        ).fetchall()
+        with closing(self._open_archive_db(archive_filename)) as archive_db:
+            try:
+                for evidence_id in evidence_ids:
+                    self._copy_row_to_archive(
+                        archive_db, "evidence", "evidence_id", evidence_id
+                    )
+                    self._copy_row_to_archive(
+                        archive_db,
+                        "evidence_reviews",
+                        "evidence_id",
+                        evidence_id,
+                    )
+                archive_db.executemany(
+                    "INSERT OR IGNORE INTO evidence_flows(evidence_id,uid) VALUES (?,?)",
+                    evidence_flows,
+                )
+                archive_db.execute(
+                    "INSERT OR REPLACE INTO archive_metadata VALUES ('ready','1')"
+                )
+                archive_db.execute(
+                    "INSERT OR REPLACE INTO archive_metadata VALUES ('updated_at',?)",
+                    (str(now),),
+                )
+                archive_db.commit()
+            finally:
+                # does nothing after a commit. after an error it drops the
+                # half written copy
+                archive_db.rollback()
+
+    def _delete_archived_evidence_batch(
+        self, evidence_ids: list[str], now: float
+    ) -> None:
+        """
+        Deletes from flows.sqlite the evidence that were just copied to the
+        archive, and remembers their ids as archived.
+
+        Parameters:
+            evidence_ids: ids of the copied evidence.
+            now: current unix time, saved as the time they were archived.
+        """
+        connection = self.connection
+        connection.executemany(
+            "INSERT OR REPLACE INTO history_archived_ids VALUES (?,?,?)",
+            [("evidence", evidence_id, now) for evidence_id in evidence_ids],
+        )
+        for table in ("evidence", "evidence_reviews", "evidence_flows"):
+            connection.executemany(
+                f"DELETE FROM {table} WHERE evidence_id=?",
+                [(evidence_id,) for evidence_id in evidence_ids],
+            )
+        connection.commit()
+
     def _pick_archive_filename(
         self, now: float, max_archive_file_size_mb: int
     ) -> str:
@@ -905,6 +1081,12 @@ class DetectionHistory:
             ):
                 self.new_archive_filename = archive_filename
             self._set_checkpoint("archive_filename", archive_filename)
+            if table == "evidence":
+                archived_evidence_count = self._archive_evidence_batch(
+                    archive_older_than, batch_size, now, archive_filename
+                )
+                if archived_evidence_count:
+                    return archived_evidence_count
             connection.execute(
                 "INSERT INTO history_archive_queue(entity,record_id,filename) VALUES (?,?,?)",
                 (table, record_id, archive_filename),
@@ -1175,6 +1357,13 @@ class DetectionHistory:
                 > max_total_archives_size_mb * BYTES_PER_MB
             )
             last_write_time = archive_path.stat().st_mtime
+            # skip the archives we would keep anyway before opening them
+            is_new_enough_to_keep = (
+                not total_size_over_limit
+                and last_write_time >= oldest_allowed_write_time
+            )
+            if archive_path.name in archives_in_use or is_new_enough_to_keep:
+                continue
             try:
                 with sqlite3.connect(
                     f"file:{archive_path}?mode=ro", uri=True, timeout=0.1
@@ -1317,11 +1506,7 @@ class DetectionHistory:
                     int(policy.get("min_active_hours", 24)) * SECONDS_PER_HOUR,
                 )
             while time.monotonic() < pass_deadline:
-                status["phase"] = "summary"
-                steps_done_this_round = self.update_hourly_summaries_batch(
-                    batch_size
-                )
-                status["units"] += steps_done_this_round
+                steps_done_this_round = 0
                 if not status["disk_pressure"]:
                     for table in ARCHIVABLE_TABLES:
                         if time.monotonic() >= pass_deadline:
@@ -1336,8 +1521,30 @@ class DetectionHistory:
                         )
                         steps_done_this_round += archive_steps_done
                         status["units"] += archive_steps_done
+                # when flows.sqlite is over its size limit, archiving goes
+                # first. the hourly summaries wait until nothing is left
+                # to archive
+                is_archiving_more_urgent = bool(
+                    status["size_pressure"] and steps_done_this_round
+                )
+                if (
+                    time.monotonic() < pass_deadline
+                    and not is_archiving_more_urgent
+                ):
+                    status["phase"] = "summary"
+                    summary_steps_done = self.update_hourly_summaries_batch(
+                        batch_size
+                    )
+                    steps_done_this_round += summary_steps_done
+                    status["units"] += summary_steps_done
                 if not steps_done_this_round:
                     break
+            if status["units"] and status["size_pressure"]:
+                # give the pages freed by archiving back to the disk
+                status["phase"] = "vacuum"
+                self.connection.execute(
+                    f"PRAGMA incremental_vacuum({PAGES_FREED_PER_VACUUM})"
+                )
         except sqlite3.OperationalError as error:
             self._handle_maintenance_sqlite_error(error, status)
         finally:

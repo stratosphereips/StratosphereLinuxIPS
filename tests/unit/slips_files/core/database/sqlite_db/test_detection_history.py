@@ -413,6 +413,56 @@ def test_archive_size_rotation_and_cap(tmp_path: Path) -> None:
     db.close()
 
 
+def test_several_old_evidence_are_archived_together_with_their_flows_and_reviews(
+    tmp_path: Path,
+) -> None:
+    """One archiving step moves several old evidence to the archive, each
+    with the uids of its flows and its review, and nothing of them is left
+    in flows.sqlite. Moving them one by one is too slow when a lot of
+    evidence is waiting.
+
+    Parameters:
+        tmp_path: The output directory of this test.
+    """
+    factory = ModuleFactory()
+    db = SQLiteDB(factory.logger, str(tmp_path), 12345)
+    for evidence_id in ("first", "second", "third"):
+        db.execute(
+            "INSERT INTO evidence(evidence_id,evidence_time) VALUES (?,1)",
+            (evidence_id,),
+        )
+        db.execute(
+            "INSERT INTO evidence_flows VALUES (?,?)",
+            (evidence_id, f"uid-{evidence_id}"),
+        )
+    db.execute(
+        "INSERT INTO evidence_reviews VALUES ('second','true_positive','verified',1)"
+    )
+    history = DetectionHistory(db.conn, str(tmp_path))
+
+    archived_evidence_count = history.archive_next_batch("evidence", 100, 10, 2000)
+
+    assert archived_evidence_count == 3
+    assert count_active_detection_records(db.conn, "evidence") == 0
+    assert db.conn.execute("SELECT * FROM evidence_flows").fetchall() == []
+    assert db.conn.execute("SELECT * FROM evidence_reviews").fetchall() == []
+    with sqlite3.connect(next(history.archives_dir.glob("*.sqlite"))) as archive_db:
+        assert archive_db.execute(
+            "SELECT evidence_id FROM evidence ORDER BY evidence_id"
+        ).fetchall() == [("first",), ("second",), ("third",)]
+        assert archive_db.execute(
+            "SELECT evidence_id,uid FROM evidence_flows ORDER BY evidence_id"
+        ).fetchall() == [
+            ("first", "uid-first"),
+            ("second", "uid-second"),
+            ("third", "uid-third"),
+        ]
+        assert archive_db.execute(
+            "SELECT evidence_id,note FROM evidence_reviews"
+        ).fetchall() == [("second", "verified")]
+    db.close()
+
+
 def test_nullable_summary_keys_are_aggregated(tmp_path: Path) -> None:
     """Combine nullable legacy rows without converting nulls to empty strings.
 

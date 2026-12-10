@@ -35,7 +35,7 @@ class ServiceAnomalySettings:
     timezone: str = "UTC"
     training_hours: float = 168.0
     detect_new_services: bool = True
-    max_hosts_kept_in_memory: int = 1024
+    max_hosts_kept_in_memory: int = 2048
     max_new_service_evidence_per_host_per_hour: int = 10
     min_connections_before_checking: int = 30
     min_days_before_checking: int = 3
@@ -51,8 +51,8 @@ class ServiceAnomalySettings:
     keep_learning_from_known_clients: bool = True
     days_of_connection_hours_kept: int = 56
     days_before_forgetting_inactive: int = 90
-    max_services_kept_in_memory: int = 4096
-    max_clients_kept_in_memory: int = 4096
+    max_services_kept_in_memory: int = 8192
+    max_clients_kept_in_memory: int = 8192
     max_clients_kept_per_service: int = 64
     seconds_before_repeating_evidence: float = 3600.0
     max_evidence_per_service_per_hour: int = 10

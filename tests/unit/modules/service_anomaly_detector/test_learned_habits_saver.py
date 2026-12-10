@@ -112,6 +112,43 @@ def test_restart_keeps_learned_clients_and_alert_limits(
     assert restored.habit_tracker.check_connection(new, "service", "c")
 
 
+def test_restart_learns_local_service_missing_clients_again(
+    tmp_path: Path,
+) -> None:
+    """A local service that was saved with an incomplete client list is
+    dropped on restart, also from disk. The ports its computer answers on
+    are kept.
+
+    Parameters:
+        tmp_path: Temporary directory of the saved file.
+    """
+    module = ModuleFactory().create_service_anomaly_detector_obj(str(tmp_path))
+    module.handle_flow(
+        {"twid": "timewindow1", "flow": flow(uid="local-training")}
+    )
+    service_key = next(iter(module.habit_tracker.services))
+    module.habit_tracker.services[service_key].is_client_list_complete = False
+    path = tmp_path / "permanent" / module.name / "baseline.sqlite"
+    with closing(LearnedHabitsSaver(path, module.settings)) as saver:
+        saver.save(module.habit_tracker, module.new_service_finder)
+
+    restored = ModuleFactory().create_service_anomaly_detector_obj(
+        str(tmp_path)
+    )
+    with patch(
+        "modules.service_anomaly_detector.service_anomaly_detector.utils.drop_root_privs_permanently"
+    ):
+        restored.pre_main()
+    assert service_key not in restored.habit_tracker.services
+    assert service_key in restored.habit_tracker.forgotten_keys
+    assert any(
+        host.ports for host in restored.new_service_finder.hosts.values()
+    )
+    restored._save_learned_habits(force=True)
+    assert service_key not in restored.saver.load_services()
+    restored.shutdown_gracefully()
+
+
 def test_second_writer_is_rejected(tmp_path: Path) -> None:
     """Allow only one writer at a time for the saved file.
 

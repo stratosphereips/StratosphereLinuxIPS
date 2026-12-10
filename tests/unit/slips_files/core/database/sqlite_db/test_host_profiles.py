@@ -13,6 +13,47 @@ from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
 from tests.module_factory import ModuleFactory
 
 
+@pytest.mark.parametrize("arp_operation, is_asked_for_ip_seen", [
+    ("request", False), ("reply", True),
+])
+def test_arp_request_does_not_mark_the_ip_it_asks_for_as_seen(
+    tmp_path: Path, arp_operation: str, is_asked_for_ip_seen: bool
+) -> None:
+    """An ARP request proves that its sender is there, not the IP it asks
+    for. So only an ARP reply marks the destination IP as seen, and for a
+    request we only save who asked for that IP.
+
+    Parameters:
+        tmp_path: Where the hosts database of this test is created.
+        arp_operation: The operation of the ARP flow.
+        is_asked_for_ip_seen: True when the destination IP of the flow
+            should be marked as seen.
+    """
+    _module_factory = ModuleFactory()
+    hosts_db_path = tmp_path / "hosts.sqlite"
+    network = {"local_network": "192.168.1.0/24",
+               "gateway_mac": "aa:bb:cc:dd:ee:01"}
+    store = _module_factory.create_host_profile_store_obj(
+        hosts_db_path, "run", lambda _: network, ["en0"]
+    )
+    sender_ip = "192.168.1.20"
+    asked_for_ip = "192.168.1.248"
+    store.save_host_identity_from_flow(SimpleNamespace(type_="arp", operation=arp_operation,
+        interface="en0", starttime=100, saddr=sender_ip,
+        daddr=asked_for_ip, src_hw="02:00:00:00:00:20",
+        dst_hw="02:00:00:00:00:48" if arp_operation == "reply" else
+        "00:00:00:00:00:00"))
+    last_seen_times = store.get_last_observation_times(["gateway:aa:bb:cc:dd:ee:01"])
+    assert last_seen_times[sender_ip] == 100
+    assert (asked_for_ip in last_seen_times) is is_asked_for_ip_seen
+    facts_of_asked_for_ip = store.get_host_profiles(asked_for_ip)[0]["facts"]
+    assert any(
+        fact["kind"] == "arp_requested_by"
+        and fact["value"] == sender_ip
+        for fact in facts_of_asked_for_ip
+    ) is (arp_operation == "request")
+
+
 @pytest.mark.parametrize("delayed", [False, True])
 def test_poll_gap_keeps_hotspot_hosts_on_the_hotspot(
     tmp_path: Path, delayed: bool
