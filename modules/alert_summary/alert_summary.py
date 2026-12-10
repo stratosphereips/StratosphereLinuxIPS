@@ -168,12 +168,9 @@ class AlertSummary(IModule):
         """
         Keep summarizing the queued and in-flight alerts during shutdown.
 
-        The process manager stops this module only after the evidence
-        handler (see shutdown_interactive()), so no more alerts can arrive
-        at this point and waiting for the ones already received cannot
-        deadlock. The default should_stop() only looks at new channel
-        messages, so it would stop while an LLM reply is still pending,
-        which with local LLMs can take minutes.
+        The default should_stop() only looks at new channel messages, so it
+        would stop while an LLM reply is still pending, which with local
+        LLMs can take minutes.
 
         The wait ends as soon as llm_proxy is gone, because then no reply can
         arrive; shutdown_gracefully() reports the remaining alerts as

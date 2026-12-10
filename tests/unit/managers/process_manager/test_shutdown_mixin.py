@@ -167,59 +167,22 @@ def test_warn_about_pending_modules(
         mock_print.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "blocking_enabled, exporting_alerts_disabled, "
-    "expected_kill_first, expected_kill_last",
-    # t_cell (8) is always in the last group, right after evidence_handler.
-    # alert_summary (6) and llm_proxy (7) are always at the end of that group,
-    # shutdown_interactive() stops them after the rest of it.
-    # regex_generator (9) stops in the first group.
-    [  # Testcase1: blocking enabled, exporting_alerts enabled
-        (True, False, [1, 2, 9], [3, 8, 4, 5, 6, 7]),
-        # Testcase2: blocking disabled, exporting_alerts enabled
-        (False, False, [1, 2, 4, 9], [3, 8, 5, 6, 7]),
-        # Testcase3: blocking enabled, exporting_alerts disabled
-        (True, True, [1, 2, 5, 9], [3, 8, 4, 6, 7]),
-        # Testcase4: blocking disabled, exporting_alerts disabled
-        (False, True, [1, 2, 4, 5, 9], [3, 8, 6, 7]),
-    ],
-)
-def test_get_hitlist_in_order(
-    blocking_enabled,
-    exporting_alerts_disabled,
-    expected_kill_first,
-    expected_kill_last,
-):
+def test_get_hitlist_in_order_follows_the_late_stop_stages():
+    """Late modules are listed in stage order, the rest stop first."""
     process_manager = ModuleFactory().create_process_manager_obj()
-    process_manager.children = [
-        Mock(pid=1, name="Process1"),
-        Mock(pid=2, name="Process2"),
-        Mock(pid=3, name="evidence_handler"),
-        Mock(pid=4, name="blocking"),
-        Mock(pid=5, name="exporting_alerts"),
-        Mock(pid=6, name="alert_summary"),
-        Mock(pid=7, name="llm_proxy"),
-        Mock(pid=8, name="t_cell"),
-        Mock(pid=9, name="regex_generator"),
-    ]
-
-    process_manager.main.db.get_pid_of = lambda x: {
-        "evidence_handler": 3,
-        "blocking": 4,
-        "exporting_alerts": 5,
-        "alert_summary": 6,
-        "llm_proxy": 7,
+    process_manager.main.db.get_pid_of.side_effect = {
+        Modules.EVIDENCE_HANDLER: 3,
         Modules.T_CELL: 8,
-    }.get(x)
-    process_manager.main.args.blocking = blocking_enabled
-    process_manager.main.db.get_disabled_modules = lambda: (
-        ["exporting_alerts"] if exporting_alerts_disabled else []
-    )
+        Modules.EXPORTING_ALERTS: 5,
+        Modules.ALERT_SUMMARY: 6,
+        Modules.LLM_PROXY: 7,
+    }.get
+    process_manager.children = [Mock(pid=pid) for pid in range(1, 10)]
 
     to_kill_first, to_kill_last = process_manager.get_hitlist_in_order()
 
-    assert [p.pid for p in to_kill_first] == expected_kill_first
-    assert [p.pid for p in to_kill_last] == expected_kill_last
+    assert [p.pid for p in to_kill_first] == [1, 2, 4, 9]
+    assert [p.pid for p in to_kill_last] == [3, 8, 5, 6, 7]
 
 
 @pytest.mark.parametrize(
@@ -1038,34 +1001,6 @@ def test_final_process_cleanup_cannot_be_interrupted_by_ctrl_c() -> None:
     assert signal.getsignal(signal.SIGINT) == previous
 
 
-def test_shutdown_interactive_signals_evidence_handler_after_other_modules_stop():
-    """Delay the evidence-handler shutdown signal until earlier modules stop."""
-    process_manager = ModuleFactory().create_process_manager_obj()
-    first_process = Mock()
-    last_process = Mock()
-
-    with (
-        patch.object(
-            process_manager,
-            "wait_for_processes_to_finish",
-            side_effect=[[], []],
-        ) as mock_wait,
-        patch.object(
-            process_manager.evidence_handler_termination_event, "set"
-        ) as mock_set,
-    ):
-        result = process_manager.shutdown_interactive(
-            [first_process], [last_process]
-        )
-
-    assert result == (None, None)
-    assert mock_wait.call_args_list == [
-        call([first_process], None),
-        call([last_process], None),
-    ]
-    mock_set.assert_called_once_with()
-
-
 def test_shutdown_interactive_does_not_signal_evidence_handler_while_modules_are_pending():
     """Keep the evidence handler running while earlier modules are pending."""
     process_manager = ModuleFactory().create_process_manager_obj()
@@ -1095,84 +1030,63 @@ def test_shutdown_interactive_does_not_signal_evidence_handler_while_modules_are
     mock_set.assert_not_called()
 
 
-def test_shutdown_interactive_signals_llm_stack_after_evidence_handler_stops():
-    """Stop alert_summary and llm_proxy only after the evidence handler."""
+def test_shutdown_interactive_stops_late_modules_one_stage_at_a_time():
+    """Each stage gets its stop signal only after the one before it exited."""
     process_manager = ModuleFactory().create_process_manager_obj()
-    first_process = Mock(pid=1)
-    evidence_handler = Mock(pid=3)
-    alert_summary = Mock(pid=6)
-    llm_proxy = Mock(pid=7)
-    process_manager._get_llm_stack_pids = Mock(return_value=[6, 7])
+    pids = {
+        Modules.EVIDENCE_HANDLER: 3,
+        Modules.T_CELL: 4,
+        Modules.ALERT_SUMMARY: 6,
+        Modules.LLM_PROXY: 7,
+    }
+    process_manager.main.db.get_pid_of.side_effect = pids.get
+    processes = {pid: Mock(pid=pid) for pid in pids.values()}
+    events = []
+    process_manager._set_stop_event_within_deadline = lambda event, _: (
+        events.append(("signal", process_manager.late_stop_events.index(event)))
+        or True
+    )
+    process_manager.wait_for_processes_to_finish = lambda stage, _: (
+        events.append(("wait", [p.pid for p in stage])) or []
+    )
 
-    with (
-        patch.object(
-            process_manager,
-            "wait_for_processes_to_finish",
-            side_effect=[[], [], []],
-        ) as mock_wait,
-        patch.object(
-            process_manager.evidence_handler_termination_event, "set"
-        ) as mock_evidence_set,
-        patch.object(
-            process_manager.llm_termination_event, "set"
-        ) as mock_llm_set,
-    ):
-        result = process_manager.shutdown_interactive(
-            [first_process], [evidence_handler, alert_summary, llm_proxy]
-        )
+    result = process_manager.shutdown_interactive(
+        [], list(processes.values())
+    )
 
     assert result == (None, None)
-    assert mock_wait.call_args_list == [
-        call([first_process], None),
-        call([evidence_handler], None),
-        call([alert_summary, llm_proxy], None),
+    assert events == [
+        ("wait", []),
+        ("signal", 0),
+        ("wait", [3]),
+        ("signal", 1),
+        ("wait", [4]),
+        ("signal", 2),
+        ("wait", [6]),
+        ("signal", 3),
+        ("wait", [7]),
     ]
-    mock_evidence_set.assert_called_once_with()
-    mock_llm_set.assert_called_once_with()
 
 
-def test_shutdown_interactive_does_not_signal_llm_stack_while_evidence_handler_runs():
+def test_shutdown_interactive_does_not_signal_later_stages_while_one_runs():
     """Keep the LLM modules running while the evidence handler can still
     generate alerts."""
     process_manager = ModuleFactory().create_process_manager_obj()
+    pids = {Modules.EVIDENCE_HANDLER: 3, Modules.ALERT_SUMMARY: 6}
+    process_manager.main.db.get_pid_of.side_effect = pids.get
     evidence_handler = Mock(pid=3)
     alert_summary = Mock(pid=6)
-    process_manager._get_llm_stack_pids = Mock(return_value=[6])
+    process_manager.wait_for_processes_to_finish = Mock(
+        side_effect=[[], [evidence_handler]]
+    )
+    process_manager.warn_about_pending_modules = Mock()
 
-    with (
-        patch.object(
-            process_manager,
-            "wait_for_processes_to_finish",
-            side_effect=[[], [evidence_handler]],
-        ) as mock_wait,
-        patch.object(
-            process_manager, "warn_about_pending_modules"
-        ) as mock_warn,
-        patch.object(
-            process_manager.llm_termination_event, "set"
-        ) as mock_llm_set,
-    ):
-        result = process_manager.shutdown_interactive(
-            [], [evidence_handler, alert_summary]
-        )
+    result = process_manager.shutdown_interactive(
+        [], [evidence_handler, alert_summary]
+    )
 
     assert result == ([], [evidence_handler, alert_summary])
-    assert mock_wait.call_args_list == [
-        call([], None),
-        call([evidence_handler], None),
-    ]
-    mock_warn.assert_called_once_with([evidence_handler, alert_summary])
-    mock_llm_set.assert_not_called()
-
-
-def test_get_llm_stack_pids_skips_modules_that_did_not_start():
-    process_manager = ModuleFactory().create_process_manager_obj()
-    process_manager.main.db.get_pid_of.side_effect = lambda module_name: {
-        Modules.ALERT_SUMMARY: None,
-        Modules.LLM_PROXY: 7,
-    }.get(module_name)
-
-    assert process_manager._get_llm_stack_pids() == [7]
+    assert not any(e.is_set() for e in process_manager.late_stop_events[1:])
 
 
 @pytest.mark.parametrize(

@@ -7,7 +7,6 @@ import time
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
-from modules.supported_module_names import Modules
 
 from modules.regex_generator.match_strength import (
     compute_match_strength,
@@ -257,37 +256,6 @@ class TCell(IModule):
         self._init_trace_file()
         self._log_detail("T Cell module ready.")
         return False
-
-    def _is_evidence_handler_running(self) -> bool:
-        """
-        Returns:
-            True while the evidence handler process is still alive.
-        """
-        pid = self.db.get_pid_of(Modules.EVIDENCE_HANDLER)
-        if not isinstance(pid, int) or pid <= 0:
-            return False
-        try:
-            # signal 0 only checks that the process exists
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-        return True
-
-    def should_stop(self) -> bool:
-        """
-        The evidence handler stops after most modules, and may still publish
-        evidence while slips is stopping, so keep reading until it's gone.
-
-        Returns:
-            True when slips is stopping and there's no more evidence to read.
-        """
-        if not self.termination_event.is_set():
-            return False
-        if self._is_evidence_handler_running():
-            return False
-        return super().should_stop()
 
     def main(self):
         if msg := self.get_msg("evidence_added"):
