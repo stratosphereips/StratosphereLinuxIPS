@@ -1661,26 +1661,6 @@ class ConfigParser(object):
         )
         return str(value).strip().lower() in ("true", "1", "yes", "on")
 
-    def is_evidence_explanation_enabled(self) -> bool:
-        """
-        Returns:
-            True if you can ask for an explanation of one evidence.
-        """
-        value = self.read_configuration(
-            "alert_summary", "explain_evidence", True
-        )
-        return str(value).strip().lower() in ("true", "1", "yes", "on")
-
-    def is_evidence_group_explanation_enabled(self) -> bool:
-        """
-        Returns:
-            True if you can ask for an explanation of a group of evidence.
-        """
-        value = self.read_configuration(
-            "alert_summary", "explain_evidence_groups", True
-        )
-        return str(value).strip().lower() in ("true", "1", "yes", "on")
-
     def alert_summary_allowed_backends(self) -> list:
         value = self.read_configuration(
             "alert_summary", "allowed_backends", []
@@ -1690,6 +1670,23 @@ class ConfigParser(object):
         return [
             str(backend).strip() for backend in value if str(backend).strip()
         ]
+
+    def alert_summary_prompt_style(self) -> str:
+        """Select the prompt format used for generated alert summaries.
+
+        Returns:
+            Configured format, falling back to the standard alert prompt.
+        """
+        value = (
+            str(
+                self.read_configuration(
+                    "alert_summary", "prompt_style", "standard"
+                )
+            )
+            .strip()
+            .lower()
+        )
+        return value if value in {"standard", "slips_incident"} else "standard"
 
     def alert_summary_llm_temperature(self) -> float:
         value = self.read_configuration(

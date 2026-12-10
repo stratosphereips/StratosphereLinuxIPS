@@ -324,6 +324,12 @@ llm_proxy:
 
   # Each backend is a named connection that other modules select by alias through the request field backend.
   backends:
+    slips_summary_q4:
+      provider: llama_cpp
+      model: slips-summary-q4
+      base_url: http://127.0.0.1:8080/v1
+      timeout: 300
+
     slips-goldilock:
       # slips-goldilock is the fine-tunned model in Slips for general summary and detection.
       # It is fast enough and good enough
@@ -357,7 +363,7 @@ llm_proxy:
 
 
     local_qwen:
-      # Supported providers: ollama, openai, anthropic
+      # Supported providers: ollama, llama_cpp, openai, anthropic
       provider: ollama
       # Default model for this backend alias. Caller modules may override the
       # model in an individual request while still using this connection.
@@ -390,13 +396,8 @@ alert_summary:
   # Enable the analyst-facing alert summary module.
   enabled: false
 
-  # What the LLM explains:
   # explain_alerts: summarize every new alert automatically.
-  # explain_evidence: let you ask about one evidence in the web interface.
-  # explain_evidence_groups: same, for a group of evidence.
   explain_alerts: true
-  explain_evidence: true
-  explain_evidence_groups: true
 
   # Write operational logs for this module to:
   # <output-dir>/llm_proxy-summary/alert_summary.log
@@ -409,15 +410,15 @@ alert_summary:
 
   # Preferred LLM backend aliases for alert summaries. If empty, the module
   # falls back to the runtime-ready LLM default backend.
-  #allowed_backends: [local_qwen]
-  allowed_backends: [slips-goldilock]
+  allowed_backends: [slips_summary_q4]
+  prompt_style: slips_incident
 
   # Keep the sampling conservative because this module writes one analyst
   # summary paragraph per alert.
-  llm_temperature: 0.2
+  llm_temperature: 0
 
   # Token budget for the final analyst summary paragraph.
-  llm_max_tokens: 220
+  llm_max_tokens: 1024
 
   # Hard timeout in seconds for one in-flight shared-LLM request.
   # Large alerts may require several internal reduction requests before the

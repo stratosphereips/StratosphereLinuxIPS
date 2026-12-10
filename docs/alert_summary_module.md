@@ -49,8 +49,6 @@ Example section in `config/slips.yaml`:
 alert_summary:
   enabled: false
   explain_alerts: true
-  explain_evidence: true
-  explain_evidence_groups: true
   log_verbosity: 2
   allowed_backends: []
   llm_temperature: 0.2
@@ -62,10 +60,9 @@ Configuration reference:
 
 - `enabled`: enables or disables the module.
 - `explain_alerts`: summarize every new alert automatically.
-- `explain_evidence`: let you ask for an explanation of one evidence in the
-  web interface.
-- `explain_evidence_groups`: same, for a group of evidence. At most 20 of its
-  records are sent to the LLM.
+- When `enabled` is `true`, you can ask for an explanation of one evidence or
+  a group of evidence in the web interface. At most 20 records of a group are
+  sent to the LLM.
 - Explanations also need the `llm_proxy` module enabled with a ready backend.
 - `log_verbosity`: controls how much operational detail is written to
   `<output-dir>/llm-summary/alert_summary.log`. Use `0` for an empty file,

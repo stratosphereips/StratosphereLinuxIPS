@@ -3479,9 +3479,8 @@ function explanationCard(kind, requestData) {
     message.textContent = "Checking the LLM service…";
     try {
       const options = await fetch("/api/explanations/status", { cache: "no-store" }).then((response) => response.json());
-      const enabled = kind === "group" ? options.explain_evidence_groups : options.explain_evidence;
-      if (!enabled || !options.ready) throw new Error(enabled
-        ? "The LLM backend is not ready." : "This explanation type is disabled in the run configuration.");
+      if (!options.enabled) throw new Error("Alert summaries are disabled in the run configuration.");
+      if (!options.ready) throw new Error("The LLM backend is not ready.");
       const response = await fetch("/api/explanations", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ kind, ...requestData() }),
