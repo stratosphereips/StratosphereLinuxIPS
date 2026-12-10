@@ -1940,7 +1940,7 @@ def test_primary_tables_render_real_slips_score_column(tab: str) -> None:
             in app_source
         )
         assert "(row) => slipsScore(row)" in section
-        assert "openHost(preferredHostIp(row), row)" in section
+        assert "openHost(getPreferredHostIp(row), row)" in section
         host_workspace = app_source.split("async function openHost", 1)[
             1
         ].split("async function refreshHostWorkspace", 1)[0]
@@ -8466,12 +8466,12 @@ def test_host_workspace_range_is_used_for_evidence_and_reset() -> None:
     host_binding = app_source.split('bindRange("host", "hostFlows"', 1)[
         1
     ].split("bindTableSort", 1)[0]
-    evidence_query = app_source.split("function hostEvidenceQuery()", 1)[
+    evidence_query = app_source.split("function buildHostEvidenceQuery()", 1)[
         1
     ].split("\n}\n", 1)[0]
 
     assert "const params = buildHostRangeParams();" in evidence_query
-    assert "const params = hostEvidenceQuery();" in evidence_loader
+    assert "const params = buildHostEvidenceQuery();" in evidence_loader
     assert 'range: "all"' not in evidence_loader
     assert 'resetPage("host-evidence");' in host_binding
 

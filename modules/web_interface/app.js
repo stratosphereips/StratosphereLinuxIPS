@@ -27,14 +27,13 @@ const state = {
   configurationSort: { key: null, order: "asc" },
   host: null,
   hostHistory: [],
-  hostFiltersInitialized: false,
+  hostOpenedInRun: false,
   hostOpenGeneration: 0,
   hostActivity: "alerts",
   hostActivityPreferred: false,
   hostActivityGroups: { alerts: "", evidence: "", flows: "" },
   hostActivityThreats: { alerts: "", evidence: "", flows: "" },
-  hostEvidence: { origin: "", types: [], selectedType: null, next: null,
-    total: 0, matching: 0, signature: "", loadedAt: 0 },
+  hostEvidence: buildEmptyHostEvidenceState(),
   alertsWorkspace: {
     severity: "", grouping: "host", host: null, alert: null, items: [], next: null,
     total: 0, listGeneration: 0, detailGeneration: 0,
@@ -373,6 +372,15 @@ function saveViewPreferences() {
   }
 }
 
+/** Returns a value saved in localStorage if it is one of the choices the page offers.
+ * @param {*} savedChoice The value read from localStorage, it can be anything.
+ * @param {string[]} allowedChoices The values the filter accepts.
+ * @returns {string} The saved value, or "" (filter off) when it is not an allowed one.
+ */
+function getAllowedSavedChoice(savedChoice, allowedChoices) {
+  return allowedChoices.includes(savedChoice) ? savedChoice : "";
+}
+
 /** Load the saved view settings from localStorage and apply them to the page.
  * The shared key has the latest filters used in this browser, the key of a run has the view saved for that run.
  * @param {string} key localStorage key, the shared one or the one of a run.
@@ -426,14 +434,13 @@ function restoreViewPreferences(key = VIEW_PREFERENCES_KEY) {
   state.alertsWorkspace.itemOrder = saved.alertItemOrder === "asc" ? "asc" : "desc";
   ["alerts-host-sort", "alerts-item-sort"].forEach((id) => { if (!byId(id).value) byId(id).value = "time"; });
   state.evidenceWorkspace.typeFilter = String(saved.evidenceType || "");
-  state.evidenceWorkspace.recordGrouping = ["type", "threat", "module", "handling"].includes(saved.evidenceRecordGrouping)
-    ? saved.evidenceRecordGrouping : "";
+  state.evidenceWorkspace.recordGrouping = getAllowedSavedChoice(
+    saved.evidenceRecordGrouping, ["type", "threat", "module", "handling"]);
   state.evidenceWorkspace.recordSearch = String(saved.evidenceRecordSearch || "");
-  state.evidenceWorkspace.recordOrigin = ["local", "p2p"].includes(saved.evidenceRecordOrigin)
-    ? saved.evidenceRecordOrigin : "";
-  state.evidenceWorkspace.recordThreat = ["critical", "high", "medium", "low", "info",
-    "critical_or_more", "high_or_more", "medium_or_more", "low_or_more", "info_or_more"].includes(saved.evidenceRecordThreat)
-    ? saved.evidenceRecordThreat : "";
+  state.evidenceWorkspace.recordOrigin = getAllowedSavedChoice(saved.evidenceRecordOrigin, ["local", "p2p"]);
+  state.evidenceWorkspace.recordThreat = getAllowedSavedChoice(saved.evidenceRecordThreat, [
+    "critical", "high", "medium", "low", "info",
+    "critical_or_more", "high_or_more", "medium_or_more", "low_or_more", "info_or_more"]);
   if (typeof saved.networkSelection === "string") state.networkSelection = saved.networkSelection;
   if (typeof saved.interfaceSelection === "string") state.interfaceSelection = saved.interfaceSelection;
   if (["time", "type", "threat", "score", "confidence", "flows", "alert", "description"].includes(saved.evidenceRecordSort)) {
@@ -485,6 +492,7 @@ function restoreViewPreferences(key = VIEW_PREFERENCES_KEY) {
   });
 }
 
+// read the old network filter key first, the saved view settings replace it when they have the filter.
 try {
   state.networkOnly = window.localStorage.getItem("slips-network-only") !== "0";
 } catch (_) {
@@ -721,10 +729,11 @@ function rememberHostRecord(record) {
   else if (record.hostname) rememberHostName(record.ip, record.hostname, record.hostname_source || "Hostname");
   else if (record.dns_name) rememberHostName(record.ip, record.dns_name, record.dns_name_source || "DNS");
   else if (record.mac_vendor) rememberHostName(record.ip, `${record.mac_vendor} device`, "MAC vendor");
-  const preferredIp = preferredHostIp(record);
+  // the page shows a device with its IPv4 address, so that address gets the same name.
+  const preferredIp = getPreferredHostIp(record);
   if (preferredIp !== record.ip) {
-    const identity = state.hostNames.get(record.ip);
-    if (identity?.name) rememberHostName(preferredIp, identity.name, identity.source);
+    const recordIpName = state.hostNames.get(record.ip);
+    if (recordIpName?.name) rememberHostName(preferredIp, recordIpName.name, recordIpName.source);
   }
 }
 
@@ -793,15 +802,23 @@ function buildHostIdentityNode(ip) {
   return element;
 }
 
-/** Use an IPv4 address as the representative of a grouped host when present.
- * @param {object} row Host or device record with known addresses.
- * @returns {string} Preferred profile address.
+/** Returns true if the given address is written as an IPv4 address (it has dots and no colons).
+ * @param {*} address One of the addresses of a device, normally a string.
+ * @returns {boolean} False for IPv6 addresses and for values that are not strings.
  */
-function preferredHostIp(row) {
+function isIpv4Address(address) {
+  return typeof address === "string" && address.includes(".") && !address.includes(":");
+}
+
+/** Get the IP that the page shows and opens for a host.
+ * When hosts are grouped by device and the record has an IPv6 address, an IPv4 address of the same device is used if it has one.
+ * @param {object} row Host or device record, with its ip and optionally the device_ips of its device.
+ * @returns {string} The IP to show, "" when the record has no IP.
+ */
+function getPreferredHostIp(row) {
   const ip = String(row?.ip || "");
   if (!state.deviceView || (ip && !ip.includes(":"))) return ip;
-  return row?.device_ips?.find((address) => typeof address === "string"
-    && address.includes(".") && !address.includes(":")) || ip;
+  return row?.device_ips?.find(isIpv4Address) || ip;
 }
 
 /** Build a host label that also lists the other IPs of the same device (same MAC). */
@@ -1387,12 +1404,14 @@ function applyRunIdentity(identity) {
   if (!identity || !identity.output_dir || !identity.server_pid) return;
   const token = `${identity.output_dir}:${identity.server_pid}`;
   if (state.runIdentity && state.runIdentity !== token) {
+    // save the filters in use now, the new run starts with them (they are restored below).
     saveViewPreferences();
     closeEvidenceDetail(false, true);
     closeDrawer();
     closeHost();
     resetHostActivityFilters();
-    state.hostFiltersInitialized = false;
+    // the first host opened in the new run starts without host filters.
+    state.hostOpenedInRun = false;
     Object.keys(state.pages).forEach((name) => resetPage(name));
     Object.assign(state.evidenceWorkspace, {
       group: null, record: null, records: [], next: null, total: 0,
@@ -1446,7 +1465,7 @@ function applyRunIdentity(identity) {
     state.viewPreferencesKey = preferencesKey;
     restoreViewPreferences();
     restoreViewPreferences(preferencesKey);
-    if (!state.hostFiltersInitialized) resetHostActivityFilters();
+    if (!state.hostOpenedInRun) resetHostActivityFilters();
   }
   state.runIdentity = token;
 }
@@ -1908,12 +1927,14 @@ function renderLineChart(id, points, series, formatValue = formatChartValue, min
     const seriesPoints = points.filter((point) => hasValue(point, item.key));
     if (!seriesPoints.length) continue;
     const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    const gapLimit = numeric(item.maxGapSeconds);
+    const maxGapSeconds = numeric(item.maxGapSeconds);
     const d = seriesPoints.map((point, index) => {
       const x = left + ((numeric(point.ts) - minimumTime) / span) * plotWidth;
       const y = height - bottom - ((numeric(point[item.key]) - minimumValue) / valueSpan) * plotHeight;
-      const gap = index ? numeric(point.ts) - numeric(seriesPoints[index - 1].ts) : 0;
-      return `${index && (!gapLimit || gap <= gapLimit) ? "L" : "M"}${x.toFixed(2)} ${y.toFixed(2)}`;
+      const secondsSincePreviousPoint = index ? numeric(point.ts) - numeric(seriesPoints[index - 1].ts) : 0;
+      // "L" draws a line from the previous sample, "M" starts a new piece of the line after a long gap.
+      const joinsPreviousPoint = index && (!maxGapSeconds || secondsSincePreviousPoint <= maxGapSeconds);
+      return `${joinsPreviousPoint ? "L" : "M"}${x.toFixed(2)} ${y.toFixed(2)}`;
     }).join(" ");
     path.setAttribute("d", d);
     path.setAttribute("class", `chart-line ${item.className || ""}`);
@@ -2679,6 +2700,54 @@ function renderModules(modules) {
   applySortIndicators("modules");
 }
 
+/** Returns true if at least one loaded performance sample has a number for the given key.
+ * @param {string} key Name of the value in a sample, for example "run_redis_memory".
+ * @returns {boolean} False when no sample has it, for example when that Redis server was not measured.
+ */
+function hasMetricSamples(key) {
+  return state.metrics.some((point) => point[key] !== null
+    && point[key] !== undefined && Number.isFinite(Number(point[key])));
+}
+
+/** Get the labels of the Redis lines of the performance charts.
+ * @param {object} metricsResponse Reply of /api/metrics, with redis_shared, redis_run_port and redis_cache_port.
+ * @returns {{shared: boolean, run: string, cache: string}} shared is true when the run and the cache
+ * use the same Redis server; the run label then names both.
+ */
+function getRedisChartLabels(metricsResponse) {
+  const shared = Boolean(metricsResponse.redis_shared);
+  let runLabel = `Run Redis :${metricsResponse.redis_run_port}`;
+  if (shared) runLabel = `Run + cache Redis :${metricsResponse.redis_run_port}`;
+  return { shared, run: runLabel, cache: `Cache Redis :${metricsResponse.redis_cache_port}` };
+}
+
+/** Show the Redis servers in the legend above the performance charts. A server without samples stays hidden.
+ * @param {{shared: boolean, run: string, cache: string}} redisLabels Labels from getRedisChartLabels().
+ */
+function renderRedisChartLegend(redisLabels) {
+  const runLegend = byId("redis-run-legend");
+  const cacheLegend = byId("redis-cache-legend");
+  runLegend.hidden = !hasMetricSamples("run_redis_memory");
+  runLegend.textContent = redisLabels.run;
+  cacheLegend.hidden = redisLabels.shared || !hasMetricSamples("cache_redis_memory");
+  cacheLegend.textContent = redisLabels.cache;
+}
+
+/** Build the Redis lines of the CPU chart and of the memory chart.
+ * The cache Redis gets its own line only when it is another server than the Redis of the run.
+ * @param {{shared: boolean, run: string, cache: string}} redisLabels Labels from getRedisChartLabels().
+ * @returns {{cpu: object[], memory: object[]}} Lines to add to the series of each chart.
+ */
+function buildRedisChartSeries(redisLabels) {
+  const cpu = [{ key: "run_redis_cpu", className: "redis-run-line", label: redisLabels.run }];
+  const memory = [{ key: "run_redis_memory", className: "redis-run-line", label: redisLabels.run }];
+  if (!redisLabels.shared) {
+    cpu.push({ key: "cache_redis_cpu", className: "redis-cache-line", label: redisLabels.cache });
+    memory.push({ key: "cache_redis_memory", className: "redis-cache-line", label: redisLabels.cache });
+  }
+  return { cpu, memory };
+}
+
 async function loadMetrics() {
   const range = byId("metrics-range").value;
   const payload = await api("metrics", `/api/metrics?range=${range}&max_points=1200`);
@@ -2686,33 +2755,17 @@ async function loadMetrics() {
   state.metrics = payload.items;
   byId("throughput-range").textContent = byId("metrics-range").selectedOptions[0].textContent;
   byId("throughput-range").title = "Time range follows Slips performance";
-  const sharedRedis = Boolean(payload.redis_shared);
-  const runRedisLabel = sharedRedis
-    ? `Run + cache Redis :${payload.redis_run_port}`
-    : `Run Redis :${payload.redis_run_port}`;
-  const cacheRedisLabel = `Cache Redis :${payload.redis_cache_port}`;
-  const hasRedisSamples = (key) => state.metrics.some((point) => point[key] !== null
-    && point[key] !== undefined && Number.isFinite(Number(point[key])));
-  const runLegend = byId("redis-run-legend");
-  const cacheLegend = byId("redis-cache-legend");
-  runLegend.hidden = !hasRedisSamples("run_redis_memory");
-  runLegend.textContent = runRedisLabel;
-  cacheLegend.hidden = sharedRedis || !hasRedisSamples("cache_redis_memory");
-  cacheLegend.textContent = cacheRedisLabel;
-  const redisCpuSeries = [{ key: "run_redis_cpu", className: "redis-run-line", label: runRedisLabel }];
-  const redisMemorySeries = [{ key: "run_redis_memory", className: "redis-run-line", label: runRedisLabel }];
-  if (!sharedRedis) {
-    redisCpuSeries.push({ key: "cache_redis_cpu", className: "redis-cache-line", label: cacheRedisLabel });
-    redisMemorySeries.push({ key: "cache_redis_memory", className: "redis-cache-line", label: cacheRedisLabel });
-  }
+  const redisLabels = getRedisChartLabels(payload);
+  renderRedisChartLegend(redisLabels);
+  const redisSeries = buildRedisChartSeries(redisLabels);
   renderLineChart(
     "cpu-chart", state.metrics,
-    [{ key: "cpu", label: "Slips total" }, { key: "cpu_max", className: "secondary-line" }, ...redisCpuSeries],
+    [{ key: "cpu", label: "Slips total" }, { key: "cpu_max", className: "secondary-line" }, ...redisSeries.cpu],
     formatCpuChartValue,
   );
   renderLineChart(
     "memory-chart", state.metrics,
-    [{ key: "memory", label: "Slips total" }, { key: "memory_max", className: "secondary-line" }, ...redisMemorySeries],
+    [{ key: "memory", label: "Slips total" }, { key: "memory_max", className: "secondary-line" }, ...redisSeries.memory],
     formatMemoryChartValue,
   );
   renderLineChart("fps-chart", state.metrics, [{ key: "fps" }, { key: "fps_max", className: "secondary-line" }]);
@@ -3353,6 +3406,7 @@ function renderAlertDetailPane(record) {
   editor.hidden = true;
   whitelist.addEventListener("click", () => {
     editor.hidden = !editor.hidden;
+    // the editor is a <details>, show it already unfolded.
     editor.open = !editor.hidden;
     whitelist.setAttribute("aria-expanded", String(!editor.hidden));
   });
@@ -3937,6 +3991,49 @@ function getEvidenceReporter(record) {
   return legacy ? legacy[1] : "Peer not recorded";
 }
 
+/** Put the loaded evidence of the same group next to each other, so that each group can get a heading row.
+ * Inside a group the evidence keeps the order it was loaded in.
+ * @param {object[]} records The loaded evidence.
+ * @param {string} grouping The "group by" choice: "threat", "module" or "handling".
+ * @returns {object[]} A new list ordered by group name, the given list is not changed.
+ */
+function sortEvidenceRecordsByGroup(records, grouping) {
+  return records
+    .map((record, loadedIndex) => ({ record, loadedIndex }))
+    .sort((left, right) =>
+      getHostActivityGroupValue("evidence", left.record, grouping)
+        .localeCompare(getHostActivityGroupValue("evidence", right.record, grouping))
+      || left.loadedIndex - right.loadedIndex)
+    .map(({ record }) => record);
+}
+
+/** Add a heading row above each group of the evidence table, with the name of the group and how many of its evidence are loaded.
+ * @param {HTMLTableElement} table The evidence table, already filled with one row per evidence.
+ * @param {object[]} sortedRecords The evidence in the order of the table rows, see sortEvidenceRecordsByGroup().
+ * @param {string} grouping The "group by" choice: "threat", "module" or "handling".
+ * @param {number} columnCount Number of columns of the table, the heading spans all of them.
+ */
+function addEvidenceRecordGroupRows(table, sortedRecords, grouping, columnCount) {
+  const recordRows = [...table.querySelectorAll("tbody tr[data-clickable]")];
+  const groupNames = sortedRecords.map((record) => getHostActivityGroupValue("evidence", record, grouping));
+  const loadedPerGroup = new Map();
+  groupNames.forEach((groupName) => {
+    loadedPerGroup.set(groupName, (loadedPerGroup.get(groupName) || 0) + 1);
+  });
+  let previousGroupName = null;
+  groupNames.forEach((groupName, index) => {
+    if (groupName === previousGroupName) return;
+    previousGroupName = groupName;
+    const headingRow = document.createElement("tr");
+    headingRow.className = "evidence-record-group-row";
+    const headingCell = text("th", `${groupName} · ${compact(loadedPerGroup.get(groupName))} loaded`);
+    headingCell.colSpan = columnCount;
+    headingCell.scope = "rowgroup";
+    headingRow.append(headingCell);
+    recordRows[index].before(headingRow);
+  });
+}
+
 /** Draw the evidence of the open group in the middle pane. */
 function renderEvidenceGroup() {
   updateEvidencePaneLayout();
@@ -3951,14 +4048,16 @@ function renderEvidenceGroup() {
   const records = individual ? state.pages.evidence.items : workspace.records;
   const total = individual ? state.pages.evidence.total : workspace.total;
   const loaded = individual || workspace.recordsLoaded;
-  const pageGrouping = ["threat", "module", "handling"].includes(workspace.recordGrouping)
-    ? workspace.recordGrouping : "";
-  const displayedRecords = pageGrouping
-    ? records.map((record, index) => ({ record, index })).sort((left, right) =>
-      getHostActivityGroupValue("evidence", left.record, pageGrouping)
-        .localeCompare(getHostActivityGroupValue("evidence", right.record, pageGrouping))
-        || left.index - right.index).map(({ record }) => record)
-    : records;
+  // the server makes the "type" groups, the other choices only group the evidence that is already loaded.
+  let loadedRecordsGrouping = "";
+  let displayedRecords = records;
+  if (["threat", "module", "handling"].includes(workspace.recordGrouping)) {
+    loadedRecordsGrouping = workspace.recordGrouping;
+    displayedRecords = sortEvidenceRecordsByGroup(records, loadedRecordsGrouping);
+  }
+  let filtersNote = "Filters and sorting cover this group";
+  if (individual) filtersNote = "Current page · use the filters above";
+  else if (loadedRecordsGrouping) filtersNote = "Groups cover loaded records · filters and sorting cover this group";
   const right = byId("evidence-right");
   const listScroll = right.querySelector(".evidence-record-list")?.scrollTop || 0;
   const tableScroll = right.querySelector(".evidence-record-table-scroll");
@@ -4004,9 +4103,7 @@ function renderEvidenceGroup() {
   listHead.append(text("h3", workspace.recordGrouping === "type"
     ? `Records in this group · ${compact(workspace.recordTypesSignature ? workspace.recordTypesMatching : group.evidence_count)}`
     : `Records · ${compact(loaded ? total : group.evidence_count)}`),
-    text("small", individual ? "Current page · use the filters above"
-      : pageGrouping ? "Groups cover loaded records · filters and sorting cover this group"
-        : "Filters and sorting cover this group", "muted"));
+    text("small", filtersNote, "muted"));
   list.append(listHead);
   if (!individual) list.append(buildEvidenceRecordFilters());
   let typeSections = null;
@@ -4127,26 +4224,8 @@ function renderEvidenceGroup() {
       rows[Math.max(0, Math.min(rows.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)))]?.focus();
     });
   });
-  if (pageGrouping) {
-    const rows = [...table.querySelectorAll("tbody tr[data-clickable]")];
-    const counts = new Map();
-    displayedRecords.forEach((record) => {
-      const label = getHostActivityGroupValue("evidence", record, pageGrouping);
-      counts.set(label, (counts.get(label) || 0) + 1);
-    });
-    let previous = null;
-    displayedRecords.forEach((record, index) => {
-      const label = getHostActivityGroupValue("evidence", record, pageGrouping);
-      if (label === previous) return;
-      previous = label;
-      const heading = document.createElement("tr");
-      heading.className = "evidence-record-group-row";
-      const cell = text("th", `${label} · ${compact(counts.get(label))} loaded`);
-      cell.colSpan = headRow.children.length;
-      cell.scope = "rowgroup";
-      heading.append(cell);
-      rows[index].before(heading);
-    });
+  if (loadedRecordsGrouping) {
+    addEvidenceRecordGroupRows(table, displayedRecords, loadedRecordsGrouping, headRow.children.length);
   }
   if (!records.length && !loaded) table.querySelector(".empty").textContent = "Loading records…";
   if (!individual && workspace.next) {
@@ -4179,6 +4258,20 @@ function renderEvidenceGroup() {
     control?.focus({ preventScroll: true });
     if (selection && control?.setSelectionRange) control.setSelectionRange(...selection);
   }
+}
+
+/** Build the choices of a threat filter: all threats, each threat level alone, and each level "or more".
+ * @param {string} allThreatsLabel Label of the first choice, the one that turns the filter off.
+ * @returns {Array<string[]>} Pairs of label and value, for example ["High", "high"] and ["High+", "high_or_more"].
+ */
+function buildThreatFilterChoices(allThreatsLabel) {
+  const threatLevels = ["critical", "high", "medium", "low", "info"];
+  const capitalize = (threatLevel) => threatLevel[0].toUpperCase() + threatLevel.slice(1);
+  return [
+    [allThreatsLabel, ""],
+    ...threatLevels.map((threatLevel) => [capitalize(threatLevel), threatLevel]),
+    ...threatLevels.map((threatLevel) => [`${capitalize(threatLevel)}+`, `${threatLevel}_or_more`]),
+  ];
 }
 
 /** Build the search box and the local/P2P filter for the evidence inside the open group.
@@ -4224,11 +4317,7 @@ function buildEvidenceRecordFilters() {
   const level = document.createElement("select");
   level.id = "evidence-record-threat";
   level.setAttribute("aria-label", "Evidence record threat");
-  [["All threats in group", ""], ...["critical", "high", "medium", "low", "info"]
-    .map(value => [value[0].toUpperCase() + value.slice(1), value]),
-    ...["critical", "high", "medium", "low", "info"]
-      .map(value => [`${value[0].toUpperCase()}${value.slice(1)}+`, `${value}_or_more`])]
-    .forEach(([label, value]) => {
+  buildThreatFilterChoices("All threats in group").forEach(([label, value]) => {
     const option = text("option", label); option.value = value; level.append(option);
   });
   level.value = workspace.recordThreat;
@@ -4292,7 +4381,8 @@ function buildEvidenceRecordFilters() {
 
 /** Open one evidence in the right pane.
  * @param {object} record The evidence to open.
- * @param {object[]|null} contextRecords The evidence of the list in the order they are shown.
+ * @param {object[]|null} contextRecords The evidence of the list in the order they are shown,
+ * used by the previous/next buttons. With null, openEvidence() uses the loaded evidence of the group or of the page.
  * @returns {Promise<void>} Resolves after the flows that caused the evidence are loaded.
  */
 async function selectEvidenceRecord(record, contextRecords = null) {
@@ -5146,15 +5236,17 @@ function updateWhitelistSuggestions(editor, record, groups = []) {
 /** Build the form used to add a whitelist rule of any type (IP, domain, organization, MAC, URI).
  * @param {string} kind - Prefix that keeps the ids of this form unique, one for the tab and one per evidence.
  * @param {object|null} record - The evidence the rule is made from, when there is one.
- * @returns {Element} The form. It saves the rule itself when submitted.
+ * @returns {Element} A <details> with the form inside, folded until the user clicks its title or the caller sets open.
+ * The form saves the rule itself when submitted.
  */
 function buildWhitelistEditor(kind, record = null, host = null) {
   const section = document.createElement("details");
   section.className = "surface whitelist-editor";
   const summary = document.createElement("summary");
-  const title = host ? "Whitelist this host" : record
-    ? "Whitelist future matches from this evidence" : "Add a whitelist rule";
-  summary.append(text("span", title));
+  let editorTitle = "Add a whitelist rule";
+  if (host) editorTitle = "Whitelist this host";
+  else if (record) editorTitle = "Whitelist future matches from this evidence";
+  summary.append(text("span", editorTitle));
   section.append(
     summary,
     text("p", "Choose an IP, domain / HTTP host, organization, MAC address, or URI path. Existing evidence stays in the record.", "muted"),
@@ -6809,7 +6901,7 @@ function loadMoreHostsNearScrollEnd() {
 function renderHostsPage() {
   const page = state.pages.hosts;
   renderTable("hosts-table", page.items, [
-    (row) => buildHostIdentityNode(preferredHostIp(row)),
+    (row) => buildHostIdentityNode(getPreferredHostIp(row)),
     (row) => {
       const value = document.createElement("span");
       value.className = "hosts-mac-vendor";
@@ -6833,7 +6925,7 @@ function renderHostsPage() {
     (row) => slipsScore(row),
     (row) => HOST_REVIEW_LABELS[row.user_status] || "Unmarked",
     (row) => (row.user_labels || []).join(", ") || "—",
-  ], (row) => openHost(preferredHostIp(row), row));
+  ], (row) => openHost(getPreferredHostIp(row), row));
   document.querySelectorAll("#hosts-table tbody tr").forEach((row) => {
     ["hostname", "ti", "score"].forEach((key, index) => {
       const td = row.cells[9 + index];
@@ -7055,9 +7147,9 @@ async function inspectHost(ip) {
 }
 
 /** Render an IP as a host-workspace navigation control.
- * @param {string} ip Address to inspect.
- * @param {HTMLElement|null} label Optional existing host identity.
- * @returns {HTMLButtonElement} Navigation button.
+ * @param {string} ip IP of the host that the button opens.
+ * @param {HTMLElement|null} label Element to show inside the button. With null, the usual label of the IP (IP and name) is built.
+ * @returns {HTMLButtonElement} The button, disabled when there is no IP.
  */
 function hostLink(ip, label = null) {
   const button = document.createElement("button");
@@ -8913,7 +9005,7 @@ function renderHostScope(host) {
 const HOST_REVIEW_LABELS = { to_analyze: "To analyze", in_review: "Under review", reviewed: "Reviewed" };
 
 function renderHostCards(host) {
-  byId("host-title").replaceChildren(buildDeviceIdentityNode({ ...host, ip: preferredHostIp(host) }));
+  byId("host-title").replaceChildren(buildDeviceIdentityNode({ ...host, ip: getPreferredHostIp(host) }));
   renderHostScope(host);
   const scopedProfiles = getVisibleHostProfiles(host);
   const networkScoped = usesNetworkScope("host");
@@ -8984,29 +9076,47 @@ function renderHostCards(host) {
   byId("host-ti-copy").hidden = !Object.keys(host.ti || {}).length;
 }
 
-/** Clear the search boxes and the threat filter of the host page, so a new host does not start with the filters of the previous one. */
+/** Build the value of state.hostEvidence for a host whose evidence types are not loaded yet.
+ * @param {string} origin Source filter of the host evidence list: "" for all sources, "local" or "p2p".
+ * @param {string|null} selectedType Evidence type that is unfolded when the list is grouped by type.
+ * null unfolds the first type once the types are loaded, "" leaves every type folded.
+ * @returns {object} origin and selectedType as given, plus what loadHostEvidenceTypes() fills later:
+ * types (the loaded types with their counts), next (cursor of the next page of types), total (number of types),
+ * matching (number of evidence that match the filters), signature (the query the types were loaded with)
+ * and loadedAt (when they were loaded, in milliseconds).
+ */
+function buildEmptyHostEvidenceState(origin = "", selectedType = null) {
+  return { origin, types: [], selectedType, next: null,
+    total: 0, matching: 0, signature: "", loadedAt: 0 };
+}
+
+/** Clear the search boxes, the threat filter and the evidence filters of the host page.
+ * It runs for the first host that is opened and when the run changes. After that the filters are kept from one host to the next.
+ */
 function resetHostActivityFilters() {
   state.hostActivityThreats = { alerts: "", evidence: "", flows: "" };
-  state.hostEvidence = { origin: "", types: [], selectedType: null, next: null,
-    total: 0, matching: 0, signature: "", loadedAt: 0 };
+  state.hostEvidence = buildEmptyHostEvidenceState();
   ["host-alert-search", "host-evidence-search", "host-flow-search", "host-activity-threat"]
     .forEach((id) => { byId(id).value = ""; });
   byId("host-activity-filter-notice").hidden = true;
 }
 
-/** Update the badge for filters that affect this host's evidence only. */
-function syncHostEvidenceFilterButton() {
-  const active = [byId("host-evidence-search").value.trim(), state.hostEvidence.origin,
+/** Show on the "Filters for this host" button how many filters of the host evidence list are on.
+ * The search, the source, the threat and the "group by" each count as one.
+ */
+function updateHostEvidenceFilterCount() {
+  const activeFilterCount = [byId("host-evidence-search").value.trim(), state.hostEvidence.origin,
     state.hostActivityThreats.evidence, state.hostActivityGroups.evidence].filter(Boolean).length;
   const button = byId("host-evidence-filter-button");
-  button.dataset.active = String(active > 0);
-  button.querySelector(".filter-count").textContent = String(active);
-  button.querySelector(".filter-count").hidden = !active;
+  button.dataset.active = String(activeFilterCount > 0);
+  button.querySelector(".filter-count").textContent = String(activeFilterCount);
+  button.querySelector(".filter-count").hidden = !activeFilterCount;
 }
 
-/** Install local grouping and source filters beside the host evidence search. */
-function initHostEvidenceFilters() {
-  const search = byId("host-evidence-search");
+/** Build the "Filters for this host" button that opens the filters of the host evidence list.
+ * @returns {HTMLButtonElement} The button. It stays hidden until the Evidence list of a host is shown.
+ */
+function buildHostEvidenceFilterButton() {
   const button = text("button", "", "filter-popup-trigger secondary");
   button.id = "host-evidence-filter-button";
   button.type = "button";
@@ -9015,6 +9125,75 @@ function initHostEvidenceFilters() {
   button.setAttribute("popovertarget", "host-evidence-filter-popup");
   button.setAttribute("aria-expanded", "false");
   button.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg><span>Filters for this host</span><span class="filter-count" hidden></span>';
+  return button;
+}
+
+/** Build a drop-down list with the given choices.
+ * @param {string} id Id of the select.
+ * @param {string} ariaLabel Name of the select read by screen readers.
+ * @param {Array<string[]>} choices Pairs of label and value, one per option.
+ * @returns {HTMLSelectElement} The select, with its first option selected.
+ */
+function buildFilterSelect(id, ariaLabel, choices) {
+  const select = document.createElement("select");
+  select.id = id;
+  select.setAttribute("aria-label", ariaLabel);
+  choices.forEach(([label, value]) => select.append(new Option(label, value)));
+  return select;
+}
+
+/** Load the evidence of the open host again from its first page, after one of its filters changed. */
+function reloadHostEvidenceAfterFilterChange() {
+  state.hostEvidence.selectedType = null;
+  resetPage("host-evidence");
+  updateHostEvidenceFilterCount();
+  loadHostEvidence().catch(() => {});
+}
+
+/** Build the "group by", source and threat selects of the host evidence list.
+ * Changing one of them saves the choice in the page state and reloads the evidence of the host.
+ * @returns {{grouping: HTMLSelectElement, origin: HTMLSelectElement, level: HTMLSelectElement}} The three selects.
+ */
+function buildHostEvidenceFilterSelects() {
+  const grouping = buildFilterSelect("host-evidence-grouping", "Group this host's evidence", [
+    ["None", ""], ["Type · all matching records", "type"],
+    ["Threat · current page", "threat"], ["Module · current page", "module"],
+    ["Score handling · current page", "handling"]]);
+  const origin = buildFilterSelect("host-evidence-origin", "Host evidence source",
+    [["All sources", ""], ["Detected locally", "local"], ["From P2P", "p2p"]]);
+  const level = buildFilterSelect("host-evidence-threat", "Host evidence threat",
+    buildThreatFilterChoices("All threats"));
+  grouping.addEventListener("change", () => {
+    state.hostActivityGroups.evidence = grouping.value;
+    saveViewPreferences();
+    reloadHostEvidenceAfterFilterChange();
+  });
+  origin.addEventListener("change", () => {
+    state.hostEvidence.origin = origin.value;
+    reloadHostEvidenceAfterFilterChange();
+  });
+  level.addEventListener("change", () => {
+    state.hostActivityThreats.evidence = level.value;
+    reloadHostEvidenceAfterFilterChange();
+  });
+  return { grouping, origin, level };
+}
+
+/** Turn off the search and all the filters of the host evidence list, then reload the list. */
+function resetHostEvidenceFilters() {
+  ["host-evidence-search", "host-evidence-grouping", "host-evidence-origin", "host-evidence-threat"]
+    .forEach((id) => { byId(id).value = ""; });
+  state.hostActivityGroups.evidence = "";
+  state.hostEvidence.origin = "";
+  state.hostActivityThreats.evidence = "";
+  saveViewPreferences();
+  reloadHostEvidenceAfterFilterChange();
+}
+
+/** Build the popup with the filters of the host evidence list: "group by", source, threat and a reset button.
+ * @returns {HTMLElement} The popup. The "Filters for this host" button opens it.
+ */
+function buildHostEvidenceFilterPopup() {
   const popup = text("div", "", "filter-popup");
   popup.id = "host-evidence-filter-popup";
   popup.dataset.filterTab = "host-evidence";
@@ -9030,74 +9209,46 @@ function initHostEvidenceFilters() {
   heading.append(text("h3", "Evidence for this host"), close);
   popup.append(heading, text("p", "These controls affect only this host's evidence records.", "muted"));
   const fields = text("div", "", "filter-popup-fields");
-  const grouping = document.createElement("select");
-  grouping.id = "host-evidence-grouping";
-  grouping.setAttribute("aria-label", "Group this host's evidence");
-  [["None", ""], ["Type · all matching records", "type"],
-    ["Threat · current page", "threat"], ["Module · current page", "module"],
-    ["Score handling · current page", "handling"]].forEach(([label, value]) => grouping.append(new Option(label, value)));
-  const origin = document.createElement("select");
-  origin.id = "host-evidence-origin";
-  origin.setAttribute("aria-label", "Host evidence source");
-  [["All sources", ""], ["Detected locally", "local"], ["From P2P", "p2p"]]
-    .forEach(([label, value]) => origin.append(new Option(label, value)));
-  const level = document.createElement("select");
-  level.id = "host-evidence-threat";
-  level.setAttribute("aria-label", "Host evidence threat");
-  [["All threats", ""], ...["critical", "high", "medium", "low", "info"]
-    .map(value => [value[0].toUpperCase() + value.slice(1), value]),
-    ...["critical", "high", "medium", "low", "info"]
-      .map(value => [`${value[0].toUpperCase()}${value.slice(1)}+`, `${value}_or_more`])]
-    .forEach(([label, value]) => level.append(new Option(label, value)));
+  const { grouping, origin, level } = buildHostEvidenceFilterSelects();
   [["Group by", grouping], ["Source", origin], ["Threat", level]].forEach(([label, control]) => {
-    const field = text("label", label);field.append(control);fields.append(field);
-  });
-  const run = () => {
-    state.hostEvidence.selectedType = null;
-    resetPage("host-evidence");
-    syncHostEvidenceFilterButton();
-    loadHostEvidence().catch(() => {});
-  };
-  grouping.addEventListener("change", () => {
-    state.hostActivityGroups.evidence = grouping.value;
-    saveViewPreferences();
-    run();
-  });
-  origin.addEventListener("change", () => {
-    state.hostEvidence.origin = origin.value;
-    run();
-  });
-  level.addEventListener("change", () => {
-    state.hostActivityThreats.evidence = level.value;
-    run();
+    const field = text("label", label);
+    field.append(control);
+    fields.append(field);
   });
   const reset = text("button", "Reset host evidence filters", "secondary");
   reset.type = "button";
-  reset.addEventListener("click", () => {
-    search.value = "";
-    grouping.value = "";
-    origin.value = "";
-    level.value = "";
-    state.hostActivityGroups.evidence = "";
-    state.hostEvidence.origin = "";
-    state.hostActivityThreats.evidence = "";
-    saveViewPreferences();
-    run();
-  });
+  reset.addEventListener("click", resetHostEvidenceFilters);
   popup.append(fields, reset);
-  popup.addEventListener("toggle", () => {
-    const open = popup.matches(":popover-open");
-    button.setAttribute("aria-expanded", String(open));
-    if (open) positionFilterPopup(popup);
-  });
-  search.after(button, popup);
+  return popup;
+}
+
+/** Add the list of evidence types to the host evidence panel. It is shown when the evidence is grouped by type.
+ * The list keeps the evidence table and its footer in tableWrap and tableFoot,
+ * so that renderHostEvidenceTypes() can move them under the type that is unfolded.
+ */
+function addHostEvidenceTypeSections() {
   const panel = byId("host-evidence-panel");
-  const sections = text("div", "", "host-evidence-type-sections");
-  sections.id = "host-evidence-type-sections";
-  sections.hidden = true;
-  sections.tableWrap = panel.querySelector(".host-evidence-wrap");
-  sections.tableFoot = byId("host-evidence-count").parentElement;
-  panel.prepend(sections);
+  const typeSections = text("div", "", "host-evidence-type-sections");
+  typeSections.id = "host-evidence-type-sections";
+  typeSections.hidden = true;
+  typeSections.tableWrap = panel.querySelector(".host-evidence-wrap");
+  typeSections.tableFoot = byId("host-evidence-count").parentElement;
+  panel.prepend(typeSections);
+}
+
+/** Add the "Filters for this host" button and its popup after the search box of the host evidence list,
+ * and the list of evidence types used when the evidence is grouped by type. Runs once, when the page loads.
+ */
+function addHostEvidenceFilterControls() {
+  const button = buildHostEvidenceFilterButton();
+  const popup = buildHostEvidenceFilterPopup();
+  popup.addEventListener("toggle", () => {
+    const isOpen = popup.matches(":popover-open");
+    button.setAttribute("aria-expanded", String(isOpen));
+    if (isOpen) positionFilterPopup(popup);
+  });
+  byId("host-evidence-search").after(button, popup);
+  addHostEvidenceTypeSections();
 }
 
 /** Show the alerts, evidence or flows list of the open host and load it. */
@@ -9123,6 +9274,7 @@ function showHostActivity(name) {
       .map(([value, label]) => new Option(value === "label" ? "Input label" : label, value)));
   grouping.value = state.hostActivityGroups[name];
   byId("host-activity-threat").value = state.hostActivityThreats[name];
+  // the Evidence list has its own filters in the "Filters for this host" popup, so the shared selects are hidden for it.
   byId("host-activity-group").closest("label").hidden = name === "evidence";
   byId("host-activity-threat").closest("label").hidden = name === "evidence";
   byId("host-evidence-filter-button").hidden = name !== "evidence";
@@ -9130,7 +9282,7 @@ function showHostActivity(name) {
     byId("host-evidence-grouping").value = state.hostActivityGroups.evidence;
     byId("host-evidence-origin").value = state.hostEvidence.origin;
     byId("host-evidence-threat").value = state.hostActivityThreats.evidence;
-    syncHostEvidenceFilterButton();
+    updateHostEvidenceFilterCount();
   } else if (byId("host-evidence-filter-popup").matches(":popover-open")) {
     byId("host-evidence-filter-popup").hidePopover();
   }
@@ -9154,8 +9306,8 @@ function renderHostActivityFilterNotice(kind, total) {
   const notice = byId("host-activity-filter-notice");
   const search = byId(`host-${kind === "alerts" ? "alert" : "evidence"}-search`);
   const filters = [];
-  if (state.hostActivityThreats[kind]) filters.push(`Threat: ${(kind === "evidence"
-    ? byId("host-evidence-threat") : byId("host-activity-threat")).selectedOptions[0]?.textContent}`);
+  const threatSelect = byId(kind === "evidence" ? "host-evidence-threat" : "host-activity-threat");
+  if (state.hostActivityThreats[kind]) filters.push(`Threat: ${threatSelect.selectedOptions[0]?.textContent}`);
   if (kind === "evidence" && state.hostEvidence.origin) filters.push(`Source: ${byId("host-evidence-origin").selectedOptions[0]?.textContent}`);
   if (search.value.trim()) filters.push(`Search: ${search.value.trim()}`);
   notice.hidden = filters.length === 0;
@@ -9173,7 +9325,7 @@ function renderHostActivityFilterNotice(kind, total) {
       byId("host-evidence-origin").value = "";
       byId("host-evidence-threat").value = "";
       state.hostEvidence.selectedType = null;
-      syncHostEvidenceFilterButton();
+      updateHostEvidenceFilterCount();
     }
     resetPage(kind === "alerts" ? "hostAlerts" : "host-evidence");
     scheduleViewPreferencesSave();
@@ -9362,10 +9514,12 @@ async function loadHostAlerts() {
   pager("hostAlerts", "host-alerts-pager", loadHostAlerts);
 }
 
-/** Build the exact query shared by host evidence records and type counts.
- * @returns {URLSearchParams} Current host, range, and record filters.
+/** Build the query that loads the evidence of the open host.
+ * The list of evidence and the list of evidence types are loaded with the same filters, so their numbers agree.
+ * @returns {URLSearchParams} The host or its device, the time range, the search, the threat and source filters,
+ * the sorting and, when the list is grouped by type, the type that is unfolded. The caller adds the cursor of the page.
  */
-function hostEvidenceQuery() {
+function buildHostEvidenceQuery() {
   const params = buildHostRangeParams();
   params.set("include_full_total", "0");
   params.set("limit", "100");
@@ -9384,122 +9538,158 @@ function hostEvidenceQuery() {
   return params;
 }
 
-/** Load counts for every matching evidence type, independently of the current record page.
- * @param {boolean} reset Whether to replace the current type list.
- * @returns {Promise<boolean>} Whether the counts still match the current host filters.
+/** Build the query that loads the evidence types of the open host and how many evidence each type has.
+ * It has the filters of the evidence list, but covers every type and is sorted by type name.
+ * @returns {URLSearchParams} The query of the first page of types, without a cursor.
  */
-async function loadHostEvidenceTypes(reset = true) {
-  const snapshot = state.hostEvidence;
-  const params = hostEvidenceQuery();
+function buildHostEvidenceTypesQuery() {
+  const params = buildHostEvidenceQuery();
   params.delete("record_type");
   params.set("record_group", "type");
   params.set("sort", "type");
   params.set("order", "asc");
-  const signature = params.toString();
-  if (signature !== snapshot.signature) reset = true;
-  if (reset && signature === snapshot.signature && Date.now() - snapshot.loadedAt < 15000) return true;
-  if (!reset && snapshot.next) params.set("cursor", snapshot.next);
-  const payload = await api("hostEvidenceTypes", `/api/evidence?${params}`);
-  if (!payload || snapshot !== state.hostEvidence || state.hostActivityGroups.evidence !== "type") return false;
-  const current = hostEvidenceQuery();
-  current.delete("record_type");
-  current.set("record_group", "type");
-  current.set("sort", "type");
-  current.set("order", "asc");
-  if (current.toString() !== signature) return false;
-  snapshot.types = reset ? payload.items : [...snapshot.types, ...payload.items];
-  snapshot.next = payload.next_cursor;
-  snapshot.total = payload.total;
-  snapshot.matching = payload.matching_total;
-  snapshot.signature = signature;
-  snapshot.loadedAt = Date.now();
-  if (snapshot.selectedType === null || (snapshot.selectedType
-      && !snapshot.types.some((item) => item.evidence_type === snapshot.selectedType))) {
-    snapshot.selectedType = snapshot.types[0]?.evidence_type || "";
+  return params;
+}
+
+/** Load the evidence types of the open host and how many evidence each type has, for the list grouped by type.
+ * The counts cover all the evidence that match the filters, not only the page of evidence that is loaded.
+ * If no type is unfolded yet, or the unfolded one is not in the loaded types, the first type is unfolded.
+ * @param {boolean} reset True to load the types from the first page (skipped when the same query was loaded
+ * less than 15 seconds ago). False to add the next page of types to the list.
+ * @returns {Promise<boolean>} True if state.hostEvidence has the types of the filters that are on now.
+ * False when the request was cancelled, or the host, the filters or the grouping changed while it was running.
+ */
+async function loadHostEvidenceTypes(reset = true) {
+  // openHost() and resetHostActivityFilters() replace state.hostEvidence, a reply that arrives after that is dropped.
+  const hostEvidence = state.hostEvidence;
+  const params = buildHostEvidenceTypesQuery();
+  const requestedQuery = params.toString();
+  if (requestedQuery !== hostEvidence.signature) reset = true;
+  const loadedRecently = Date.now() - hostEvidence.loadedAt < 15000;
+  if (reset && requestedQuery === hostEvidence.signature && loadedRecently) return true;
+  if (!reset && hostEvidence.next) params.set("cursor", hostEvidence.next);
+  const typesResponse = await api("hostEvidenceTypes", `/api/evidence?${params}`);
+  const listChanged = hostEvidence !== state.hostEvidence || state.hostActivityGroups.evidence !== "type";
+  if (!typesResponse || listChanged) return false;
+  if (buildHostEvidenceTypesQuery().toString() !== requestedQuery) return false;
+  hostEvidence.types = reset ? typesResponse.items : [...hostEvidence.types, ...typesResponse.items];
+  hostEvidence.next = typesResponse.next_cursor;
+  hostEvidence.total = typesResponse.total;
+  hostEvidence.matching = typesResponse.matching_total;
+  hostEvidence.signature = requestedQuery;
+  hostEvidence.loadedAt = Date.now();
+  const selectedTypeIsLoaded = hostEvidence.types.some(
+    (loadedType) => loadedType.evidence_type === hostEvidence.selectedType);
+  // null means no type was chosen yet. "" means the user folded every type, that is kept.
+  if (hostEvidence.selectedType === null || (hostEvidence.selectedType && !selectedTypeIsLoaded)) {
+    hostEvidence.selectedType = hostEvidence.types[0]?.evidence_type || "";
   }
   return true;
 }
 
-/** Place the host evidence table below the expanded type, or back in its normal panel.
- * @returns {void} The existing table and pager keep their event handlers.
+/** Put the host evidence table and its footer back at their normal place in the host evidence panel.
+ * @param {boolean} hidden True to hide them, used when the evidence is grouped by type and every type is folded.
+ */
+function moveHostEvidenceTableToPanel(hidden) {
+  const panel = byId("host-evidence-panel");
+  const typeSections = byId("host-evidence-type-sections");
+  panel.insertBefore(typeSections.tableWrap, byId("host-evidence-title"));
+  panel.insertBefore(typeSections.tableFoot, byId("host-evidence-title"));
+  typeSections.tableWrap.hidden = hidden;
+  typeSections.tableFoot.hidden = hidden;
+}
+
+/** Build the entry of one evidence type in the host evidence list grouped by type.
+ * Its button unfolds the evidence of that type, or folds it when it is the unfolded one.
+ * @param {object} evidenceType One type sent by the server, with its evidence_type and evidence_count.
+ * @returns {HTMLElement} The section, with the class "expanded" when this type is the unfolded one.
+ */
+function buildHostEvidenceTypeSection(evidenceType) {
+  const section = text("section", "", "host-evidence-type-section");
+  const expanded = state.hostEvidence.selectedType === evidenceType.evidence_type;
+  section.classList.toggle("expanded", expanded);
+  const toggle = text("button", "", "evidence-record-type-toggle");
+  toggle.type = "button";
+  toggle.setAttribute("aria-expanded", String(expanded));
+  toggle.append(text("span", expanded ? "▾" : "▸", "muted"),
+    buildEvidenceTypeCell(evidenceType), text("span", `${compact(evidenceType.evidence_count)} records`, "count-chip"));
+  toggle.addEventListener("click", () => {
+    state.hostEvidence.selectedType = expanded ? "" : evidenceType.evidence_type;
+    resetPage("host-evidence");
+    renderHostEvidenceTypes();
+    if (state.hostEvidence.selectedType) loadHostEvidence().catch(() => {});
+  });
+  section.append(toggle);
+  return section;
+}
+
+/** Draw the list of evidence types of the open host, used when its evidence is grouped by type.
+ * The evidence table and its footer are moved under the unfolded type, this way they keep their event handlers.
+ * Without grouping by type the list is hidden and the table goes back to its normal place in the panel.
  */
 function renderHostEvidenceTypes() {
-  const panel = byId("host-evidence-panel");
-  const list = byId("host-evidence-type-sections");
-  const table = list.tableWrap;
-  const foot = list.tableFoot;
-  const grouped = state.hostActivityGroups.evidence === "type";
-  if (!grouped) {
-    list.hidden = true;
-    list.replaceChildren();
-    panel.insertBefore(table, byId("host-evidence-title"));
-    panel.insertBefore(foot, byId("host-evidence-title"));
-    table.hidden = false;
-    foot.hidden = false;
+  const typeSections = byId("host-evidence-type-sections");
+  if (state.hostActivityGroups.evidence !== "type") {
+    typeSections.hidden = true;
+    typeSections.replaceChildren();
+    moveHostEvidenceTableToPanel(false);
     return;
   }
-  list.hidden = false;
-  list.replaceChildren(text("small", `${compact(state.hostEvidence.total)} types · ${compact(state.hostEvidence.matching)} matching records for this host`, "muted"));
-  let selected = null;
-  state.hostEvidence.types.forEach((item) => {
-    const section = text("section", "", "host-evidence-type-section");
-    const expanded = state.hostEvidence.selectedType === item.evidence_type;
-    section.classList.toggle("expanded", expanded);
-    const toggle = text("button", "", "evidence-record-type-toggle");
-    toggle.type = "button";
-    toggle.setAttribute("aria-expanded", String(expanded));
-    toggle.append(text("span", expanded ? "▾" : "▸", "muted"),
-      buildEvidenceTypeCell(item), text("span", `${compact(item.evidence_count)} records`, "count-chip"));
-    toggle.addEventListener("click", () => {
-      state.hostEvidence.selectedType = expanded ? "" : item.evidence_type;
-      resetPage("host-evidence");
-      renderHostEvidenceTypes();
-      if (state.hostEvidence.selectedType) loadHostEvidence().catch(() => {});
-    });
-    section.append(toggle);
-    list.append(section);
-    if (expanded) selected = section;
+  typeSections.hidden = false;
+  typeSections.replaceChildren(text("small", `${compact(state.hostEvidence.total)} types · ${compact(state.hostEvidence.matching)} matching records for this host`, "muted"));
+  let expandedSection = null;
+  state.hostEvidence.types.forEach((evidenceType) => {
+    const section = buildHostEvidenceTypeSection(evidenceType);
+    typeSections.append(section);
+    if (state.hostEvidence.selectedType === evidenceType.evidence_type) expandedSection = section;
   });
-  if (!state.hostEvidence.types.length) list.append(text("p", state.hostEvidence.signature
-    ? "No matching evidence records for this host." : "Loading evidence types…", "muted"));
+  if (!state.hostEvidence.types.length) {
+    // the signature stays empty until the first reply with the types arrives.
+    const emptyListNote = state.hostEvidence.signature
+      ? "No matching evidence records for this host." : "Loading evidence types…";
+    typeSections.append(text("p", emptyListNote, "muted"));
+  }
   if (state.hostEvidence.next) {
     const more = text("button", "Load more types", "secondary");
     more.type = "button";
     more.addEventListener("click", async () => {
       if (await loadHostEvidenceTypes(false)) renderHostEvidenceTypes();
     });
-    list.append(more);
+    typeSections.append(more);
   }
-  if (selected) {
-    selected.append(table, foot);
-    table.hidden = false;
-    foot.hidden = false;
+  if (expandedSection) {
+    expandedSection.append(typeSections.tableWrap, typeSections.tableFoot);
+    typeSections.tableWrap.hidden = false;
+    typeSections.tableFoot.hidden = false;
   } else {
-    panel.insertBefore(table, byId("host-evidence-title"));
-    panel.insertBefore(foot, byId("host-evidence-title"));
-    table.hidden = true;
-    foot.hidden = true;
+    moveHostEvidenceTableToPanel(true);
   }
 }
 
-/** Load the selected host's evidence with filters scoped to its records. */
+/** Load one page of the evidence of the open host and draw it in the Evidence list of the host page.
+ * When the list is grouped by type, the types are loaded first and only the evidence of the unfolded type is listed.
+ * @returns {Promise<void>} Resolves when the list is drawn. Nothing is drawn when the reply is for a host
+ * or for filters that changed while the request was running.
+ */
 async function loadHostEvidence() {
   if (!state.host) return;
   const ip = state.host.ip;
   const page = state.pages["host-evidence"];
-  syncHostEvidenceFilterButton();
+  updateHostEvidenceFilterCount();
   if (state.hostActivityGroups.evidence === "type") {
     if (!await loadHostEvidenceTypes(true) || state.host?.ip !== ip) return;
     renderHostEvidenceTypes();
     if (!state.hostEvidence.selectedType) return;
   } else renderHostEvidenceTypes();
-  const params = hostEvidenceQuery();
-  const signature = params.toString();
+  const params = buildHostEvidenceQuery();
+  const requestedQuery = params.toString();
   const search = byId("host-evidence-search").value.trim();
   if (page.cursors[page.index]) params.set("cursor", page.cursors[page.index]);
   const path = "/api/evidence?" + params;
   const payload = await api("hostEvidence", path);
-  if (!payload || state.host?.ip !== ip || signature !== hostEvidenceQuery().toString()) return;
+  if (!payload || state.host?.ip !== ip) return;
+  // a filter changed while the request was running, the reply is for the old filters.
+  if (requestedQuery !== buildHostEvidenceQuery().toString()) return;
   page.items = payload.items;
   page.total = payload.total;
   page.next = payload.next_cursor;
@@ -9508,8 +9698,9 @@ async function loadHostEvidence() {
   byId("host-evidence-count").textContent =
     payload.page_size + " shown · " + compact(payload.total) + " evidence records" +
     (search ? " matching search" : "");
-  const groupedRows = state.hostActivityGroups.evidence === "type"
-    ? payload.items : groupHostPageRows("evidence", payload.items);
+  // grouped by type, the reply only has the evidence of the unfolded type, so the page is not grouped again.
+  const groupedByType = state.hostActivityGroups.evidence === "type";
+  const groupedRows = groupedByType ? payload.items : groupHostPageRows("evidence", payload.items);
   renderTable("host-evidence-table", groupedRows, [
     (row) => buildTimeElement(row.timestamp, formatTime),
     (row) => threat(row.threat_level),
@@ -9530,9 +9721,7 @@ async function loadHostEvidence() {
       return description;
     },
   ], (record) => openEvidence(record, groupedRows));
-  if (state.hostActivityGroups.evidence !== "type") {
-    addHostTableGroups("evidence", "host-evidence-table", groupedRows);
-  }
+  if (!groupedByType) addHostTableGroups("evidence", "host-evidence-table", groupedRows);
   applySortIndicators("host-evidence");
   pager("host-evidence", "host-evidence-pager", loadHostEvidence);
 }
@@ -9717,17 +9906,20 @@ async function loadHostSummary() {
 
 /** Render score history and explain how much evidence has a persisted score. */
 function renderHostScoreHistory(payload) {
+  // show the IP whose score is drawn, a device can have several IPs.
   byId("host-score-source").textContent = payload.score_profile_ip || state.host?.ip || "";
   let points = Array.isArray(payload.timeline) ? payload.timeline : [];
   if (points.length === 1 && !points[0].current) {
     points = [{ ...points[0], ts: numeric(points[0].ts) - 1 }, points[0]];
   }
-  const gapLimit = Math.max(900, numeric(payload.bucket_seconds) * 3);
-  const gaps = points.slice(1).map((point, index) =>
-    numeric(point.ts) - numeric(points[index].ts)).filter((gap) => gap > gapLimit);
+  // a gap between two samples is long when it is over 15 minutes and over 3 times the time one sample covers.
+  const maxGapSeconds = Math.max(900, numeric(payload.bucket_seconds) * 3);
+  const longGaps = points.slice(1)
+    .map((point, index) => numeric(point.ts) - numeric(points[index].ts))
+    .filter((gapSeconds) => gapSeconds > maxGapSeconds);
   renderLineChart("host-score-chart", points, [
-    { key: "score", maxGapSeconds: gapLimit },
-    { key: "peak_score", className: "secondary-line", maxGapSeconds: gapLimit },
+    { key: "score", maxGapSeconds },
+    { key: "peak_score", className: "secondary-line", maxGapSeconds },
     { key: "threshold", className: "threshold-line" },
   ]);
   const total = numeric(payload.evidence_total);
@@ -9753,8 +9945,8 @@ function renderHostScoreHistory(payload) {
   } else {
     status.textContent = `${compact(scored)} processed score samples · peak ${numeric(payload.peak_score).toFixed(3)} / ${numeric(payload.threshold).toFixed(3)} · ${compact(payload.reset_count)} detected resets.`;
   }
-  if (gaps.length) {
-    status.textContent += ` ${compact(gaps.length)} period${gaps.length === 1 ? "" : "s"} without saved score samples (longest ${formatDuration(Math.max(...gaps))}); score lines stop across these gaps.`;
+  if (longGaps.length) {
+    status.textContent += ` ${compact(longGaps.length)} period${longGaps.length === 1 ? "" : "s"} without saved score samples (longest ${formatDuration(Math.max(...longGaps))}); score lines stop across these gaps.`;
   }
 }
 
@@ -9893,31 +10085,30 @@ async function showUnprofiledHost(ip, generation = state.hostOpenGeneration) {
 }
 
 /** Open the page of a host.
- * @param {string} ip IP of the host.
- * @param {object|null} summary Row of the Hosts table, used to pick the starting time range.
+ * The filters of the host page are kept from the host that was open before. Only the first host opened in a run starts without filters.
+ * @param {string} ip IP of the host. When hosts are grouped by device and this is an IPv6 address, the IPv4 profile of the device is opened if there is one.
+ * @param {object|null} summary Row of the Hosts table, used to pick the starting time range when the user did not choose one for the host page.
  * @param {object|null} previous State saved by saveHostPageState(), given when going back to this host.
  * @returns {Promise<void>} Resolves after the host and its lists are loaded.
  */
 async function openHost(ip, summary = null, previous = null) {
   const generation = ++state.hostOpenGeneration;
-  if (summary) ip = preferredHostIp(summary) || ip;
+  if (summary) ip = getPreferredHostIp(summary) || ip;
   if (summary) state.hostHistory = [];
-  if (!previous && !state.hostFiltersInitialized) resetHostActivityFilters();
-  state.hostFiltersInitialized = true;
+  if (!previous && !state.hostOpenedInRun) resetHostActivityFilters();
+  state.hostOpenedInRun = true;
   if (previous) {
     state.hostActivity = previous.activity;
     state.hostActivityPreferred = previous.preferred;
     state.hostActivityGroups = { ...previous.groups };
     state.hostActivityThreats = { ...previous.threats };
-    state.hostEvidence = { origin: previous.evidenceFilters?.origin || "",
-      selectedType: previous.evidenceFilters?.selectedType ?? null,
-      types: [], next: null, total: 0, matching: 0, signature: "", loadedAt: 0 };
+    state.hostEvidence = buildEmptyHostEvidenceState(
+      previous.evidenceFilters?.origin || "", previous.evidenceFilters?.selectedType ?? null);
     Object.entries(previous.controls).forEach(([id, value]) => { byId(id).value = value; });
     byId("host-from").hidden = byId("host-to").hidden = byId("host-range").value !== "custom";
   } else {
-    state.hostEvidence = { origin: state.hostEvidence.origin,
-      selectedType: state.hostEvidence.selectedType, types: [], next: null,
-      total: 0, matching: 0, signature: "", loadedAt: 0 };
+    // the evidence filters are kept for the new host, the loaded evidence types of the previous host are not.
+    state.hostEvidence = buildEmptyHostEvidenceState(state.hostEvidence.origin, state.hostEvidence.selectedType);
     byId("host-activity-filter-notice").hidden = true;
   }
   updateHostBackButton();
@@ -9941,12 +10132,13 @@ async function openHost(ip, summary = null, previous = null) {
     await showUnprofiledHost(ip, generation);
     return;
   }
-  const preferred = preferredHostIp(detail);
-  if (preferred && preferred !== detail.ip) {
+  // the device has an IPv4 address and the IPv6 one was asked for: open the profile of the IPv4 address when slips has one.
+  const preferredIp = getPreferredHostIp(detail);
+  if (preferredIp && preferredIp !== detail.ip) {
     rememberHostRecord(detail);
-    const candidate = await api("host", `/api/hosts/${escapePath(preferred)}${detailParams.size ? `?${detailParams}` : ""}`, true, true);
+    const preferredDetail = await api("host", `/api/hosts/${escapePath(preferredIp)}${detailParams.size ? `?${detailParams}` : ""}`, true, true);
     if (generation !== state.hostOpenGeneration) return;
-    if (candidate && !candidate.not_found) detail = candidate;
+    if (preferredDetail && !preferredDetail.not_found) detail = preferredDetail;
   }
   ip = detail.ip || ip;
   const detailHasScore = detail.alert_score !== null
@@ -10307,6 +10499,7 @@ function renderNetworkSelections(networks) {
     select.replaceChildren(...entries.map(([value, label]) => new Option(label, value)));
     select.dataset.options = signature;
   });
+  // a saved selection can only be checked once the networks are known, until then it is kept as it is.
   if (networks.length && !choices.some(([value]) => value === state.networkSelection)) state.networkSelection = "current";
   if (networks.length && !interfaceChoices.some(([value]) => value === state.interfaceSelection)) state.interfaceSelection = "";
   network.value = state.networkOnly ? state.networkSelection : "all";
@@ -10321,7 +10514,7 @@ byId("network-selection").addEventListener("change", (event) => {
   try {
     window.localStorage.setItem("slips-network-only", state.networkOnly ? "1" : "0");
   } catch (_) {
-    // Filtering still works when browser storage is unavailable.
+    // the filter still works when localStorage can't be used, it is just not saved.
   }
   scheduleViewPreferencesSave();
   state.hostNames.clear();
@@ -10886,7 +11079,7 @@ window.addEventListener("beforeunload", () => {
   state.requests.forEach((controller) => controller.abort());
 });
 
-initHostEvidenceFilters();
+addHostEvidenceFilterControls();
 initFilterPopups();
 initDrawerResize();
 initAlertPaneResize();
