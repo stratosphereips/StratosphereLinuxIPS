@@ -34,7 +34,7 @@ def test_explanation_returns_after_navigation_and_reload() -> None:
         elif path == "/app.js":
             route.fulfill(body=script, content_type="text/javascript")
         elif path == "/api/explanations/status":
-            route.fulfill(json={"ready": True, "explain_evidence": True})
+            route.fulfill(json={"ready": True, "enabled": True})
         elif path == "/api/explanations":
             cache_only = route.request.post_data_json.get("cache_only") is True
             requests.append(cache_only)

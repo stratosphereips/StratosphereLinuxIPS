@@ -23,9 +23,9 @@ from slips_files.core.structures.evidence import (
 
 from .scan_detector import (
     Finding,
-    Group,
-    ProgressBatch,
-    ScanDetector,
+    HorizontalScanCandidate,
+    ProbesAwaitingP2PCheck,
+    HorizontalScanDetector,
     ScanFlow,
 )
 from .scan_settings import ScanSettings
@@ -40,7 +40,7 @@ MAX_EVIDENCE_UIDS = 20
 
 class HorizontalPortscan:
     """
-    Gives each flow to the ScanDetector once, and sets a
+    Gives each flow to the HorizontalScanDetector once, and sets a
     HORIZONTAL_PORT_SCAN evidence for the scans it finds.
     """
 
@@ -48,7 +48,7 @@ class HorizontalPortscan:
         self,
         db: Any,
         settings: ScanSettings | None = None,
-        live: bool = False,
+        is_live: bool = False,
         interfaces: tuple[str, ...] = (),
     ) -> None:
         """
@@ -56,20 +56,22 @@ class HorizontalPortscan:
             db: the slips database manager.
             settings: the network_discovery settings. the defaults are
                 used if not given.
-            live: True when slips is monitoring an interface, so the
+            is_live: True when slips is monitoring an interface, so the
                 gateway and local network of each interface are known.
             interfaces: the interfaces slips is monitoring.
         """
         self.db = db
         self.settings = settings or ScanSettings()
         self.settings.validate()
-        self.detector = ScanDetector(self.settings)
-        self.live = live
+        self.detector = HorizontalScanDetector(self.settings)
+        self.is_live = is_live
         self.interfaces = interfaces
         # interface -> (when the cached info expires, the network info)
-        self.networks: OrderedDict[str, tuple[float, dict]] = OrderedDict()
+        self.network_info_cache: OrderedDict[str, tuple[float, dict]] = (
+            OrderedDict()
+        )
 
-    def get_scope(self, flow: ScanFlow) -> str | None:
+    def get_network_id(self, flow: ScanFlow) -> str | None:
         """
         Returns an id of the network a flow was seen in. Scans are counted
         per network, so hosts that happen to have the same IP in two
@@ -88,10 +90,10 @@ class HorizontalPortscan:
         interface = flow.interface
         if interface == "default" and len(self.interfaces) == 1:
             interface = self.interfaces[0]
-        if not self.live:
+        if not self.is_live:
             return interface
         network_info = self._get_network_info(interface)
-        network_info = self._get_network_info_at(network_info, flow.start)
+        network_info = self._get_network_info_at(network_info, flow.start_time)
         if self._is_subnet_broadcast_flow(network_info, flow):
             return None
         return json.dumps(
@@ -109,19 +111,19 @@ class HorizontalPortscan:
         asked on every flow.
         """
         now = time.monotonic()
-        cached = self.networks.get(interface)
-        if cached is not None and now < cached[0]:
-            return cached[1]
+        cached_entry = self.network_info_cache.get(interface)
+        if cached_entry is not None and now < cached_entry[0]:
+            return cached_entry[1]
         network_info = self.db.get_network_state(interface)
         if not isinstance(network_info, dict):
             network_info = {}
-        self.networks[interface] = (
+        self.network_info_cache[interface] = (
             now + NETWORK_INFO_CACHE_SECONDS,
             network_info,
         )
-        self.networks.move_to_end(interface)
-        if len(self.networks) > MAX_CACHED_INTERFACES:
-            self.networks.popitem(last=False)
+        self.network_info_cache.move_to_end(interface)
+        if len(self.network_info_cache) > MAX_CACHED_INTERFACES:
+            self.network_info_cache.popitem(last=False)
         return network_info
 
     @staticmethod
@@ -178,8 +180,8 @@ class HorizontalPortscan:
         self,
         profileid: ProfileID,
         twid: TimeWindow,
-        raw: dict[str, Any],
-        summary_state: str = "",
+        profiler_flow: dict[str, Any],
+        interpreted_state: str = "",
     ) -> None:
         """
         Checks if a flow makes its source a horizontal port scanner, and
@@ -188,30 +190,35 @@ class HorizontalPortscan:
         Parameters:
             profileid: the profile of the source IP of the flow.
             twid: the timewindow the evidence is set in.
-            raw: the flow as sent in the new_flow channel.
-            summary_state: "Established" or "Not Established" as decided by
+            profiler_flow: the flow as sent in the new_flow channel.
+            interpreted_state: "Established" or "Not Established" as decided by
                 the profiler. used for flows without packet history.
         """
-        if not isinstance(raw, dict) or profileid.ip != raw.get("saddr"):
+        if not isinstance(
+            profiler_flow, dict
+        ) or profileid.ip != profiler_flow.get("saddr"):
             return
-        flow = ScanFlow.build_from_flow(raw, summary_state)
+
+        flow = ScanFlow.build_from_flow(profiler_flow, interpreted_state)
         if flow is None:
             return
-        scope = self.get_scope(flow)
-        if scope is None:
+        network_id = self.get_network_id(flow)
+        if network_id is None:
             return
-        result = self.detector.process_flow(flow, scope)
-        if result is None:
+        detection = self.detector.process_flow(flow, network_id)
+        if detection is None:
             return
-        group, finding = result
-        finding = self._remove_p2p_flows(group, finding, scope, flow.src)
+        candidate, finding = detection
+        finding = self._remove_p2p_flows(
+            candidate, finding, network_id, flow.src
+        )
         if finding is None:
             return
         self.set_evidence_horizontal_portscan(
             self._get_evidence_details(profileid, twid, flow, finding)
         )
-        self.detector.mark_reported(group, finding)
-        if finding.threat in {"medium", "high"}:
+        self.detector.mark_reported(candidate, finding)
+        if finding.threat_level in {"medium", "high"}:
             self.db.mark_ip_as_port_scanner(profileid.ip, str(twid))
 
     @staticmethod
@@ -235,24 +242,28 @@ class HorizontalPortscan:
             "protocol": flow.proto,
             "profileid": str(profileid),
             "twid": str(twid),
-            "uids": [p.uid for p in finding.flows[:MAX_EVIDENCE_UIDS]],
-            "dport": flow.port,
-            "pkts_sent": sum(p.packets for p in finding.flows),
-            "first_timestamp": max(p.start for p in finding.flows),
-            "amount_of_dips": finding.target_count or len(finding.flows),
-            "approximate": finding.approximate,
-            "threat": finding.threat,
+            "uids": [
+                probe.uid for probe in finding.probes[:MAX_EVIDENCE_UIDS]
+            ],
+            "dport": flow.dport,
+            "pkts_sent": sum(probe.sent_packets for probe in finding.probes),
+            "first_timestamp": max(
+                probe.start_time for probe in finding.probes
+            ),
+            "amount_of_dips": finding.target_count or len(finding.probes),
+            "approximate": finding.is_count_estimated,
+            "threat": finding.threat_level,
             "confidence": finding.confidence,
             "reason": finding.reason,
-            "window": finding.window,
+            "window": finding.window_seconds,
             "failure_ratio": finding.failure_ratio,
         }
 
     def _remove_p2p_flows(
         self,
-        group: Group,
-        finding: Finding | ProgressBatch,
-        scope: str,
+        candidate: HorizontalScanCandidate,
+        finding: Finding | ProbesAwaitingP2PCheck,
+        network_id: str,
         src: str,
     ) -> Finding | None:
         """
@@ -264,34 +275,46 @@ class HorizontalPortscan:
         flow.
 
         Parameters:
-            group: the group the detector returned.
-            finding: the Finding or ProgressBatch the detector returned.
-            scope: the network of the source.
+            candidate: the candidate the detector returned.
+            finding: the Finding or ProbesAwaitingP2PCheck the detector
+                returned.
+            network_id: the network of the source.
             src: the source IP.
 
         Returns:
             the finding that's left to report, or None if without the P2P
             flows there's nothing to report.
         """
-        if isinstance(finding, ProgressBatch):
-            probes = list(finding.flows)
+        if isinstance(finding, ProbesAwaitingP2PCheck):
+            probes = list(finding.probes)
         else:
-            probes = [t.probe for t in group.targets.values() if t.probe]
-        p2p_flags = self.db.is_p2p_related_flow_batch(
-            [(p.src, p.sport, p.dst, p.port, p.proto) for p in probes]
+            probes = [
+                target.latest_failed_probe
+                for target in candidate.targets.values()
+                if target.latest_failed_probe
+            ]
+        is_p2p_per_probe = self.db.is_p2p_related_flow_batch(
+            [
+                (probe.src, probe.sport, probe.dst, probe.dport, probe.proto)
+                for probe in probes
+            ]
         )
-        if isinstance(finding, ProgressBatch):
-            return self.detector.update_scan_progress(
-                group,
-                [p for p, is_p2p in zip(probes, p2p_flags) if not is_p2p],
+        if isinstance(finding, ProbesAwaitingP2PCheck):
+            return self.detector.count_probes_of_confirmed_scan(
+                candidate,
+                [
+                    probe
+                    for probe, is_p2p in zip(probes, is_p2p_per_probe)
+                    if not is_p2p
+                ],
             )
         removed_any = False
-        for probe, is_p2p in zip(probes, p2p_flags):
+        for probe, is_p2p in zip(probes, is_p2p_per_probe):
             if is_p2p:
-                self.detector.forget_target(group, probe.dst)
+                self.detector.forget_target(candidate, probe.dst)
                 removed_any = True
         if removed_any:
-            return self.detector.get_finding(group, scope, src)
+            return self.detector.get_scan_to_report(candidate, network_id, src)
         return finding
 
     def set_evidence_horizontal_portscan(
@@ -306,24 +329,24 @@ class HorizontalPortscan:
                 and the threat level and confidence with the reason for them.
         """
         srcip = evidence["profileid"].split("_", 1)[-1]
-        portproto = f"{evidence['dport']}/{evidence['protocol']}"
-        port_info = self.db.get_port_info(portproto) or ""
+        port_and_proto = f"{evidence['dport']}/{evidence['protocol']}"
+        port_info = self.db.get_port_info(port_and_proto) or ""
         if evidence.get("approximate"):
-            count_label = "approximately "
-            period_label = "over the continuing scan's"
+            count_prefix = "approximately "
+            period_text = "over the continuing scan's"
         else:
-            count_label = ""
-            period_label = "within"
-        fraction = ""
+            count_prefix = ""
+            period_text = "within"
+        failure_ratio_text = ""
         if evidence.get("failure_ratio") is not None:
-            fraction = (
+            failure_ratio_text = (
                 f"Failed-target fraction: {evidence['failure_ratio']:.0%}. "
             )
         description = (
-            f"Horizontal port scan to port {port_info} {portproto}. "
-            f"From {srcip} to {count_label}{evidence['amount_of_dips']} unique destination IPs "
-            f"{period_label} {evidence['window']:g} seconds. {evidence['reason']}. "
-            f"{fraction}"
+            f"Horizontal port scan to port {port_info} {port_and_proto}. "
+            f"From {srcip} to {count_prefix}{evidence['amount_of_dips']} unique destination IPs "
+            f"{period_text} {evidence['window']:g} seconds. {evidence['reason']}. "
+            f"{failure_ratio_text}"
             f"Packets in contributing flows: {evidence['pkts_sent']}. "
             f"Confidence: {evidence['confidence']:g}."
         )

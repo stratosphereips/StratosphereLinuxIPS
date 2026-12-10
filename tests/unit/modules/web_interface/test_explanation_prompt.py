@@ -105,7 +105,7 @@ def test_https_anomaly_group_explains_baseline_features() -> None:
         feature = "bytes_to_known_server" if index < 25 else "new_server"
         records.append({
             "evidence_type": "ANOMALOUS_FLOW",
-            "source_module": "anomaly_detection_https",
+            "source_module": "https_anomaly_detector",
             "proto": "tcp", "dst_port": 443,
             "victim": {"value": "chatgpt.com"},
             "description": "Unusual HTTPS connection to chatgpt.com.",

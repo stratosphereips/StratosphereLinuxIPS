@@ -579,27 +579,55 @@ class ZeekInputUtils:
 
         cmd = builder.build(pcap_or_interface, tcpdump_filter=tcpdump_filter)
         cmd.extend(self._get_packet_timing_zeek_args())
-        smb_enabled = self.input.conf.read_configuration(
-            Modules.SMB_ANALYZER.value, "enabled", True
-        )
-        for option in ("log_file_operations", "log_authentication_failures"):
-            enabled = self.input.conf.read_configuration(
-                Modules.SMB_ANALYZER.value, option, True
-            )
-            if smb_enabled is False or enabled is False:
-                cmd.extend(["-e", f"redef SMB::slips_{option}=F;"])
+        cmd.extend(self._get_smb_logging_zeek_args())
         return cmd
 
-    def _is_beaconing_module_going_to_run(self) -> bool:
+    def _get_smb_logging_zeek_args(self) -> List[str]:
         """
-        Returns True if beaconing.enabled is true in slips.yaml and the
+        Returns the extra zeek arguments that turn off the extra SMB logging
+        the user doesn't want. Returns an empty list when all of it is on,
+        which is how zeek-scripts/smb-logging.zeek starts.
+        """
+        conf = self.input.conf
+        is_smb_analyzer_going_to_run = self._is_smb_analyzer_going_to_run()
+        zeek_args = []
+        for option in ("log_file_operations", "log_authentication_failures"):
+            is_option_on = conf.read_configuration(
+                Modules.SMB_ANALYZER.value, option, True
+            )
+            if not is_smb_analyzer_going_to_run or is_option_on is False:
+                zeek_args.extend(["-e", f"redef SMB::slips_{option}=F;"])
+        return zeek_args
+
+    def _is_smb_analyzer_going_to_run(self) -> bool:
+        """
+        Returns True if smb_analyzer.enabled is true or not set in
+        slips.yaml and the module is not listed in modules.disable.
+        """
+        conf = self.input.conf
+        disabled_modules = conf.read_configuration("modules", "disable", [])
+        disabled_names = {
+            utils.normalize_module_name(str(module_name))
+            for module_name in disabled_modules
+        }
+        smb_analyzer_name = utils.normalize_module_name(
+            Modules.SMB_ANALYZER.value
+        )
+        return (
+            conf.is_smb_analyzer_enabled()
+            and smb_analyzer_name not in disabled_names
+        )
+
+    def _is_beacon_detector_going_to_run(self) -> bool:
+        """
+        Returns True if beacon_detector.enabled is true in slips.yaml and the
         module is not listed in modules.disable.
         """
         conf = self.input.conf
         disabled_modules = conf.read_configuration("modules", "disable", [])
         return (
-            conf.is_beaconing_enabled()
-            and Modules.BEACONING.value not in disabled_modules
+            conf.is_beacon_detector_enabled()
+            and Modules.BEACON_DETECTOR.value not in disabled_modules
         )
 
     def _get_packet_timing_zeek_args(self) -> List[str]:
@@ -609,17 +637,19 @@ class ZeekInputUtils:
         when packet timing is disabled, so zeek doesn't do work nobody
         reads.
         """
-        if not self._is_beaconing_module_going_to_run():
+        if not self._is_beacon_detector_going_to_run():
             return []
         # imported here because importing the beaconing module at the top
         # of this file would load it even when it's disabled
-        from modules.beaconing.settings import PacketTimingSettings
+        from modules.beacon_detector.detection_settings_reader import (
+            RepeatingPacketSettings,
+        )
 
         # read the settings the same way the beaconing module does, so a
         # config file without a packet_timing section gets the same default
         # here and there. otherwise the module waits for a log that zeek
         # never writes.
-        packet_timing_settings = PacketTimingSettings.from_config(
+        packet_timing_settings = RepeatingPacketSettings.from_config(
             self.input.conf
         )
         if not packet_timing_settings.enabled:

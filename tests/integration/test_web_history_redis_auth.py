@@ -1,4 +1,4 @@
-"""Verify web history collection against real protected and legacy Redis servers."""
+"""The web history collector connects to real Redis servers, with and without a password."""
 
 import json
 import os
@@ -17,30 +17,32 @@ from tests.module_factory import ModuleFactory
 
 
 @pytest.mark.parametrize(
-    "server_password,client_password,succeeds",
+    "server_password, client_password, can_connect",
     [
+        # a Redis server started by an old slips has no password
         (None, "history-client-test", True),
         ("history-server-test", "history-server-test", True),
         ("history-server-test", "incorrect-history-test", False),
     ],
 )
-def test_history_collection_negotiates_redis_authentication(
+def test_history_is_collected_only_when_redis_accepts_the_password_of_slips(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     integration_port_factory: Callable[[str], int],
     server_password: str | None,
     client_password: str,
-    succeeds: bool,
+    can_connect: bool,
 ) -> None:
-    """Keep collection working without accepting incorrect server credentials.
+    """
+    The history collector saves the hosts of a run when the Redis server
+    takes the password of slips or has no password. With a wrong password
+    the web interface doesn't start collecting.
 
     Parameters:
-        tmp_path: Isolated Redis data, configuration and web history.
-        monkeypatch: Restore credential lookup after each test.
-        integration_port_factory: Allocate a port away from running analyses.
-        server_password: Required password, or None for a legacy Redis server.
-        client_password: Persistent Slips credential offered by the collector.
-        succeeds: Whether collection should start and complete repeated batches.
+        server_password: Password the Redis server asks for, None for a
+            server without a password.
+        client_password: Password slips has saved and sends to Redis.
+        can_connect: Whether the collector is expected to connect and run.
     """
     factory = ModuleFactory()
     module = factory.create_web_interface_obj()
@@ -76,7 +78,7 @@ def test_history_collection_negotiates_redis_authentication(
                 break
             except redis.ConnectionError:
                 if process.poll() is not None or time.monotonic() >= deadline:
-                    pytest.fail("Isolated history Redis did not start")
+                    pytest.fail("The Redis server of this test did not start")
                 time.sleep(0.02)
         output = tmp_path / "run"
         control.hset(
@@ -101,7 +103,7 @@ def test_history_collection_negotiates_redis_authentication(
         module.history_stop.is_set.side_effect = [False, False, False, True]
         with (
             patch.object(module, "_replace_stale_server", return_value=True),
-            patch.object(module, "_start_server"),
+            patch.object(module, "_start_web_server"),
             patch.object(
                 module,
                 "get_module_specific_output_path",
@@ -112,7 +114,7 @@ def test_history_collection_negotiates_redis_authentication(
                 "modules.web_interface.web_interface.utils.drop_root_privs_permanently"
             ),
         ):
-            if not succeeds:
+            if not can_connect:
                 with pytest.raises(redis.AuthenticationError):
                     module.pre_main()
                 assert module.history_collector is None

@@ -1,6 +1,6 @@
-# LLM Module
+# LLM Proxy Module
 
-The `LLM` module is a shared service for other Slips modules.
+The `llm_proxy` module is a shared service for other Slips modules.
 
 It reads configured backend connections from `config/slips.yaml`, listens for
 requests on the Redis channel `llm_request`, sends the prompt to the selected
@@ -18,7 +18,7 @@ backend, and publishes the reply on `llm_response`.
 Example:
 
 ```yaml
-llm:
+llm_proxy:
   enabled: true
   default_backend: local_qwen
   worker_threads: 2
@@ -97,23 +97,22 @@ is only an optional override for that chosen backend.
 
 ## Saved responses
 
-Requests with `"cache": true` reuse a successful response when the normalized
-messages, backend, model, temperature, and token limit match. Slips saves these
-responses in `permanent/databases/llm_responses.sqlite` (or the configured
-`parameters.permanent_dir`). This survives Slips restarts. The cache holds at
-most 50,000 responses or 256 MiB of response data and removes the oldest when
-full. It stores generated text, not the input prompt. Failed and empty replies
-are never saved. A changed prompt or model gets a new response.
+A request with `"cache": true` gets the saved answer of an earlier identical
+request, without calling the model.
 
-Alert summaries and on-click evidence explanations opt in. Regex generation
-does not, because each request must be able to produce a new pattern. The web
-can retrieve a saved explanation from this database after its seven-day Redis
-result expires.
+- Identical means: same messages, backend, model, temperature and token limit.
+- Used by: alert summaries and evidence explanations. Not by regex generation,
+  which needs a new pattern every time.
+- Where: `llm_responses.sqlite` in the `databases` directory of
+  `parameters.permanent_dir` (`permanent/` by default).
+- What is stored: the answer, not the prompt.
+- Not stored: failed and empty answers.
+- Limit: 50,000 answers or 256 MiB. The oldest ones are deleted first.
 
 ## Implementation Layout
 
-`llm.py` contains the `LLM` service class that implements `IModule`. Backend
-support is split across these files:
+`llm_proxy.py` contains the `LLMProxy` service class that implements `IModule`.
+Backend support is split across these files:
 
 - `llm_backend_config.py`: backend configuration validation.
 - `llm_backend.py`: shared HTTP and response helpers.
@@ -144,7 +143,7 @@ Request with explicit messages:
 ```json
 {
   "request_id": "req-456",
-  "requester": "Flow Alerts",
+  "requester": "flow_alerts",
   "backend": "openai_default",
   "messages": [
     {"role": "system", "content": "You are a concise security analyst."},
@@ -279,7 +278,7 @@ Success response:
 ```json
 {
   "request_id": "req-456",
-  "requester": "Flow Alerts",
+  "requester": "flow_alerts",
   "backend": "openai_default",
   "provider": "openai",
   "model": "gpt-4o-mini",
@@ -300,6 +299,7 @@ Error response:
 ```json
 {
   "request_id": "req-789",
+  "requester": null,
   "backend": "missing_backend",
   "success": false,
   "error": "Unknown LLM backend requested: missing_backend",

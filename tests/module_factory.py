@@ -19,8 +19,8 @@ from multiprocessing import Queue
 import unittest.mock as mock
 
 if TYPE_CHECKING:
-    from modules.anomaly_detection_services.anomaly_detection_services import (
-        AnomalyDetectionServices,
+    from modules.service_anomaly_detector.service_anomaly_detector import (
+        ServiceAnomalyDetector,
     )
     from slips_files.core.helpers.whitelist.blocking_whitelist import (
         BlockingWhitelist,
@@ -62,25 +62,40 @@ class ModuleFactory:
         return ARPScanDetector(ARPScanSettings(**settings))
 
     def create_smb_analyzer_obj(self, **settings: object) -> object:
-        """Create SMB analysis with real bounded state and mocked external services.
+        """
+        Creates an SMB analyzer with a mocked database. The detection code is
+        the real one.
 
-        :param settings: SMB configuration overrides.
-        :return: Module that does not connect to Redis or create workers.
+        Parameters:
+            settings: smb_analyzer options to use instead of the defaults.
         """
         from modules.smb_analyzer.smb_analyzer import SMBAnalyzer
+
         conf = Mock()
-        conf.read_configuration.side_effect = lambda section, key, default: settings.get(key, default)
+        conf.read_configuration.side_effect = (
+            lambda section, key, default: settings.get(key, default)
+        )
         db = Mock()
-        db.get_input_type.return_value = InputType.PCAP
+        db.is_running_non_stop.return_value = False
         with patch(MODULE_DB_MANAGER, return_value=db):
-            module = SMBAnalyzer(logger=Mock(), output_dir="output/unit_smb", redis_port=6379,
-                termination_event=Mock(), slips_args=SimpleNamespace(interface=[], growing=False),
-                conf=conf, ppid=12345, bloom_filters_manager=Mock())
+            module = SMBAnalyzer(
+                logger=Mock(),
+                output_dir="output/unit_smb",
+                redis_port=6379,
+                termination_event=Mock(),
+                slips_args=SimpleNamespace(interface=[], growing=False),
+                conf=conf,
+                ppid=12345,
+                bloom_filters_manager=Mock(),
+            )
+            module._setup()
         module.print = Mock()
         return module
 
-    def create_beaconing_obj(
-        self, output_dir: str = "output/unit_beaconing", **settings: object
+    def create_beacon_detector_obj(
+        self,
+        output_dir: str = "output/unit_beacon_detector",
+        **settings: object,
     ) -> object:
         """
         Creates a Beaconing module that does not need redis and does not
@@ -94,15 +109,15 @@ class ModuleFactory:
                 set in slips.yaml.
         """
         from dataclasses import fields as dc_fields
-        from modules.beaconing import settings as beaconing_settings
-        from modules.beaconing.beaconing import Beaconing
+        from modules.beacon_detector import detection_settings_reader
+        from modules.beacon_detector.beacon_detector import BeaconDetector
 
         conf = Mock()
         conf.read_configuration.side_effect = (
             lambda section, key, default: settings.get(key, default)
         )
         db = Mock()
-        db.get_input_type.return_value = InputType.INTERFACE
+        db.is_running_non_stop.return_value = True
         db.get_network_state.return_value = {
             "gateway_mac": "aa:bb:cc:dd:ee:ff",
             "local_network": "192.168.1.0/24",
@@ -110,19 +125,25 @@ class ModuleFactory:
         }
         # tests may override the fixed internal tuning values too
         all_options = tuple(
-            f.name for f in dc_fields(beaconing_settings.BeaconingSettings)
+            f.name
+            for f in dc_fields(
+                detection_settings_reader.RepeatingConnectionSettings
+            )
         )
         all_packet_options = tuple(
-            f.name for f in dc_fields(beaconing_settings.PacketTimingSettings)
+            f.name
+            for f in dc_fields(
+                detection_settings_reader.RepeatingPacketSettings
+            )
         )
         with patch(MODULE_DB_MANAGER, return_value=db), patch.object(
-            beaconing_settings, "USER_OPTIONS", all_options
+            detection_settings_reader, "USER_OPTIONS", all_options
         ), patch.object(
-            beaconing_settings,
+            detection_settings_reader,
             "PACKET_TIMING_USER_OPTIONS",
             all_packet_options,
         ):
-            module = Beaconing(
+            module = BeaconDetector(
                 logger=Mock(),
                 output_dir=output_dir,
                 redis_port=6379,
@@ -136,42 +157,54 @@ class ModuleFactory:
         module.print = Mock()
         return module
 
-    def create_service_anomaly_obj(
-        self, output_dir: str = "output/unit_service_anomaly", **settings: object
-    ) -> "AnomalyDetectionServices":
-        """Create the service detector without opening Redis or model files.
+    def create_service_anomaly_detector_obj(
+        self,
+        output_dir: str = "output/unit_service_anomaly_detector",
+        is_live_capture: bool = True,
+        **settings: object,
+    ) -> "ServiceAnomalyDetector":
+        """
+        Creates the service anomaly module with a mocked database. The
+        checking code is the real one.
 
         Parameters:
-            output_dir: Isolated test output directory.
-            settings: Overrides for the module's detector settings.
-
-        Returns:
-            Module with mocked external services and real detector objects.
+            output_dir: where this test may write.
+            is_live_capture: False to act as if slips reads an old file.
+            settings: module options to use instead of the defaults.
         """
-        from modules.anomaly_detection_services.anomaly_detection_services import (
-            AnomalyDetectionServices,
+        from modules.service_anomaly_detector.service_anomaly_detector import (
+            ServiceAnomalyDetector,
         )
 
         conf = Mock()
-        conf.read_configuration.side_effect = lambda section, key, default: settings.get(key, default)
+        conf.read_configuration.side_effect = (
+            lambda section, key, default: settings.get(key, default)
+        )
         conf.permanent_dir.return_value = os.path.join(output_dir, "permanent")
         db = Mock()
-        db.get_input_type.return_value = InputType.INTERFACE
+        db.get_input_type.return_value = (
+            InputType.INTERFACE if is_live_capture else InputType.PCAP
+        )
         db.get_network_state.return_value = {
-            "gateway_mac": "aa:bb:cc:dd:ee:ff", "local_network": "192.0.2.0/24",
+            "gateway_mac": "aa:bb:cc:dd:ee:ff",
+            "local_network": "192.0.2.0/24",
             "changed_at": 0,
         }
         db.get_mac_addr_from_profile.return_value = None
         with patch(MODULE_DB_MANAGER, return_value=db):
-            module = AnomalyDetectionServices(
-                logger=Mock(), output_dir=output_dir, redis_port=6379,
+            module = ServiceAnomalyDetector(
+                logger=Mock(),
+                output_dir=output_dir,
+                redis_port=6379,
                 termination_event=Mock(),
                 slips_args=SimpleNamespace(interface=["eth0"], growing=False),
-                conf=conf, ppid=12345, bloom_filters_manager=Mock(),
+                conf=conf,
+                ppid=12345,
+                bloom_filters_manager=Mock(),
             )
             module._setup()
         module.print = Mock()
-        module._capture_started = 0.0
+        module.capture_start_time = 0.0
         return module
 
     def __init__(self):
@@ -415,6 +448,17 @@ class ModuleFactory:
         http_analyzer.print = Mock()
         return http_analyzer
 
+    def create_llm_responses_db_obj(self, permanent_dir):
+        from slips_files.core.database.sqlite_db.llm_responses_db import (
+            LLMResponsesDB,
+        )
+
+        return LLMResponsesDB(
+            self.logger,
+            LLMResponsesDB.get_db_path(permanent_dir),
+            main_pid=12345,
+        )
+
     @patch(MODULE_DB_MANAGER, name="mock_db")
     def create_llm_obj(self, mock_db):
         from modules.llm_proxy.llm_proxy import LLMProxy
@@ -454,6 +498,8 @@ class ModuleFactory:
         llm.db.decrement_pending_llm_request_count = Mock(return_value=0)
         llm.db.get_pid_of = Mock(return_value=None)
         llm.print = Mock()
+        # tests that need the saved answers db set llm.responses_db themselves
+        llm._open_responses_db = Mock()
         return llm
 
     @patch(MODULE_DB_MANAGER, name="mock_db")
@@ -829,7 +875,7 @@ class ModuleFactory:
                 "slips_files.common.abstracts.isqlite.ISQLite._acquire_flock"
             ),
             patch(
-                "modules.p2p_trust.trust.trustdb.TrustDB._ensure_unique_peer_addresses"
+                "modules.p2p_trust.trust.trustdb.TrustDB._keep_one_address_per_peer"
             ),
         ):
             trust_db = TrustDB(
@@ -927,7 +973,9 @@ class ModuleFactory:
         unblocker = MagicMock(requests={})
         return CatchupMixin(
             db=Mock(get_blocking_timestamp=Mock(return_value=None)),
-            blocking_whitelist=Mock(is_whitelisted_from_blocking=Mock(return_value=False)),
+            blocking_whitelist=Mock(
+                is_whitelisted_from_blocking=Mock(return_value=False)
+            ),
             unblocker=unblocker,
             block_ip=Mock(return_value=True),
             is_blocked_in_firewall=Mock(return_value=False),
@@ -1397,7 +1445,9 @@ class ModuleFactory:
         return flow_handler
 
     @patch(DB_MANAGER, name="mock_db")
-    def create_horizontal_portscan_obj(self, mock_db: Mock, **options: object) -> object:
+    def create_horizontal_portscan_obj(
+        self, mock_db: Mock, **options: object
+    ) -> object:
         """Create scan analysis with a mocked database and real limits.
 
         Parameters:
@@ -1413,13 +1463,17 @@ class ModuleFactory:
 
         from modules.network_discovery.scan_settings import ScanSettings
 
-        mock_db.is_p2p_related_flow_batch.side_effect = lambda flows: [False] * len(flows)
+        mock_db.is_p2p_related_flow_batch.side_effect = lambda flows: [
+            False
+        ] * len(flows)
         mock_db.get_port_info.return_value = ""
         horizontal_ps = HorizontalPortscan(mock_db, ScanSettings(**options))
         return horizontal_ps
 
     @patch(DB_MANAGER, name="mock_db")
-    def create_vertical_portscan_obj(self, mock_db: Mock, **options: object) -> object:
+    def create_vertical_portscan_obj(
+        self, mock_db: Mock, **options: object
+    ) -> object:
         """Create bounded vertical analysis with a mocked database.
 
         Parameters:
@@ -1437,6 +1491,42 @@ class ModuleFactory:
         mock_db.get_authenticated_p2p_connections.return_value = []
         vertical_ps = VerticalPortscan(mock_db, ScanSettings(**options))
         return vertical_ps
+
+    @patch(DB_MANAGER, name="mock_db")
+    def create_dhcp_scan_obj(self, mock_db: Mock, **options: object) -> object:
+        """Create the DHCP scan check with a mocked database.
+
+        Parameters:
+            mock_db: Patched database facade.
+            options: Scan settings overrides.
+
+        Returns:
+            DHCP scan check without database connections.
+        """
+        from modules.network_discovery.dhcp_scan import DHCPScan
+        from modules.network_discovery.scan_settings import ScanSettings
+
+        dhcp_scan = DHCPScan(mock_db, ScanSettings(**options))
+        return dhcp_scan
+
+    @patch(DB_MANAGER, name="mock_db")
+    def create_icmp_sweep_obj(
+        self, mock_db: Mock, **options: object
+    ) -> object:
+        """Create the ICMP scan check with a mocked database.
+
+        Parameters:
+            mock_db: Patched database facade.
+            options: Scan settings overrides.
+
+        Returns:
+            ICMP scan check without database connections.
+        """
+        from modules.network_discovery.icmp_sweep import ICMPSweep
+        from modules.network_discovery.scan_settings import ScanSettings
+
+        icmp_sweep = ICMPSweep(mock_db, ScanSettings(**options))
+        return icmp_sweep
 
     @patch(MODULE_DB_MANAGER, name="mock_db")
     def create_urlhaus_obj(self, mock_db):
@@ -1566,7 +1656,9 @@ class ModuleFactory:
         )
 
         conf = Mock()
-        conf.read_configuration.side_effect = lambda section, key, default: default
+        conf.read_configuration.side_effect = (
+            lambda section, key, default: default
+        )
         network_discovery = NetworkDiscovery(
             logger=self.logger,
             output_dir="dummy_output_dir",
@@ -1786,6 +1878,7 @@ class ModuleFactory:
             Iris adapter ready for isolated protocol tests.
         """
         from modules.iris.iris import Iris
+        from slips_files.common.slips_utils import utils
 
         iris = Iris(
             logger=self.logger,
@@ -1799,6 +1892,8 @@ class ModuleFactory:
         )
         iris.db = mock_db
         iris.print = Mock()
+        # normally set by _setup(), which doesn't run here
+        iris.slips_version = utils.get_slips_version()
         return iris
 
     @patch(MODULE_DB_MANAGER, name="mock_db")

@@ -9,13 +9,15 @@ import sqlite3
 import threading
 import time
 import uuid
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
 from slips_files.core.structures.evidence import EvidenceType
-from modules.supported_module_names import Modules
+from slips_files.core.database.sqlite_db.llm_responses_db import (
+    LLMResponsesDB,
+)
 
 from modules.llm_proxy.anthropic_backend_mixin import MixinAnthropicBackend
 from modules.llm_proxy.llm_backend import LLMBackend
@@ -23,15 +25,14 @@ from modules.llm_proxy.llm_backend_config import LLMBackendConfig
 from modules.llm_proxy.llm_errors import LLMConfigurationError, LLMRequestError
 from modules.llm_proxy.ollama_backend_mixin import MixinOllamaBackend
 from modules.llm_proxy.openai_backend_mixin import MixinOpenAIBackend
-from modules.llm_proxy.response_cache import (
-    LLMResponseCache,
-    response_cache_path,
-)
-
 
 AnthropicBackend = MixinAnthropicBackend
 OllamaBackend = MixinOllamaBackend
 OpenAIBackend = MixinOpenAIBackend
+
+
+# the requester name the web interface uses to ask for explanations
+WEB_EXPLANATION_REQUESTER = "web_explain"
 
 
 class LLMProxy(IModule):
@@ -55,7 +56,7 @@ class LLMProxy(IModule):
         self.queue_size = 100
         self.last_request_activity = time.time()
         self.operation_log = None
-        self.response_cache: LLMResponseCache | None = None
+        self.responses_db: LLMResponsesDB | None = None
         self.operation_log_path = self.get_module_specific_output_path(
             "llm_proxy.log"
         )
@@ -181,12 +182,7 @@ class LLMProxy(IModule):
             0,
         )
 
-        try:
-            self.response_cache = LLMResponseCache(
-                response_cache_path(self.conf.permanent_dir())
-            )
-        except (OSError, sqlite3.Error) as exc:
-            self._log_operation(f"Persistent LLM cache unavailable: {exc}")
+        self._open_responses_db()
 
         for idx in range(self.worker_threads):
             worker = threading.Thread(
@@ -212,33 +208,24 @@ class LLMProxy(IModule):
             0,
         )
 
-    def should_stop(self) -> bool:
-        """Keep the backend available until its callers and requests finish.
-
-        Returns:
-            True when shutdown was requested and the shared LLM is idle.
-        """
-        if not self.termination_event.is_set():
-            return False
-        for requester in (Modules.REGEX_GENERATOR, Modules.ALERT_SUMMARY):
-            pid = self.db.get_pid_of(requester)
-            if not isinstance(pid, int) or pid <= 0:
-                continue
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                pass
-            except PermissionError:
-                return False
-            else:
-                return False
-        if self.request_queue.unfinished_tasks:
-            return False
-        return super().should_stop()
-
     def main(self):
         if msg := self.get_msg(self.db.channels.LLM_REQUEST):
             self._enqueue_request(msg)
+
+    def should_stop(self) -> bool:
+        """
+        Don't stop while a request is queued or still with the backend. The
+        default only looks at new channel messages.
+        """
+        if self._has_pending_requests():
+            return False
+        return super().should_stop()
+
+    def _has_pending_requests(self) -> bool:
+        """
+        :return: True while requests are queued or being handled by a worker.
+        """
+        return self.request_queue.unfinished_tasks > 0
 
     def shutdown_gracefully(self):
         self._store_empty_available_backends_registry()
@@ -250,11 +237,23 @@ class LLMProxy(IModule):
             except queue.Full:
                 break
 
+        self._close_responses_db()
         self.db.reset_pending_llm_request_counts()
         self._log_operation("LLM module stopped.")
         if self.operation_log is not None:
             self.operation_log.close()
         return True
+
+    def _close_responses_db(self) -> None:
+        """
+        Closes the db of saved answers, unless a worker is still waiting for
+        the model and may save its answer.
+        """
+        if self.responses_db is None:
+            return
+        if any(worker.is_alive() for worker in self.workers):
+            return
+        self.responses_db.close()
 
     def _enqueue_request(self, msg: dict):
         try:
@@ -333,58 +332,7 @@ class LLMProxy(IModule):
 
         try:
             request = self._prepare_request(payload)
-            backend = self.backends[request["backend"]]
-            cache_key = ""
-            cached_result = None
-            if payload.get("cache") is True and self.response_cache:
-                cache_key = self.response_cache.key(request, backend.config)
-                try:
-                    cached_result = self.response_cache.get(cache_key)
-                except (OSError, sqlite3.Error, ValueError) as exc:
-                    self._log_operation(
-                        f"Persistent LLM cache read failed: {exc}"
-                    )
-            if cached_result and requester == "web_explain":
-                unexpected = self._unexpected_evidence_type(
-                    str(cached_result.get("text") or ""),
-                    metadata.get("allowed_evidence_types"),
-                )
-                if unexpected:
-                    cached_result = None
-            if cached_result:
-                result = {**cached_result, "usage": {}}
-            else:
-                result = backend.generate(request)
-                if requester == "web_explain":
-                    unexpected = self._unexpected_evidence_type(
-                        str(result.get("text") or ""),
-                        metadata.get("allowed_evidence_types"),
-                    )
-                    if unexpected:
-                        raise LLMRequestError(
-                            "LLM explanation mentioned an unrelated detector: "
-                            f"{unexpected}"
-                        )
-                if cache_key and result.get("text"):
-                    try:
-                        self.response_cache.put(
-                            cache_key,
-                            {
-                                "text": result["text"],
-                                "provider": result["provider"],
-                                "model": result["model"],
-                                "backend": request["backend"],
-                            },
-                            (
-                                str(metadata.get("cache_key") or "")
-                                if requester == "web_explain"
-                                else ""
-                            ),
-                        )
-                    except (OSError, sqlite3.Error, ValueError) as exc:
-                        self._log_operation(
-                            f"Persistent LLM cache write failed: {exc}"
-                        )
+            result, is_saved_response = self._get_llm_result(request, payload)
             response = {
                 "request_id": request_id,
                 "requester": requester,
@@ -394,7 +342,7 @@ class LLMProxy(IModule):
                 "success": True,
                 "text": result["text"],
                 "usage": result["usage"],
-                "cached": bool(cached_result),
+                "cached": is_saved_response,
                 "metadata": metadata,
                 "ts": time.time(),
             }
@@ -403,7 +351,7 @@ class LLMProxy(IModule):
                 f"request_id={request_id} "
                 f"backend={request['backend']} "
                 f"success=True "
-                f"cached={bool(cached_result)} "
+                f"cached={is_saved_response} "
                 f"output_chars={len(response['text'])}"
             )
         except (LLMRequestError, KeyError, ValueError) as exc:
@@ -444,8 +392,140 @@ class LLMProxy(IModule):
 
         self._publish_response(response)
 
+    def _open_responses_db(self) -> None:
+        """
+        Opens the db of saved answers. If it can't be opened, every request
+        goes to the model like before.
+        """
+        db_path = LLMResponsesDB.get_db_path(self.conf.permanent_dir())
+        try:
+            self.responses_db = LLMResponsesDB(self.logger, db_path, self.ppid)
+        except (OSError, sqlite3.Error) as exc:
+            self._log_operation(f"Could not open the saved LLM answers: {exc}")
+
+    def _get_llm_result(
+        self, request: dict, payload: dict
+    ) -> Tuple[dict, bool]:
+        """
+        Gets the answer of one request, from the saved answers when possible
+        and from the model otherwise.
+
+        Parameters:
+            request: the prepared request.
+            payload: the msg received on the llm_request channel.
+
+        Returns:
+            The answer, and True if it was a saved one.
+        """
+        backend = self.backends[request["backend"]]
+        if payload.get("cache") is not True or not self.responses_db:
+            return self._ask_model(backend, request, payload), False
+
+        response_key = self.responses_db.build_response_key(
+            request, backend.config
+        )
+        saved_response = self._read_saved_response(response_key)
+        if saved_response and not self._find_unrelated_detector_in_answer(
+            saved_response, payload
+        ):
+            # no tokens were used this time
+            return {**saved_response, "usage": {}}, True
+
+        result = self._ask_model(backend, request, payload)
+        self._save_response(response_key, result, payload)
+        return result, False
+
+    def _ask_model(self, backend, request: dict, payload: dict) -> dict:
+        """
+        Asks the model, and refuses an explanation that talks about a
+        detector the user didn't select.
+
+        Parameters:
+            backend: the backend that gets the request.
+            request: the prepared request.
+            payload: the msg received on the llm_request channel.
+
+        Returns:
+            What the backend returned.
+        """
+        result = backend.generate(request)
+        if unrelated := self._find_unrelated_detector_in_answer(
+            result, payload
+        ):
+            raise LLMRequestError(
+                f"LLM explanation mentioned an unrelated detector: {unrelated}"
+            )
+        return result
+
+    def _find_unrelated_detector_in_answer(
+        self, result: dict, payload: dict
+    ) -> str:
+        """
+        Only web interface explanations are checked.
+
+        Parameters:
+            result: the saved or new answer of the model.
+            payload: the msg received on the llm_request channel.
+
+        Returns:
+            The evidence type that shouldn't be there, or an empty string.
+        """
+        if payload.get("requester") != WEB_EXPLANATION_REQUESTER:
+            return ""
+
+        metadata = payload.get("metadata") or {}
+        return self._find_unrelated_evidence_type(
+            str(result.get("text") or ""),
+            metadata.get("allowed_evidence_types"),
+        )
+
+    def _read_saved_response(self, response_key: str) -> dict | None:
+        """
+        Returns the saved answer of a request, or None.
+
+        Parameters:
+            response_key: hash of the request.
+        """
+        try:
+            return self.responses_db.read_response(response_key)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self._log_operation(f"Could not read the saved LLM answer: {exc}")
+            return None
+
+    def _save_response(
+        self, response_key: str, result: dict, payload: dict
+    ) -> None:
+        """
+        Saves the answer of the model for next time.
+
+        Parameters:
+            response_key: hash of the request.
+            result: what the backend returned.
+            payload: the msg received on the llm_request channel.
+        """
+        if not result.get("text"):
+            return
+
+        web_explanation_id = ""
+        if payload.get("requester") == WEB_EXPLANATION_REQUESTER:
+            metadata = payload.get("metadata") or {}
+            web_explanation_id = str(metadata.get("cache_key") or "")
+
+        response = {
+            "text": result["text"],
+            "provider": result["provider"],
+            "model": result["model"],
+            "backend": payload.get("backend") or self.default_backend,
+        }
+        try:
+            self.responses_db.save_response(
+                response_key, response, web_explanation_id
+            )
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self._log_operation(f"Could not save the LLM answer: {exc}")
+
     @staticmethod
-    def _unexpected_evidence_type(text: str, allowed: object) -> str:
+    def _find_unrelated_evidence_type(text: str, allowed: object) -> str:
         """Find a detector name in a web reply that was absent from its evidence.
 
         Parameters:
@@ -534,31 +614,39 @@ class LLMProxy(IModule):
             return ""
         return str(content).strip()
 
+    def _save_explanation_for_web_interface(self, response: dict) -> None:
+        """
+        The web interface asks the LLM to explain evidence when you click
+        "Explain with AI". It can't wait for the reply on a channel, so
+        the reply is saved in redis where it keeps looking for it.
+
+        Parameters:
+            response: the reply that is about to be published.
+        """
+        metadata = response.get("metadata") or {}
+        explanation_id = str(metadata.get("cache_key") or "")
+        # the ID becomes part of a redis key, so only accept a sha256
+        if not re.fullmatch(r"[0-9a-f]{64}", explanation_id):
+            return
+
+        explanation = {
+            "success": bool(response.get("success")),
+            "text": str(response.get("text") or "")[:10000],
+            "error": str(response.get("error") or "")[:1000],
+            "backend": str(response.get("backend") or ""),
+        }
+        try:
+            self.db.save_web_explanation(explanation_id, explanation)
+        except Exception as error:
+            self._log_operation(
+                f"Could not save web explanation {explanation_id}: {error}"
+            )
+
     def _publish_response(self, payload: dict):
         requester = str(payload.get("requester") or "").strip()
         try:
-            if requester == "web_explain":
-                digest = str(
-                    (payload.get("metadata") or {}).get("cache_key") or ""
-                )
-                if re.fullmatch(r"[0-9a-f]{64}", digest):
-                    result = {
-                        "success": bool(payload.get("success")),
-                        "text": str(payload.get("text") or "")[:10000],
-                        "error": str(payload.get("error") or "")[:1000],
-                        "backend": str(payload.get("backend") or ""),
-                    }
-                    try:
-                        self.db.rdb.r.setex(
-                            f"web:explain:result:{digest}",
-                            7 * 86400,
-                            json.dumps(result),
-                        )
-                        self.db.rdb.r.delete(f"web:explain:pending:{digest}")
-                    except Exception as error:
-                        self._log_operation(
-                            f"Could not cache web explanation {digest}: {error}"
-                        )
+            if requester == WEB_EXPLANATION_REQUESTER:
+                self._save_explanation_for_web_interface(payload)
             self._log_operation(
                 "Published llm_response "
                 f"request_id={payload.get('request_id')} "

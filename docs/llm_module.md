@@ -19,16 +19,15 @@ The module:
 
 ## Reusing answers
 
-Alert summaries and explanations requested from the web save successful LLM
-answers in `permanent/databases/llm_responses.sqlite`, under the configured
-`parameters.permanent_dir`. Slips reuses an answer when the prompt, model,
-backend, temperature, and token limit match, including after a restart. If the
-evidence or prompt changes, it asks the model again. Failed or empty answers
-are not saved. Regex generation continues to generate fresh patterns.
+Slips saves the answers of the LLM, so it doesn't ask the same thing twice.
 
-The cache is limited to 50,000 responses or 256 MiB of response data. Slips
-removes the oldest response when the limit is reached. On-click explanations
-remain available from this database after their temporary Redis result expires.
+- Saved: alert summaries and the explanations you ask for in the web interface.
+- Not saved: generated regex patterns, failed answers and empty answers.
+- An answer is reused only when the prompt, model, backend, temperature and
+  token limit are all the same. This works after a restart too.
+- Where: `permanent/databases/llm_responses.sqlite`, inside the directory set
+  in `parameters.permanent_dir`.
+- Limit: 50,000 answers or 256 MiB. The oldest ones are deleted first.
 
 Supported providers:
 

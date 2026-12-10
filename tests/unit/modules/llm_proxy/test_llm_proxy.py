@@ -1,64 +1,73 @@
-from modules.llm_proxy.llm_proxy import LLMProxy
-from tests.module_factory import ModuleFactory
-from unittest.mock import Mock
-import json
+# SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
+# SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
+from unittest.mock import Mock
+
 import pytest
 
-from modules.llm_proxy.response_cache import LLMResponseCache, response_cache_path
+from tests.module_factory import ModuleFactory
 
 
-def test_llm_proxy_module_instantiates_llm_proxy() -> None:
-    llm_proxy = ModuleFactory().create_llm_obj()
-
-    assert isinstance(llm_proxy, LLMProxy)
-
-
-def test_web_explanation_response_expires_and_clears_pending() -> None:
-    """Persist only web explanation replies with a bounded TTL."""
+def test_web_explanation_reply_is_saved_for_the_web_interface() -> None:
+    """The web interface reads the LLM explanation from the database."""
     llm_proxy = ModuleFactory().create_llm_obj()
     llm_proxy.db = Mock()
     llm_proxy._log_operation = Mock()
-    digest = "a" * 64
-    llm_proxy._publish_response({
-        "requester": "web_explain", "request_id": "request-1",
-        "metadata": {"cache_key": digest}, "success": True,
-        "text": "Observed a connection.", "backend": "local",
-    })
-    args = llm_proxy.db.rdb.r.setex.call_args.args
-    assert args[:2] == (f"web:explain:result:{digest}", 7 * 86400)
-    assert json.loads(args[2])["text"] == "Observed a connection."
-    llm_proxy.db.rdb.r.delete.assert_called_once_with(
-        f"web:explain:pending:{digest}")
+    explanation_id = "a" * 64
+
+    llm_proxy._publish_response(
+        {
+            "requester": "web_explain",
+            "request_id": "request-1",
+            "metadata": {"cache_key": explanation_id},
+            "success": True,
+            "text": "Observed a connection.",
+            "backend": "local",
+        }
+    )
+
+    llm_proxy.db.save_web_explanation.assert_called_once_with(
+        explanation_id,
+        {
+            "success": True,
+            "text": "Observed a connection.",
+            "error": "",
+            "backend": "local",
+        },
+    )
     llm_proxy.db.publish.assert_called_once()
 
 
-def test_identical_opt_in_requests_reuse_persistent_response(
+def test_same_question_is_answered_with_the_saved_answer(
     tmp_path: Path,
 ) -> None:
-    """Skip model inference for an identical prompt, including after cache reopen.
-
-    Parameters:
-        tmp_path: Isolated permanent directory.
-    """
+    """The model is asked once, even if slips restarted in between."""
     llm_proxy = ModuleFactory().create_llm_obj()
-    llm_proxy.response_cache = LLMResponseCache(response_cache_path(tmp_path))
+    llm_proxy.responses_db = ModuleFactory().create_llm_responses_db_obj(
+        tmp_path
+    )
     llm_proxy._log_operation = Mock()
     llm_proxy._publish_response = Mock()
     backend = llm_proxy.backends["local_qwen"]
-    backend.generate = Mock(return_value={
-        "provider": "ollama", "model": "qwen2.5:3b",
-        "text": "One observed event.", "usage": {"total_tokens": 10},
-    })
+    backend.generate = Mock(
+        return_value={
+            "provider": "ollama",
+            "model": "qwen2.5:3b",
+            "text": "One observed event.",
+            "usage": {"total_tokens": 10},
+        }
+    )
     payload = {
-        "request_id": "first", "requester": "web_explain",
-        "backend": "local_qwen", "cache": True,
+        "request_id": "first",
+        "requester": "web_explain",
+        "backend": "local_qwen",
+        "cache": True,
         "messages": [{"role": "user", "content": "Observed event"}],
         "metadata": {"cache_key": "a" * 64},
     }
     llm_proxy._handle_request(payload)
-    llm_proxy.response_cache = LLMResponseCache(
-        response_cache_path(tmp_path), create=False
+    llm_proxy.responses_db = ModuleFactory().create_llm_responses_db_obj(
+        tmp_path
     )
     llm_proxy._handle_request({**payload, "request_id": "second"})
 
@@ -70,26 +79,30 @@ def test_identical_opt_in_requests_reuse_persistent_response(
     assert reply["text"] == "One observed event."
 
 
-def test_uncached_requests_still_generate_new_responses(tmp_path: Path) -> None:
-    """Keep regex and other non-opt-in requests fresh.
-
-    Parameters:
-        tmp_path: Isolated permanent directory.
-    """
+def test_requests_without_cache_always_ask_the_model(
+    tmp_path: Path,
+) -> None:
+    """The regex generator needs a new answer every time."""
     llm_proxy = ModuleFactory().create_llm_obj()
-    llm_proxy.response_cache = LLMResponseCache(response_cache_path(tmp_path))
+    llm_proxy.responses_db = ModuleFactory().create_llm_responses_db_obj(
+        tmp_path
+    )
     llm_proxy._log_operation = Mock()
     llm_proxy._publish_response = Mock()
     backend = llm_proxy.backends["local_qwen"]
-    backend.generate = Mock(return_value={
-        "provider": "ollama", "model": "qwen2.5:3b",
-        "text": "Pattern", "usage": {},
-    })
+    backend.generate = Mock(
+        return_value={
+            "provider": "ollama",
+            "model": "qwen2.5:3b",
+            "text": "Pattern",
+            "usage": {},
+        }
+    )
     payload = {
-        "request_id": "first", "requester": "regex_generator",
-        "backend": "local_qwen", "messages": [
-            {"role": "user", "content": "Generate regex"}
-        ],
+        "request_id": "first",
+        "requester": "regex_generator",
+        "backend": "local_qwen",
+        "messages": [{"role": "user", "content": "Generate regex"}],
     }
     llm_proxy._handle_request(payload)
     llm_proxy._handle_request({**payload, "request_id": "second"})
@@ -97,24 +110,28 @@ def test_uncached_requests_still_generate_new_responses(tmp_path: Path) -> None:
     assert backend.generate.call_count == 2
 
 
-def test_empty_response_is_not_cached(tmp_path: Path) -> None:
-    """Retry an empty model response on the next identical request.
-
-    Parameters:
-        tmp_path: Isolated permanent directory.
-    """
+def test_empty_answer_is_asked_again(tmp_path: Path) -> None:
+    """An empty answer is useless, so it must not be saved."""
     llm_proxy = ModuleFactory().create_llm_obj()
-    llm_proxy.response_cache = LLMResponseCache(response_cache_path(tmp_path))
+    llm_proxy.responses_db = ModuleFactory().create_llm_responses_db_obj(
+        tmp_path
+    )
     llm_proxy._log_operation = Mock()
     llm_proxy._publish_response = Mock()
     backend = llm_proxy.backends["local_qwen"]
-    backend.generate = Mock(return_value={
-        "provider": "ollama", "model": "qwen2.5:3b",
-        "text": "", "usage": {},
-    })
+    backend.generate = Mock(
+        return_value={
+            "provider": "ollama",
+            "model": "qwen2.5:3b",
+            "text": "",
+            "usage": {},
+        }
+    )
     payload = {
-        "request_id": "first", "requester": "alert_summary",
-        "backend": "local_qwen", "cache": True,
+        "request_id": "first",
+        "requester": "alert_summary",
+        "backend": "local_qwen",
+        "cache": True,
         "messages": [{"role": "user", "content": "Observed event"}],
     }
     llm_proxy._handle_request(payload)
@@ -138,7 +155,9 @@ def test_web_reply_rejects_unselected_detector_before_caching(
         expected: Whether the response matches the selected detector.
     """
     llm_proxy = ModuleFactory().create_llm_obj()
-    llm_proxy.response_cache = LLMResponseCache(response_cache_path(tmp_path))
+    llm_proxy.responses_db = ModuleFactory().create_llm_responses_db_obj(
+        tmp_path
+    )
     llm_proxy._log_operation = Mock()
     llm_proxy._publish_response = Mock()
     llm_proxy.backends["local_qwen"].generate = Mock(return_value={
@@ -157,4 +176,7 @@ def test_web_reply_rejects_unselected_detector_before_caching(
 
     reply = llm_proxy._publish_response.call_args.args[0]
     assert reply["success"] is expected
-    assert (llm_proxy.response_cache.get_web("a" * 64) is not None) is expected
+    saved = llm_proxy.responses_db.read_web_explanation(
+        llm_proxy.responses_db.db_path, "a" * 64
+    )
+    assert (saved is not None) is expected
