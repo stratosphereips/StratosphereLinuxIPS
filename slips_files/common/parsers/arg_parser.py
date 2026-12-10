@@ -56,7 +56,8 @@ def add_instance_arguments(parser: argparse.ArgumentParser) -> None:
     commands.add_argument(
         "--list-instances",
         action="store_true",
-        help="List running Slips instances across local checkouts without "
+        help="List the running Slips instances of every Slips folder on "
+        "this computer without "
         "starting a run or connecting to Redis.",
     )
     commands.add_argument(

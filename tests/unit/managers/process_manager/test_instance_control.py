@@ -245,14 +245,16 @@ def test_list_and_print_instances(tmp_path: Path, capsys: pytest.CaptureFixture)
     assert "No accessible running" in capsys.readouterr().out
 
 
-def test_list_instances_across_checkouts(
+def test_list_instances_of_every_slips_folder(
     tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
-    """List separate Slips checkouts without listing workers or unrelated scripts.
+    """Instances started from different Slips folders are all listed, each
+    with its folder. Workers, and a slips.py that isn't inside a Slips folder,
+    are not.
 
     Parameters:
-        tmp_path: Directories for separate checkout fixtures.
-        capsys: Captured machine-wide listing.
+        tmp_path: Where the fake Slips folders are created.
+        capsys: To read the printed table.
     """
     _factory = ModuleFactory()
     first_root = tmp_path / "first"
@@ -276,14 +278,14 @@ def test_list_instances_across_checkouts(
     ):
         instances = control.list_instances(None)
     assert [instance.pid for instance in instances] == [41001, 41002]
-    assert [instance.checkout for instance in instances] == [
+    assert [instance.slips_folder for instance in instances] == [
         first_root.resolve(),
         second_root.resolve(),
     ]
     with patch.object(control, "_get_web_ports_of_instance", return_value=[]):
-        control._print_running_slips_instances(instances, all_checkouts=True)
+        control._print_running_slips_instances(instances, show_slips_folder=True)
     listing = capsys.readouterr().out
-    assert "CHECKOUT" in listing
+    assert "SLIPS FOLDER" in listing
     assert os.path.relpath(first_root, Path.cwd()) in listing
     assert os.path.relpath(second_root, Path.cwd()) in listing
     assert "41003" not in listing and "41004" not in listing
@@ -431,13 +433,15 @@ def test_management_selection(arguments: list[str], count: int, selected: list[i
     """
     _factory = ModuleFactory()
     instances = [control.RunningInstance(41001 + index, 100.0, ()) for index in range(count)]
-    with patch.object(control, "list_instances", return_value=instances) as discover, patch.object(control, "stop_instances", return_value=0) as stop:
+    with patch.object(control, "list_instances", return_value=instances) as list_instances, patch.object(control, "stop_instances", return_value=0) as stop:
         assert control.handle_instance_command(arguments) == expected
-    discovery_scope = discover.call_args.args[0]
+    # only --list-instances may look at other Slips folders. --stop must
+    # never reach the instances of another folder
+    searched_slips_script = list_instances.call_args.args[0]
     if arguments == ["--list-instances"]:
-        assert discovery_scope is None
+        assert searched_slips_script is None
     else:
-        assert discovery_scope == Path(control.__file__).resolve().parents[2] / "slips.py"
+        assert searched_slips_script == Path(control.__file__).resolve().parents[2] / "slips.py"
     if selected:
         assert [instance.pid for instance in stop.call_args.args[0]] == selected
     else:
