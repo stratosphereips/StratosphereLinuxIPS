@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import sqlite3
 import time
 import uuid
 from collections import defaultdict, deque
@@ -14,9 +13,11 @@ from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.output_paths import get_alerts_path_inside_output_dir
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
+from slips_files.core.database.sqlite_db.alert_summaries_db import (
+    AlertSummariesDB,
+)
 from slips_files.core.structures.alerts import dict_to_alert
 from slips_files.core.structures.evidence import dict_to_evidence
-
 
 PROMPT_VERSION = "alert-summary-v4"
 LOG_VERBOSITY_SUMMARY = 1
@@ -80,6 +81,7 @@ class AlertSummary(IModule):
         self.active_job = None
         self.pending_request = None
         self.summary_log = None
+        self.summaries_db = None
         self.operation_log = None
         self.last_logged_pending_llm_requests = None
         self.alert_history_by_profile = defaultdict(deque)
@@ -111,7 +113,7 @@ class AlertSummary(IModule):
             else ConfigParser()
         )
         self.enabled = conf.alert_summary_enabled()
-        self.explain_alerts = conf.alert_summary_explain_alerts()
+        self.should_summarize_new_alerts = conf.is_alert_explanation_enabled()
         self.allowed_backends = conf.alert_summary_allowed_backends()
         self.llm_temperature = conf.alert_summary_llm_temperature()
         self.llm_max_tokens = conf.alert_summary_llm_max_tokens()
@@ -225,6 +227,8 @@ class AlertSummary(IModule):
         )
         if self.summary_log is not None:
             self.summary_log.close()
+        if self.summaries_db is not None:
+            self.summaries_db.close()
         if self.operation_log is not None:
             self.operation_log.close()
 
@@ -294,6 +298,14 @@ class AlertSummary(IModule):
             getattr(self.args, "is_slips_started_by_an_update", False),
         )
         self.summary_log = open(self.summary_log_path, "a", encoding="utf-8")
+        self.summaries_db = AlertSummariesDB(
+            self.logger,
+            os.path.join(
+                os.path.dirname(self.summary_log_path),
+                "alert_summaries.sqlite",
+            ),
+            self.ppid,
+        )
 
         conf = ConfigParser()
         utils.change_logfiles_ownership(
@@ -310,7 +322,9 @@ class AlertSummary(IModule):
         msg = self.get_msg("new_alert")
         if not msg:
             return
-        if not self.explain_alerts:
+        # the message is still read when summaries are off, so that this
+        # module doesn't look busy when slips is stopping
+        if not self.should_summarize_new_alerts:
             return
 
         try:
@@ -1608,6 +1622,24 @@ class AlertSummary(IModule):
                 verbosity=LOG_VERBOSITY_SUMMARY,
             )
 
+    def _save_summary_for_web_interface(
+        self, alert_id: str, summary_line: str
+    ) -> None:
+        """
+        Saves the summary in the db that the web interface reads.
+
+        Parameters:
+            alert_id: ID of the summarized alert.
+            summary_line: the line written to the log. It starts with
+                "LLM summary: " or "LLM summary unavailable: ".
+        """
+        if self.summaries_db is None:
+            return
+        label, _, text = summary_line.partition(": ")
+        self.summaries_db.save_summary(
+            alert_id, text or summary_line, label == "LLM summary"
+        )
+
     def _write_summary_entry(self, alert, summary_text: str):
         """Append one human-readable summary line to alerts_summary.log."""
         if self.summary_log is None:
@@ -1635,31 +1667,7 @@ class AlertSummary(IModule):
         self.summary_log.write(f"{entry}\n")
         self.summary_log.flush()
         os.fsync(self.summary_log.fileno())
-        if getattr(self.summary_log, "name", None) == self.summary_log_path:
-            index_path = os.path.join(
-                os.path.dirname(self.summary_log_path),
-                "alert_summaries.sqlite",
-            )
-            try:
-                with sqlite3.connect(index_path, timeout=2) as connection:
-                    connection.execute(
-                        "CREATE TABLE IF NOT EXISTS summaries (alert_id TEXT PRIMARY KEY, "
-                        "text TEXT NOT NULL, available INTEGER NOT NULL, created_at REAL NOT NULL)"
-                    )
-                    connection.execute(
-                        "INSERT OR REPLACE INTO summaries VALUES (?,?,?,?)",
-                        (
-                            str(alert.id),
-                            summary_text.split(": ", 1)[-1],
-                            int(summary_text.startswith("LLM summary: ")),
-                            time.time(),
-                        ),
-                    )
-            except sqlite3.Error as error:
-                self._log_operation(
-                    f"Could not index alert summary {alert.id}: {error}",
-                    verbosity=LOG_VERBOSITY_SUMMARY,
-                )
+        self._save_summary_for_web_interface(str(alert.id), summary_text)
         self._log_operation(
             f"Wrote summary entry for alert_id={alert.id} "
             f"timewindow={alert.timewindow.number}",

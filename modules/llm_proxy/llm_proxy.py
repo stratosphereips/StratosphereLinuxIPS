@@ -22,10 +22,13 @@ from modules.llm_proxy.llm_errors import LLMConfigurationError, LLMRequestError
 from modules.llm_proxy.ollama_backend_mixin import MixinOllamaBackend
 from modules.llm_proxy.openai_backend_mixin import MixinOpenAIBackend
 
-
 AnthropicBackend = MixinAnthropicBackend
 OllamaBackend = MixinOllamaBackend
 OpenAIBackend = MixinOpenAIBackend
+
+
+# the requester name the web interface uses to ask for explanations
+WEB_EXPLANATION_REQUESTER = "web_explain"
 
 
 class LLMProxy(IModule):
@@ -457,31 +460,39 @@ class LLMProxy(IModule):
             return ""
         return str(content).strip()
 
+    def _save_explanation_for_web_interface(self, response: dict) -> None:
+        """
+        The web interface asks the LLM to explain evidence when you click
+        "Explain with AI". It can't wait for the reply on a channel, so
+        the reply is saved in redis where it keeps looking for it.
+
+        Parameters:
+            response: the reply that is about to be published.
+        """
+        metadata = response.get("metadata") or {}
+        explanation_id = str(metadata.get("cache_key") or "")
+        # the ID becomes part of a redis key, so only accept a sha256
+        if not re.fullmatch(r"[0-9a-f]{64}", explanation_id):
+            return
+
+        explanation = {
+            "success": bool(response.get("success")),
+            "text": str(response.get("text") or "")[:10000],
+            "error": str(response.get("error") or "")[:1000],
+            "backend": str(response.get("backend") or ""),
+        }
+        try:
+            self.db.save_web_explanation(explanation_id, explanation)
+        except Exception as error:
+            self._log_operation(
+                f"Could not save web explanation {explanation_id}: {error}"
+            )
+
     def _publish_response(self, payload: dict):
         requester = str(payload.get("requester") or "").strip()
         try:
-            if requester == "web_explain":
-                digest = str(
-                    (payload.get("metadata") or {}).get("cache_key") or ""
-                )
-                if re.fullmatch(r"[0-9a-f]{64}", digest):
-                    result = {
-                        "success": bool(payload.get("success")),
-                        "text": str(payload.get("text") or "")[:10000],
-                        "error": str(payload.get("error") or "")[:1000],
-                        "backend": str(payload.get("backend") or ""),
-                    }
-                    try:
-                        self.db.rdb.r.setex(
-                            f"web:explain:result:{digest}",
-                            7 * 86400,
-                            json.dumps(result),
-                        )
-                        self.db.rdb.r.delete(f"web:explain:pending:{digest}")
-                    except Exception as error:
-                        self._log_operation(
-                            f"Could not cache web explanation {digest}: {error}"
-                        )
+            if requester == WEB_EXPLANATION_REQUESTER:
+                self._save_explanation_for_web_interface(payload)
             self._log_operation(
                 "Published llm_response "
                 f"request_id={payload.get('request_id')} "

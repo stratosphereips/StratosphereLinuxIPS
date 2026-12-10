@@ -25,12 +25,8 @@ def test_service_anomaly_module_can_be_turned_off(enabled: bool) -> None:
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_t_cell_feature_flag_controls_module_start(enabled: bool) -> None:
-    """Include T cell only when its config flag is enabled.
-
-    Parameters:
-        enabled: Configured T cell flag.
-    """
+def test_t_cell_module_can_be_turned_off(enabled: bool) -> None:
+    """T cell is disabled only when it is turned off in the config."""
     manager = ModuleFactory().create_process_manager_obj()
     manager.main.conf.t_cell_enabled.return_value = enabled
     disabled = manager._get_feature_toggled_disabled_modules()

@@ -961,6 +961,25 @@ class RedisDB(
             return 0
         return value
 
+    def save_web_explanation(
+        self, explanation_id: str, explanation: dict
+    ) -> None:
+        """
+        Saves the LLM reply to an explanation asked from the web
+        interface, for 7 days, and marks it as no longer pending.
+
+        Parameters:
+            explanation_id: sha256 of what was asked to be explained.
+            explanation: the reply, with its success, text, error and
+                backend.
+        """
+        self.r.setex(
+            f"web:explain:result:{explanation_id}",
+            7 * 86400,
+            json.dumps(explanation),
+        )
+        self.r.delete(f"web:explain:pending:{explanation_id}")
+
     def get_pending_llm_request_count(self, requester: str) -> int:
         """
         Return the in-flight shared-LLM request count for one requester.

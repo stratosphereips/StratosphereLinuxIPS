@@ -1605,11 +1605,11 @@ class ConfigParser(object):
             return ""
         return value.strip()
 
-    def regex_generator_max_store_size_mb(self) -> int:
-        """Read the generated regex store size limit.
-
+    def get_regex_generator_max_store_size_mb(self) -> int:
+        """
         Returns:
-            Maximum size in MiB, or zero when unlimited.
+            how big the generated regexes db may get in MiB, 0 means no
+            limit.
         """
         value = self.read_configuration(
             "regex_generator", "max_store_size_mb", 2048
@@ -1651,33 +1651,30 @@ class ConfigParser(object):
             return value
         return str(value).strip().lower() in ("true", "1", "yes", "on")
 
-    def alert_summary_explain_alerts(self) -> bool:
-        """Read the automatic alert summary switch.
-
+    def is_alert_explanation_enabled(self) -> bool:
+        """
         Returns:
-            Whether new alerts receive summaries.
+            True if new alerts should be summarized automatically.
         """
         value = self.read_configuration(
             "alert_summary", "explain_alerts", True
         )
         return str(value).strip().lower() in ("true", "1", "yes", "on")
 
-    def alert_summary_explain_evidence(self) -> bool:
-        """Read the evidence explanation switch.
-
+    def is_evidence_explanation_enabled(self) -> bool:
+        """
         Returns:
-            Whether analysts may request evidence explanations.
+            True if you can ask for an explanation of one evidence.
         """
         value = self.read_configuration(
             "alert_summary", "explain_evidence", True
         )
         return str(value).strip().lower() in ("true", "1", "yes", "on")
 
-    def alert_summary_explain_evidence_groups(self) -> bool:
-        """Read the evidence-group explanation switch.
-
+    def is_evidence_group_explanation_enabled(self) -> bool:
+        """
         Returns:
-            Whether analysts may request group explanations.
+            True if you can ask for an explanation of a group of evidence.
         """
         value = self.read_configuration(
             "alert_summary", "explain_evidence_groups", True

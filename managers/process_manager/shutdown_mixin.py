@@ -300,8 +300,13 @@ class ShutdownMixin:
             else:
                 to_kill_first.append(process)
 
-        priority = {pid: index for index, pid in enumerate(pids_to_kill_last)}
-        to_kill_last.sort(key=lambda process: priority[process.pid])
+        # stop the last modules in the same order they're listed above
+        stop_position_of_pid = {
+            pid: position for position, pid in enumerate(pids_to_kill_last)
+        }
+        to_kill_last.sort(
+            key=lambda process: stop_position_of_pid[process.pid]
+        )
         return to_kill_first, to_kill_last
 
     def _get_llm_stack_pids(self) -> List[int]:

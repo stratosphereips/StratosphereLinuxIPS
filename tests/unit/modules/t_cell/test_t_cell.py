@@ -74,7 +74,7 @@ def test_t_cell_uses_lowercase_underscore_output_dir():
 
 
 def test_shutdown_waits_for_evidence_handler() -> None:
-    """Keep T cell consuming evidence until its publisher exits."""
+    """T cell doesn't stop while the evidence handler is still running."""
     t_cell = ModuleFactory().create_t_cell_obj()
     t_cell.termination_event.is_set.return_value = True
     t_cell.channel_tracker = t_cell.init_channel_tracker()

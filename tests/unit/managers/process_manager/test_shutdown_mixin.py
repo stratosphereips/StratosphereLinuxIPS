@@ -170,8 +170,10 @@ def test_warn_about_pending_modules(
 @pytest.mark.parametrize(
     "blocking_enabled, exporting_alerts_disabled, "
     "expected_kill_first, expected_kill_last",
-    # alert_summary (6) and llm_proxy (7) are always in the last group,
-    # shutdown_interactive() stops them after the rest of that group
+    # t_cell (8) is always in the last group, right after evidence_handler.
+    # alert_summary (6) and llm_proxy (7) are always at the end of that group,
+    # shutdown_interactive() stops them after the rest of it.
+    # regex_generator (9) stops in the first group.
     [  # Testcase1: blocking enabled, exporting_alerts enabled
         (True, False, [1, 2, 9], [3, 8, 4, 5, 6, 7]),
         # Testcase2: blocking disabled, exporting_alerts enabled
