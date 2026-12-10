@@ -129,24 +129,18 @@ To use the local Qwen3.5 summary model, start llama.cpp as described in the
 `alert_summary`, set `allowed_backends: [slips_summary_q4]`, and set
 `prompt_style: slips_incident`. Use `llm_temperature: 0` and
 `llm_max_tokens: 1024`. Keep a separate general-purpose backend for regex
-generation; this model is trained for incident summaries. On-click evidence
-and group explanations use a compact behavior-focused prompt. For large,
-repetitive Different Localnet groups, the web explains the observed pattern
-directly so the model cannot echo thousands of near-identical IP records.
-HTTPS Anomalous Flow groups use the detector's recorded baseline reasons
-instead of inferring a scan from common HTTPS ports. Model-generated replies
-that name an unselected detector are rejected before they are cached.
-Unknown Port groups count the selected destinations and ports directly. Groups
-with at most 100 records use all matching records; larger groups identify their
-counts as a bounded sample.
-An individual Unknown Port finding is explained from its recorded endpoints.
-Other individual evidence prompts use singular language and the selected
-record's facts only.
-The web restores previously generated evidence and group explanations from
-its bounded browser memory or persistent response cache without generating
-another reply.
-Set `explanation_backend` to a ready general-purpose backend if you want
-on-click explanations to use a different model from automatic alert summaries.
+generation; this model is trained for incident summaries.
+
+On-click explanations of evidence in the web interface:
+
+- Use their own short prompt, not the incident prompt above.
+- Can use a different model than the automatic alert summaries, set it in
+  `explanation_backend`.
+- Don't ask the LLM for these, the answer is built from the evidence:
+  - Different Localnet service sweeps
+  - HTTPS Anomalous Flow groups
+  - Unknown Port groups, and one Unknown Port evidence
+- Are not shown if the LLM mentions an evidence type you didn't select.
 
 
 ## Recent alert history

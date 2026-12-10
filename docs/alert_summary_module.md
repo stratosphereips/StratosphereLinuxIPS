@@ -71,17 +71,16 @@ Configuration reference:
   - HTTPS Anomalous Flow groups
   - Unknown Port groups, and one Unknown Port evidence
 - An LLM answer that names an evidence type you didn't select is not shown.
-- An explanation you already asked for is shown again when you come back to it.
 - `log_verbosity`: controls how much operational detail is written to
   `<output-dir>/llm-summary/alert_summary.log`. Use `0` for an empty file,
   `1` for startup, shutdown, and failures, `2` for per-alert queueing and
   request flow, and `3` for prompt-budget and reduction-layer details.
 - `allowed_backends`: preferred runtime-ready LLM backend aliases for this
   module. If empty, the module falls back to the shared LLM default backend.
-- `explanation_backend`: optional backend alias for on-click evidence and group
-  explanations. If unavailable or empty, the first ready `allowed_backends`
-  alias is used. A general-purpose model can explain patterns better than a
-  small model trained for alert summaries.
+- `explanation_backend`: the LLM used to explain evidence in the web interface.
+  - If it's empty or not ready, `allowed_backends` is used.
+  - A general-purpose model explains better than a small model trained for
+    alert summaries.
 - `llm_temperature`: low-temperature setting used to keep summaries stable and
   analyst-oriented.
 - `llm_max_tokens`: output budget for the final analyst paragraph.

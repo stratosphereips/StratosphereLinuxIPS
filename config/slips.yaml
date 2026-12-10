@@ -412,6 +412,8 @@ alert_summary:
   # falls back to the runtime-ready LLM default backend.
   allowed_backends: [slips_summary_q4]
   prompt_style: slips_incident
+  # The LLM used when you ask to explain evidence in the web interface.
+  # If it's empty or not ready, allowed_backends is used.
   explanation_backend: local_qwen
 
   # Keep the sampling conservative because this module writes one analyst
