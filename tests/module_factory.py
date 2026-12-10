@@ -448,6 +448,17 @@ class ModuleFactory:
         http_analyzer.print = Mock()
         return http_analyzer
 
+    def create_llm_responses_db_obj(self, permanent_dir):
+        from slips_files.core.database.sqlite_db.llm_responses_db import (
+            LLMResponsesDB,
+        )
+
+        return LLMResponsesDB(
+            self.logger,
+            LLMResponsesDB.get_db_path(permanent_dir),
+            main_pid=12345,
+        )
+
     @patch(MODULE_DB_MANAGER, name="mock_db")
     def create_llm_obj(self, mock_db):
         from modules.llm_proxy.llm_proxy import LLMProxy
@@ -487,6 +498,8 @@ class ModuleFactory:
         llm.db.decrement_pending_llm_request_count = Mock(return_value=0)
         llm.db.get_pid_of = Mock(return_value=None)
         llm.print = Mock()
+        # tests that need the saved answers db set llm.responses_db themselves
+        llm._open_responses_db = Mock()
         return llm
 
     @patch(MODULE_DB_MANAGER, name="mock_db")

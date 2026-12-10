@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
+from pathlib import Path
 from unittest.mock import Mock
 
 from tests.module_factory import ModuleFactory
@@ -33,3 +34,105 @@ def test_web_explanation_reply_is_saved_for_the_web_interface() -> None:
         },
     )
     llm_proxy.db.publish.assert_called_once()
+
+
+def test_same_question_is_answered_with_the_saved_answer(
+    tmp_path: Path,
+) -> None:
+    """The model is asked once, even if slips restarted in between."""
+    llm_proxy = ModuleFactory().create_llm_obj()
+    llm_proxy.responses_db = ModuleFactory().create_llm_responses_db_obj(
+        tmp_path
+    )
+    llm_proxy._log_operation = Mock()
+    llm_proxy._publish_response = Mock()
+    backend = llm_proxy.backends["local_qwen"]
+    backend.generate = Mock(
+        return_value={
+            "provider": "ollama",
+            "model": "qwen2.5:3b",
+            "text": "One observed event.",
+            "usage": {"total_tokens": 10},
+        }
+    )
+    payload = {
+        "request_id": "first",
+        "requester": "web_explain",
+        "backend": "local_qwen",
+        "cache": True,
+        "messages": [{"role": "user", "content": "Observed event"}],
+        "metadata": {"cache_key": "a" * 64},
+    }
+    llm_proxy._handle_request(payload)
+    llm_proxy.responses_db = ModuleFactory().create_llm_responses_db_obj(
+        tmp_path
+    )
+    llm_proxy._handle_request({**payload, "request_id": "second"})
+
+    backend.generate.assert_called_once()
+    reply = llm_proxy._publish_response.call_args.args[0]
+    assert reply["request_id"] == "second"
+    assert reply["cached"] is True
+    assert reply["usage"] == {}
+    assert reply["text"] == "One observed event."
+
+
+def test_requests_without_cache_always_ask_the_model(
+    tmp_path: Path,
+) -> None:
+    """The regex generator needs a new answer every time."""
+    llm_proxy = ModuleFactory().create_llm_obj()
+    llm_proxy.responses_db = ModuleFactory().create_llm_responses_db_obj(
+        tmp_path
+    )
+    llm_proxy._log_operation = Mock()
+    llm_proxy._publish_response = Mock()
+    backend = llm_proxy.backends["local_qwen"]
+    backend.generate = Mock(
+        return_value={
+            "provider": "ollama",
+            "model": "qwen2.5:3b",
+            "text": "Pattern",
+            "usage": {},
+        }
+    )
+    payload = {
+        "request_id": "first",
+        "requester": "regex_generator",
+        "backend": "local_qwen",
+        "messages": [{"role": "user", "content": "Generate regex"}],
+    }
+    llm_proxy._handle_request(payload)
+    llm_proxy._handle_request({**payload, "request_id": "second"})
+
+    assert backend.generate.call_count == 2
+
+
+def test_empty_answer_is_asked_again(tmp_path: Path) -> None:
+    """An empty answer is useless, so it must not be saved."""
+    llm_proxy = ModuleFactory().create_llm_obj()
+    llm_proxy.responses_db = ModuleFactory().create_llm_responses_db_obj(
+        tmp_path
+    )
+    llm_proxy._log_operation = Mock()
+    llm_proxy._publish_response = Mock()
+    backend = llm_proxy.backends["local_qwen"]
+    backend.generate = Mock(
+        return_value={
+            "provider": "ollama",
+            "model": "qwen2.5:3b",
+            "text": "",
+            "usage": {},
+        }
+    )
+    payload = {
+        "request_id": "first",
+        "requester": "alert_summary",
+        "backend": "local_qwen",
+        "cache": True,
+        "messages": [{"role": "user", "content": "Observed event"}],
+    }
+    llm_proxy._handle_request(payload)
+    llm_proxy._handle_request({**payload, "request_id": "second"})
+
+    assert backend.generate.call_count == 2

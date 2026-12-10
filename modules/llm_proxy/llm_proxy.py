@@ -5,14 +5,18 @@ import logging
 import os
 import queue
 import re
+import sqlite3
 import threading
 import time
 import uuid
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
+from slips_files.core.database.sqlite_db.llm_responses_db import (
+    LLMResponsesDB,
+)
 
 from modules.llm_proxy.anthropic_backend_mixin import MixinAnthropicBackend
 from modules.llm_proxy.llm_backend import LLMBackend
@@ -51,6 +55,7 @@ class LLMProxy(IModule):
         self.queue_size = 100
         self.last_request_activity = time.time()
         self.operation_log = None
+        self.responses_db: LLMResponsesDB | None = None
         self.operation_log_path = self.get_module_specific_output_path(
             "llm_proxy.log"
         )
@@ -176,6 +181,8 @@ class LLMProxy(IModule):
             0,
         )
 
+        self._open_responses_db()
+
         for idx in range(self.worker_threads):
             worker = threading.Thread(
                 target=self._worker_loop,
@@ -229,11 +236,23 @@ class LLMProxy(IModule):
             except queue.Full:
                 break
 
+        self._close_responses_db()
         self.db.reset_pending_llm_request_counts()
         self._log_operation("LLM module stopped.")
         if self.operation_log is not None:
             self.operation_log.close()
         return True
+
+    def _close_responses_db(self) -> None:
+        """
+        Closes the db of saved answers, unless a worker is still waiting for
+        the model and may save its answer.
+        """
+        if self.responses_db is None:
+            return
+        if any(worker.is_alive() for worker in self.workers):
+            return
+        self.responses_db.close()
 
     def _enqueue_request(self, msg: dict):
         try:
@@ -312,8 +331,7 @@ class LLMProxy(IModule):
 
         try:
             request = self._prepare_request(payload)
-            backend = self.backends[request["backend"]]
-            result = backend.generate(request)
+            result, is_saved_response = self._get_llm_result(request, payload)
             response = {
                 "request_id": request_id,
                 "requester": requester,
@@ -323,6 +341,7 @@ class LLMProxy(IModule):
                 "success": True,
                 "text": result["text"],
                 "usage": result["usage"],
+                "cached": is_saved_response,
                 "metadata": metadata,
                 "ts": time.time(),
             }
@@ -331,6 +350,7 @@ class LLMProxy(IModule):
                 f"request_id={request_id} "
                 f"backend={request['backend']} "
                 f"success=True "
+                f"cached={is_saved_response} "
                 f"output_chars={len(response['text'])}"
             )
         except (LLMRequestError, KeyError, ValueError) as exc:
@@ -370,6 +390,91 @@ class LLMProxy(IModule):
             )
 
         self._publish_response(response)
+
+    def _open_responses_db(self) -> None:
+        """
+        Opens the db of saved answers. If it can't be opened, every request
+        goes to the model like before.
+        """
+        db_path = LLMResponsesDB.get_db_path(self.conf.permanent_dir())
+        try:
+            self.responses_db = LLMResponsesDB(self.logger, db_path, self.ppid)
+        except (OSError, sqlite3.Error) as exc:
+            self._log_operation(f"Could not open the saved LLM answers: {exc}")
+
+    def _get_llm_result(
+        self, request: dict, payload: dict
+    ) -> Tuple[dict, bool]:
+        """
+        Gets the answer of one request, from the saved answers when possible
+        and from the model otherwise.
+
+        Parameters:
+            request: the prepared request.
+            payload: the msg received on the llm_request channel.
+
+        Returns:
+            The answer, and True if it was a saved one.
+        """
+        backend = self.backends[request["backend"]]
+        if payload.get("cache") is not True or not self.responses_db:
+            return backend.generate(request), False
+
+        response_key = self.responses_db.build_response_key(
+            request, backend.config
+        )
+        if saved_response := self._read_saved_response(response_key):
+            # no tokens were used this time
+            return {**saved_response, "usage": {}}, True
+
+        result = backend.generate(request)
+        self._save_response(response_key, result, payload)
+        return result, False
+
+    def _read_saved_response(self, response_key: str) -> dict | None:
+        """
+        Returns the saved answer of a request, or None.
+
+        Parameters:
+            response_key: hash of the request.
+        """
+        try:
+            return self.responses_db.read_response(response_key)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self._log_operation(f"Could not read the saved LLM answer: {exc}")
+            return None
+
+    def _save_response(
+        self, response_key: str, result: dict, payload: dict
+    ) -> None:
+        """
+        Saves the answer of the model for next time.
+
+        Parameters:
+            response_key: hash of the request.
+            result: what the backend returned.
+            payload: the msg received on the llm_request channel.
+        """
+        if not result.get("text"):
+            return
+
+        web_explanation_id = ""
+        if payload.get("requester") == WEB_EXPLANATION_REQUESTER:
+            metadata = payload.get("metadata") or {}
+            web_explanation_id = str(metadata.get("cache_key") or "")
+
+        response = {
+            "text": result["text"],
+            "provider": result["provider"],
+            "model": result["model"],
+            "backend": payload.get("backend") or self.default_backend,
+        }
+        try:
+            self.responses_db.save_response(
+                response_key, response, web_explanation_id
+            )
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self._log_operation(f"Could not save the LLM answer: {exc}")
 
     def _prepare_request(self, payload: dict) -> dict:
         backend_name = str(

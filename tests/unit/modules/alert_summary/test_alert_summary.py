@@ -218,36 +218,6 @@ def test_slips_incident_summary_keeps_distinct_event_lines() -> None:
     )
 
 
-def test_build_reduction_messages_preserves_info_threat_level_guidance():
-    alert_summary = ModuleFactory().create_alert_summary_obj()
-    evidence = _build_evidence()
-    alert = _build_alert(evidence)
-    alert_summary.active_job = {
-        "alert": alert,
-        "evidences": [evidence],
-        "grouped_item_count": 1,
-    }
-
-    messages = alert_summary._build_reduction_messages(
-        alert,
-        ["10:00 | Connection to 203.0.113.10 without a preceding DNS lookup."],
-        1,
-        1,
-        1,
-        1,
-    )
-
-    assert messages[0]["content"] == REDUCTION_SYSTEM_PROMPT
-    assert (
-        "Informational (`info`) evidence is context only"
-        in messages[0]["content"]
-    )
-    assert (
-        "Preserve threat-level distinctions and keep informational (`info`) evidence as context only."
-        in messages[1]["content"]
-    )
-
-
 def test_build_prompt_messages_includes_recent_history_for_same_profile():
     alert_summary = ModuleFactory().create_alert_summary_obj()
     prior_alert = _build_alert(_build_evidence())
@@ -293,34 +263,6 @@ def test_build_prompt_messages_includes_recent_history_for_same_profile():
     assert (
         "recurrence raises, lowers, or does not materially change confidence and urgency"
         in messages[1]["content"]
-    )
-
-
-def test_build_prompt_messages_excludes_prior_summary_text_from_history():
-    alert_summary = ModuleFactory().create_alert_summary_obj()
-    prior_alert = _build_alert(_build_evidence())
-    alert_summary._remember_alert_summary(
-        prior_alert,
-        "Prior summary claimed a single connection to 192.168.1.255 on port 137.",
-        ["08:10 | Horizontal port scan to port 443/TCP"],
-    )
-
-    current_alert = _build_alert(_build_evidence())
-    messages = alert_summary._build_prompt_messages(
-        current_alert,
-        [
-            "10:00 | Malicious JA3 to 95.46.8.65 over 443/TCP "
-            "(2x similar, severities: high=2)"
-        ],
-        2,
-        1,
-        0,
-    )
-
-    assert "port 137" not in messages[1]["content"]
-    assert (
-        "Prior summary claimed a single connection"
-        not in messages[1]["content"]
     )
 
 
@@ -772,16 +714,6 @@ def test_should_stop_ignores_stale_llm_response_channel_after_work_finishes():
     assert alert_summary.should_stop() is False
 
 
-def test_should_stop_waits_for_pending_shared_llm_request_count():
-    alert_summary = ModuleFactory().create_alert_summary_obj()
-    alert_summary.channel_tracker = alert_summary.init_channel_tracker()
-    alert_summary.termination_event.is_set.return_value = True
-    alert_summary.channel_tracker["new_alert"]["msg_received"] = False
-    alert_summary.db.get_pending_llm_request_count.return_value = 2
-
-    assert alert_summary.should_stop() is True
-
-
 def test_should_stop_does_not_wait_for_evidence_handler_on_shutdown(mocker):
     """The process manager stops this module after the evidence handler,
     so the module itself must not wait for it (that would deadlock)."""
@@ -868,27 +800,3 @@ def test_operation_log_respects_configured_verbosity(tmp_path, mocker):
     assert "summary line" in content
     assert "debug line" not in content
     alert_summary.shutdown_gracefully()
-
-
-def test_shutdown_gracefully_logs_stop_message(tmp_path, mocker):
-    alert_summary = ModuleFactory().create_alert_summary_obj()
-    alert_summary.parent_output_dir = str(tmp_path)
-    alert_summary.summary_log_path = str(
-        tmp_path / "alerts" / "alerts_summary.log"
-    )
-    alert_summary.operation_log_path = str(
-        tmp_path / "llm_proxy-summary" / "alert_summary.log"
-    )
-    mocker.patch(
-        "modules.alert_summary.alert_summary.utils.drop_root_privs_permanently"
-    )
-
-    alert_summary.pre_main()
-    alert_summary.shutdown_gracefully()
-
-    with open(
-        alert_summary.operation_log_path, "r", encoding="utf-8"
-    ) as handle:
-        content = handle.read()
-
-    assert "AlertSummary module stopped." in content

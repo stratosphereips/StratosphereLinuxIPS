@@ -135,8 +135,36 @@ def test_on_click_explanation_publishes_once_with_expiring_pending_key(tmp_path:
     assert reader.redis.set.call_args.kwargs == {"nx": True, "ex": 600}
     published = json.loads(reader.redis.publish.call_args.args[1])
     assert published["requester"] == "web_explain"
+    assert published["cache"] is True
     assert published["metadata"]["cache_key"] == first["id"]
     assert published["version"] == utils.get_current_version()
+
+
+def test_explanation_is_read_from_the_db_when_redis_forgot_it(
+    tmp_path: Path,
+) -> None:
+    """A saved explanation is shown after redis deleted its copy."""
+    _factory = ModuleFactory()
+    digest = "a" * 64
+    responses_db = _factory.create_llm_responses_db_obj(tmp_path)
+    responses_db.save_response("b" * 64, {
+        "text": "One observed event.", "provider": "llama_cpp",
+        "model": "summary", "backend": "local",
+    }, digest)
+    reader = object.__new__(RunDataReader)
+    reader.redis = Mock()
+    reader.redis.get.return_value = None
+    reader._run_config = lambda: (
+        {"parameters": {"permanent_dir": str(tmp_path)}}, tmp_path
+    )
+
+    result = reader.explanation_result(digest)
+
+    assert result == {
+        "status": "ready", "text": "One observed event.",
+        "error": "", "backend": "local",
+    }
+    reader.redis.exists.assert_not_called()
 
 
 def test_on_click_slips_incident_explanation_uses_model_format(tmp_path: Path) -> None:

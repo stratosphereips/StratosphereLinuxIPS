@@ -95,6 +95,20 @@ Backend aliases are the names that caller modules use in the request field
 `backend`. The alias is the stable selector. The `model` field inside a request
 is only an optional override for that chosen backend.
 
+## Saved responses
+
+A request with `"cache": true` gets the saved answer of an earlier identical
+request, without calling the model.
+
+- Identical means: same messages, backend, model, temperature and token limit.
+- Used by: alert summaries and evidence explanations. Not by regex generation,
+  which needs a new pattern every time.
+- Where: `llm_responses.sqlite` in the `databases` directory of
+  `parameters.permanent_dir` (`permanent/` by default).
+- What is stored: the answer, not the prompt.
+- Not stored: failed and empty answers.
+- Limit: 50,000 answers or 256 MiB. The oldest ones are deleted first.
+
 ## Implementation Layout
 
 `llm_proxy.py` contains the `LLMProxy` service class that implements `IModule`.

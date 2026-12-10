@@ -17,6 +17,18 @@ The module:
 4. Sends each request to the selected backend
 5. Publishes the result to `llm_response`
 
+## Reusing answers
+
+Slips saves the answers of the LLM, so it doesn't ask the same thing twice.
+
+- Saved: alert summaries and the explanations you ask for in the web interface.
+- Not saved: generated regex patterns, failed answers and empty answers.
+- An answer is reused only when the prompt, model, backend, temperature and
+  token limit are all the same. This works after a restart too.
+- Where: `permanent/databases/llm_responses.sqlite`, inside the directory set
+  in `parameters.permanent_dir`.
+- Limit: 50,000 answers or 256 MiB. The oldest ones are deleted first.
+
 Supported providers:
 
 - `ollama`
