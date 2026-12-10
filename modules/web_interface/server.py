@@ -42,6 +42,9 @@ from slips_files.common.sqlite_flock import SQLiteFlock
 from slips_files.common.slips_utils import utils
 
 from managers.network_state_manager import collect_network_state
+from slips_files.core.database.sqlite_db.llm_responses_db import (
+    LLMResponsesDB,
+)
 from slips_files.core.database.sqlite_db.host_profiles import (
     HostProfileStore,
     run_read_only_host_profiles_query,
@@ -61,10 +64,6 @@ from slips_files.core.structures.evidence import (
     is_icmp_protocol,
 )
 from modules.supported_module_names import Modules
-from modules.llm_proxy.response_cache import (
-    LLMResponseCache,
-    response_cache_path,
-)
 from modules.smb_analyzer.detection_settings_reader import (
     DEFAULT_THREAT_LEVELS_AND_CONFIDENCES as SMB_EVIDENCE_DEFAULTS,
 )
@@ -712,9 +711,9 @@ class RunDataReader:
             settings = settings if isinstance(settings, dict) else {}
             permanent_dir = settings.get("permanent_dir") or "permanent"
             try:
-                saved = LLMResponseCache(
-                    response_cache_path(str(permanent_dir)), create=False
-                ).get_web(digest)
+                saved = LLMResponsesDB.read_web_explanation(
+                    LLMResponsesDB.get_db_path(str(permanent_dir)), digest
+                )
             except (OSError, sqlite3.Error, ValueError):
                 saved = None
             if saved:

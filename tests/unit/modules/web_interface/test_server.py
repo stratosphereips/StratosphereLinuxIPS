@@ -23,7 +23,6 @@ from pytest_mock import MockerFixture
 from modules.web_interface.history import connect_history, initialize_history, RUNTIME_RESOURCES_KEY, HistoryCollector
 from modules.web_interface.network_filter import InterfaceNetworkFilter
 from modules.supported_module_names import Modules
-from modules.llm_proxy.response_cache import LLMResponseCache, response_cache_path
 from modules.web_interface.server import (
     RequestHandler,
     RunDataReader,
@@ -141,18 +140,14 @@ def test_on_click_explanation_publishes_once_with_expiring_pending_key(tmp_path:
     assert published["version"] == utils.get_current_version()
 
 
-def test_web_explanation_reads_permanent_cache_after_redis_expiry(
+def test_explanation_is_read_from_the_db_when_redis_forgot_it(
     tmp_path: Path,
 ) -> None:
-    """Show a saved explanation when its short-lived Redis result is gone.
-
-    Parameters:
-        tmp_path: Isolated permanent directory.
-    """
+    """A saved explanation is shown after redis deleted its copy."""
     _factory = ModuleFactory()
     digest = "a" * 64
-    cache = LLMResponseCache(response_cache_path(tmp_path))
-    cache.put("b" * 64, {
+    responses_db = _factory.create_llm_responses_db_obj(tmp_path)
+    responses_db.save_response("b" * 64, {
         "text": "One observed event.", "provider": "llama_cpp",
         "model": "summary", "backend": "local",
     }, digest)
