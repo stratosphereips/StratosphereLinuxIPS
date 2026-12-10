@@ -2222,13 +2222,22 @@ class HostProfileStore(ISQLite):
                 transaction_cursor,
             )
 
-        operation = str(getattr(flow, "operation", "") or "").lower()
-        arp_request = flow_type == "arp" and operation != "reply"
-        if flow_type == "arp" and operation == "request" and source_ip:
+        # an ARP request proves that its sender is there, not the IP it
+        # asks for. so that IP isn't marked as seen, we only save who asked
+        # for it
+        arp_operation = str(getattr(flow, "operation", "") or "").lower()
+        destination_was_only_asked_for = (
+            flow_type == "arp" and arp_operation != "reply"
+        )
+        if flow_type == "arp" and arp_operation == "request" and source_ip:
             destination_facts.append(("arp_requested_by", source_ip))
         for endpoint_ip, endpoint_facts, observed_traffic in (
             (source_ip, source_facts, True),
-            (destination_ip, destination_facts, not arp_request),
+            (
+                destination_ip,
+                destination_facts,
+                not destination_was_only_asked_for,
+            ),
         ):
             self._save_host_facts(
                 endpoint_ip,
