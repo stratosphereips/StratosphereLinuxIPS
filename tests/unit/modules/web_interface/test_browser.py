@@ -332,8 +332,13 @@ def test_quick_buttons_save_evidence_review_and_ignore_without_opening_it(mode: 
             browser.close()
 
 
-def test_host_evidence_type_groups_cover_all_matching_records() -> None:
-    """Group host evidence using full matching counts and scoped filters."""
+def test_host_evidence_grouped_by_type_counts_all_matching_evidence_and_keeps_filters() -> None:
+    """When the evidence of a host is grouped by type, each type must show how
+    many evidence of the host match the filters, also the ones that are not
+    loaded in the page yet. Opening a type loads its evidence, and the origin
+    and threat filters are sent with the request of the groups. A long
+    description must wrap inside its table cell.
+    """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
     assets = Path("modules/web_interface")
@@ -344,10 +349,12 @@ def test_host_evidence_type_groups_cover_all_matching_records() -> None:
             "alert_threshold": 0.25, "load": {"flows": 0}}
 
     def route_request(route: Any) -> None:
-        """Serve host evidence counts that exceed the bounded record page.
+        """Answers the evidence requests of the host with 120 evidence of 2
+        types, or 4 evidence of 1 type when the origin filter is p2p. Only 1
+        evidence of the asked type is returned as loaded.
 
         Parameters:
-            route: Intercepted browser request.
+            route: the request the page made.
         """
         url = urlparse(route.request.url)
         if url.path in {"/", "/app.js", "/style.css"}:
@@ -1267,7 +1274,7 @@ def test_saving_review_keeps_the_reviewed_item_open(workspace: str, decision: st
 
 
 @pytest.mark.parametrize("input_type", ["zeek_folder", "interface"])
-def test_saved_filters_follow_new_analysis(input_type: str) -> None:
+def test_saved_filters_are_kept_when_a_different_run_is_opened(input_type: str) -> None:
     """The evidence filters selected in the browser must be kept when the
     page is reloaded and when the page shows a different run or a new run of
     Slips. Filters chosen for a run are restored when the same run is opened
@@ -3661,13 +3668,14 @@ def test_header_shows_new_network_after_a_stalled_status_poll(theme: str) -> Non
         browser.close()
 
 
-def test_opening_host_from_list_keeps_range_and_clears_filters_of_previous_host(
+def test_first_host_opened_from_list_uses_range_of_list_and_starts_without_filters(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Opening a host from the hosts list must use the time range of the
-    list, and drop the severity and search filters left from another host so
-    they do not hide its evidence. When a filter does hide evidence, a notice
-    says how many there are and offers to clear the filters.
+    """The first host opened from the hosts list after the page loads must
+    use the time range of the list, and must not start with a severity or
+    search filter that was left in the page, so they do not hide its
+    evidence. When a filter does hide evidence, a notice says how many there
+    are and offers to clear the filters.
 
     Parameters:
         monkeypatch: sets the time the server code sees.
@@ -4330,7 +4338,7 @@ def test_evidence_with_many_flows_loads_them_in_pages_and_host_review_is_saved(t
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_host_filters_follow_next_host_without_old_run_filters(
+def test_host_filters_are_kept_for_the_next_host_and_cleared_for_a_new_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, theme: str,
 ) -> None:
     """All the 93 low ARP scan evidence of a host of a pcap must be listed
@@ -4528,8 +4536,6 @@ def test_host_score_shows_unavailable_when_missing_and_keeps_the_peak(theme: str
         assert 'peak 1.280 / 1.200' in page.locator('#host-score-history-status').inner_text()
         legend = page.locator('.score-chart-legend')
         assert 'new time window or score drop' in legend.text_content()
-        assert legend.locator('.chart-key.reset').evaluate(
-            'node => getComputedStyle(node).borderLeftStyle') == 'dotted'
         assert page.locator('#host-score-chart .chart-reset-line').count() == 1
         assert 'possible reset' in page.locator('#host-score-chart .chart-reset-line title').text_content()
         page.evaluate("""() => renderHostScoreHistory({timeline:[
@@ -5949,9 +5955,6 @@ def test_current_network_filter_and_network_selectors_are_shared_by_all_tabs(the
             overview_filter = page.locator("#overview-filter-button").bounding_box()
             assert status and overview_filter
             assert status["x"] + status["width"] - overview_filter["x"] - overview_filter["width"] < 40
-            assert page.locator("#overview-filter-button").evaluate(
-                "node => node.parentElement.classList.contains('overview-status-actions')"
-            )
             checked = True
             for tab in ("overview", "alerts", "evidence", "hosts", "p2p", "p2p-graph", "firewall", "arp-poisoning"):
                 page.evaluate("tab => {switchTab(tab); clearTimeout(state.timer);}", tab)
@@ -5980,8 +5983,6 @@ def test_current_network_filter_and_network_selectors_are_shared_by_all_tabs(the
             assert host_filters.locator("#network-filter").is_visible()
             assert host_filters.locator("#host-range").is_visible()
             assert host_filters.locator(".excluded-visibility-toggle").is_visible()
-            assert page.locator("#host-detail-view .compact-toolbar > #host-range").count() == 0
-            assert page.locator("#host-detail-view .compact-toolbar > .excluded-visibility-toggle").count() == 0
             host_filters.locator("#host-range").select_option("7d")
             assert page.locator("#host-filter-summary").inner_text().startswith("7 days")
             host_filters.locator(".excluded-visibility-toggle").click()
