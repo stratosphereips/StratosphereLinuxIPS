@@ -1780,6 +1780,58 @@ class ConfigParser(object):
             value = 2
         return max(0, value)
 
+    def flow_labeler_enabled(self) -> bool:
+        """Tell whether the flow labeler module should run."""
+        value = self.read_configuration("flow_labeler", "enabled", False)
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in ("true", "1", "yes", "on")
+
+    def flow_labeler_window_seconds(self) -> float:
+        """Read the length of a labeling window. Defaults to 5 minutes."""
+        value = self.read_configuration("flow_labeler", "window_seconds", 300)
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return 300.0
+        if value > 0:
+            return value
+        return 300.0
+
+    def flow_labeler_wait_windows(self) -> int:
+        """Read how many windows the labeler waits for late alerts."""
+        return self._read_flow_labeler_window_count("wait_windows")
+
+    def flow_labeler_lookback_windows(self) -> int:
+        """Read how many windows before a flow an alert can label it."""
+        return self._read_flow_labeler_window_count("lookback_windows")
+
+    def _read_flow_labeler_window_count(self, setting: str) -> int:
+        """
+        Read a flow labeler setting that counts windows.
+
+        Parameters:
+            setting: Name of the setting in the flow_labeler section.
+
+        Returns:
+            The count, or 1 when it's missing, negative or not a number.
+        """
+        value = self.read_configuration("flow_labeler", setting, 1)
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            return 1
+        if value >= 0:
+            return value
+        return 1
+
+    def flow_labeler_ignored_modules(self) -> List[str]:
+        """Read the modules whose evidence never labels a flow."""
+        value = self.read_configuration("flow_labeler", "ignored_modules", [])
+        if not isinstance(value, list):
+            return []
+        return [str(module).strip() for module in value if str(module).strip()]
+
     def t_cell_enabled(self) -> bool:
         value = self.read_configuration("t_cell", "enabled", True)
         if isinstance(value, bool):
@@ -2315,6 +2367,9 @@ class ConfigParser(object):
 
         if not self.t_cell_enabled():
             to_ignore.append(Modules.T_CELL)
+
+        if not self.flow_labeler_enabled():
+            to_ignore.append(Modules.FLOW_LABELER)
 
         return to_ignore
 

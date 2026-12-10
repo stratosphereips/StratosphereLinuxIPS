@@ -149,3 +149,4 @@ class Channels:
     CONTROL_CHANNEL = "control_channel"
     LLM_REQUEST = "llm_request"
     LLM_RESPONSE = "llm_response"
+    NEW_WINDOW_FLOWS_LABELED = "new_window_flows_labeled"

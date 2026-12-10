@@ -100,6 +100,7 @@ class SQLiteDB(ISQLite):
             self._ensure_history_schema()
         self._ensure_retention_schema()
         self._ensure_review_schema()
+        self._ensure_alert_labels_schema()
         with self.conn_lock:
             with self._acquire_flock():
                 initialize_detection_history(self.conn)
@@ -180,6 +181,36 @@ class SQLiteDB(ISQLite):
         self.execute(
             "CREATE INDEX IF NOT EXISTS evidence_reviews_status_idx "
             "ON evidence_reviews(status, evidence_id)"
+        )
+
+    def _ensure_alert_labels_schema(self) -> None:
+        """
+        Keep the labels the flow labeler infers from Slips' own alerts.
+
+        They live in their own table, apart from the ground truth labels
+        of datasets, so no module mistakes one for the other. A label is
+        deleted together with its flow, so its uid never points to a flow
+        that is gone. Only ARP records are labeled in altflows, so other
+        altflows that share a conn flow's uid don't delete its label.
+        """
+        self.create_table(
+            "alert_labels",
+            "uid TEXT PRIMARY KEY, label TEXT NOT NULL, "
+            "window_end REAL NOT NULL",
+        )
+        self.execute(
+            "CREATE INDEX IF NOT EXISTS alert_labels_window_idx "
+            "ON alert_labels(window_end)"
+        )
+        self.execute(
+            "CREATE TRIGGER IF NOT EXISTS flows_delete_alert_label "
+            "AFTER DELETE ON flows BEGIN "
+            "DELETE FROM alert_labels WHERE uid = OLD.uid; END"
+        )
+        self.execute(
+            "CREATE TRIGGER IF NOT EXISTS altflows_delete_alert_label "
+            "AFTER DELETE ON altflows WHEN OLD.flow_type = 'arp' BEGIN "
+            "DELETE FROM alert_labels WHERE uid = OLD.uid; END"
         )
 
     def _enable_incremental_vacuum(self) -> None:
@@ -530,6 +561,147 @@ class SQLiteDB(ISQLite):
                 flow = {}
             flows_after_rowid.append((int(rowid), flow))
         return flows_after_rowid
+
+    def get_last_flow_rowids(self) -> dict[str, int]:
+        """Get the rowid of the newest row of each flow table.
+
+        A module that works on the flows Slips stored during a period
+        remembers these at the start and at the end of that period.
+
+        Returns:
+            {"flows": rowid, "altflows": rowid}, 0 for an empty table.
+        """
+        cursor = self.execute(
+            "SELECT (SELECT COALESCE(MAX(rowid), 0) FROM flows), "
+            "(SELECT COALESCE(MAX(rowid), 0) FROM altflows)"
+        )
+        if cursor is None:
+            return {"flows": 0, "altflows": 0}
+        flows_rowid, altflows_rowid = self.fetchone(cursor)
+        return {"flows": int(flows_rowid), "altflows": int(altflows_rowid)}
+
+    def label_flows_from_alerts(
+        self,
+        window_end: float,
+        after_rowids: dict[str, int],
+        last_rowids: dict[str, int],
+        alerts_since: float,
+        alerts_until: float,
+        ignored_modules: List[str],
+    ) -> None:
+        """Label the conn flows and ARP records of one window from the
+        alerts Slips raised.
+
+        A flow is malicious when the evidence of an alert raised between
+        alerts_since and alerts_until cites its uid, and benign otherwise.
+        The labels go to the alert_labels table, never to the ground
+        truth of the flows.
+
+        Parameters:
+            window_end: Unix time the window ended. It identifies the
+                window's labels.
+            after_rowids: Rowid of each flow table right before the
+                window's first flow.
+            last_rowids: Rowid of each flow table's last flow of the
+                window.
+            alerts_since: Unix time of the oldest alert that can label a
+                flow.
+            alerts_until: Unix time of the newest alert that can label a
+                flow.
+            ignored_modules: Modules whose evidence never labels a flow.
+        """
+        ignored = ",".join("?" * len(ignored_modules))
+        label = (
+            "CASE WHEN uid IN (SELECT uid FROM cited) "
+            "THEN 'malicious' ELSE 'benign' END"
+        )
+        self.execute(
+            "WITH cited(uid) AS (SELECT ef.uid FROM alerts a "
+            "JOIN alert_evidence ae ON ae.alert_id = a.alert_id "
+            "JOIN evidence e ON e.evidence_id = ae.evidence_id "
+            "JOIN evidence_flows ef ON ef.evidence_id = ae.evidence_id "
+            "WHERE a.alert_time BETWEEN ? AND ? "
+            f"AND COALESCE(e.source_module, '') NOT IN ({ignored})) "
+            "INSERT OR IGNORE INTO alert_labels (uid, label, window_end) "
+            f"SELECT uid, {label}, ? FROM flows "
+            "WHERE rowid > ? AND rowid <= ? "
+            f"UNION ALL SELECT uid, {label}, ? FROM altflows "
+            "WHERE rowid > ? AND rowid <= ? AND flow_type = 'arp'",
+            (
+                alerts_since,
+                alerts_until,
+                *ignored_modules,
+                window_end,
+                after_rowids["flows"],
+                last_rowids["flows"],
+                window_end,
+                after_rowids["altflows"],
+                last_rowids["altflows"],
+            ),
+        )
+
+    def count_alert_labels_by_ground_truth(
+        self, window_end: float
+    ) -> List[tuple[str, str | None, int]]:
+        """Count the flows of one labeled window per alert label and
+        ground truth label, to see how well the alerts labeled them.
+
+        Parameters:
+            window_end: Unix time the window ended.
+
+        Returns:
+            (alert label, ground truth label or None, number of flows)
+            rows. The same pair of labels can come in more than one row.
+        """
+        ground_truth = (
+            "CASE WHEN json_valid({0}.flow) "
+            "THEN json_extract({0}.flow, '$.ground_truth_label') END"
+        )
+        cursor = self.execute(
+            f"SELECT l.label, {ground_truth.format('f')}, COUNT(*) "
+            "FROM alert_labels l JOIN flows f ON f.uid = l.uid "
+            "WHERE l.window_end = ? GROUP BY 1, 2 "
+            f"UNION ALL SELECT l.label, {ground_truth.format('a')}, COUNT(*) "
+            "FROM alert_labels l JOIN altflows a ON a.uid = l.uid "
+            "WHERE l.window_end = ? AND a.flow_type = 'arp' GROUP BY 1, 2",
+            (window_end, window_end),
+        )
+        if cursor is None:
+            return []
+        return self.fetchall(cursor)
+
+    def get_alert_labeled_flows(
+        self, window_end: float
+    ) -> List[tuple[dict, str]]:
+        """Get the flows of one labeled window with their alert labels.
+
+        Parameters:
+            window_end: Unix time the window ended, as announced in the
+                new_window_flows_labeled channel.
+
+        Returns:
+            (flow, label) pairs, the label is "malicious" or "benign".
+            Flows that can't be parsed are left out.
+        """
+        cursor = self.execute(
+            "SELECT f.flow, l.label FROM alert_labels l "
+            "JOIN flows f ON f.uid = l.uid WHERE l.window_end = ? "
+            "UNION ALL SELECT a.flow, l.label FROM alert_labels l "
+            "JOIN altflows a ON a.uid = l.uid "
+            "WHERE l.window_end = ? AND a.flow_type = 'arp'",
+            (window_end, window_end),
+        )
+        if cursor is None:
+            return []
+        labeled_flows = []
+        for serialized_flow, label in self.fetchall(cursor):
+            try:
+                flow = json.loads(serialized_flow)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(flow, dict):
+                labeled_flows.append((flow, label))
+        return labeled_flows
 
     def set_flow_label(self, uids: List[str], new_label: str):
         """

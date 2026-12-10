@@ -165,6 +165,11 @@ tr:nth-child(even) {
     <td>immune-style responder that consumes PAMP evidence, matches accepted regexes, and escalates to blocking or memory using a per-antigen state machine</td>
     <td>✅</td>
   </tr>
+  <tr>
+    <td>Flow Labeler</td>
+    <td>labels every flow malicious or benign from Slips' own alerts, one window at a time, for modules that learn from traffic</td>
+    <td>✅</td>
+  </tr>
 
 </table>
 
@@ -306,6 +311,18 @@ context.
 
 For the full state machine, formulas, DB schema, and configuration, see
 [T Cell Module](t_cell_module.md).
+
+## Flow Labeler Module
+
+The flow labeler labels every conn flow and ARP record Slips stores as
+malicious or benign: malicious when the evidence of an alert cites the flow,
+benign otherwise. It works one window at a time, waits for late alerts before
+labeling a window, stores the labels apart from the ground truth of datasets,
+and announces each labeled window in the `new_window_flows_labeled` channel.
+It is disabled by default.
+
+For how the windows work, where the labels are stored and how they compare
+with the ground truth, see [Flow labeler](flow_labeler.md).
 
 ## Service anomaly detection
 

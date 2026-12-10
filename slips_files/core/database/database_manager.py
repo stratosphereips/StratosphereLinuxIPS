@@ -1327,6 +1327,18 @@ class DBManager:
     def get_flows_after_rowid(self, *args, **kwargs):
         return self.sqlite.get_flows_after_rowid(*args, **kwargs)
 
+    def get_last_flow_rowids(self, *args, **kwargs):
+        return self.sqlite.get_last_flow_rowids(*args, **kwargs)
+
+    def label_flows_from_alerts(self, *args, **kwargs):
+        return self.sqlite.label_flows_from_alerts(*args, **kwargs)
+
+    def count_alert_labels_by_ground_truth(self, *args, **kwargs):
+        return self.sqlite.count_alert_labels_by_ground_truth(*args, **kwargs)
+
+    def get_alert_labeled_flows(self, *args, **kwargs):
+        return self.sqlite.get_alert_labeled_flows(*args, **kwargs)
+
     def get_all_contacted_ips_in_profileid_twid(self, *args, **kwargs):
         """
         Get all the contacted IPs in a given profile and TW

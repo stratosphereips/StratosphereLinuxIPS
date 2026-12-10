@@ -292,6 +292,58 @@ def test_get_disabled_modules_tracks_t_cell_enablement():
     assert Modules.T_CELL not in disabled
 
 
+def test_get_disabled_modules_tracks_flow_labeler_enablement() -> None:
+    parser = ConfigParser.__new__(ConfigParser)
+    parser.config = {"modules": {"disable": ["template"]}}
+
+    assert Modules.FLOW_LABELER in parser.get_disabled_modules(
+        InputType.PCAP
+    )
+
+    parser.config["flow_labeler"] = {"enabled": True}
+    assert Modules.FLOW_LABELER not in parser.get_disabled_modules(
+        InputType.PCAP
+    )
+
+
+@pytest.mark.parametrize(
+    "settings, expected",
+    [
+        (
+            {
+                "window_seconds": 60,
+                "wait_windows": 2,
+                "lookback_windows": 0,
+                "ignored_modules": ["http_analyzer", " "],
+            },
+            (60.0, 2, 0, ["http_analyzer"]),
+        ),
+        (
+            {
+                "window_seconds": 0,
+                "wait_windows": -1,
+                "lookback_windows": "many",
+                "ignored_modules": "http_analyzer",
+            },
+            (300.0, 1, 1, []),
+        ),
+        ({}, (300.0, 1, 1, [])),
+    ],
+)
+def test_flow_labeler_settings_fall_back_to_defaults(
+    settings: dict, expected: tuple
+) -> None:
+    parser = ConfigParser.__new__(ConfigParser)
+    parser.config = {"flow_labeler": settings}
+
+    assert (
+        parser.flow_labeler_window_seconds(),
+        parser.flow_labeler_wait_windows(),
+        parser.flow_labeler_lookback_windows(),
+        parser.flow_labeler_ignored_modules(),
+    ) == expected
+
+
 @patch(
     "slips_files.common.parsers.config_parser.sys.argv",
     ["slips.py", "-im", "cyst"],

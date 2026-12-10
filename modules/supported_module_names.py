@@ -25,6 +25,7 @@ class Modules(str, Enum):
     FEEDS_UPDATE_MANAGER = "feeds_update_manager"
     FIDES = "fides"
     FLOW_ALERTS = "flow_alerts"
+    FLOW_LABELER = "flow_labeler"
     HTTP_ANALYZER = "http_analyzer"
     SMB_ANALYZER = "smb_analyzer"
     INPUT = "input"
