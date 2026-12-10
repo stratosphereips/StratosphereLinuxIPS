@@ -1819,6 +1819,18 @@ class ConfigParser(object):
             return ""
         return value.strip()
 
+    def t_cell_max_store_size_mb(self) -> int:
+        """Return the disk budget for T-cell state, excluding generated regexes.
+
+        Returns:
+            Maximum store size in MiB; defaults to one GiB.
+        """
+        value = self.read_configuration("t_cell", "max_store_size_mb", 1024)
+        try:
+            return max(1, int(value))
+        except (TypeError, ValueError, OverflowError):
+            return 1024
+
     def t_cell_observation_retention_seconds(self) -> int:
         value = self.read_configuration(
             "t_cell", "observation_retention_seconds", 604800

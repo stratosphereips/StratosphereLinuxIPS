@@ -614,6 +614,11 @@ class ModuleFactory:
         from modules.t_cell.t_cell import TCell
 
         conf = Mock()
+        conf.detection_history_policy = Mock(return_value={
+            "enabled": True, "log_max_size_mb": 16,
+            "log_backup_count": 3, "archive_retention_days": 30,
+        })
+        conf.t_cell_max_store_size_mb = Mock(return_value=1024)
         conf.t_cell_enabled = Mock(return_value=True)
         conf.t_cell_create_log_file = Mock(return_value=True)
         conf.t_cell_log_colors = Mock(return_value=True)

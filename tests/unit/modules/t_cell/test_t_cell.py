@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import pytest
+
 from modules.t_cell.t_cell import (
     STATE_ACTIVATED,
     STATE_ANERGIC,
@@ -1452,3 +1454,36 @@ def test_t_cell_trace_file_is_forced_inside_output_dir(tmp_path):
     assert t_cell.trace_file_path == str(
         tmp_path / "selected-output" / "outside_trace.jsonl"
     )
+
+
+@pytest.mark.parametrize("stream_name", ["text", "trace"])
+def test_t_cell_rotates_both_logs_and_preserves_them_on_restart(tmp_path: Path, stream_name: str) -> None:
+    """Rotate both streams with shared limits and retain existing startup diagnostics.
+
+    Parameters:
+        tmp_path: Isolated module output.
+        stream_name: Text diagnostics or JSON decision trace.
+    """
+    t_cell = ModuleFactory().create_t_cell_obj()
+    t_cell.log_rotation_policy = {
+        "enabled": True, "log_max_size_mb": 1,
+        "log_backup_count": 2, "archive_retention_days": 30,
+    }
+    t_cell.log_file_path = str(tmp_path / "t_cell.log")
+    t_cell.trace_file_path = str(tmp_path / "t_cell_trace.jsonl")
+    t_cell.decision_trace_mode = 1
+    if stream_name == "text":
+        log_path = Path(t_cell.log_file_path)
+        t_cell._init_log_file()
+        t_cell._log_detail("x" * (1024 * 1024))
+        t_cell._log_detail("newest")
+        t_cell._init_log_file()
+        assert log_path.read_text() == "newest\n"
+    else:
+        log_path = Path(t_cell.trace_file_path)
+        t_cell._init_trace_file()
+        t_cell._write_decision_trace({"large": "x" * (1024 * 1024)})
+        t_cell._write_decision_trace({"newest": True})
+        t_cell._init_trace_file()
+        assert json.loads(log_path.read_text()) == {"newest": True}
+    assert len(list((tmp_path / "rotated").glob(log_path.name + ".*"))) == 1

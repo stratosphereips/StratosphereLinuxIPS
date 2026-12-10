@@ -12,6 +12,7 @@ from slips_files.common.output_paths import (
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.printer import Printer
 from slips_files.core.output import Output
+from slips_files.core.database.sqlite_db.t_cell_retention import TCellRetention
 
 DEFAULT_T_CELL_STORE_DIR = "output/t_cell"
 
@@ -24,6 +25,9 @@ class _BaseTCellSQLiteDB(ISQLite):
         self.db_path = db_path
         self._init_db_file()
         super().__init__(self.name.lower(), main_pid, db_path)
+        with self.conn_lock, self._acquire_flock():
+            if self.conn.execute("PRAGMA page_count").fetchone()[0] == 0:
+                self.conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
         self.init_tables()
 
     def _init_db_file(self):
@@ -147,6 +151,17 @@ class TCellSQLiteDB(_BaseTCellSQLiteDB):
             "CREATE INDEX IF NOT EXISTS idx_tcell_memories_regex_hash "
             "ON memories (regex_hash)"
         )
+
+        for table, timestamp_column in (
+            ("observations", "observed_at"),
+            ("transitions", "created_at"),
+            ("cells", "updated_at"),
+            ("memories", "updated_at"),
+        ):
+            self.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_tcell_{table}_time "
+                f"ON {table} ({timestamp_column})"
+            )
 
     def insert_observation(self, record: dict) -> int:
         cursor = self.execute(
@@ -285,8 +300,11 @@ class TCellSQLiteDB(_BaseTCellSQLiteDB):
         return self._row_to_cell(row)
 
     def get_all_cells(self) -> list[dict]:
-        rows = self.select("cells", order_by="updated_at DESC") or []
-        return [self._row_to_cell(row) for row in rows]
+        cell_rows = (
+            self.select("cells", order_by="updated_at DESC, cell_key ASC")
+            or []
+        )
+        return [self._row_to_cell(cell_row) for cell_row in cell_rows]
 
     def get_cells_for_profile_states(
         self, profile_ip: str, states: list[int] | tuple[int, ...]
@@ -513,6 +531,26 @@ class TCellStorage:
             str(Path(self.store_dir) / "t_cell.sqlite"),
             self.main_pid,
         )
+        maximum_mb = conf.t_cell_max_store_size_mb()
+        retention_seconds = conf.t_cell_observation_retention_seconds()
+        if not isinstance(maximum_mb, int) or maximum_mb < 1:
+            maximum_mb = 1024
+        if not isinstance(retention_seconds, int) or retention_seconds < 0:
+            retention_seconds = 604800
+        self.retention = TCellRetention(
+            self.db, maximum_mb * 1024 * 1024, retention_seconds
+        )
+
+    def enforce_retention(self, now: float) -> int:
+        """Run scheduled maintenance in the T-cell worker, including idle periods.
+
+        Parameters:
+            now: Current processing time in seconds.
+
+        Returns:
+            Number of expired or evicted records.
+        """
+        return self.retention.enforce_retention(now)
 
     def _resolve_store_dir(self) -> str:
         # file/pcap analyses never use the persistent store, so what they
@@ -599,6 +637,8 @@ class TCellStorage:
         return None
 
     def insert_observation(self, record: dict) -> int:
+        if not self.retention.prepare_write(record):
+            return 0
         return self.db.insert_observation(record)
 
     def get_observation(self, observation_id: int) -> dict | None:
@@ -607,7 +647,8 @@ class TCellStorage:
     def update_observation_matches(
         self, observation_id: int, matched_regexes: list[dict]
     ):
-        self.db.update_observation_matches(observation_id, matched_regexes)
+        if self.retention.prepare_write(matched_regexes):
+            self.db.update_observation_matches(observation_id, matched_regexes)
 
     def get_recent_observations(
         self,
@@ -638,9 +679,12 @@ class TCellStorage:
         return self.db.get_cells_for_profile_states(profile_ip, states)
 
     def upsert_cell(self, record: dict):
-        self.db.upsert_cell(record)
+        if self.retention.prepare_write(record):
+            self.db.upsert_cell(record)
 
     def insert_transition(self, record: dict) -> int:
+        if not self.retention.prepare_write(record):
+            return 0
         return self.db.insert_transition(record)
 
     def get_transitions(self, cell_key: str | None = None) -> list[dict]:
@@ -665,7 +709,8 @@ class TCellStorage:
         )
 
     def upsert_memory(self, record: dict):
-        self.db.upsert_memory(record)
+        if self.retention.prepare_write(record):
+            self.db.upsert_memory(record)
 
     def has_memory_for_regex(self, regex_hash: str) -> bool:
         return self.db.has_memory_for_regex(regex_hash)

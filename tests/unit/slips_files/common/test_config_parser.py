@@ -490,3 +490,17 @@ def test_disabled_detections_returns_evidence_types(
     }
 
     assert parser.disabled_detections() == expected_types
+
+
+@pytest.mark.parametrize("value,expected", [(1024, 1024), ("32", 32), (0, 1), (None, 1024), ("invalid", 1024)])
+def test_t_cell_disk_limit_is_validated(value: object, expected: int) -> None:
+    """Keep a positive T-cell budget and fall back to one GiB for invalid values.
+
+    Parameters:
+        value: Configured size in MiB.
+        expected: Validated size.
+    """
+    _factory = ModuleFactory()
+    parser = ConfigParser.__new__(ConfigParser)
+    parser.config = {"t_cell": {"max_store_size_mb": value}}
+    assert parser.t_cell_max_store_size_mb() == expected
