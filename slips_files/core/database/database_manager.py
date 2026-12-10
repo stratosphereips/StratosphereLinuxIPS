@@ -1750,6 +1750,9 @@ class DBManager:
     def get_redis_pid(self, *args, **kwargs):
         return self.rdb.get_redis_pid(*args, **kwargs)
 
+    def get_cache_redis_pid(self, *args, **kwargs):
+        return self.rdb.get_cache_redis_pid(*args, **kwargs)
+
     def export_labeled_flows(self, *args, **kwargs):
         """
         exports the labeled flows and altflows stored in sqlite

@@ -580,7 +580,7 @@ The **Host load** card:
 | **Output disk** | How full the disk of the output directory is, and its free space. |
 
 - The ⓘ buttons explain each row when you hover or focus them.
-- This run means the main Slips process and everything it started (Zeek and the modules), plus the Redis server of this run. Other Slips instances and other Redis servers are not counted.
+- This run means the main Slips process and everything it started (Zeek and the modules), plus the Redis server of this run and the cache Redis server that all Slips runs share. Other Slips instances and their Redis servers are not counted.
 - Slips memory is the sum of the resident memory of each process. Memory shared by several processes can be counted more than once.
 - The CPU and memory plots also draw the Redis server of this run and the cache Redis server on their own lines. Both are already part of the Slips line. When the run and the cache use the same Redis server, one **Run + cache Redis** line is drawn, because Redis can't tell how much each database uses. Runs saved by older versions only have the Slips line.
 - **—** means there is no fresh sample: the last one is older than 15 seconds, the page is disconnected, or you are viewing a saved run.

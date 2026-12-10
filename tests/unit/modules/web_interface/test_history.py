@@ -1088,15 +1088,17 @@ def test_metric_sample_preserves_exact_profiler_delta(tmp_path) -> None:
     assert sample["flow_delta"] == 7
 
 
-@pytest.mark.parametrize("shared", [False, True])
-def test_metric_sample_tracks_run_and_cache_redis_processes(
-    tmp_path, shared: bool,
+@pytest.mark.parametrize("one_redis_server", [False, True])
+def test_metric_sample_stores_cpu_and_memory_of_run_and_cache_redis_servers(
+    tmp_path, one_redis_server: bool,
 ) -> None:
-    """Record Redis process resources once when both databases share a server.
+    """Each metric sample must store the CPU and memory of the Redis server
+    of the run and of the cache Redis server. When one Redis server holds
+    both databases, its usage is added to the total of Slips only once.
 
     Parameters:
-        tmp_path: Isolated history directory.
-        shared: Whether the run and cache clients use one Redis process.
+        one_redis_server: True when the run database and the cache database
+            are in the same Redis server.
     """
     _module_factory = ModuleFactory()
     output_dir = tmp_path / "run"
@@ -1105,38 +1107,41 @@ def test_metric_sample_tracks_run_and_cache_redis_processes(
     redis_client.get.return_value = 0
     collector = HistoryCollector(
         str(output_dir), history_path, redis_client, 999999,
-        cache_redis_client=Mock(),
+        get_cache_redis_pid=Mock(),
     )
     run_process = MagicMock()
     run_process.pid = 123
     run_process.cpu_percent.return_value = 40.0
     run_process.memory_info.return_value = SimpleNamespace(rss=100 * 1024 * 1024)
-    cache_process = run_process if shared else MagicMock()
-    if not shared:
+    cache_process = run_process if one_redis_server else MagicMock()
+    if not one_redis_server:
         cache_process.pid = 456
         cache_process.cpu_percent.return_value = 20.0
         cache_process.memory_info.return_value = SimpleNamespace(rss=50 * 1024 * 1024)
     collector._redis_process = run_process
     collector._cache_redis_process = cache_process
     collector._live_processes = Mock(
-        return_value=[run_process] if shared else [run_process, cache_process]
+        return_value=(
+            [run_process] if one_redis_server else [run_process, cache_process]
+        )
     )
 
     with patch("modules.web_interface.history.psutil.cpu_count", return_value=4):
         collector.sample_metrics()
 
     with connect_history(history_path, read_only=True) as connection:
-        redis_row = connection.execute("SELECT * FROM redis_metrics_1s").fetchone()
-        total_row = connection.execute(
+        redis_sample = connection.execute("SELECT * FROM redis_metrics_1s").fetchone()
+        slips_sample = connection.execute(
             "SELECT cpu_percent, memory_mb FROM runtime_metrics_1s"
         ).fetchone()
 
-    assert redis_row["run_cpu"] == 10.0
-    assert redis_row["run_memory"] == 100.0
-    assert redis_row["cache_cpu"] == (10.0 if shared else 5.0)
-    assert redis_row["cache_memory"] == (100.0 if shared else 50.0)
-    assert total_row["cpu_percent"] == (10.0 if shared else 15.0)
-    assert total_row["memory_mb"] == (100.0 if shared else 150.0)
+    # the 40% and 20% of one core are 10% and 5% of the 4 cores
+    assert redis_sample["run_cpu"] == 10.0
+    assert redis_sample["run_memory"] == 100.0
+    assert redis_sample["cache_cpu"] == (10.0 if one_redis_server else 5.0)
+    assert redis_sample["cache_memory"] == (100.0 if one_redis_server else 50.0)
+    assert slips_sample["cpu_percent"] == (10.0 if one_redis_server else 15.0)
+    assert slips_sample["memory_mb"] == (100.0 if one_redis_server else 150.0)
 
 
 def test_collector_records_heartbeat_and_clean_disconnect(tmp_path) -> None:

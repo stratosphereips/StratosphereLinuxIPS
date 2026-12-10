@@ -11,7 +11,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import psutil
 import redis
@@ -298,6 +298,9 @@ def initialize_history(path: Path) -> None:
         "samples INTEGER NOT NULL)",
         "CREATE INDEX IF NOT EXISTS metrics_1m_time_idx "
         "ON runtime_metrics_1m(bucket_ts)",
+        # cpu (percent, 100 is all the cores) and memory (MB) of the redis
+        # server of the run and of the cache redis server. a column is NULL
+        # when that redis process could not be sampled
         "CREATE TABLE IF NOT EXISTS redis_metrics_1s ("
         "ts REAL PRIMARY KEY, run_cpu REAL, run_memory REAL, "
         "cache_cpu REAL, cache_memory REAL)",
@@ -437,7 +440,7 @@ class HistoryCollector:
         redis_client: redis.Redis,
         root_pid: int,
         host_profiles_path: Optional[Path] = None,
-        cache_redis_client: Optional[redis.Redis] = None,
+        get_cache_redis_pid: Optional[Callable[[], int]] = None,
     ) -> None:
         """
         Initialize collector state.
@@ -452,13 +455,17 @@ class HistoryCollector:
                 from db.get_host_profiles_db_path(). when not given it is
                 <permanent_dir>/host_profiles/hosts.sqlite, which is only
                 right when slips is running non stop.
-            cache_redis_client: Shared cache Redis client, when available.
+            get_cache_redis_pid: returns the pid of the cache redis
+                server, the one that all the slips runs on this machine
+                share. the web interface module gives
+                db.get_cache_redis_pid. when given, the cpu and memory of
+                that redis server are sampled too.
         """
         self.output_dir = Path(output_dir)
         self.flows_path = self.output_dir / "databases" / "flows.sqlite"
         self.history_path = history_path
         self.redis = redis_client
-        self.cache_redis = cache_redis_client
+        self.get_cache_redis_pid = get_cache_redis_pid
         self.root_pid = root_pid
         self.host_profiles_path = (
             host_profiles_path
@@ -475,6 +482,8 @@ class HistoryCollector:
         # the redis server of this run, looked up again every
         # REDIS_PROCESS_CHECK_SECONDS
         self._redis_process: Optional[psutil.Process] = None
+        # the cache redis server, looked up at the same time. stays None
+        # when get_cache_redis_pid was not given
         self._cache_redis_process: Optional[psutil.Process] = None
         self._last_redis_process_check = -float("inf")
         # False when the last cpu and memory sample missed some process
@@ -815,11 +824,36 @@ class HistoryCollector:
                 ).fetchall()
             }
 
+    def _find_cache_redis_server_process(self) -> Optional[psutil.Process]:
+        """
+        Finds the process of the cache redis server, so its cpu and memory
+        can be sampled.
+
+        Returns:
+            the process of the cache redis server. None when redis doesn't
+            answer, doesn't tell its pid, or no process with that pid can
+            be read.
+        """
+        try:
+            redis_pid = int(self.get_cache_redis_pid())
+            if redis_pid > 0:
+                return psutil.Process(redis_pid)
+        except (
+            redis.RedisError,
+            psutil.Error,
+            KeyError,
+            TypeError,
+            ValueError,
+        ):
+            pass
+        return None
+
     def _live_processes(self) -> List[psutil.Process]:
         """
         Returns the processes of this run: the main slips process, the
-        redis server of the run, and all their children (zeek is one of
-        them).
+        redis server of the run, the cache redis server (when the
+        collector was given a client for it), and all their children (zeek
+        is one of them).
 
         Returns:
             the processes that are running. self._process_scope_complete is
@@ -855,27 +889,16 @@ class HistoryCollector:
                 ValueError,
             ):
                 self._redis_process = None
-            if self.cache_redis is not None:
-                try:
-                    server = self.cache_redis.info("server")
-                    pid = int(server["process_id"])
-                    self._cache_redis_process = (
-                        psutil.Process(pid) if pid > 0 else None
-                    )
-                except (
-                    redis.RedisError,
-                    psutil.Error,
-                    KeyError,
-                    TypeError,
-                    ValueError,
-                ):
-                    self._cache_redis_process = None
+            if self.get_cache_redis_pid is not None:
+                self._cache_redis_process = (
+                    self._find_cache_redis_server_process()
+                )
         parent_processes = [slips_process]
         if self._redis_process is not None:
             parent_processes.append(self._redis_process)
         else:
             self._process_scope_complete = False
-        if self.cache_redis is not None:
+        if self.get_cache_redis_pid is not None:
             if self._cache_redis_process is not None:
                 parent_processes.append(self._cache_redis_process)
             else:
@@ -907,12 +930,36 @@ class HistoryCollector:
                     continue
         return list(unique.values())
 
+    @staticmethod
+    def _get_usage_of_process(
+        process: Optional[psutil.Process],
+        usage_of_pid: Dict[int, tuple[float, float]],
+    ) -> tuple[Optional[float], Optional[float]]:
+        """
+        Returns the cpu and memory that were just sampled for the given
+        process. used to save what each redis server uses on its own.
+
+        Parameters:
+            process: the process of a redis server, None if it was not
+                found.
+            usage_of_pid: pid -> (cpu percent, memory in MB) of the
+                processes that were sampled this time.
+
+        Returns:
+            (cpu percent where 100 is all the cores, memory in MB).
+            (None, None) when the process is None or was not sampled.
+        """
+        if not process:
+            return None, None
+        return usage_of_pid.get(process.pid, (None, None))
+
     def sample_metrics(self) -> None:
         """Persist one CPU, memory, and profiler throughput sample."""
         cpu_total = 0.0
         memory_bytes = 0
         live_pids = set()
-        process_samples: Dict[int, tuple[float, float]] = {}
+        # pid -> (cpu percent, memory in MB) of each process of this sample
+        usage_of_pid: Dict[int, tuple[float, float]] = {}
         # psutil counts 100% for each core, we want 100% to be all the cores
         cpu_count = max(psutil.cpu_count() or 1, 1)
         for process in self._live_processes():
@@ -927,12 +974,12 @@ class HistoryCollector:
             try:
                 with cached.oneshot():
                     process_cpu = cached.cpu_percent(interval=None)
-                    process_memory = cached.memory_info().rss
+                    process_memory_bytes = cached.memory_info().rss
                     cpu_total += process_cpu
-                    memory_bytes += process_memory
-                    process_samples[process.pid] = (
+                    memory_bytes += process_memory_bytes
+                    usage_of_pid[process.pid] = (
                         process_cpu / cpu_count,
-                        process_memory / 1024 / 1024,
+                        process_memory_bytes / 1024 / 1024,
                     )
             except psutil.AccessDenied:
                 self._process_scope_complete = False
@@ -944,13 +991,11 @@ class HistoryCollector:
             if pid in live_pids
         }
         cpu_percent = cpu_total / cpu_count
-        run_sample = process_samples.get(
-            self._redis_process.pid if self._redis_process else -1,
-            (None, None),
+        run_redis_usage = self._get_usage_of_process(
+            self._redis_process, usage_of_pid
         )
-        cache_sample = process_samples.get(
-            self._cache_redis_process.pid if self._cache_redis_process else -1,
-            (None, None),
+        cache_redis_usage = self._get_usage_of_process(
+            self._cache_redis_process, usage_of_pid
         )
         total_memory = max(psutil.virtual_memory().total, 1)
         try:
@@ -1006,7 +1051,7 @@ class HistoryCollector:
                 "INSERT OR REPLACE INTO redis_metrics_1s "
                 "(ts,run_cpu,run_memory,cache_cpu,cache_memory) "
                 "VALUES (?,?,?,?,?)",
-                (sampled_at, *run_sample, *cache_sample),
+                (sampled_at, *run_redis_usage, *cache_redis_usage),
             )
 
     @staticmethod
@@ -2671,23 +2716,41 @@ class HistoryCollector:
                     "DELETE FROM runtime_metrics_1s WHERE ts < ?",
                     (complete_minute_cutoff,),
                 )
-            redis_rows = connection.execute(
-                "SELECT CAST(ts / 60 AS INTEGER) * 60 AS bucket, "
-                "AVG(run_cpu), AVG(run_memory), AVG(cache_cpu), AVG(cache_memory) "
-                "FROM redis_metrics_1s WHERE ts < ? GROUP BY bucket",
-                (complete_minute_cutoff,),
-            ).fetchall()
-            if redis_rows:
-                connection.executemany(
-                    "INSERT OR REPLACE INTO redis_metrics_1m VALUES (?,?,?,?,?)",
-                    [tuple(row) for row in redis_rows],
-                )
-                connection.execute(
-                    "DELETE FROM redis_metrics_1s WHERE ts < ?",
-                    (complete_minute_cutoff,),
-                )
+            self._rollup_redis_metrics(connection, complete_minute_cutoff)
 
         return len(rows)
+
+    @staticmethod
+    def _rollup_redis_metrics(
+        connection: sqlite3.Connection, complete_minute_cutoff: int
+    ) -> None:
+        """
+        Replaces the per-second cpu and memory samples of the redis
+        servers that are older than the given time with 1 row per minute
+        that has their averages. does for redis_metrics_1s what
+        rollup_metrics() does for runtime_metrics_1s.
+
+        Parameters:
+            connection: connection to the web history db.
+            complete_minute_cutoff: unix timestamp in seconds, at the start
+                of a minute. samples older than it are replaced.
+        """
+        minute_averages = connection.execute(
+            "SELECT CAST(ts / 60 AS INTEGER) * 60 AS bucket, "
+            "AVG(run_cpu), AVG(run_memory), AVG(cache_cpu), AVG(cache_memory) "
+            "FROM redis_metrics_1s WHERE ts < ? GROUP BY bucket",
+            (complete_minute_cutoff,),
+        ).fetchall()
+        if not minute_averages:
+            return
+        connection.executemany(
+            "INSERT OR REPLACE INTO redis_metrics_1m VALUES (?,?,?,?,?)",
+            [tuple(minute_row) for minute_row in minute_averages],
+        )
+        connection.execute(
+            "DELETE FROM redis_metrics_1s WHERE ts < ?",
+            (complete_minute_cutoff,),
+        )
 
     def _is_live_run(self) -> bool:
         """
@@ -2699,9 +2762,10 @@ class HistoryCollector:
 
     def delete_old_logs_metrics_and_hosts(self, now: float) -> int:
         """
-        Deletes the log events, the per-minute metrics and the host
-        snapshots of the web history db that are older than the
-        active_days of the detection_history settings. Only on live runs,
+        Deletes the log events, the per-minute metrics (of slips and of
+        the redis servers) and the host snapshots of the web history db
+        that are older than the active_days of the detection_history
+        settings. Only on live runs,
         and only when detection_history is enabled. At most
         FLOW_INDEX_BATCH_SIZE rows of each table are deleted in one call,
         the oldest first.
@@ -2710,7 +2774,7 @@ class HistoryCollector:
             now: current unix time.
 
         Returns:
-            number of rows deleted from the 3 tables together.
+            number of rows deleted from the 4 tables together.
         """
         history_policy = ConfigParser().detection_history_policy()
         if not history_policy["enabled"] or not self._is_live_run():
