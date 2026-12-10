@@ -184,9 +184,9 @@ def test_web_ports_use_owned_listening_sockets(
         main.children.assert_not_called()
 
 
-@pytest.mark.parametrize("case", ["normal_run", "relative", "other_slips_folder", "self", "zombie", "denied", "management", "legacy_stop", "restart", "restart_pid"])
+@pytest.mark.parametrize("case", ["normal_run", "relative", "other_slips_directory", "self", "zombie", "denied", "management", "legacy_stop", "restart", "restart_pid"])
 def test_get_verified_instance_scope(tmp_path: Path, case: str) -> None:
-    """Only a live Slips run from this folder counts as an instance.
+    """Only a live Slips run from this directory counts as an instance.
 
     Other programs, dead processes and stop/restart commands are rejected.
 
@@ -200,7 +200,7 @@ def test_get_verified_instance_scope(tmp_path: Path, case: str) -> None:
     if case == "relative":
         process.cmdline.return_value[1] = "./slips.py"
         process.cwd.return_value = str(tmp_path)
-    elif case == "other_slips_folder":
+    elif case == "other_slips_directory":
         process.cmdline.return_value[1] = str(tmp_path / "other" / "slips.py")
     elif case == "self":
         process.pid = os.getpid()
@@ -245,15 +245,15 @@ def test_list_and_print_instances(tmp_path: Path, capsys: pytest.CaptureFixture)
     assert "No accessible running" in capsys.readouterr().out
 
 
-def test_list_instances_of_every_slips_folder(
+def test_list_instances_of_every_slips_directory(
     tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
-    """Instances started from different Slips folders are all listed, each
-    with its folder. Workers, and a slips.py that isn't inside a Slips folder,
+    """Instances started from different Slips directories are all listed, each
+    with its directory. Workers, and a slips.py that isn't inside a Slips directory,
     are not.
 
     Parameters:
-        tmp_path: Where the fake Slips folders are created.
+        tmp_path: Where the fake Slips directories are created.
         capsys: To read the printed table.
     """
     _factory = ModuleFactory()
@@ -278,14 +278,14 @@ def test_list_instances_of_every_slips_folder(
     ):
         instances = control.list_instances(None)
     assert [instance.pid for instance in instances] == [41001, 41002]
-    assert [instance.slips_folder for instance in instances] == [
+    assert [instance.slips_directory for instance in instances] == [
         first_root.resolve(),
         second_root.resolve(),
     ]
     with patch.object(control, "_get_web_ports_of_instance", return_value=[]):
-        control._print_running_slips_instances(instances, show_slips_folder=True)
+        control._print_running_slips_instances(instances, show_slips_directory=True)
     listing = capsys.readouterr().out
-    assert "SLIPS FOLDER" in listing
+    assert "DIRECTORY" in listing
     assert os.path.relpath(first_root, Path.cwd()) in listing
     assert os.path.relpath(second_root, Path.cwd()) in listing
     assert "41003" not in listing and "41004" not in listing
@@ -312,7 +312,7 @@ def test_saved_viewer_discovery_and_listing(background: bool, capsys: pytest.Cap
     assert ("view-bg" if background else "viewer") in listing
 
 
-@pytest.mark.parametrize("case", ["forked", "nested", "other_slips_folder", "denied"])
+@pytest.mark.parametrize("case", ["forked", "nested", "other_slips_directory", "denied"])
 def test_discovery_excludes_forked_workers(tmp_path: Path, case: str) -> None:
     """Workers forked from a Slips instance are not instances themselves.
 
@@ -329,7 +329,7 @@ def test_discovery_excludes_forked_workers(tmp_path: Path, case: str) -> None:
     worker = create_process(41002, slips_script, "-D", "-i", "eth0")
     ancestor = create_process(41003, tmp_path / "other.py")
     worker.parents.return_value = [main] if case == "forked" else [ancestor, main]
-    if case == "other_slips_folder":
+    if case == "other_slips_directory":
         ancestor.cmdline.return_value[1] = str(tmp_path / "other" / "slips.py")
         worker.parents.return_value = [ancestor]
     elif case == "denied":
@@ -435,8 +435,8 @@ def test_management_selection(arguments: list[str], count: int, selected: list[i
     instances = [control.RunningInstance(41001 + index, 100.0, ()) for index in range(count)]
     with patch.object(control, "list_instances", return_value=instances) as list_instances, patch.object(control, "stop_instances", return_value=0) as stop:
         assert control.handle_instance_command(arguments) == expected
-    # only --list-instances may look at other Slips folders. --stop must
-    # never reach the instances of another folder
+    # only --list-instances may look at other Slips directories. --stop must
+    # never reach the instances of another directory
     searched_slips_script = list_instances.call_args.args[0]
     if arguments == ["--list-instances"]:
         assert searched_slips_script is None

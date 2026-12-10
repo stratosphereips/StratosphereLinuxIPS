@@ -138,7 +138,7 @@ def _get_output_dir_of_running_slips(
 ) -> Path | None:
     """
     Parameters:
-        instance: a running slips from this slips folder.
+        instance: a running slips from this slips directory.
 
     Returns:
         The folder given to its -o, or None if it is another viewer

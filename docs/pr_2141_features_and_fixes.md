@@ -44,8 +44,8 @@ These are the defaults in `config/slips.yaml`:
 
 | Option | What it does |
 | --- | --- |
-| `--list-instances` | Lists the running Slips instances of every Slips folder on this computer: PID, mode, web port, input, output folder and Slips folder. |
-| `--stop`, `--stop PID`, `--stop all` | Stops the only running instance, one chosen instance, or all instances of this Slips folder, with their workers. It replaces `-S`. |
+| `--list-instances` | Lists the running Slips instances of every Slips directory on this computer: PID, mode, web port, input, output folder and Slips directory. |
+| `--stop`, `--stop PID`, `--stop all` | Stops the only running instance, one chosen instance, or all instances of this Slips directory, with their workers. It replaces `-S`. |
 | `--restart`, `--restart PID` | Stops a daemon, waits for its workers to finish, and starts it again with its original arguments. |
 | `--web-port PORT` | Uses this web interface port for one run, instead of `web_interface.port`. |
 | `--view OUTPUT` | Opens the web interface of a saved output folder without analyzing it again. Add `-D` to run it in the background. |
