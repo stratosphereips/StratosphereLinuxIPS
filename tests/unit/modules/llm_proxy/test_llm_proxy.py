@@ -140,19 +140,19 @@ def test_empty_answer_is_asked_again(tmp_path: Path) -> None:
     assert backend.generate.call_count == 2
 
 
-@pytest.mark.parametrize("answer,expected", [
+@pytest.mark.parametrize("model_answer,is_accepted", [
     ("For DIFFERENT_LOCALNET, check routing.", False),
     ("These Anomalous Flow records show unusual HTTPS sizes.", True),
 ])
-def test_web_reply_rejects_unselected_detector_before_caching(
-    tmp_path: Path, answer: str, expected: bool
+def test_web_explanation_naming_unselected_evidence_type_is_not_saved(
+    tmp_path: Path, model_answer: str, is_accepted: bool
 ) -> None:
-    """Never save an explanation naming a detector absent from the selection.
+    """Reject answers that name an evidence type the user did not select.
 
     Parameters:
-        tmp_path: Isolated permanent directory.
-        answer: Model response text.
-        expected: Whether the response matches the selected detector.
+        tmp_path: Directory of the saved answers db.
+        model_answer: Text the model answers with.
+        is_accepted: Whether the answer should be sent and saved.
     """
     llm_proxy = ModuleFactory().create_llm_obj()
     llm_proxy.responses_db = ModuleFactory().create_llm_responses_db_obj(
@@ -162,7 +162,7 @@ def test_web_reply_rejects_unselected_detector_before_caching(
     llm_proxy._publish_response = Mock()
     llm_proxy.backends["local_qwen"].generate = Mock(return_value={
         "provider": "ollama", "model": "qwen2.5:3b",
-        "text": answer, "usage": {},
+        "text": model_answer, "usage": {},
     })
     llm_proxy._handle_request({
         "request_id": "one", "requester": "web_explain",
@@ -175,8 +175,8 @@ def test_web_reply_rejects_unselected_detector_before_caching(
     })
 
     reply = llm_proxy._publish_response.call_args.args[0]
-    assert reply["success"] is expected
-    saved = llm_proxy.responses_db.read_web_explanation(
+    assert reply["success"] is is_accepted
+    saved_answer = llm_proxy.responses_db.read_web_explanation(
         llm_proxy.responses_db.db_path, "a" * 64
     )
-    assert (saved is not None) is expected
+    assert (saved_answer is not None) is is_accepted

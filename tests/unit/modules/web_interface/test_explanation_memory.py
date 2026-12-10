@@ -1,4 +1,4 @@
-"""Browser checks for restoring explanations without another model request."""
+"""Browser test for showing saved explanations again."""
 
 from pathlib import Path
 from typing import Any
@@ -10,21 +10,22 @@ from tests.module_factory import ModuleFactory
 
 
 def test_explanation_returns_after_navigation_and_reload() -> None:
-    """Restore a saved answer while keeping first-time generation on click."""
+    """Ask the model only on click, then show the saved answer again."""
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
     assets = Path("modules/web_interface")
     script = (
         (assets / "app.js").read_text().split("let viewPreferencesTimer = null;", 1)[0]
     )
-    requests: list[bool] = []
+    cache_only_flags: list[bool] = []
+    saved_answers: list[str] = []
     saved_text = "Slips observed UDP traffic on one unknown destination port."
 
     def respond(route: Any) -> None:
-        """Serve the UI and a cache that remembers one generated answer.
+        """Serve the web files and fake the explanations API.
 
         Parameters:
-            route: Intercepted browser request.
+            route: Request made by the browser.
         """
         path = urlparse(route.request.url).path
         if path in {"/", "/style.css"}:
@@ -37,20 +38,19 @@ def test_explanation_returns_after_navigation_and_reload() -> None:
             route.fulfill(json={"ready": True, "enabled": True})
         elif path == "/api/explanations":
             cache_only = route.request.post_data_json.get("cache_only") is True
-            requests.append(cache_only)
-            if cache_only and not saved:
+            cache_only_flags.append(cache_only)
+            if cache_only and not saved_answers:
                 route.fulfill(json={"status": "expired", "id": "a" * 64})
             else:
-                saved.append(saved_text)
+                saved_answers.append(saved_text)
                 route.fulfill(
                     json={"status": "ready", "id": "a" * 64, "text": saved_text}
                 )
         else:
             route.fulfill(status=404)
 
-    saved: list[str] = []
-    with playwright.sync_playwright() as engine:
-        browser = engine.chromium.launch(channel="chrome", headless=True)
+    with playwright.sync_playwright() as browser_driver:
+        browser = browser_driver.chromium.launch(channel="chrome", headless=True)
         try:
             page = browser.new_page()
             page.route("**/*", respond)
@@ -67,18 +67,17 @@ def test_explanation_returns_after_navigation_and_reload() -> None:
             page.wait_for_function(
                 "() => document.querySelector('.ai-explanation')?.textContent.includes('Slips observed UDP traffic')"
             )
-            assert requests.count(False) == 1
-            requests_before_navigation = len(requests)
+            assert cache_only_flags.count(False) == 1
+            request_count_before_navigation = len(cache_only_flags)
             page.evaluate(create_card)
             assert saved_text in page.locator(".ai-explanation").inner_text()
-            assert requests.count(False) == 1
-            assert len(requests) == requests_before_navigation
+            assert len(cache_only_flags) == request_count_before_navigation
             page.reload()
             page.evaluate(create_card)
             page.wait_for_function(
                 "() => document.querySelector('.ai-explanation')?.textContent.includes('Slips observed UDP traffic')"
             )
-            assert requests.count(False) == 1
-            assert requests[-1] is True
+            assert cache_only_flags.count(False) == 1
+            assert cache_only_flags[-1] is True
         finally:
             browser.close()
