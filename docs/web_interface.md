@@ -1418,10 +1418,10 @@ and [RFC 9797, Section 2](https://www.rfc-editor.org/rfc/rfc9797.html#section-2)
 
 ## Immune modules and AI explanations
 
-- The **Regex Generator** and **T Cell** tabs only show what those two modules saved. They do not start them.
-- AI summaries and explanations need `llm_proxy` and `alert_summary` enabled, with a ready LLM backend.
-- Evidence and evidence groups are only sent to the LLM when you ask for an explanation. A group sends at most 20 of its records.
-- The `alert_summary.explain_*` settings in `config/slips.yaml` turn each kind of explanation on or off.
+- The **Regex Generator** and **T Cell** tabs only show what those modules saved. Opening them doesn't start the modules.
+- AI explanations need the `llm_proxy` and `alert_summary` modules enabled, with a ready LLM backend.
+- Evidence is only sent to the LLM when you ask for an explanation.
+- You can turn each kind of explanation off with the `alert_summary.explain_*` settings.
 
 ## Historical API
 
