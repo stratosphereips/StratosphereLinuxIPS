@@ -1,7 +1,7 @@
 # C2 detection: review of the old module and the plan for a new one
 
 - This page is the original review and plan. It is kept as a record.
-- What was built from it is described in [beaconing detection](beaconing.md).
+- What was built from it is described in [beaconing detection](beacon_detector.md).
 - The review was done on revision `f21589a7f`, on 24 October 2026.
 - The two `dataset/test-cc` captures are simulations. Their author confirmed this.
 - No malware was run, no traffic was captured and the running Slips was not changed for this review.
@@ -126,7 +126,7 @@ Finding the interval:
 
 - Use the median of the recent intervals of the channel as its usual interval.
 - Measure the spread with the median absolute deviation and with quantiles. A few unusual connections change them less than they change a mean and standard deviation.
-- [`utils.py`](../modules/anomaly_detection_services/utils.py) already has these.
+- [`utils.py`](../modules/service_anomaly_detector/utils.py) already has these.
 
 Score these separately:
 
@@ -222,7 +222,7 @@ What to measure:
 
 ## Proposed settings and limits
 
-- These were proposals. See [the settings that exist now](beaconing.md#settings).
+- These were proposals. See [the settings that exist now](beacon_detector.md#settings).
 - First values have to be tested. Two simulations are not enough to call a value a safe default.
 
 | Setting | What it changes |

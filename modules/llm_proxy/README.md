@@ -1,6 +1,6 @@
-# LLM Module
+# LLM Proxy Module
 
-The `LLM` module is a shared service for other Slips modules.
+The `llm_proxy` module is a shared service for other Slips modules.
 
 It reads configured backend connections from `config/slips.yaml`, listens for
 requests on the Redis channel `llm_request`, sends the prompt to the selected
@@ -17,7 +17,7 @@ backend, and publishes the reply on `llm_response`.
 Example:
 
 ```yaml
-llm:
+llm_proxy:
   enabled: true
   default_backend: local_qwen
   worker_threads: 2
@@ -70,8 +70,8 @@ is only an optional override for that chosen backend.
 
 ## Implementation Layout
 
-`llm.py` contains the `LLM` service class that implements `IModule`. Backend
-support is split across these files:
+`llm_proxy.py` contains the `LLMProxy` service class that implements `IModule`.
+Backend support is split across these files:
 
 - `llm_backend_config.py`: backend configuration validation.
 - `llm_backend.py`: shared HTTP and response helpers.
@@ -102,7 +102,7 @@ Request with explicit messages:
 ```json
 {
   "request_id": "req-456",
-  "requester": "Flow Alerts",
+  "requester": "flow_alerts",
   "backend": "openai_default",
   "messages": [
     {"role": "system", "content": "You are a concise security analyst."},
@@ -237,7 +237,7 @@ Success response:
 ```json
 {
   "request_id": "req-456",
-  "requester": "Flow Alerts",
+  "requester": "flow_alerts",
   "backend": "openai_default",
   "provider": "openai",
   "model": "gpt-4o-mini",
@@ -258,6 +258,7 @@ Error response:
 ```json
 {
   "request_id": "req-789",
+  "requester": null,
   "backend": "missing_backend",
   "success": false,
   "error": "Unknown LLM backend requested: missing_backend",

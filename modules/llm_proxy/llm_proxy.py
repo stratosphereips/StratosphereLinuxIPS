@@ -13,6 +13,7 @@ from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
 
+from modules.supported_module_names import Modules
 from modules.llm_proxy.anthropic_backend_mixin import MixinAnthropicBackend
 from modules.llm_proxy.llm_backend import LLMBackend
 from modules.llm_proxy.llm_backend_config import LLMBackendConfig
@@ -199,6 +200,44 @@ class LLMProxy(IModule):
     def main(self):
         if msg := self.get_msg(self.db.channels.LLM_REQUEST):
             self._enqueue_request(msg)
+
+    def should_stop(self) -> bool:
+        """
+        Keep serving requests during shutdown until no more can arrive.
+
+        The process manager stops this module together with alert_summary,
+        after the evidence handler (see shutdown_interactive()). The default
+        should_stop() only looks at new channel messages, so it would stop
+        while a request is still being answered by the backend, or between
+        two requests of alert_summary.
+        """
+        if self._has_pending_requests() or self._is_alert_summary_alive():
+            return False
+        return super().should_stop()
+
+    def _has_pending_requests(self) -> bool:
+        """
+        :return: True while requests are queued or being handled by a worker.
+        """
+        return self.request_queue.unfinished_tasks > 0
+
+    def _is_alert_summary_alive(self) -> bool:
+        """
+        :return: True when the alert_summary module process is running and
+        may still send requests.
+        """
+        alert_summary_pid = self.db.get_pid_of(Modules.ALERT_SUMMARY)
+        if not alert_summary_pid:
+            return False
+        try:
+            os.kill(int(alert_summary_pid), 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        return True
 
     def shutdown_gracefully(self):
         self._store_empty_available_backends_registry()

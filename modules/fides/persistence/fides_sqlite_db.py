@@ -313,15 +313,11 @@ class FidesSQLiteDB:
     def get_peers_by_minimal_service_trust(
         self, minimal_service_trust: float
     ) -> List[PeerInfo]:
-        """Find stored peers whose service trust meets the minimum.
-
-        Parameters:
-            minimal_service_trust: Lowest accepted service trust.
-
-        Returns:
-            Matching peers with their IPs and organisations.
         """
-        rows = self.__execute_query(
+        Returns the peers stored in the PeerTrustData table that have a
+        service trust >= minimal_service_trust.
+        """
+        peer_ids_and_ips = self.__execute_query(
             """
             SELECT pi.peerID, pi.ip
             FROM PeerTrustData ptd
@@ -336,7 +332,7 @@ class FidesSQLiteDB:
                 organisations=self.get_peer_organisations(peer_id),
                 ip=ip,
             )
-            for peer_id, ip in rows
+            for peer_id, ip in peer_ids_and_ips
         ]
 
     def get_peer_trust_data(self, peer_id: str) -> PeerTrustData:
