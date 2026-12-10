@@ -1,5 +1,13 @@
+from modules.llm_proxy.openai_backend_mixin import MixinOpenAIBackend
 from modules.llm_proxy.llm_backend_config import LLMBackendConfig
 from tests.module_factory import ModuleFactory
+
+
+def test_openai_backend_mixin_exposes_generate_method() -> None:
+    llm_proxy = ModuleFactory().create_llm_obj()
+
+    assert llm_proxy is not None
+    assert hasattr(MixinOpenAIBackend, "generate")
 
 
 def test_llama_cpp_request_has_no_authorization_header(mocker) -> None:

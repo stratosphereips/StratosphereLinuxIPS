@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from tests.module_factory import ModuleFactory
+from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.input_type import InputType
 from slips_files.core.input.zeek.utils.zeek_input_utils import ZeekInputUtils
 
@@ -444,3 +445,41 @@ def test_only_isolated_runs_override_the_zeek_files_dir(
         return_value=isolated,
     ), patch.object(Path, "mkdir"):
         assert input_process.zeek_utils.create_zeek_output_dir() == expected
+
+
+@pytest.mark.parametrize(
+    "smb_section, disabled_modules, is_extra_logging_on",
+    [
+        ({}, [], True),
+        ({"enabled": True}, ["template"], True),
+        ({"enabled": False}, [], False),
+        # an empty "enabled:" line in slips.yaml
+        ({"enabled": None}, [], False),
+        ({"enabled": "yes please"}, [], False),
+        ({"enabled": True}, ["smb_analyzer"], False),
+        ({"enabled": True}, [" SMB-Analyzer "], False),
+    ],
+)
+def test_smb_logging_is_off_when_smb_analyzer_will_not_run(
+    smb_section: dict, disabled_modules: list, is_extra_logging_on: bool
+) -> None:
+    """Zeek only does the extra SMB logging if someone is going to read it."""
+    input_process = ModuleFactory().create_input_obj("", InputType.PCAP)
+    conf = ConfigParser()
+    conf.config = {
+        "smb_analyzer": smb_section,
+        "modules": {"disable": disabled_modules},
+    }
+    input_process.conf = conf
+
+    zeek_args = input_process.zeek_utils._get_smb_logging_zeek_args()
+
+    expected_args = []
+    if not is_extra_logging_on:
+        expected_args = [
+            "-e",
+            "redef SMB::slips_log_file_operations=F;",
+            "-e",
+            "redef SMB::slips_log_authentication_failures=F;",
+        ]
+    assert zeek_args == expected_args

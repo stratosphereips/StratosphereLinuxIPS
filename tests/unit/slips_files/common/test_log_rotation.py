@@ -52,7 +52,7 @@ def test_rotation_preserves_full_log_and_active_permissions(
 
 
 @pytest.mark.parametrize("enabled,expected", [(True, 2), (False, 0)])
-@pytest.mark.parametrize("log_path", ["alerts/alerts.json", "anomaly_detection_https/anomaly_detection_https.log"])
+@pytest.mark.parametrize("log_path", ["alerts/alerts.json", "https_anomaly_detector/https_anomaly_detector.log"])
 def test_quiet_segments_expire_by_age_and_count(
     tmp_path: Path, enabled: bool, expected: int, log_path: str
 ) -> None:

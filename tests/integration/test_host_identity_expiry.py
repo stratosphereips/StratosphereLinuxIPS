@@ -1,4 +1,4 @@
-"""Expire real Redis profiles and verify durable identity outside the web UI."""
+"""A host keeps the name slips saved for it after Redis forgets its profile."""
 
 import json
 from pathlib import Path
@@ -8,7 +8,6 @@ import subprocess
 import time
 from types import SimpleNamespace
 from typing import Iterator
-from unittest.mock import Mock
 
 import pytest
 import redis
@@ -18,24 +17,22 @@ from modules.web_interface.server import RunDataReader
 from slips_files.core.database.database_manager import DBManager
 from slips_files.core.database.redis_db.constants import Constants
 from slips_files.core.database.redis_db.database import RedisDB
-from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
 from slips_files.core.structures.evidence import ProfileID
 from tests.module_factory import ModuleFactory
 
 
 @pytest.fixture
-def identity_redis(tmp_path: Path) -> Iterator[redis.Redis]:
-    """Own a temporary Redis without accessing a running Slips instance.
-
-    Parameters:
-        tmp_path: Redis logs and ephemeral data directory.
+def private_redis(tmp_path: Path) -> Iterator[redis.Redis]:
+    """
+    Starts a Redis server only for this test, on a free local port, so a
+    running slips is never touched.
 
     Yields:
-        Independent Redis client on a dynamically allocated loopback port.
+        A client connected to that server.
     """
     executable = shutil.which("redis-server")
     if not executable:
-        pytest.skip("redis-server is required for actual expiry coverage")
+        pytest.skip("redis-server is required")
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -53,7 +50,7 @@ def identity_redis(tmp_path: Path) -> Iterator[redis.Redis]:
             "--dir",
             str(tmp_path),
             "--logfile",
-            str(tmp_path / "identity-redis.log"),
+            str(tmp_path / "redis.log"),
         ]
     )
     client = redis.Redis(
@@ -67,7 +64,7 @@ def identity_redis(tmp_path: Path) -> Iterator[redis.Redis]:
                 break
             except redis.ConnectionError:
                 if process.poll() is not None or time.monotonic() >= deadline:
-                    pytest.fail("Temporary identity Redis did not start")
+                    pytest.fail("The Redis server of this test did not start")
                 time.sleep(0.02)
         yield client
     finally:
@@ -80,25 +77,29 @@ def identity_redis(tmp_path: Path) -> Iterator[redis.Redis]:
             process.wait(timeout=5)
 
 
-def test_real_cache_expiry_keeps_core_alert_names_and_saved_snapshots(
-    tmp_path: Path, identity_redis: redis.Redis
+def test_host_name_is_still_shown_after_its_redis_profile_expires(
+    tmp_path: Path, private_redis: redis.Redis
 ) -> None:
-    """Keep core formatting, snapshots and UI labels after real key expiry.
-
-    Parameters:
-        tmp_path: Independent run and permanent identity store.
-        identity_redis: Disposable real Redis, separate from production.
+    """
+    Redis deletes a profile after a while, and the host name with it. The
+    name saved in the host profiles db is still used in the evidence text,
+    in the host snapshots of the web history and in the web interface.
     """
     factory = ModuleFactory()
-    state = {
+    profileid = "profile_192.168.1.128"
+    network_state = {
         "interface": "en0",
         "connected": True,
         "local_network": "192.168.1.0/24",
         "gateway_mac": "aa:bb:cc:dd:ee:01",
     }
-    path = tmp_path / "permanent" / "host_profiles" / "hosts.sqlite"
-    store = HostProfileStore(path, "first-run", lambda _: state, ["en0"])
-    store.observe_flow(
+    host_profiles_path = (
+        tmp_path / "permanent" / "host_profiles" / "hosts.sqlite"
+    )
+    store = factory.create_host_profile_store_obj(
+        host_profiles_path, "first-run", lambda _: network_state, ["en0"]
+    )
+    store.save_host_identity_from_flow(
         SimpleNamespace(
             type_="dhcp",
             interface="en0",
@@ -109,76 +110,72 @@ def test_real_cache_expiry_keeps_core_alert_names_and_saved_snapshots(
             host_name="elhuevito.local",
         )
     )
+    # RedisDB and DBManager are built without their constructors, so they
+    # only talk to the Redis server of this test
     rdb = object.__new__(RedisDB)
-    rdb.r = identity_redis
+    rdb.r = private_redis
     rdb.constants = Constants()
+    # profiles expire after 1 second
     rdb.extended_ttl = 1
-    rdb.set_profileid_field(
-        "profile_192.168.1.128", "host_name", "elhuevito.local"
-    )
-    ttl = identity_redis.pttl("profile_192.168.1.128")
-    rdb.set_profileid_field("profile_192.168.1.128", "threat_level", "high")
-    assert 0 < identity_redis.pttl("profile_192.168.1.128") <= ttl
-    identity_redis.hset("network_states", "en0", json.dumps(state))
-    identity_redis.zadd("profiles", {"profile_192.168.1.128": 100})
-    identity_redis.hset(
+    rdb.set_profileid_field(profileid, "host_name", "elhuevito.local")
+    ttl_after_first_write = private_redis.pttl(profileid)
+    # writing to the profile again doesn't postpone its expiry
+    rdb.set_profileid_field(profileid, "threat_level", "high")
+    assert 0 < private_redis.pttl(profileid) <= ttl_after_first_write
+    private_redis.hset("network_states", "en0", json.dumps(network_state))
+    private_redis.zadd("profiles", {profileid: 100})
+    private_redis.hset(
         "analysis", mapping={"input_type": "interface", "interface": "en0"}
     )
     db = object.__new__(DBManager)
     db.rdb = rdb
-    db.conf = Mock()
-    db.conf.permanent_dir.return_value = str(tmp_path / "permanent")
+    db.host_profile_store = store
     db.all_interfaces = ["en0"]
     db.output_dir = str(tmp_path / "run")
     db.main_pid = 123
-    assert (
-        db.get_hostname_from_profile("profile_192.168.1.128")
-        == "elhuevito.local"
-    )
+    assert db.get_hostname_from_profile(profileid) == "elhuevito.local"
+
     deadline = time.monotonic() + 3
-    while identity_redis.exists("profile_192.168.1.128"):
+    while private_redis.exists(profileid):
         assert time.monotonic() < deadline
         time.sleep(0.02)
-    assert rdb.get_hostname_from_profile("profile_192.168.1.128") is None
-    assert (
-        db.get_hostname_from_profile("profile_192.168.1.128")
-        == "elhuevito.local"
-    )
+
+    # Redis forgot the name, the host profiles db didn't
+    assert db.get_cached_hostname_from_profile(profileid) is None
+    assert db.get_hostname_from_profile(profileid) == "elhuevito.local"
     formatter = factory.create_evidence_formatter_obj()
     formatter.db = db
     assert "elhuevito.local" in formatter.get_printable_profile_info(
         SimpleNamespace(profile=ProfileID(ip="192.168.1.128"))
     )
-    assert not identity_redis.exists("profile_192.168.1.128")
-    # Ordinary traffic recreates the profile without repeating its old DHCP name.
-    rdb.set_profileid_field("profile_192.168.1.128", "threat_level", "high")
-    history = tmp_path / "run" / "web_interface" / "history.sqlite"
+    assert not private_redis.exists(profileid)
+
+    # new traffic creates the profile again, without the name DHCP gave it
+    rdb.set_profileid_field(profileid, "threat_level", "high")
+    history_path = tmp_path / "run" / "web_interface" / "history.sqlite"
     collector = HistoryCollector(
         db.output_dir,
-        history,
-        identity_redis,
+        history_path,
+        private_redis,
         db.main_pid,
-        host_profiles_path=path,
+        host_profiles_path=host_profiles_path,
     )
     assert collector.snapshot_hosts() == 1
     assert collector.snapshot_hosts() == 1
-    with connect_history(history, read_only=True) as connection:
-        saved = json.loads(
+    with connect_history(history_path, read_only=True) as connection:
+        saved_host = json.loads(
             connection.execute(
                 "SELECT data FROM host_snapshots WHERE ip='192.168.1.128'"
             ).fetchone()[0]
         )
-    assert saved["hostname"] == "elhuevito.local"
-    assert saved["mac"] == "00:08:9b:d1:04:d2"
+    assert saved_host["hostname"] == "elhuevito.local"
+    assert saved_host["mac"] == "00:08:9b:d1:04:d2"
+
     reader = RunDataReader.__new__(RunDataReader)
-    reader.redis = identity_redis
-    reader.cache = identity_redis
+    reader.redis = private_redis
+    reader.cache = private_redis
     reader.output_dir = Path(db.output_dir)
-    reader.host_profiles_path = path
-    reader.history_path = history
-    assert (
-        reader.host_names({"ip": ["192.168.1.128"]})["names"]["192.168.1.128"][
-            "name"
-        ]
-        == "elhuevito.local"
-    )
+    reader.host_profiles_path = host_profiles_path
+    reader.history_path = history_path
+    host_names = reader.get_host_names({"ip": ["192.168.1.128"]})["names"]
+    assert host_names["192.168.1.128"]["name"] == "elhuevito.local"
