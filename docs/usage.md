@@ -151,12 +151,14 @@ Slips can run in two modes:
 to a folder owned by root, run Slips with sudo or give your user write access
 to that folder.
 
-### Running Slips as a daemon
+In interactive mode, Slips prints a summary line every 5 seconds. The **Evidence** number in it counts the evidence saved in Redis for this run:
 
-The interactive summary's **Evidence** value counts evidence currently retained
-in the active Redis run. A new finding increases it; removing a whitelisted or
-disabled finding decreases it once. Restarting the evidence handler preserves
-the existing count, and startup repairs negative counters left by older runs.
+- Each new evidence adds 1. The same evidence is never counted twice.
+- Evidence that is whitelisted, or whose detection is listed in `DisabledAlerts.disabled_detections`, is removed and subtracts 1.
+- The count is not reset while the same Redis database is in use.
+- A negative count left by an older Slips version is counted again at startup.
+
+### Running Slips as a daemon
 
 ```bash
 ./slips.py -i eth0 -o output/my-network -w -D
@@ -178,7 +180,7 @@ start Slips:
 
 | Command | What it does |
 | --- | --- |
-| `./slips.py --list-instances` | Shows accessible Slips instances from all local checkouts. |
+| `./slips.py --list-instances` | Shows every running Slips instance on this computer, from every Slips folder. |
 | `./slips.py --stop` | Stops Slips if only one instance is running. |
 | `./slips.py --stop 12345` | Stops the instance with PID `12345`. |
 | `./slips.py --stop all` | Stops every running instance from this folder. |
@@ -193,7 +195,8 @@ start Slips:
 `--list-instances` shows each instance's PID, how it was started, web port, input and output folder.
 
 - Finds daemons, terminal runs, and runs started with `&` or `nohup`.
-- Skips internal workers and shows the checkout path for each run.
+- Skips Slips' internal workers.
+- Lists the runs of every Slips folder on this computer. The **SLIPS FOLDER** column shows the Slips folder of each run.
 - A `-` in **WEB PORT** means no web interface was found.
 - Read-only: starts nothing and touches no database.
 
@@ -966,9 +969,9 @@ or
 - ```-d``` or  ```--db``` Read an analysed file (rdb) from disk.
 - ```-D``` or  ```--daemon``` Run slips in daemon mode
 - ```-k``` or  ```--killall``` Kill all unused redis servers
-- `--list-instances` List accessible running Slips instances from all checkouts.
-- `--stop [PID|all]` Gracefully stop the sole running instance, a selected PID, or all instances from this checkout.
-- `--restart [PID]` Stop a running daemon and start it again with its original arguments and working directory, using the Python environment invoking this command.
+- `--list-instances` List the running Slips instances of every Slips folder on this computer.
+- `--stop [PID|all]` Stop the only running instance, a chosen PID, or all instances from this folder.
+- `--restart [PID]` Stop a running daemon and start it again with its original arguments and folder, using the Python that runs this command.
 - ```-m``` or  ```--multiinstance``` Run multiple instances of slips, don't overwrite the old one
 - ```-P``` or  ```--port``` The redis-server port to use
 - ```--keep-history``` Keep the previous live run's detections and web history in the same `-o` folder (starts fresh if there is none). Redis DB 0 is cleared.
