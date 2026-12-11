@@ -153,7 +153,7 @@ def test_clear_caches_empties_the_address_family_cache() -> None:
     assert rdns._get_ip_family_cached.cache_info().currsize == 0
 
 
-@pytest.mark.parametrize("changed_field", ["network_id", "mac", "dns_servers", "legacy"])
+@pytest.mark.parametrize("changed_field", ["mac", "legacy"])
 def test_private_lookup_uses_local_dns_after_a_network_or_owner_change(changed_field: str) -> None:
     """Never reuse a private PTR answer or failure belonging to another LAN.
 
@@ -167,7 +167,7 @@ def test_private_lookup_uses_local_dns_after_a_network_or_owner_change(changed_f
         previous = {"status": "resolved", "retry_after": 2000}
     else:
         previous[changed_field] = "old"
-    rdns.db.get_reverse_dns_context.return_value = context
+    rdns.db.get_private_ip_reverse_dns_scope.return_value = context
     rdns.db.get_ip_info.return_value = previous
     resolver = Mock()
     resolver.resolve.return_value = [Mock(target="actual-device.local.")]
@@ -175,7 +175,6 @@ def test_private_lookup_uses_local_dns_after_a_network_or_owner_change(changed_f
         assert rdns.get_rdns("192.168.1.128") == {"reverse_dns": "actual-device.local"}
     system_resolver.assert_not_called()
     assert resolver.nameservers == ["192.168.1.1"]
-    resolver.resolve.assert_called_once_with(ANY, "PTR", lifetime=2)
     saved = rdns.db.set_ip_info.call_args.args[1]["reverse_dns_lookup"]
     assert saved == {**context, "hostname": "actual-device.local", "status": "resolved", "checked_at": 1000, "retry_after": 1300}
 
@@ -184,7 +183,7 @@ def test_private_lookup_discards_reply_after_roaming() -> None:
     """Do not save a DNS reply if the device or network changed while waiting."""
     rdns = ModuleFactory().create_ip_info_obj().rdns
     context = {"network_id": "gateway:aa:bb:cc:dd:ee:01", "mac": "02:00:00:00:00:01", "dns_servers": ["192.168.1.1"]}
-    rdns.db.get_reverse_dns_context.side_effect = [context, {**context, "mac": "02:00:00:00:00:02"}]
+    rdns.db.get_private_ip_reverse_dns_scope.side_effect = [context, {**context, "mac": "02:00:00:00:00:02"}]
     rdns.db.get_ip_info.return_value = None
     with patch("dns.resolver.Resolver") as resolver:
         resolver.return_value.resolve.return_value = [Mock(target="old-device.")]

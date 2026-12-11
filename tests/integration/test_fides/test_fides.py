@@ -301,10 +301,9 @@ def assert_no_fatal_runtime_errors(output_dir: Path) -> None:
 
 
 def get_main_interface() -> str | None:
-    """Return an IPv4 interface without relying on Linux-only commands.
-
-    Returns:
-        Default-route interface, another IPv4 interface, or None.
+    """
+    Returns the interface of the default route. if there is none, returns
+    any interface that has an IPv4, or None. works on linux and macos.
     """
     default_gateway = (
         netifaces.gateways().get("default", {}).get(netifaces.AF_INET)
@@ -313,7 +312,9 @@ def get_main_interface() -> str | None:
         return str(default_gateway[1])
 
     for interface in netifaces.interfaces():
-        addresses = netifaces.ifaddresses(interface).get(netifaces.AF_INET, [])
+        addresses = netifaces.ifaddresses(interface).get(
+            netifaces.AF_INET, []
+        )
         if any(address.get("addr") for address in addresses):
             return interface
     return None

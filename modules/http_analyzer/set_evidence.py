@@ -21,69 +21,97 @@ class SetEvidenceHelper:
     def __init__(self, db):
         self.db = db
 
-    def http_header_anomaly(
+    @staticmethod
+    def get_http_header_anomaly_details(
+        flow: HTTP, observed_mime_types: list[str] | None
+    ) -> dict:
+        """
+        collects what we saw in the request and response, to store it with
+        the evidence
+
+        Parameters:
+            flow: the http request and its response.
+            observed_mime_types: binary types zeek found in the body.
+
+        Return:
+            the evidence's detection_details.
+        """
+        return {
+            "http_transaction": getattr(flow, "trans_depth", ""),
+            "host_header": flow.host,
+            "method": flow.method,
+            "uri": flow.uri,
+            "observed_mime_types": observed_mime_types or [],
+            "request_headers_complete": getattr(
+                flow, "request_headers_complete", False
+            ),
+            "response_headers_complete": getattr(
+                flow, "response_headers_complete", False
+            ),
+            "request_content_type": getattr(flow, "request_content_type", ""),
+            "response_content_type": getattr(
+                flow, "response_content_type", ""
+            ),
+        }
+
+    def set_evidence_http_header_anomaly(
         self,
         twid: str,
         flow: HTTP,
         evidence_type: EvidenceType,
         threat_level: ThreatLevel,
         description: str,
-        server: bool = False,
+        is_server_responsible: bool = False,
         observed_mime_types: list[str] | None = None,
     ) -> None:
-        """Store an HTTP header finding against the endpoint that sent it.
-
-        :param twid: Transaction's time window.
-        :param flow: Zeek HTTP transaction.
-        :param evidence_type: Independent check that matched.
-        :param threat_level: Severity of this behavior.
-        :param description: Explanation including the communicating endpoints.
-        :param server: Whether the response sender is responsible.
-        :param observed_mime_types: Binary types identified by Zeek signatures.
         """
-        responsible = flow.daddr if server else flow.saddr
-        other = flow.saddr if server else flow.daddr
+        sets a http header evidence against whoever sent the odd headers
+
+        Parameters:
+            twid: time window of the request.
+            flow: the http request and its response.
+            evidence_type: which header check matched.
+            threat_level: how serious it is.
+            description: text shown to the user.
+            is_server_responsible: True if the problem is in the response,
+                so the server is the attacker.
+            observed_mime_types: binary types zeek found in the body.
+        """
+        if is_server_responsible:
+            attacker_ip, victim_ip = flow.daddr, flow.saddr
+            attacker_direction = Direction.DST
+            victim_direction = Direction.SRC
+        else:
+            attacker_ip, victim_ip = flow.saddr, flow.daddr
+            attacker_direction = Direction.SRC
+            victim_direction = Direction.DST
+
         evidence = Evidence(
             evidence_type=evidence_type,
             attacker=Attacker(
-                direction=Direction.DST if server else Direction.SRC,
+                direction=attacker_direction,
                 ioc_type=IoCType.IP,
-                value=responsible,
+                value=attacker_ip,
             ),
             victim=Victim(
-                direction=Direction.SRC if server else Direction.DST,
+                direction=victim_direction,
                 ioc_type=IoCType.IP,
-                value=other,
+                value=victim_ip,
             ),
             threat_level=threat_level,
+            # file types guessed from the bytes can be wrong
             confidence=0.9 if observed_mime_types else 1.0,
             description=description,
-            profile=ProfileID(ip=responsible),
+            profile=ProfileID(ip=attacker_ip),
             timewindow=TimeWindow(number=int(twid.replace("timewindow", ""))),
             uid=[flow.uid],
             timestamp=flow.starttime,
             proto=Proto.TCP,
             src_port=getattr(flow, "sport", "") or None,
             dst_port=getattr(flow, "dport", "") or None,
-            detection_details={
-                "http_transaction": getattr(flow, "trans_depth", ""),
-                "host_header": flow.host,
-                "method": flow.method,
-                "uri": flow.uri,
-                "observed_mime_types": observed_mime_types or [],
-                "request_headers_complete": getattr(
-                    flow, "request_headers_complete", False
-                ),
-                "response_headers_complete": getattr(
-                    flow, "response_headers_complete", False
-                ),
-                "request_content_type": getattr(
-                    flow, "request_content_type", ""
-                ),
-                "response_content_type": getattr(
-                    flow, "response_content_type", ""
-                ),
-            },
+            detection_details=self.get_http_header_anomaly_details(
+                flow, observed_mime_types
+            ),
         )
         self.db.set_evidence(evidence)
 
@@ -119,7 +147,8 @@ class SetEvidenceHelper:
             description=description,
             profile=ProfileID(ip=flow["saddr"]),
             timewindow=TimeWindow(number=twid_number),
-            uid=[flow["uid"]],
+            # the connection first, then the weird.log line itself
+            uid=[flow["uid"], weird_flow.record_id],
             timestamp=weird_flow.starttime,
             confidence=confidence,
         )
@@ -323,20 +352,22 @@ class SetEvidenceHelper:
     def incompatible_user_agent(
         self, twid: str, flow: HTTP, user_agent: dict, vendor: str
     ) -> None:
-        """Record a user-agent/vendor mismatch with readable OS names.
+        """
+        sets evidence for a user agent that doesn't match the MAC vendor.
+        missing os or browser names are shown as Unknown.
 
         Parameters:
-            twid: Detection time window.
-            flow: HTTP connection associated with the mismatch.
-            user_agent: Parsed OS and browser names and the original agent.
-            vendor: MAC manufacturer associated with the source profile.
+            twid: time window of the request.
+            flow: the http request.
+            user_agent: os, browser and the full user agent string.
+            vendor: MAC vendor of the source ip.
         """
         os_type: str = user_agent.get("os_type") or "Unknown"
         os_name: str = user_agent.get("os_name") or "Unknown"
         browser: str = user_agent.get("browser") or "Unknown"
-        raw_user_agent: str = user_agent.get("user_agent", "")
+        user_agent_string: str = user_agent.get("user_agent", "")
         description: str = (
-            f"using incompatible user-agent ({raw_user_agent}) "
+            f"using incompatible user-agent ({user_agent_string}) "
             f"that belongs to OS: {os_name} "
             f"type: {os_type} browser: {browser}. "
             f"while connecting to {flow.host}{flow.uri}. "
@@ -362,11 +393,13 @@ class SetEvidenceHelper:
         self.db.set_evidence(evidence)
 
     def executable_mime_type(self, twid: str, flow: HTTP) -> None:
-        """Record executable downloads as medium threat for both endpoints.
+        """
+        sets one evidence for the host that downloaded an executable and one
+        for the server that sent it
 
         Parameters:
-            twid: Detection time window identifier.
-            flow: HTTP transaction with the executable response MIME type.
+            twid: time window of the download.
+            flow: the http flow with the executable mime type.
         """
         description: str = (
             f"Download of an executable with MIME type: {flow.resp_mime_types} "

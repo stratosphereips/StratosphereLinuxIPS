@@ -38,7 +38,8 @@ MAX_IPS_PER_QUERY = 200
 MAX_IPS_PER_TRIAGE_QUERY = 300
 MAX_MDNS_BINDINGS_PER_FLOW = 64
 PUBLIC_NETWORK_ID = "public"
-# where the store lives inside the permanent directory
+# where the store lives inside the permanent dir or the output dir, see
+# build_host_profiles_db_path()
 HOST_PROFILES_DB_SUBPATH = Path("host_profiles") / "hosts.sqlite"
 
 TABLE_SCHEMAS = {
@@ -1263,23 +1264,19 @@ class HostProfileStore(ISQLite):
                 if fact_kind not in NAME_KIND_PRIORITY:
                     continue
                 name = str(fact_row["value"] or "").strip()
-                verified_owner = ""
+                mac_of_scoped_name = ""
                 if (
                     fact_kind == "reverse_dns"
                     and network_id != PUBLIC_NETWORK_ID
                 ):
-                    # Legacy private PTR names came from a cache shared across LANs.
+                    # old reverse DNS names of private IPs came from a cache
+                    # shared by all networks, they may be of another device
                     continue
                 if fact_kind == "reverse_dns_scoped":
-                    try:
-                        record = json.loads(name)
-                        name = str(record["hostname"])
-                        verified_owner = self._normalize_unicast_mac(
-                            record["mac"]
-                        )
-                    except (ValueError, KeyError, TypeError):
-                        continue
-                    if not verified_owner:
+                    name, mac_of_scoped_name = (
+                        self._read_scoped_reverse_dns_name(name)
+                    )
+                    if not mac_of_scoped_name:
                         continue
                 if fact_kind == "mdns_hostname":
                     name = self._get_stable_mdns_name(name)
@@ -1303,8 +1300,8 @@ class HostProfileStore(ISQLite):
                         for mac_row in mac_rows
                         if mac_row["first_seen"] <= fact_row["last_seen"]
                     }
-                if verified_owner:
-                    owner_macs &= {verified_owner}
+                if mac_of_scoped_name:
+                    owner_macs &= {mac_of_scoped_name}
                 if len(owner_macs) == 1 and network_id != PUBLIC_NETWORK_ID:
                     candidates_of_mac.setdefault(
                         next(iter(owner_macs)), []
@@ -2248,13 +2245,22 @@ class HostProfileStore(ISQLite):
                 transaction_cursor,
             )
 
-        operation = str(getattr(flow, "operation", "") or "").lower()
-        arp_request = flow_type == "arp" and operation != "reply"
-        if flow_type == "arp" and operation == "request" and source_ip:
+        # an ARP request proves that its sender is there, not the IP it
+        # asks for. so that IP isn't marked as seen, we only save who asked
+        # for it
+        arp_operation = str(getattr(flow, "operation", "") or "").lower()
+        destination_was_only_asked_for = (
+            flow_type == "arp" and arp_operation != "reply"
+        )
+        if flow_type == "arp" and arp_operation == "request" and source_ip:
             destination_facts.append(("arp_requested_by", source_ip))
         for endpoint_ip, endpoint_facts, observed_traffic in (
             (source_ip, source_facts, True),
-            (destination_ip, destination_facts, not arp_request),
+            (
+                destination_ip,
+                destination_facts,
+                not destination_was_only_asked_for,
+            ),
         ):
             self._save_host_facts(
                 endpoint_ip,
@@ -2305,7 +2311,7 @@ class HostProfileStore(ISQLite):
             if is_public:
                 facts.append(("reverse_dns", str(reverse_dns)))
             else:
-                self._save_private_reverse_dns(
+                self._save_private_reverse_dns_name(
                     ip, str(reverse_dns), ip_info.get("reverse_dns_lookup")
                 )
         asn = ip_info.get("asn")
@@ -2338,40 +2344,94 @@ class HostProfileStore(ISQLite):
         if facts:
             self._save_host_facts(ip, "", time.time(), facts)
 
-    def _save_private_reverse_dns(
+    def _read_scoped_reverse_dns_name(
+        self, scoped_name_json: str
+    ) -> tuple[str, str]:
+        """
+        Parameters:
+            scoped_name_json: the value of a "reverse_dns_scoped" fact, the
+                JSON of {"hostname", "mac"}.
+
+        Returns:
+            (hostname, mac of the device it belongs to). both are empty if
+            the value is broken or the MAC isn't a unicast MAC.
+        """
+        try:
+            scoped_name = json.loads(scoped_name_json)
+            hostname = str(scoped_name["hostname"])
+            device_mac = self._normalize_unicast_mac(scoped_name["mac"])
+        except (ValueError, KeyError, TypeError):
+            return "", ""
+        if not device_mac:
+            return "", ""
+        return hostname, device_mac
+
+    def _save_private_reverse_dns_name(
         self, ip: str, hostname: str, lookup: Any
     ) -> None:
-        """Keep a local PTR name only with its verified network and MAC owner.
+        """
+        Saves the reverse DNS name of a private IP together with the MAC of
+        its device, under the network it was looked up in. The same private
+        IP can be another device on another network, so the name is only
+        shown for this network and this device.
 
         Parameters:
-            ip: Private address whose lookup completed.
-            hostname: Name returned by the local resolver.
-            lookup: Saved resolver, network, owner and lookup timestamp.
+            ip: the private IP.
+            hostname: the name that the DNS of its network returned.
+            lookup: the saved result of the lookup, with the network_id,
+                mac and checked_at of the lookup.
         """
-        if not isinstance(lookup, dict) or lookup.get("hostname") != hostname:
+        lookup_time = self._get_time_of_verified_private_lookup(
+            lookup, hostname
+        )
+        if lookup_time is None:
             return
-        network_id = str(lookup.get("network_id") or "")
-        owner = self._normalize_unicast_mac(lookup.get("mac"))
-        if not network_id.startswith("gateway:") or not owner:
+        network_id = str(lookup["network_id"])
+        device_mac = self._normalize_unicast_mac(lookup["mac"])
+        saved_identity = self.get_identities_of_ips([ip], [network_id]).get(
+            ip, {}
+        )
+        # the hosts db must agree that this device uses the IP
+        if saved_identity.get("mac") != device_mac:
             return
-        try:
-            checked_at = float(lookup["checked_at"])
-        except (KeyError, TypeError, ValueError):
-            return
-        if not math.isfinite(checked_at):
-            return
-        identity = self.get_identities_of_ips([ip], [network_id]).get(ip, {})
-        if identity.get("mac") != owner:
-            return
-        value = json.dumps({"hostname": hostname, "mac": owner})
+        scoped_name_json = json.dumps(
+            {"hostname": hostname, "mac": device_mac}
+        )
         with self._open_write_transaction() as cursor:
             self._upsert_fact(
                 cursor,
                 (network_id, ip),
                 "reverse_dns_scoped",
-                value,
-                checked_at,
+                scoped_name_json,
+                lookup_time,
             )
+
+    def _get_time_of_verified_private_lookup(
+        self, lookup: Any, hostname: str
+    ) -> float | None:
+        """
+        Parameters:
+            lookup: the saved result of the lookup of a private IP.
+            hostname: the name we are about to save.
+
+        Returns:
+            the time of the lookup. None if the lookup isn't of this name,
+            or doesn't have a router network, a unicast MAC and a valid time.
+        """
+        if not isinstance(lookup, dict) or lookup.get("hostname") != hostname:
+            return None
+        network_id = str(lookup.get("network_id") or "")
+        if not network_id.startswith("gateway:"):
+            return None
+        if not self._normalize_unicast_mac(lookup.get("mac")):
+            return None
+        try:
+            lookup_time = float(lookup["checked_at"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not math.isfinite(lookup_time):
+            return None
+        return lookup_time
 
     def save_hostname_of_profile(self, hostname: str, profileid: str) -> None:
         """Persist a name learned through a host profile update.
@@ -2481,31 +2541,97 @@ class HostProfileStore(ISQLite):
         return host_profiles
 
 
+def build_host_profiles_db_path(
+    is_running_non_stop: bool,
+    permanent_dir: str | Path,
+    output_dir: str | Path,
+) -> Path:
+    """
+    Returns the path of the hosts.sqlite of a run. slips, the web
+    interface and --view all have to get the path from here, otherwise
+    one of them writes a file that the others never read.
+
+    Parameters:
+        is_running_non_stop: True if slips is running on an interface or
+            a growing zeek dir. False for a pcap or any other file.
+        permanent_dir: parameters.permanent_dir of slips.yaml.
+        output_dir: the output dir of the run.
+
+    Returns:
+        <permanent_dir>/host_profiles/hosts.sqlite when running non stop,
+        so the hosts are still known in the next run.
+        <output_dir>/host_profiles/hosts.sqlite for a pcap or a file, so
+        the hosts of an old capture are not mixed with the hosts of the
+        live network.
+    """
+    if is_running_non_stop:
+        return Path(permanent_dir) / HOST_PROFILES_DB_SUBPATH
+    return Path(output_dir) / HOST_PROFILES_DB_SUBPATH
+
+
+# what the store function given to run_read_only_host_profiles_query() returns
 _ProfileResult = TypeVar("_ProfileResult")
 
 
-class _HostProfileReader(HostProfileStore):
-    """Reuse host queries with a short-lived SQLite read connection."""
+class _ReadOnlyHostProfileStore(HostProfileStore):
+    """
+    A HostProfileStore that only reads. It runs the store's read functions
+    on a read-only sqlite connection that the caller opened, instead of
+    opening, creating and locking the db like the real store does.
+
+    Path of the db (see build_host_profiles_db_path):
+        - live traffic (interface or growing zeek dir):
+          <permanent_dir>/host_profiles/hosts.sqlite
+          permanent_dir is "permanent" by default in slips.yaml. it is kept
+          between runs.
+        - old pcaps and zeek files:
+          <output_dir>/host_profiles/hosts.sqlite
+        - the reader doesn't pick the path, it reads whatever db
+          run_read_only_host_profiles_query() was given.
+
+    Why we need it:
+        - the web interface runs in its own process and reads the hosts on
+          every page load. creating a HostProfileStore for each of those
+          reads would create the db, change its owner and take its lock
+          file while slips is writing to it.
+        - the queries are already written in HostProfileStore, we don't
+          want a second copy of them for the web interface.
+
+    How we use it:
+        - never directly. run_read_only_host_profiles_query() opens the db
+          read-only, creates a reader for one call and closes the db after it.
+        - only the store functions that just read can be called on it.
+          HostProfileStore.__init__ is skipped, so a function that needs
+          the printer, the run name or the caches fails.
+        - a query that fails returns nothing instead of being retried and
+          logged. no db or no table only means no host was saved yet.
+    """
 
     def __init__(self, connection: sqlite3.Connection) -> None:
-        """Attach an existing read connection without initializing the store.
+        """
+        Keeps the connection. HostProfileStore.__init__ is not called on
+        purpose, it would create and lock the db.
 
         Parameters:
-            connection: Connection with Row results, owned by the caller.
+            connection: open sqlite connection to the hosts db that returns
+                sqlite3.Row rows. the caller closes it.
         """
         self.conn = connection
 
     def execute(
         self, query: str, params: Sequence[Any] = ()
     ) -> sqlite3.Cursor | None:
-        """Read a query using this request's SQLite connection.
+        """
+        Runs a read query on the reader's connection. It replaces
+        ISQLite.execute(), which retries, commits and logs.
 
         Parameters:
-            query: SQL read operation.
-            params: Bound query parameters.
+            query: the SELECT to run.
+            params: values of the query's placeholders.
 
         Returns:
-            Query cursor, or None if the schema or database is unavailable.
+            The cursor of the query, or None if it failed, e.g. the db or
+            the table doesn't exist yet.
         """
         try:
             return self.conn.execute(query, params)
@@ -2513,20 +2639,27 @@ class _HostProfileReader(HostProfileStore):
             return None
 
 
-def read_host_profiles(
+def run_read_only_host_profiles_query(
     operation: Callable[..., _ProfileResult],
     path: Path,
     *args: Any,
 ) -> _ProfileResult:
-    """Run one host query using the shared SQLite store in read-only mode.
+    """
+    Calls one read function of HostProfileStore on the hosts db, which is
+    opened read-only just for this call and closed after it.
+
+    If the db can't be opened (e.g. no host was saved yet), the function
+    runs on an empty in-memory db instead, so the caller gets an empty
+    answer and not an error. A locked db is waited for 0.2 seconds at most.
 
     Parameters:
-        operation: A HostProfileStore method that only reads data.
-        path: The run's persistent host-profile database.
-        args: Arguments forwarded to the operation.
+        operation: the HostProfileStore function to call, e.g.
+            HostProfileStore.get_identities_of_ips. it must only read.
+        path: path of hosts.sqlite.
+        args: the arguments of that function, without self.
 
     Returns:
-        The query result, treating missing storage as an empty database.
+        What the function returns.
     """
     try:
         connection = sqlite3.connect(
@@ -2536,4 +2669,4 @@ def read_host_profiles(
         connection = sqlite3.connect(":memory:")
     with closing(connection):
         connection.row_factory = sqlite3.Row
-        return operation(_HostProfileReader(connection), *args)
+        return operation(_ReadOnlyHostProfileStore(connection), *args)

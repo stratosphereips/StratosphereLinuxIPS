@@ -8,15 +8,15 @@ from slips_files.core.database.sqlite_db.t_cell_db import TCellStorage
 def _build_storage(tmp_path, persistent_store_dir: str = ""):
     conf = Mock()
     conf.t_cell_store_dir = Mock(return_value="output/t_cell")
-    conf.t_cell_persistent_store_dir = Mock(return_value=persistent_store_dir)
+    conf.t_cell_persistent_store_dir = Mock(
+        return_value=persistent_store_dir
+    )
     return TCellStorage(Mock(), conf, str(tmp_path), 12345)
 
 
 def test_t_cell_storage_uses_persistent_store_dir_when_configured(tmp_path):
     persistent_dir = tmp_path / "persistent-store"
-    storage = _build_storage(
-        tmp_path, persistent_store_dir=str(persistent_dir)
-    )
+    storage = _build_storage(tmp_path, persistent_store_dir=str(persistent_dir))
 
     assert storage.store_dir == str(persistent_dir)
     assert storage.db.db_path == str(persistent_dir / "t_cell.sqlite")
@@ -105,9 +105,7 @@ def test_t_cell_storage_crud_and_pruning(tmp_path):
             "interface": "default",
             "uids": ["uid-1"],
             "antigen_count": 1,
-            "antigens": [
-                {"regex_type": "dns_domain", "value": "bad.example.com"}
-            ],
+            "antigens": [{"regex_type": "dns_domain", "value": "bad.example.com"}],
             "matched_regexes": [],
             "raw_evidence": {"id": "obs-1"},
         }

@@ -1,4 +1,5 @@
-"""Detect SMB scanning, propagation, file abuse and authentication behaviors."""
+"""Reads Zeek connections and SMB logs, and sets an evidence for each
+suspicious SMB behavior."""
 
 import json
 import time
@@ -8,7 +9,6 @@ from typing import Any
 
 from modules.supported_module_names import Modules
 from slips_files.common.abstracts.imodule import IModule
-from slips_files.common.input_type import InputType
 from slips_files.common.slips_utils import utils
 from slips_files.core.structures.evidence import (
     Attacker,
@@ -22,145 +22,258 @@ from slips_files.core.structures.evidence import (
     TimeWindow,
     Victim,
 )
-from .detector import Detector, Finding
-from .settings import Settings
+
+from .detection_settings_reader import SMBDetectionSettings
+from .smb_behavior_finder import SMBBehaviorFinder
+from .smb_finding_reporter import SMBFinding
+
+SMB_CHANNELS = ("new_smb", "new_flow")
+# how many flows one main() call handles at most
+MAX_FLOWS_PER_LOOP = 64
+WARNING_INTERVAL_SECONDS = 60
+NETWORK_STATE_CACHE_SECONDS = 5
+MAX_CACHED_INTERFACES = 16
 
 
 class SMBAnalyzer(IModule):
-    """Analyze metadata without opening another capture, database or worker pool."""
+    """
+    Finds suspicious use of Windows file sharing.
+
+    Usage:
+    - Started by slips. It reads new_flow and new_smb, and sets SMB_*
+      evidence.
+
+    Why it is needed:
+    - Scans, password guessing, ransomware and spreading over SMB can't be
+      seen by looking at one flow.
+    """
 
     name = Modules.SMB_ANALYZER.value
     description = "Detects suspicious SMB behaviors"
     authors = ["Sebastian Garcia"]
 
     def init(self) -> None:
-        """Initialize validated settings and resource-bounded correlation state."""
-        self.settings = Settings.from_config(self.conf)
-        self.detector = Detector(self.settings)
-        self.live = self.db.get_input_type() == InputType.INTERFACE
-        self.networks: OrderedDict = OrderedDict()
-        self.next_warning = 0.0
-        self.reported_evictions = 0
-        self.pending: dict[str, tuple[float, dict]] = {}
+        """Reads the settings and starts with an empty history."""
+        self.settings = SMBDetectionSettings.from_config(self.conf)
+        self.behavior_finder = SMBBehaviorFinder(self.settings)
+        # True for an interface or a growing zeek dir, not for old files
+        self.is_running_non_stop = self.db.is_running_non_stop()
+        # {interface: (time when it expires, network state)}
+        self.cached_network_state_per_interface: OrderedDict = OrderedDict()
+        self.next_allowed_warning_time = 0.0
+        self.warned_forgotten_entry_count = 0
+        # {channel: (flow start time, msg)} read but not checked yet
+        self.pending_flow_per_channel: dict[str, tuple[float, dict]] = {}
 
     def subscribe_to_channels(self) -> None:
-        """Receive normalized connections and persisted SMB-related events."""
+        """Subscribes to connections and to SMB related flows."""
         self.channels = {
-            name: self.db.subscribe(name) for name in ("new_flow", "new_smb")
+            channel: self.db.subscribe(channel) for channel in SMB_CHANNELS
         }
 
     def pre_main(self) -> None:
-        """Release capture privileges before analyzing metadata."""
+        """Gives up root, this module doesn't need it."""
         utils.drop_root_privs_permanently()
 
-    def scope(self, flow: dict) -> str:
-        """Separate reused private addresses when the capture network changes.
+    def _get_interface_name(self, flow: dict[str, Any]) -> str:
+        """
+        Parameters:
+            flow: a flow as a dict.
 
-        :param flow: Normalized flow with capture timestamp and interface.
-        :return: Interface/network scope local to this module's run.
+        Return:
+            the interface the flow was captured on, or "default".
         """
         interface = flow.get("interface") or "default"
-        interfaces = getattr(self.args, "interface", []) or []
-        if interface == "default" and len(interfaces) == 1:
-            interface = interfaces[0]
-        if not self.live:
-            return str(interface)
+        monitored_interfaces = getattr(self.args, "interface", []) or []
+        if interface == "default" and len(monitored_interfaces) == 1:
+            return str(monitored_interfaces[0])
+        return str(interface)
+
+    def _get_cached_network_state(self, interface: str) -> dict:
+        """
+        Asks the database about the network of an interface at most once
+        every few seconds, since this runs for every flow.
+
+        Parameters:
+            interface: name of the interface.
+
+        Return:
+            the network state, or an empty dict if it isn't known.
+        """
         now = time.monotonic()
-        cached = self.networks.get(interface)
-        if cached is None or now > cached[0]:
-            network = self.db.get_network_state(interface)
-            network = network if isinstance(network, dict) else {}
-            self.networks[interface] = (now + 5, network)
-            self.networks.move_to_end(interface)
-            while len(self.networks) > 16:
-                self.networks.popitem(last=False)
-        else:
-            network = cached[1]
-        ts = float(flow["starttime"])
-        if ts < float(network.get("changed_at") or 0):
-            network = max(
-                (
-                    v
-                    for v in network.get("history", [])
-                    if float(v.get("changed_at") or 0) <= ts
-                ),
-                key=lambda v: float(v.get("changed_at") or 0),
-                default={},
-            )
+        cached_entry = self.cached_network_state_per_interface.get(interface)
+        if cached_entry is not None and now <= cached_entry[0]:
+            return cached_entry[1]
+        network_state = self.db.get_network_state(interface)
+        if not isinstance(network_state, dict):
+            network_state = {}
+        self.cached_network_state_per_interface[interface] = (
+            now + NETWORK_STATE_CACHE_SECONDS,
+            network_state,
+        )
+        self.cached_network_state_per_interface.move_to_end(interface)
+        while (
+            len(self.cached_network_state_per_interface)
+            > MAX_CACHED_INTERFACES
+        ):
+            self.cached_network_state_per_interface.popitem(last=False)
+        return network_state
+
+    @staticmethod
+    def _get_network_state_at(network_state: dict, timestamp: float) -> dict:
+        """
+        Parameters:
+            network_state: the current network state with its history.
+            timestamp: capture time of a flow.
+
+        Return:
+            the network state that was active at that time.
+        """
+        if timestamp >= float(network_state.get("changed_at") or 0):
+            return network_state
+        older_states = [
+            state
+            for state in network_state.get("history", [])
+            if float(state.get("changed_at") or 0) <= timestamp
+        ]
+        return max(
+            older_states,
+            key=lambda state: float(state.get("changed_at") or 0),
+            default={},
+        )
+
+    def _get_network_id(self, flow: dict[str, Any]) -> str:
+        """
+        The same private IP can be a different machine after the host moves
+        to another network, so each network gets its own history.
+
+        Parameters:
+            flow: a flow with its starttime as a unix timestamp.
+
+        Return:
+            a text that identifies the network the flow was seen on.
+        """
+        interface = self._get_interface_name(flow)
+        if not self.is_running_non_stop:
+            return interface
+        network_state = self._get_network_state_at(
+            self._get_cached_network_state(interface),
+            float(flow["starttime"]),
+        )
         return json.dumps(
             [
                 interface,
-                network.get("gateway_mac", ""),
-                network.get("local_network", ""),
-                network.get("changed_at", ""),
+                network_state.get("gateway_mac", ""),
+                network_state.get("local_network", ""),
+                network_state.get("changed_at", ""),
             ]
         )
 
-    def handle(self, payload: dict[str, Any]) -> None:
-        """Process only the original source profile, then publish explained evidence.
-
-        :param payload: Decoded Redis flow notification.
+    def _is_connection_without_smb(self, flow: dict[str, Any]) -> bool:
         """
-        flow = payload.get("flow")
-        if (
-            not isinstance(flow, dict)
-            or payload.get("profileid") != f"profile_{flow.get('saddr')}"
-        ):
-            return
-        if flow.get("type_") == "conn":
-            try:
-                port = int(flow.get("dport") or 0)
-            except (TypeError, ValueError):
-                return
-            if (
-                port not in self.settings.ports
-                or str(flow.get("proto", "")).lower() != "tcp"
-            ):
-                return
-        flow = flow.copy()
-        timestamp = flow.get("starttime")
-        if isinstance(timestamp, datetime):
-            timestamp = timestamp.timestamp()
+        Parameters:
+            flow: a flow as a dict.
+
+        Return:
+            True for conn flows that aren't TCP to an SMB port. Most traffic
+            is, so it is dropped before doing any work.
+        """
+        if flow.get("type_") != "conn":
+            return False
         try:
-            flow["starttime"] = float(timestamp)
+            port = int(flow.get("dport") or 0)
+        except (TypeError, ValueError):
+            return True
+        return (
+            port not in self.settings.smb_server_ports
+            or str(flow.get("proto", "")).lower() != "tcp"
+        )
+
+    def _is_flow_to_ignore(self, flow: Any, profile_id: str | None) -> bool:
+        """
+        Parameters:
+            flow: the flow of a msg, a dict if the msg is valid.
+            profile_id: the profile the msg was sent for.
+
+        Return:
+            True if there is no flow, it was sent for another profile than
+            the client's, or it is a connection without SMB.
+        """
+        if not isinstance(flow, dict):
+            return True
+        if profile_id != f"profile_{flow.get('saddr')}":
+            return True
+        return self._is_connection_without_smb(flow)
+
+    @staticmethod
+    def _convert_to_unix_time(timestamp: Any) -> float:
+        """
+        Parameters:
+            timestamp: a datetime, a number or a formatted time.
+
+        Return:
+            the time as a unix timestamp.
+        """
+        if isinstance(timestamp, datetime):
+            return timestamp.timestamp()
+        try:
+            return float(timestamp)
         except (ValueError, TypeError):
-            flow["starttime"] = float(
-                utils.convert_ts_format(timestamp, "unixtimestamp")
-            )
-        window = int(str(payload["twid"]).replace("timewindow", ""))
-        for finding in self.detector.process(flow, self.scope(flow)):
-            self.emit(finding, window)
-        if (
-            self.detector.evictions > self.reported_evictions
-            and time.monotonic() >= self.next_warning
+            return float(utils.convert_ts_format(timestamp, "unixtimestamp"))
+
+    def _print_rate_limited_warning(self, warning: str) -> bool:
+        """
+        Prints a warning at most once a minute, to not flood the terminal.
+
+        Parameters:
+            warning: the text to print.
+
+        Return:
+            True if it was printed.
+        """
+        now = time.monotonic()
+        if now < self.next_allowed_warning_time:
+            return False
+        self.print(warning, 0, 1)
+        self.next_allowed_warning_time = now + WARNING_INTERVAL_SECONDS
+        return True
+
+    def _warn_about_forgotten_history(self) -> None:
+        """Tells the user when a memory limit made us forget something."""
+        drop_count = self.behavior_finder.history_keeper.forgotten_entry_count
+        if drop_count <= self.warned_forgotten_entry_count:
+            return
+        if self._print_rate_limited_warning(
+            "The SMB analyzer reached a memory limit and forgot older "
+            "activity. Raise the max_* options of smb_analyzer if needed."
         ):
-            self.print(
-                "SMB correlation capacity reached; older context was discarded. Increase SMB state limits if needed.",
-                0,
-                1,
-            )
-            self.next_warning = time.monotonic() + 60
-            self.reported_evictions = self.detector.evictions
+            self.warned_forgotten_entry_count = drop_count
 
-    def emit(self, finding: Finding, window: int) -> None:
-        """Attribute a finding to the initiating client and describe uncertainty.
+    def set_smb_evidence(self, finding: SMBFinding, twid_number: int) -> None:
+        """
+        Sets an evidence against the client that started the connection.
 
-        :param finding: Observed behavior and bounded supporting UIDs.
-        :param window: Slips time window for the triggering event.
+        Parameters:
+            finding: the behavior that was found.
+            twid_number: time window of the flow that triggered it.
         """
         flow = finding.flow
-        _, threat, confidence = self.settings.rule(finding.kind)
+        threat_level, confidence = (
+            self.settings.get_threat_level_and_confidence(
+                finding.evidence_type_name
+            )
+        )
         confidence = finding.details.get("scan_confidence", confidence)
         self.db.set_evidence(
             Evidence(
-                evidence_type=EvidenceType[finding.kind],
+                evidence_type=EvidenceType[finding.evidence_type_name],
                 attacker=Attacker(Direction.SRC, IoCType.IP, flow["saddr"]),
                 victim=Victim(Direction.DST, IoCType.IP, flow["daddr"]),
-                threat_level=ThreatLevel[threat.upper()],
+                threat_level=ThreatLevel[threat_level.upper()],
                 confidence=confidence,
                 description=finding.description,
                 profile=ProfileID(flow["saddr"]),
-                timewindow=TimeWindow(window),
+                timewindow=TimeWindow(twid_number),
                 timestamp=flow["starttime"],
                 uid=finding.uids,
                 src_port=flow.get("sport") or None,
@@ -169,52 +282,105 @@ class SMBAnalyzer(IModule):
                 interface=flow.get("interface", "default"),
                 detection_details={
                     "smb": finding.details,
-                    "confidence_meaning": "Confidence in the recorded behavior, not the probability of malware or successful exploitation.",
+                    "confidence_meaning": "How sure Slips is that this "
+                    "behavior happened, not the chance of malware.",
                 },
             )
         )
 
-    def main(self) -> None:
-        """Merge bounded batches by capture time with one lookahead per channel."""
-        empty: set[str] = set()
-        for _ in range(64):
-            for channel in ("new_smb", "new_flow"):
-                if channel in self.pending or channel in empty:
-                    continue
-                message = self.get_msg(channel)
-                if not message:
-                    empty.add(channel)
-                    continue
-                try:
-                    payload = json.loads(message["data"])
-                    timestamp = float(payload["flow"]["starttime"])
-                    self.pending[channel] = (timestamp, payload)
-                except (ValueError, TypeError, KeyError) as error:
-                    if time.monotonic() >= self.next_warning:
-                        self.print(
-                            f"Invalid SMB metadata skipped: {error}", 0, 1
-                        )
-                        self.next_warning = time.monotonic() + 60
-            if not self.pending:
-                break
-            channel = min(self.pending, key=lambda key: self.pending[key][0])
-            _, payload = self.pending.pop(channel)
+    def check_smb_flow(self, flow_msg: dict[str, Any]) -> None:
+        """
+        Checks one flow and sets the evidence it leads to. Only the copy sent
+        for the client's profile is used, so nothing is counted twice.
+
+        Parameters:
+            flow_msg: msg of new_flow or new_smb, with the profileid, twid
+                and flow.
+        """
+        flow = flow_msg.get("flow")
+        if self._is_flow_to_ignore(flow, flow_msg.get("profileid")):
+            return
+        flow = flow.copy()
+        flow["starttime"] = self._convert_to_unix_time(flow.get("starttime"))
+        twid_number = int(str(flow_msg["twid"]).replace("timewindow", ""))
+        findings = self.behavior_finder.check_flow(
+            flow, self._get_network_id(flow)
+        )
+        for finding in findings:
+            self.set_smb_evidence(finding, twid_number)
+        self._warn_about_forgotten_history()
+
+    def _read_pending_flow_per_channel(self, empty_channels: set[str]) -> None:
+        """
+        Makes sure one msg of each channel is waiting, if the channel has
+        any.
+
+        Parameters:
+            empty_channels: channels with nothing to read. they are added
+                here and not read again in this loop.
+        """
+        for channel in SMB_CHANNELS:
+            if (
+                channel in self.pending_flow_per_channel
+                or channel in empty_channels
+            ):
+                continue
+            redis_msg = self.get_msg(channel)
+            if not redis_msg:
+                empty_channels.add(channel)
+                continue
             try:
-                self.handle(payload)
+                flow_msg = json.loads(redis_msg["data"])
+                flow_start_time = float(flow_msg["flow"]["starttime"])
             except (ValueError, TypeError, KeyError) as error:
-                if time.monotonic() >= self.next_warning:
-                    self.print(f"Invalid SMB metadata skipped: {error}", 0, 1)
-                    self.next_warning = time.monotonic() + 60
+                self._print_rate_limited_warning(
+                    f"Invalid SMB flow skipped: {error}"
+                )
+                continue
+            self.pending_flow_per_channel[channel] = (
+                flow_start_time,
+                flow_msg,
+            )
+
+    def _check_oldest_pending_flow(self) -> None:
+        """Checks the pending flow that happened first."""
+        # get the channel with the oldest flow
+        _, channel = min(
+            (flow_start_time, channel)
+            for channel, (flow_start_time, _) in (
+                self.pending_flow_per_channel.items()
+            )
+        )
+
+        # get the actual oldest flow
+        _, flow_msg = self.pending_flow_per_channel.pop(channel)
+        try:
+            self.check_smb_flow(flow_msg)
+        except (ValueError, TypeError, KeyError) as error:
+            self._print_rate_limited_warning(
+                f"Invalid SMB flow skipped: {error}"
+            )
+
+    def main(self) -> None:
+        """
+        Checks the flows of both channels in the order they happened. Without
+        this, the few SMB flows would run far ahead of the many connections.
+        """
+        empty_channels: set[str] = set()
+        for _ in range(MAX_FLOWS_PER_LOOP):
+            self._read_pending_flow_per_channel(empty_channels)
+            if not self.pending_flow_per_channel:
+                break
+            self._check_oldest_pending_flow()
 
     def shutdown_gracefully(self) -> None:
-        """Finish at most two cached records before releasing this worker."""
-        for _, payload in sorted(
-            self.pending.values(), key=lambda item: item[0]
+        """Checks the flows that were read but are still waiting."""
+        for _, flow_msg in sorted(
+            self.pending_flow_per_channel.values(),
+            key=lambda pending_flow: pending_flow[0],
         ):
             try:
-                self.handle(payload)
+                self.check_smb_flow(flow_msg)
             except (ValueError, TypeError, KeyError) as error:
-                self.print(
-                    f"Invalid pending SMB metadata skipped: {error}", 0, 1
-                )
-        self.pending.clear()
+                self.print(f"Invalid SMB flow skipped: {error}", 0, 1)
+        self.pending_flow_per_channel.clear()

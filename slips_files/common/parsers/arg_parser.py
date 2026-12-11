@@ -61,15 +61,14 @@ def add_instance_arguments(parser: argparse.ArgumentParser) -> None:
     commands.add_argument(
         "--list-instances",
         action="store_true",
-        help="List running Slips instances across local checkouts without "
-        "starting a run or connecting to Redis.",
+        help="List the running Slips instances of every Slips directory on this computer.",
     )
     commands.add_argument(
         "--stop",
         nargs="?",
         const="auto",
         metavar="PID|all",
-        help="Gracefully stop a Slips instance in any mode from this Slips folder. "
+        help="Gracefully stop a Slips instance in any mode from this Slips directory. "
         "Omit PID when only one is running, or use all to stop every instance.",
     )
     commands.add_argument(
@@ -92,6 +91,30 @@ def create_instance_parser() -> argparse.ArgumentParser:
     """
     parser = argparse.ArgumentParser(prog="slips.py", allow_abbrev=False)
     add_instance_arguments(parser)
+    return parser
+
+
+VIEW_HELP = (
+    "Open the web interface of a saved run without analyzing its traffic "
+    "again. Give it the output folder of that run. The folder must have "
+    "databases/dump.rdb and databases/flows.sqlite."
+)
+
+
+def create_view_parser() -> argparse.ArgumentParser:
+    """
+    Builds a small parser that only knows the options that can be used
+    with --view. The viewer of a saved run uses it before slips loads
+    anything else, so every other option is rejected right away.
+
+    Returns:
+        The parser.
+    """
+    parser = argparse.ArgumentParser(prog="slips.py", allow_abbrev=False)
+    parser.add_argument("--view", metavar="OUTPUT_FOLDER", help=VIEW_HELP)
+    parser.add_argument("--web-port", type=parse_web_port)
+    parser.add_argument("-c", "--config", default="config/slips.yaml")
+    parser.add_argument("-D", "--daemon", action="store_true")
     return parser
 
 
@@ -456,8 +479,7 @@ class ArgumentParser(argparse.ArgumentParser):
         self.add_argument(
             "--view",
             metavar="OUTPUT_FOLDER",
-            help="Open a saved run's webpage without analyzing traffic again. "
-            "Restores databases/dump.rdb alongside the saved SQLite data.",
+            help=VIEW_HELP,
         )
         self.add_argument(
             "--web-port",
@@ -504,23 +526,31 @@ class ArgumentParser(argparse.ArgumentParser):
         except argparse.ArgumentError:
             pass
         args = self.parse_args()
-        if args.profile == LITE and not (
-            getattr(args, "help", False) or args.version
-        ):
-            if args.blocking or args.clearblocking:
-                self.error("--profile cannot be used with firewall options")
-            if (
-                bool(args.filepath) == bool(args.interface)
-                or args.growing
-                or args.access_point
-                or args.input_module
-                or args.db
-            ):
-                self.error(
-                    "--profile lite requires -f PCAP or one interface (-i)"
-                )
-            if args.filepath and not os.path.isfile(args.filepath):
-                self.error(
-                    "--profile lite requires an existing PCAP or PCAPNG file with -f"
-                )
+        is_only_printing_info = getattr(args, "help", False) or args.version
+        if args.profile == LITE and not is_only_printing_info:
+            self._check_lite_profile_flags(args)
         return args
+
+    def _check_lite_profile_flags(self, args: argparse.Namespace) -> None:
+        """
+        Exits with an error if --profile lite is used with flags it can't
+        work with.
+
+        Parameters:
+            args: the parsed command line arguments.
+        """
+        if args.blocking or args.clearblocking:
+            self.error("--profile cannot be used with firewall options")
+
+        has_one_input = bool(args.filepath) != bool(args.interface)
+        has_unsupported_input = (
+            args.growing or args.access_point or args.input_module or args.db
+        )
+        if not has_one_input or has_unsupported_input:
+            self.error("--profile lite requires -f PCAP or one interface (-i)")
+
+        if args.filepath and not os.path.isfile(args.filepath):
+            self.error(
+                "--profile lite requires an existing PCAP or PCAPNG "
+                "file with -f"
+            )
