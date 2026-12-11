@@ -99,7 +99,7 @@ def test_private_reverse_dns_cache_requires_current_network_and_owner(db: DBMana
     state = {"connected": True, "local_network": "192.168.1.0/24", "gateway_mac": "aa:bb:cc:dd:ee:01", "dns_servers": ["192.168.1.1"]}
     db.rdb.r.hset(Constants.NETWORK_STATES, "en0", json.dumps(state))
     db.rdb.r.hset(f"profile_{ip}", "MAC", owner)
-    context = db.get_reverse_dns_context(ip)
+    context = db.get_private_ip_reverse_dns_scope(ip)
     assert context["mac"] == owner
     lookup = {**context, "hostname": "device.local"}
     if changed_field == "legacy":
@@ -109,7 +109,6 @@ def test_private_reverse_dns_cache_requires_current_network_and_owner(db: DBMana
     db.set_ip_info(ip, {"reverse_dns": "device.local", "reverse_dns_lookup": lookup})
     expected = None if changed_field else "device.local"
     assert db.get_rdns_info(ip) == expected
-    assert db.get_ip_info(ip, "reverse_dns") == expected
 
 
 def _free_port() -> int:

@@ -1264,23 +1264,19 @@ class HostProfileStore(ISQLite):
                 if fact_kind not in NAME_KIND_PRIORITY:
                     continue
                 name = str(fact_row["value"] or "").strip()
-                verified_owner = ""
+                mac_of_scoped_name = ""
                 if (
                     fact_kind == "reverse_dns"
                     and network_id != PUBLIC_NETWORK_ID
                 ):
-                    # Legacy private PTR names came from a cache shared across LANs.
+                    # old reverse DNS names of private IPs came from a cache
+                    # shared by all networks, they may be of another device
                     continue
                 if fact_kind == "reverse_dns_scoped":
-                    try:
-                        record = json.loads(name)
-                        name = str(record["hostname"])
-                        verified_owner = self._normalize_unicast_mac(
-                            record["mac"]
-                        )
-                    except (ValueError, KeyError, TypeError):
-                        continue
-                    if not verified_owner:
+                    name, mac_of_scoped_name = (
+                        self._read_scoped_reverse_dns_name(name)
+                    )
+                    if not mac_of_scoped_name:
                         continue
                 if fact_kind == "mdns_hostname":
                     name = self._get_stable_mdns_name(name)
@@ -1304,8 +1300,8 @@ class HostProfileStore(ISQLite):
                         for mac_row in mac_rows
                         if mac_row["first_seen"] <= fact_row["last_seen"]
                     }
-                if verified_owner:
-                    owner_macs &= {verified_owner}
+                if mac_of_scoped_name:
+                    owner_macs &= {mac_of_scoped_name}
                 if len(owner_macs) == 1 and network_id != PUBLIC_NETWORK_ID:
                     candidates_of_mac.setdefault(
                         next(iter(owner_macs)), []
@@ -2315,7 +2311,7 @@ class HostProfileStore(ISQLite):
             if is_public:
                 facts.append(("reverse_dns", str(reverse_dns)))
             else:
-                self._save_private_reverse_dns(
+                self._save_private_reverse_dns_name(
                     ip, str(reverse_dns), ip_info.get("reverse_dns_lookup")
                 )
         asn = ip_info.get("asn")
@@ -2348,40 +2344,94 @@ class HostProfileStore(ISQLite):
         if facts:
             self._save_host_facts(ip, "", time.time(), facts)
 
-    def _save_private_reverse_dns(
+    def _read_scoped_reverse_dns_name(
+        self, scoped_name_json: str
+    ) -> tuple[str, str]:
+        """
+        Parameters:
+            scoped_name_json: the value of a "reverse_dns_scoped" fact, the
+                JSON of {"hostname", "mac"}.
+
+        Returns:
+            (hostname, mac of the device it belongs to). both are empty if
+            the value is broken or the MAC isn't a unicast MAC.
+        """
+        try:
+            scoped_name = json.loads(scoped_name_json)
+            hostname = str(scoped_name["hostname"])
+            device_mac = self._normalize_unicast_mac(scoped_name["mac"])
+        except (ValueError, KeyError, TypeError):
+            return "", ""
+        if not device_mac:
+            return "", ""
+        return hostname, device_mac
+
+    def _save_private_reverse_dns_name(
         self, ip: str, hostname: str, lookup: Any
     ) -> None:
-        """Keep a local PTR name only with its verified network and MAC owner.
+        """
+        Saves the reverse DNS name of a private IP together with the MAC of
+        its device, under the network it was looked up in. The same private
+        IP can be another device on another network, so the name is only
+        shown for this network and this device.
 
         Parameters:
-            ip: Private address whose lookup completed.
-            hostname: Name returned by the local resolver.
-            lookup: Saved resolver, network, owner and lookup timestamp.
+            ip: the private IP.
+            hostname: the name that the DNS of its network returned.
+            lookup: the saved result of the lookup, with the network_id,
+                mac and checked_at of the lookup.
         """
-        if not isinstance(lookup, dict) or lookup.get("hostname") != hostname:
+        lookup_time = self._get_time_of_verified_private_lookup(
+            lookup, hostname
+        )
+        if lookup_time is None:
             return
-        network_id = str(lookup.get("network_id") or "")
-        owner = self._normalize_unicast_mac(lookup.get("mac"))
-        if not network_id.startswith("gateway:") or not owner:
+        network_id = str(lookup["network_id"])
+        device_mac = self._normalize_unicast_mac(lookup["mac"])
+        saved_identity = self.get_identities_of_ips([ip], [network_id]).get(
+            ip, {}
+        )
+        # the hosts db must agree that this device uses the IP
+        if saved_identity.get("mac") != device_mac:
             return
-        try:
-            checked_at = float(lookup["checked_at"])
-        except (KeyError, TypeError, ValueError):
-            return
-        if not math.isfinite(checked_at):
-            return
-        identity = self.get_identities_of_ips([ip], [network_id]).get(ip, {})
-        if identity.get("mac") != owner:
-            return
-        value = json.dumps({"hostname": hostname, "mac": owner})
+        scoped_name_json = json.dumps(
+            {"hostname": hostname, "mac": device_mac}
+        )
         with self._open_write_transaction() as cursor:
             self._upsert_fact(
                 cursor,
                 (network_id, ip),
                 "reverse_dns_scoped",
-                value,
-                checked_at,
+                scoped_name_json,
+                lookup_time,
             )
+
+    def _get_time_of_verified_private_lookup(
+        self, lookup: Any, hostname: str
+    ) -> float | None:
+        """
+        Parameters:
+            lookup: the saved result of the lookup of a private IP.
+            hostname: the name we are about to save.
+
+        Returns:
+            the time of the lookup. None if the lookup isn't of this name,
+            or doesn't have a router network, a unicast MAC and a valid time.
+        """
+        if not isinstance(lookup, dict) or lookup.get("hostname") != hostname:
+            return None
+        network_id = str(lookup.get("network_id") or "")
+        if not network_id.startswith("gateway:"):
+            return None
+        if not self._normalize_unicast_mac(lookup.get("mac")):
+            return None
+        try:
+            lookup_time = float(lookup["checked_at"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not math.isfinite(lookup_time):
+            return None
+        return lookup_time
 
     def save_hostname_of_profile(self, hostname: str, profileid: str) -> None:
         """Persist a name learned through a host profile update.
