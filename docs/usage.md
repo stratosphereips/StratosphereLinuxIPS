@@ -58,40 +58,50 @@ All the input flows are converted to an internal format. So once read, Slips wor
 
 ## Lite profile
 
-Add `--profile lite` to reduce resource use. Slips selects the settings
-from the input. Running without the flag uses your normal configuration.
+Add `--profile lite` to use less CPU and memory. Without it, Slips uses your
+normal configuration.
 
 ```bash
-# Isolated analysis of a PCAP or PCAPNG file
+# analyze a PCAP or PCAPNG file
 ./slips.py --profile lite -m -f capture.pcap -o output/lite-pcap
 
-# Live capture with LAN P2P (use eth0 or wlan0 as appropriate on Linux)
+# capture live with local P2P (use your interface, e.g. eth0 or wlan0)
 ./slips.py --profile lite -i en0 -o output/lite-live --keep-history
 ```
 
-- **PCAP (`-f`)** keeps network and ARP scan detection, SSH, DNS, HTTP and
-  SMB rules, connection checks, YARA leak detection, and periodic connection
-  detection. It disables P2P, the beaconing classifier, and packet timing.
-- **Live interface (`-i`)** keeps network and ARP scans and flow rules
-  including SSH and DNS. It loads a smaller Zeek policy and starts with one
-  profiler and one evidence worker. The profiler can add workers under load.
-  It keeps ordinary flows for one hour and linked flows for three days, with
-  a 128 MiB size target for the flow database.
-- **LAN P2P** runs with live capture and needs the native Pigeon binary at
-  `p2p4slips/p2p4slips`. Live reports still go to and from peers. Automatic
-  per-flow queries, history catch-up, agreement-based trust rewards, global
-  P2P, and firewall blocking are disabled.
+What runs:
 
-Lite skips ML, LLM and immune modules, baseline learning, and online
-enrichment. Add `-w` to start the web interface. You can pass
-`-c config/my-config.yaml` for custom settings such as the whitelist,
-permanent directory, or P2P listen port and discovery group. The profile
-takes precedence for its module and resource settings and honors additional
-modules you disable. Slips applies these settings in memory.
+| Input | Detections |
+|---|---|
+| PCAP (`-f`) | network and ARP scans, SSH, DNS, HTTP and SMB rules, connection checks, YARA leak detection, periodic connections |
+| Live interface (`-i`) | network and ARP scans, flow rules including SSH and DNS, local P2P |
 
-For a live daemon, add `-D` to the launch command. `--restart` reuses the
-original arguments, including the profile. To change the arguments, stop
-the daemon and start it with the new command.
+On a live interface, lite also:
+
+- loads fewer Zeek scripts.
+- starts with one profiler and one evidence worker. The profiler adds workers
+  under load.
+- keeps ordinary flows for 1 hour and linked flows for 3 days, and aims to
+  keep the flow database under 128 MiB.
+
+Always turned off:
+
+- ML, LLM and immune modules, baseline learning and online enrichment.
+- the beaconing classifier and packet timing.
+- global P2P, firewall blocking, P2P history catch-up, trust rewards for
+  agreeing peers and asking peers about each flow.
+
+Changing the settings:
+
+- use `-c config/my-config.yaml` for your whitelist, permanent directory, P2P
+  port or discovery group.
+- lite overrides the module and resource settings of your file. Modules you
+  disable stay disabled.
+- your file is never modified.
+- add `-w` to start the web interface.
+- add `-D` to run as a daemon. `--restart` keeps the same arguments, to change
+  them, stop the daemon and start it again.
+- P2P needs the Pigeon binary at `p2p4slips/p2p4slips`.
 
 ## Reading the input
 

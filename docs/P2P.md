@@ -80,9 +80,8 @@ and receive packets you should use ```--cap-add=NET_ADMIN```
    go -C p2p4slips build -buildvcs=false
    ```
 
-   If P2P is enabled and the binary is missing, Slips tries to build it. If
-   that fails, the P2P tab shows the worker as stopped and the Logs tab has
-   the error.
+   If P2P is enabled and the binary is missing, Slips tries to build it, and
+   prints the error if that fails.
 
 3. After you update the submodule, build again and restart Slips to run the
    new binary. `git submodule update` changes the source files, but it does
