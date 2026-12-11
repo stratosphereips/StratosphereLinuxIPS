@@ -23,7 +23,8 @@ class PcapInput(IInputHandler):
         if self.input.is_running_non_stop:
             self.file_remover.start()
 
-        # Allow late log notifications after the PCAP decoder finishes.
+        # seconds to wait for new zeek log lines after zeek is done
+        # reading the pcap, before stopping the input process
         self.input.bro_timeout = 30
         if not self.input.zeek_utils.init_zeek_and_start_the_zeek_thread(
             self.observer, zeek_dir, self.input.given_path

@@ -36,8 +36,9 @@ class ZeekInputUtils:
         self.zeek_files: Dict[str, str] = {}
         self.zeek_threads: List[threading.Thread] = []
         self.zeek_pids: List[int] = []
-        self.pcap_process: Optional[subprocess.Popen] = None
-        self.pcap_exit_seen = False
+        # the zeek process reading the given pcap, only set for pcap input
+        self.pcap_zeek_process: Optional[subprocess.Popen] = None
+        self.has_seen_pcap_zeek_exit = False
         self.zeek_processes = OwnedProcesses()
         # is set by zeek_input_utils if slips is live updating and
         # requesting to stop the zeek proc.
@@ -237,27 +238,48 @@ class ZeekInputUtils:
         return True
 
     def reached_timeout(self) -> bool:
-        """Check idle log completion after the owned PCAP decoder has finished.
+        """
+        Checks if zeek logs stopped changing for bro_timeout seconds, so
+        input can stop reading them.
 
-        A decoder can take longer to start or write output under CPU pressure.
-        Its quiet period begins after exit so late file notifications can arrive.
+        For pcaps, we don't start counting until zeek is done reading the
+        pcap, because zeek can take a long time to start or to write its
+        first log lines on a busy machine.
 
         Returns:
-            Whether the applicable log idle period has elapsed.
+            True if no log line arrived for bro_timeout seconds.
         """
-        if not self.cache_lines:
-            now = datetime.datetime.now()
-            if self.input.input_type == InputType.PCAP and self.pcap_process:
-                if self.pcap_process.poll() is None:
-                    self.last_updated_file_time = now
-                    return False
-                if not self.pcap_exit_seen:
-                    self.pcap_exit_seen = True
-                    self.last_updated_file_time = now
-                    return False
-            diff = utils.get_time_diff(self.last_updated_file_time, now)
-            if diff >= self.input.bro_timeout:
-                return True
+        if self.cache_lines:
+            return False
+
+        now = datetime.datetime.now()
+        if self._is_pcap_zeek_still_running_or_just_exited():
+            self.last_updated_file_time = now
+            return False
+
+        seconds_without_new_lines = utils.get_time_diff(
+            self.last_updated_file_time, now
+        )
+        return seconds_without_new_lines >= self.input.bro_timeout
+
+    def _is_pcap_zeek_still_running_or_just_exited(self) -> bool:
+        """
+        Tells reached_timeout() to restart the idle timer while zeek is
+        still reading the pcap, and once more right after it exits.
+        The second restart gives zeek's last log lines time to reach us.
+
+        Returns:
+            True if the idle timer should start counting from now.
+        """
+        if not self.pcap_zeek_process:
+            return False
+
+        if self.pcap_zeek_process.poll() is None:
+            return True
+
+        if not self.has_seen_pcap_zeek_exit:
+            self.has_seen_pcap_zeek_exit = True
+            return True
         return False
 
     def close_all_handles(self) -> None:
@@ -708,8 +730,8 @@ class ZeekInputUtils:
                 # _did_zeek_startup_successfully zeek would have alreadu finished!
                 # this is why we only check successfull startup when
                 # analyzing interface.
-                # The PCAP log reader waits for this process to finish before
-                # applying its idle timeout for late file notifications.
+                # reached_timeout() doesn't start counting the idle time
+                # until this zeek process exits.
                 startup_finished_event.set()
                 return
 
@@ -828,8 +850,8 @@ class ZeekInputUtils:
         # you have to get the pid before communicate()
         self.zeek_pids.append(zeek.pid)
         if self.input.input_type == InputType.PCAP:
-            self.pcap_process = zeek
-            self.pcap_exit_seen = False
+            self.pcap_zeek_process = zeek
+            self.has_seen_pcap_zeek_exit = False
         self.zeek_processes.track(zeek.pid)
         return zeek
 
