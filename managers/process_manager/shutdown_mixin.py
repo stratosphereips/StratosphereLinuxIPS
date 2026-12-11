@@ -482,6 +482,29 @@ class ShutdownMixin:
             and self.shutdown_cause == "natural"
         )
 
+    def _did_profiler_finish_all_flows(
+        self, profiler_exit_code: Optional[int]
+    ) -> bool:
+        """
+        Checks if the profiler exited because it was done, not because it
+        crashed.
+        Input waits for the profiler's done event before it exits, so for a
+        short moment the input process can still be alive after the
+        profiler exited normally.
+
+        Parameters:
+            profiler_exit_code: exit code of the profiler process.
+
+        Returns:
+            True if the profiler exited with 0 after input and profiler
+            both said they're done.
+        """
+        return (
+            profiler_exit_code == 0
+            and self.is_input_done_event.is_set()
+            and self.is_profiler_done_event.is_set()
+        )
+
     def _did_a_core_module_fail(self) -> bool:
         """
         Check whether a core process has failed unexpectedly.
@@ -513,17 +536,15 @@ class ShutdownMixin:
             if not evidence_running:
                 failed_modules.append(("evidence", evidence_exit_code))
         else:
-            # Input waits for the profiler's completion event before exiting.
-            # Its process can still be alive briefly after a successful drain.
-            profiler_completed = (
-                profiler_exit_code == 0
-                and self.is_input_done_event.is_set()
-                and self.is_profiler_done_event.is_set()
+            # input can stop before the profiler if it's done reading the
+            # file. the profiler should never stop before the input, unless
+            # it finished its work and input is about to exit too.
+            profiler_stopped_before_input = (
+                not profiler_running and input_running
             )
             if (
-                not profiler_running
-                and input_running
-                and not profiler_completed
+                profiler_stopped_before_input
+                and not self._did_profiler_finish_all_flows(profiler_exit_code)
             ):
                 failed_modules.append(("profiler", profiler_exit_code))
 

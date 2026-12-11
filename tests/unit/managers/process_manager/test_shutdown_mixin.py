@@ -773,12 +773,14 @@ def test_did_a_core_module_fail_for_file_input(
 def test_finished_profiler_can_exit_before_input(
     input_done: bool, profiler_done: bool, profiler_exitcode: int
 ) -> None:
-    """Allow a successful file drain while input is waking up to finish.
+    """
+    A profiler that exits before input is only a failure if it didn't
+    exit with 0 after both input and profiler said they're done.
 
     Parameters:
-        input_done: Input has queued all flows and stop markers.
-        profiler_done: Profiler has signalled that its workers drained.
-        profiler_exitcode: Clean exit, exception, or killed profiler.
+        input_done: input sent all flows to the profiler.
+        profiler_done: profiler processed all the flows it got.
+        profiler_exitcode: clean exit, crash, or killed profiler.
     """
     manager = ModuleFactory().create_process_manager_obj()
     manager.main.db.is_running_non_stop.return_value = False
