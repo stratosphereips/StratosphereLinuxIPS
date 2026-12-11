@@ -122,12 +122,14 @@ class ShutdownMixin:
             utils.start_thread(thread, self.main.db)
         thread, errors = setter_threads[event_id]
         while thread.is_alive():
-            remaining = (
-                self._get_shutdown_deadline(deadline) - time.monotonic()
+            seconds_left = (
+                self._get_deadline_after_stop_signal(deadline)
+                - time.monotonic()
             )
-            if remaining <= 0:
+            if seconds_left <= 0:
                 break
-            thread.join(min(0.25, remaining))
+            # wake up often so a new CTRL-C can shorten the wait
+            thread.join(min(0.25, seconds_left))
         if thread.is_alive() or errors:
             self.main.print(
                 "Could not deliver the stop signal before the shutdown deadline; "
@@ -899,37 +901,62 @@ class ShutdownMixin:
             self.plotter.write_throughput_metrics()
             self.plotter.plot_flows_from_conn_log()
 
+    def _is_shutdown_cut_short(self) -> bool:
+        """
+        Tells if Slips is stopping early (CTRL-C, killed, or the input
+        crashed) instead of finishing its input normally.
+
+        Returns:
+            True if modules only get the short grace period to stop.
+        """
+        return (
+            self.shutdown_signal_received or self.shutdown_cause != "natural"
+        )
+
     def _get_module_shutdown_timeout(self) -> float:
         """
-        Allow the configured drain time only after normal input completion.
-        Stop requests and failed input use the short shutdown grace period.
+        Returns how long to wait for the modules to stop.
+        The wait_for_modules_to_finish value from slips.yaml is only used
+        when the input finished normally. When the user stops Slips or the
+        input crashed, we wait at most INTERRUPT_SHUTDOWN_GRACE_SECONDS.
 
         Returns:
-            Maximum seconds to wait for the modules to stop.
+            Seconds to wait for the modules to stop.
         """
-        configured = float(self.main.conf.wait_for_modules_to_finish()) * 60
-        if self.shutdown_signal_received or self.shutdown_cause != "natural":
-            return min(configured, self.INTERRUPT_SHUTDOWN_GRACE_SECONDS)
-        return configured
+        configured_wait_seconds = (
+            float(self.main.conf.wait_for_modules_to_finish()) * 60
+        )
+        if self._is_shutdown_cut_short():
+            return min(
+                configured_wait_seconds, self.INTERRUPT_SHUTDOWN_GRACE_SECONDS
+            )
+        return configured_wait_seconds
 
-    def _get_shutdown_deadline(self, deadline: float) -> float:
-        """Shorten an existing drain wait when a later stop signal arrives.
+    def _get_deadline_after_stop_signal(
+        self, original_deadline: float
+    ) -> float:
+        """
+        Shortens a long shutdown wait if the user stops Slips in the middle
+        of it. The short deadline is set once, the first time we see the
+        signal, so checking it again and again does not push it back.
 
         Parameters:
-            deadline: Original monotonic shutdown deadline.
+            original_deadline: time.monotonic() value where the wait would
+                normally end.
 
         Returns:
-            Deadline capped once per shutdown, without extending it on polling.
+            The deadline to use: the original one, or the shorter one set
+            by the stop signal.
         """
         if not self.shutdown_signal_received:
-            return deadline
-        signal_deadline = getattr(self, "_shutdown_signal_deadline", None)
-        if signal_deadline is None:
-            signal_deadline = (
+            return original_deadline
+        stop_signal_deadline = getattr(self, "_stop_signal_deadline", None)
+        if stop_signal_deadline is None:
+            stop_signal_deadline = (
                 time.monotonic() + self.INTERRUPT_SHUTDOWN_GRACE_SECONDS
             )
-            self._shutdown_signal_deadline = signal_deadline
-        return min(deadline, signal_deadline)
+            self._stop_signal_deadline = stop_signal_deadline
+        return min(original_deadline, stop_signal_deadline)
 
     def _wait_for_modules_to_stop(
         self,
@@ -945,12 +972,14 @@ class ShutdownMixin:
             to_kill_last: Processes that should stop after the first group.
             deadline: Monotonic time at which the shutdown wait ends.
         """
-        while time.monotonic() < self._get_shutdown_deadline(deadline):
+        while time.monotonic() < self._get_deadline_after_stop_signal(
+            deadline
+        ):
             self._track_children_and_descendants()
             to_kill_first, to_kill_last = self.shutdown_interactive(
                 to_kill_first,
                 to_kill_last,
-                self._get_shutdown_deadline(deadline),
+                self._get_deadline_after_stop_signal(deadline),
             )
             if not to_kill_first and not to_kill_last:
                 break
@@ -1000,7 +1029,7 @@ class ShutdownMixin:
             )
             self.shutdown_signal_received = True
             self.force_shutdown_requested = True
-        deadline = self._get_shutdown_deadline(deadline)
+        deadline = self._get_deadline_after_stop_signal(deadline)
         if self.shutdown_signal_received:
             timeout = min(timeout, self.INTERRUPT_SHUTDOWN_GRACE_SECONDS)
         if time.monotonic() >= deadline:
@@ -1104,10 +1133,7 @@ class ShutdownMixin:
             )
             method_start_time = time.monotonic()
             timeout = self._get_module_shutdown_timeout()
-            if (
-                self.shutdown_signal_received
-                or self.shutdown_cause != "natural"
-            ):
+            if self._is_shutdown_cut_short():
                 print(
                     f"Waiting up to {timeout:g} seconds for modules to stop. "
                     "Press CTRL-C to force an immediate stop."

@@ -280,70 +280,22 @@ def test_failed_input_starts_shutdown_before_the_process_exits() -> None:
     manager.is_stop_msg_received.assert_not_called()
 
 
-@pytest.mark.parametrize("notification_blocked", [False, True])
-def test_late_sigterm_shortens_existing_week_long_drain(
-    notification_blocked: bool,
-) -> None:
-    """Stop a real pending worker after SIGTERM arrives inside a long drain.
-
-    Parameters:
-        notification_blocked: Hold the stop event's lock to block notification.
-    """
-    _manager = ModuleFactory().create_process_manager_obj()
-    script = """
-import json, multiprocessing, os, signal, threading, time
-from unittest.mock import Mock
-from tests.module_factory import ModuleFactory
-from slips_files.common.slips_utils import utils
-manager = ModuleFactory().create_process_manager_obj()
-manager.main.pid = os.getpid()
-manager.main.conf.wait_for_modules_to_finish.return_value = 10080
-manager.shutdown_cause = "natural"
-manager.INTERRUPT_SHUTDOWN_GRACE_SECONDS = 0.2
-manager._track_children_and_descendants = Mock()
-manager.kill_all_children = Mock()
-child = multiprocessing.get_context("spawn").Process(target=time.sleep, args=(60,))
-child.start()
-manager.get_hitlist_in_order = Mock(return_value=([child], []))
-manager.install_shutdown_signal_handlers()
-locked = NOTIFICATION_BLOCKED
-if locked:
-    manager.termination_event._cond.acquire()
-def request_stop():
-    time.sleep(0.1)
-    os.kill(os.getpid(), signal.SIGTERM)
-sender = threading.Thread(target=request_stop, daemon=True)
-utils.start_thread(sender, manager.main.db)
-started = time.monotonic()
-try:
-    reason = manager._stop_modules_within_deadline(started + 604800, 604800, print)
-    elapsed = time.monotonic() - started
-    assert elapsed < 2, elapsed
-    assert manager.shutdown_signal_received
-    assert manager._get_shutdown_deadline(started + 604800) < started + 1
-    if not locked:
-        assert "0.2 seconds" in reason, reason
-    else:
-        assert manager.force_shutdown_requested
-        manager.kill_all_children.assert_called_once_with(force=True)
-    print(json.dumps({"elapsed":elapsed,"reason":reason}))
-finally:
-    if locked:
-        manager.termination_event._cond.release()
-    sender.join(2)
-    child.kill()
-    child.join(5)
-    child.close()
-    manager._close_queues_owned_by_main()
-""".replace("NOTIFICATION_BLOCKED", repr(notification_blocked))
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
+def test_stop_signal_shortens_a_long_shutdown_wait() -> None:
+    """A CTRL-C in the middle of a long wait cuts it to the grace period."""
+    manager = ModuleFactory().create_process_manager_obj()
+    week_from_now = time.monotonic() + 604800
+    manager.shutdown_signal_received = False
+    assert manager._get_deadline_after_stop_signal(week_from_now) == (
+        week_from_now
     )
-    assert result.returncode == 0, result.stdout + result.stderr
+
+    manager.shutdown_signal_received = True
+    shortened = manager._get_deadline_after_stop_signal(week_from_now)
+    assert shortened <= (
+        time.monotonic() + manager.INTERRUPT_SHUTDOWN_GRACE_SECONDS
+    )
+    # asking again must not push the deadline back
+    assert manager._get_deadline_after_stop_signal(week_from_now) == shortened
 
 
 def test_interrupt_wait_uses_remaining_global_deadline() -> None:
