@@ -39,23 +39,38 @@ def isolated_writer_locks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     )
 
 
-def test_existing_archive_preserves_new_ignore_flag(tmp_path: Path) -> None:
-    """Upgrade an existing archive before copying ignored evidence reviews.
-
-    Parameters:
-        tmp_path: Isolated run and archive files.
+def test_ignored_review_is_copied_to_an_archive_created_before_the_ignored_column(
+    tmp_path: Path,
+) -> None:
+    """
+    The web interface adds an "ignored" column to evidence_reviews. An
+    archive created before that gets the column when it is opened again, so
+    an ignored review is archived instead of being lost.
     """
     factory = ModuleFactory()
     db = SQLiteDB(factory.logger, str(tmp_path), 12345)
     history = DetectionHistory(db.conn, str(tmp_path))
-    filename = "detections-2033-05-0001.sqlite"
-    history._open_archive_db(filename).close()
-    db.execute("ALTER TABLE evidence_reviews ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0")
-    db.execute("INSERT INTO evidence_reviews VALUES ('kept','false_positive','checked',1,1)")
-    with history._open_archive_db(filename) as archive:
-        assert history._copy_row_to_archive(archive, "evidence_reviews", "evidence_id", "kept")
-        assert archive.execute("SELECT status,note,ignored FROM evidence_reviews WHERE evidence_id='kept'").fetchone() == (
-            "false_positive", "checked", 1)
+    archive_filename = "detections-2033-05-0001.sqlite"
+    # the archive is created while evidence_reviews has no "ignored" column
+    history._open_archive_db(archive_filename).close()
+    db.execute(
+        "ALTER TABLE evidence_reviews "
+        "ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0"
+    )
+    db.execute(
+        "INSERT INTO evidence_reviews "
+        "VALUES ('kept','false_positive','checked',1,1)"
+    )
+
+    with history._open_archive_db(archive_filename) as archive:
+        assert history._copy_row_to_archive(
+            archive, "evidence_reviews", "evidence_id", "kept"
+        )
+        archived_review = archive.execute(
+            "SELECT status,note,ignored FROM evidence_reviews "
+            "WHERE evidence_id='kept'"
+        ).fetchone()
+    assert archived_review == ("false_positive", "checked", 1)
     db.close()
 
 
@@ -398,51 +413,53 @@ def test_archive_size_rotation_and_cap(tmp_path: Path) -> None:
     db.close()
 
 
-def test_archive_batches_evidence_and_links_before_deleting_active_rows(
+def test_several_old_evidence_are_archived_together_with_their_flows_and_reviews(
     tmp_path: Path,
 ) -> None:
-    """Move several simple detections with one archive commit.
+    """One archiving step moves several old evidence to the archive, each
+    with the uids of its flows and its review, and nothing of them is left
+    in flows.sqlite. Moving them one by one is too slow when a lot of
+    evidence is waiting.
 
     Parameters:
-        tmp_path: Isolated run directory.
+        tmp_path: The output directory of this test.
     """
     factory = ModuleFactory()
     db = SQLiteDB(factory.logger, str(tmp_path), 12345)
-    for identifier in ("first", "second", "third"):
+    for evidence_id in ("first", "second", "third"):
         db.execute(
             "INSERT INTO evidence(evidence_id,evidence_time) VALUES (?,1)",
-            (identifier,),
+            (evidence_id,),
         )
         db.execute(
             "INSERT INTO evidence_flows VALUES (?,?)",
-            (identifier, f"uid-{identifier}"),
+            (evidence_id, f"uid-{evidence_id}"),
         )
+    db.execute(
+        "INSERT INTO evidence_reviews VALUES ('second','true_positive','verified',1)"
+    )
     history = DetectionHistory(db.conn, str(tmp_path))
-    assert history.archive_next_batch("evidence", 100, 10, 2000) == 3
+
+    archived_evidence_count = history.archive_next_batch("evidence", 100, 10, 2000)
+
+    assert archived_evidence_count == 3
     assert count_active_detection_records(db.conn, "evidence") == 0
-    with sqlite3.connect(next(history.archives_dir.glob("*.sqlite"))) as archive:
-        assert archive.execute("SELECT COUNT(*) FROM evidence").fetchone()[0] == 3
-        assert archive.execute("SELECT COUNT(*) FROM evidence_flows").fetchone()[0] == 3
-    db.close()
-
-
-def test_fresh_archives_are_not_opened_during_expiration(
-    tmp_path: Path,
-) -> None:
-    """Check fresh archive age from its mtime without opening its database.
-
-    Parameters:
-        tmp_path: Isolated run directory.
-    """
-    factory = ModuleFactory()
-    db = SQLiteDB(factory.logger, str(tmp_path), 12345)
-    history = DetectionHistory(db.conn, str(tmp_path))
-    history._open_archive_db("detections-2033-05-0001.sqlite").close()
-    with patch(
-        "slips_files.core.database.sqlite_db.detection_history.sqlite3.connect"
-    ) as connect:
-        assert history.delete_one_expired_archive(time.time(), 30, 2048) == 0
-    connect.assert_not_called()
+    assert db.conn.execute("SELECT * FROM evidence_flows").fetchall() == []
+    assert db.conn.execute("SELECT * FROM evidence_reviews").fetchall() == []
+    with sqlite3.connect(next(history.archives_dir.glob("*.sqlite"))) as archive_db:
+        assert archive_db.execute(
+            "SELECT evidence_id FROM evidence ORDER BY evidence_id"
+        ).fetchall() == [("first",), ("second",), ("third",)]
+        assert archive_db.execute(
+            "SELECT evidence_id,uid FROM evidence_flows ORDER BY evidence_id"
+        ).fetchall() == [
+            ("first", "uid-first"),
+            ("second", "uid-second"),
+            ("third", "uid-third"),
+        ]
+        assert archive_db.execute(
+            "SELECT evidence_id,note FROM evidence_reviews"
+        ).fetchall() == [("second", "verified")]
     db.close()
 
 

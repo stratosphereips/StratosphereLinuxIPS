@@ -158,7 +158,7 @@ Training follows the general procedure in [Fine-Tuning Approach](finetuning_proc
 | Optimizer | adamw_8bit |
 | Precision | BF16 |
 | Quantization (training) | 4bit (QLoRA) |
-| Hardware | A100 80GB MiG 20GB slice (e-infra.cz cloud) |
+| Hardware | single GPU, 20 GB VRAM slice (e-infra.cz cloud) |
 
 The higher LoRA rank (r=128 vs r=16 for summarization, r=64 for risk) gives the adapter more representational capacity for three competing task objectives. RSLoRA normalizes the adapter contribution at higher ranks to prevent training instability. Two epochs are used to avoid overfitting toward the most frequent task pattern (summary) in the mixed dataset.
 

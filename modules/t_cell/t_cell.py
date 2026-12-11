@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
+
 from modules.regex_generator.match_strength import (
     measure_regex_specificity,
 )
@@ -256,26 +257,6 @@ class TCell(IModule):
         self._init_trace_file()
         self._log_detail("T Cell module ready.")
         return False
-
-    def should_stop(self) -> bool:
-        """Consume evidence until the evidence handler finishes.
-
-        Returns:
-            True when shutdown was requested and no evidence remains.
-        """
-        if not self.termination_event.is_set():
-            return False
-        pid = self.db.get_pid_of("evidence_handler")
-        if isinstance(pid, int) and pid > 0:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                pass
-            except PermissionError:
-                return False
-            else:
-                return False
-        return super().should_stop()
 
     def main(self):
         if msg := self.get_msg("evidence_added"):

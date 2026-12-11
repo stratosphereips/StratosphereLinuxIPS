@@ -22,6 +22,7 @@ from slips_files.common.performance_paths import get_performance_csv_path
 from slips_files.common.startup_report import format_started_line
 from slips_files.core.aid_manager import AIDManager
 from slips_files.core.helpers.flow_handler import FlowHandler
+from slips_files.core.supported_logfiles import SMB_LOG_TYPES
 from slips_files.core.helpers.localnet_handler import LocalnetHandler
 from slips_files.core.helpers.symbols_handler import SymbolHandler
 from slips_files.core.helpers.whitelist.whitelist import Whitelist
@@ -323,14 +324,7 @@ class ProfilerWorker(IModule):
             "login": flow_handler.handle_login,
             "packet_timing": flow_handler.handle_packet_timing,
             **{
-                name: flow_handler.handle_smb
-                for name in (
-                    "smb_mapping",
-                    "smb_files",
-                    "smb_cmd",
-                    "ntlm",
-                    "dce_rpc",
-                )
+                log_type: flow_handler.handle_smb for log_type in SMB_LOG_TYPES
             },
         }
         try:
@@ -540,11 +534,7 @@ class ProfilerWorker(IModule):
             "tunnel",
             "login",
             "packet_timing",
-            "smb_mapping",
-            "smb_files",
-            "smb_cmd",
-            "ntlm",
-            "dce_rpc",
+            *SMB_LOG_TYPES,
         )
         return bool(
             flow.starttime is not None and flow.type_ in supported_types

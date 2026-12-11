@@ -221,14 +221,23 @@ class P2PHandler:
             self.constants.P2P_ACTIVE_CONNECTION_PREFIX,
         )
 
+    @staticmethod
+    def _decode_p2p_connection_id(connection_id) -> str:
+        """redis may give us the connection id as bytes, returns it as str"""
+        if isinstance(connection_id, bytes):
+            return connection_id.decode(errors="replace")
+        return str(connection_id)
+
     def clear_authenticated_p2p_connections(self) -> None:
-        """Clear connection state left by an earlier P2P module process."""
-        for raw_id in self.r.smembers(self.constants.P2P_ACTIVE_CONNECTIONS):
-            connection_id = (
-                raw_id.decode(errors="replace")
-                if isinstance(raw_id, bytes)
-                else str(raw_id)
-            )
+        """
+        Deletes all the p2p connections stored in redis. called when the p2p
+        module starts, stops or restarts the go pigeon, because the
+        connections of the old pigeon process are not there anymore.
+        """
+        for connection_id in self.r.smembers(
+            self.constants.P2P_ACTIVE_CONNECTIONS
+        ):
+            connection_id = self._decode_p2p_connection_id(connection_id)
             self.r.delete(
                 f"{self.constants.P2P_ACTIVE_CONNECTION_PREFIX}{connection_id}"
             )
@@ -237,41 +246,63 @@ class P2PHandler:
         self.r.delete(self.constants.P2P_CONNECTIONS_LAST_SEEN)
 
     def refresh_authenticated_p2p_connections(self, ttl: int) -> None:
-        """Refresh live connection records still owned by the Go daemon.
+        """
+        Keeps the p2p connections that are still open from expiring.
+        The go pigeon only tells us when a connection opens or closes, so a
+        connection that stays open for long would expire from redis. this
+        gives each open connection ttl more seconds to live, and removes
+        the ones that are broken or not open anymore.
 
-        Parameters:
-            ttl: Seconds before a connection record expires without refresh.
+        :param ttl: seconds before a connection expires if it's not
+            refreshed again
         """
         now = time.time()
-        for raw_id in self.r.smembers(self.constants.P2P_ACTIVE_CONNECTIONS):
-            connection_id = (
-                raw_id.decode(errors="replace")
-                if isinstance(raw_id, bytes)
-                else str(raw_id)
+        for connection_id in self.r.smembers(
+            self.constants.P2P_ACTIVE_CONNECTIONS
+        ):
+            connection_id = self._decode_p2p_connection_id(connection_id)
+            connection = self._get_open_authenticated_p2p_connection(
+                connection_id
             )
-            key = (
+            if connection is None:
+                self.remove_authenticated_p2p_connection(connection_id)
+                continue
+
+            connection_key = (
                 f"{self.constants.P2P_ACTIVE_CONNECTION_PREFIX}"
                 f"{connection_id}"
             )
-            raw = self.r.get(key)
-            if raw is None or not self.r.sismember(
-                self.constants.P2P_CONNECTIONS, connection_id
-            ):
-                self.remove_authenticated_p2p_connection(connection_id)
-                continue
-            try:
-                connection = json.loads(raw)
-            except (TypeError, ValueError):
-                self.remove_authenticated_p2p_connection(connection_id)
-                continue
-            if connection.get("authenticated") is not True:
-                self.remove_authenticated_p2p_connection(connection_id)
-                continue
-            self.r.set(key, json.dumps(connection), ex=max(1, int(ttl)))
+            self.r.set(
+                connection_key, json.dumps(connection), ex=max(1, int(ttl))
+            )
             self.r.zadd(
                 self.constants.P2P_CONNECTIONS_LAST_SEEN,
                 {connection_id: now},
             )
+
+    def _get_open_authenticated_p2p_connection(
+        self, connection_id: str
+    ) -> dict | None:
+        """
+        Returns the stored info of the given connection, or None if the
+        connection expired, the go pigeon doesn't have it open anymore, its
+        json is broken, or it is not authenticated.
+        """
+        connection = self.r.get(
+            f"{self.constants.P2P_ACTIVE_CONNECTION_PREFIX}{connection_id}"
+        )
+        if connection is None:
+            return None
+        # the go pigeon removes the connection from this set when it closes
+        if not self.r.sismember(self.constants.P2P_CONNECTIONS, connection_id):
+            return None
+        try:
+            connection = json.loads(connection)
+        except (TypeError, ValueError):
+            return None
+        if connection.get("authenticated") is not True:
+            return None
+        return connection
 
     def is_p2p_related_flow(self, srcip, sport, dstip, dport, proto) -> bool:
         """Check whether a flow's 5-tuple matches a known P2P connection.
@@ -404,7 +435,10 @@ class P2PHandler:
         return None
 
     def clear_peer_trust(self) -> None:
-        """Discard trust values calculated by a previous model or run."""
+        """
+        Deletes the trust of all peers. they were computed by an older run
+        or an older trust model, so we start over.
+        """
         self.r.delete(self.constants.PEER_TRUST)
 
     def record_p2p_message(self, direction: str, message: dict) -> None:
@@ -423,11 +457,7 @@ class P2PHandler:
             # safety net in case the timewindow-end cleanup is ever missed
             pipe.hexpire(key, self.default_ttl, field, nx=True)
             if direction == "received" and message_type in ("report", "blame"):
-                peer_id = str(message.get("peer") or "")
-                if peer_id:
-                    peer_key = self._p2p_reports_by_peer_key()
-                    pipe.hincrby(peer_key, peer_id, 1)
-                    pipe.hexpire(peer_key, self.default_ttl, peer_id, nx=True)
+                self._count_report_of_peer(pipe, message)
             pipe.execute()
         serialized_record = json.dumps(record)
         self.r.lpush(self.constants.P2P_MESSAGE_HISTORY, serialized_record)
@@ -450,11 +480,24 @@ class P2PHandler:
         timewindow = self.get_current_timewindow() or 1
         return f"{self.constants.P2P_MESSAGE_COUNTS}_{timewindow}"
 
-    def _p2p_reports_by_peer_key(self) -> str:
-        """Return the bounded peer-report counter for this timewindow.
+    def _count_report_of_peer(self, pipe, message: dict) -> None:
+        """
+        Adds 1 to the number of reports and blames received from the peer
+        that sent the given message in the current timewindow.
+        """
+        peer_id = str(message.get("peer") or "")
+        if not peer_id:
+            return
+        reports_by_peer_key = self._get_p2p_reports_by_peer_key()
+        pipe.hincrby(reports_by_peer_key, peer_id, 1)
+        # safety net in case the timewindow-end cleanup is ever missed
+        pipe.hexpire(reports_by_peer_key, self.default_ttl, peer_id, nx=True)
 
-        Returns:
-            Redis hash key for received reports grouped by peer ID.
+    def _get_p2p_reports_by_peer_key(self) -> str:
+        """
+        Returns the redis hash that has the number of reports and blames
+        each peer sent us in the current timewindow {peer id: number}.
+        There is 1 key per timewindow so old counters don't pile up.
         """
         timewindow = self.get_current_timewindow() or 1
         return f"{self.constants.P2P_REPORTS_BY_PEER}_{timewindow}"
@@ -473,6 +516,8 @@ class P2PHandler:
                 continue
         return {
             "counts": self.r.hgetall(self._p2p_message_counts_key()),
-            "reports_by_peer": self.r.hgetall(self._p2p_reports_by_peer_key()),
+            "reports_by_peer": self.r.hgetall(
+                self._get_p2p_reports_by_peer_key()
+            ),
             "activity": records,
         }

@@ -6,6 +6,7 @@ This module provides a River-based flow model for SLIPS.
 
 - `modules/ml_online_model/artifacts/model.bin`
 - `modules/ml_online_model/artifacts/scaler.bin`
+- `modules/ml_online_model/artifacts/pca.bin`
 
 
 ## Train/test (module-specific)
@@ -17,6 +18,7 @@ Canonical workflow is in `docs/create_new_module.md#ml-module`.
 - original test load:
   - `model_load_path: modules/ml_online_model/artifacts/model.bin`
   - `preprocess_load_path: modules/ml_online_model/artifacts/scaler.bin`
+  - `pca_load_path: modules/ml_online_model/artifacts/pca.bin`
 - custom training store (chosen by Slips, not configurable):
   - file analysis (`-f`): `<output dir>/ml_online_model/models/`
   - non-stop (`-i` or `-g`): `<permanent_dir>/ml_online_model/models/`
@@ -28,6 +30,7 @@ When updating `MLBaseDetection`, verify these `ml_online_model` responsibilities
 - feature preparation in `process_features`
 - preprocessor lifecycle (`update_preprocessor`, `transform_features`)
 - river learner adaptation (`fit_incremental_model`, `predict_batch`)
+- PCA load/store fields (`pca_load_path`, `self.pca_store_path`) in `init/read_model/store_model`
 
 ## Original model vs custom training details
 
@@ -40,6 +43,7 @@ In `config/slips.yaml`, `ml_online_model` section:
 - `mode: test`
 - `model_load_path: modules/ml_online_model/artifacts/model.bin`
 - `preprocess_load_path: modules/ml_online_model/artifacts/scaler.bin`
+- `pca_load_path: modules/ml_online_model/artifacts/pca.bin`
 
 ### 2) Train a custom model without overwriting original artifacts
 
@@ -99,13 +103,14 @@ For more details on the pipeline or datasets, see the [training pipeline repo](h
 
 You can train your own model externally (using the pipeline or your own code) and use it in this module:
 
-1. Place your model and scaler artifacts in the `modules/ml_online_model/artifacts/` directory (or another path).
+1. Place your model, scaler, and PCA artifacts in the `modules/ml_online_model/artifacts/` directory (or another path).
 2. In `config/slips.yaml`, set:
    - `model_load_path` to your model file
    - `preprocess_load_path` to your scaler file
+   - `pca_load_path` to your PCA file
 3. Set `mode: test` to use your custom model for inference.
 
-To train a new model within SLIPS, set `mode: train` and adjust `train_from_scratch` and artifact store paths as described above.
+To train a new model within SLIPS, set `mode: train` and adjust `train_from_scratch` as described above. Slips chooses where trained artifacts are saved.
 
 ## Labels and training with your data
 

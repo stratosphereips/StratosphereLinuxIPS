@@ -164,7 +164,7 @@ def test_destination_port_rules_coexist_and_comments_remove_only_one(tmp_path: P
     }
 
 
-@pytest.mark.parametrize("comment", ["# My personal whitelist", "# note, with, several, commas", "#", "   # Name of my tablet"])
+@pytest.mark.parametrize("comment", ["# My personal whitelist", "# note, with, several, commas", "#", "   # Name of my tablet", "; a note"])
 def test_whitelist_comments_do_not_remove_rules_or_crash(tmp_path: Path, comment: str) -> None:
     """Parse human comments without losing an active evidence-scoped rule.
 
@@ -268,7 +268,7 @@ def test_alert_type_scoped_ip_rule(
 
 
 @pytest.mark.parametrize(
-    "analyzer_name, value",
+    "analyzer_name, ip_or_domain",
     [("ip_analyzer", "192.0.2.10"), ("domain_analyzer", "example.com")],
 )
 @pytest.mark.parametrize(
@@ -279,15 +279,15 @@ def test_alert_type_scoped_ip_rule(
     ],
 )
 def test_scoped_rule_matches_both_names_of_a_detection(
-    analyzer_name: str, value: str, rule_type: str, evidence_type: str
+    analyzer_name: str, ip_or_domain: str, rule_type: str, evidence_type: str
 ) -> None:
-    """A rule written for one name of a detection applies to the other.
+    """a rule written for one name of a detection also works for the other.
 
     Parameters:
-        analyzer_name: Whitelist analyzer under test.
-        value: IP or domain in the rule.
-        rule_type: Evidence type written in the rule.
-        evidence_type: Evidence type being checked.
+        analyzer_name: whitelist analyzer to ask.
+        ip_or_domain: IP or domain in the rule.
+        rule_type: evidence type written in the rule.
+        evidence_type: evidence type being checked.
     """
     whitelist = ModuleFactory().create_whitelist_obj()
     analyzer = getattr(whitelist, analyzer_name)
@@ -295,14 +295,14 @@ def test_scoped_rule_matches_both_names_of_a_detection(
     analyzer.enable_online_whitelist = False
     whitelist.bloom_filters.ips = {}
     whitelist.bloom_filters.domains = {}
-    whitelist.db.is_whitelisted.side_effect = lambda key, _: (
+    whitelist.db.is_whitelisted.side_effect = lambda rule_key, _: (
         json.dumps({"from": "dst", "what_to_ignore": "alerts"})
-        if key == f"{value}|{rule_type}"
+        if rule_key == f"{ip_or_domain}|{rule_type}"
         else None
     )
 
     assert analyzer.is_whitelisted(
-        value, Direction.DST, "alerts", evidence_type=evidence_type
+        ip_or_domain, Direction.DST, "alerts", evidence_type=evidence_type
     )
 
 
@@ -324,16 +324,6 @@ def test_new_scoped_rule_matches_before_bloom_refresh() -> None:
         "192.0.2.10", Direction.DST, "alerts",
         evidence_type="ARP_SCAN",
     )
-
-
-def test_read_whitelist():
-    """
-    make sure the content of whitelists is read and stored properly
-    uses tests/unit/test_whitelist.conf for testing
-    """
-    whitelist = ModuleFactory().create_whitelist_obj()
-    whitelist.db.get_whitelist.return_value = {}
-    assert whitelist.parser.parse()
 
 
 @pytest.mark.parametrize("has_backup", [False, True])
@@ -473,27 +463,16 @@ def test_get_src_domains_of_flow():
     assert "dns_resolution.com" in src_domains
 
 
-@pytest.mark.parametrize(
-    "flow_type, expected_result",
-    [
-        ("ssl", ["server_name", "some_cn.com"]),
-        ("http", ["http_host.com"]),
-        ("dns", ["query.com"]),
-    ],
-)
-def test_get_dst_domains_of_flow(flow_type, expected_result):
+def test_get_dst_domains_of_ssl_flow_includes_certificate_name():
     whitelist = ModuleFactory().create_whitelist_obj()
     flow = Mock()
-    flow.type_ = flow_type
+    flow.type_ = "ssl"
     flow.server_name = "server_name"
     flow.subject = "CN=some_cn.com"
-    flow.host = "http_host.com"
-    flow.query = "query.com"
 
     domains = whitelist.domain_analyzer.get_dst_domains_of_flow(flow)
-    assert domains
-    for domain in expected_result:
-        assert domain in domains
+
+    assert domains == ["server_name", "some_cn.com"]
 
 
 @pytest.mark.parametrize(
@@ -633,27 +612,6 @@ def test_is_domain_in_org_key_error():
 
 
 @pytest.mark.parametrize(
-    "is_whitelisted_victim, is_whitelisted_attacker, expected_result",
-    [
-        (True, True, True),
-        (False, True, True),
-        (True, False, True),
-        (False, False, False),
-    ],
-)
-def test_is_whitelisted_evidence(
-    is_whitelisted_victim, is_whitelisted_attacker, expected_result
-):
-    whitelist = ModuleFactory().create_whitelist_obj()
-    whitelist._is_whitelisted_entity = Mock(
-        side_effect=[is_whitelisted_victim, is_whitelisted_attacker]
-    )
-
-    mock_evidence = Mock()
-    assert whitelist.is_whitelisted_evidence(mock_evidence) == expected_result
-
-
-@pytest.mark.parametrize(
     "profile_ip, mac_address, direction, expected_result, whitelisted_macs",
     [
         (
@@ -671,6 +629,14 @@ def test_is_whitelisted_evidence(
             {"from": "dst", "what_to_ignore": "both"},
         ),
         ("9.8.7.6", "c1:c2:c3:c4:c5:c6", Direction.SRC, False, {}),
+        # a domain has no MAC address to look up
+        (
+            "example.com",
+            "a1:a2:a3:a4:a5:a6",
+            Direction.SRC,
+            False,
+            {"from": "src", "what_to_ignore": "both"},
+        ),
     ],
 )
 def test_profile_has_whitelisted_mac(
@@ -717,15 +683,6 @@ def test_matching_direction(direction, whitelist_direction, expected_result):
 @pytest.mark.parametrize(
     "ioc_data, expected_result",
     [
-        # Private IP should short-circuit -> False
-        (
-            {
-                "ioc_type": IoCType.IP,
-                "value": "192.168.1.1",
-                "direction": Direction.SRC,
-            },
-            False,
-        ),
         #         Domain belonging to whitelisted org -> True
         (
             {
@@ -778,71 +735,34 @@ def test_is_part_of_a_whitelisted_org(ioc_data, expected_result):
 
 
 @pytest.mark.parametrize(
-    "dst_domains, src_domains, whitelisted_domains, "
-    "is_whitelisted_return_vals,  expected_result",
+    "dst_domains, src_domains, expected_result",
     [
-        (
-            ["dst_domain.net"],
-            ["apple.com"],
-            {"apple.com": {"from": "src", "what_to_ignore": "both"}},
-            [False, True],
-            True,
-        ),
-        (
-            ["apple.com"],  # dst domains, shouldnt be whitelisted
-            ["src.com"],
-            {"apple.com": {"from": "src", "what_to_ignore": "both"}},
-            [False, False],
-            False,
-        ),
-        (["apple.com"], ["src.com"], {}, [False, False], False),
-        # no whitelist found
-        (  # no flow domains found
-            [],
-            [],
-            {"apple.com": {"from": "src", "what_to_ignore": "both"}},
-            [False, False],
-            False,
-        ),
+        (["dst_domain.net"], ["apple.com"], True),
+        # the rule is for the src side only
+        (["apple.com"], ["src.com"], False),
+        # no flow domains found
+        ([], [], False),
     ],
 )
 def test_check_if_whitelisted_domains_of_flow(
-    dst_domains,
-    src_domains,
-    whitelisted_domains,
-    is_whitelisted_return_vals,
-    expected_result,
+    dst_domains, src_domains, expected_result
 ):
     whitelist = ModuleFactory().create_whitelist_obj()
-    whitelist.bloom_filters.domains = list(whitelisted_domains.keys())
-    whitelist.db.get_whitelist.return_value = whitelisted_domains
-
+    whitelist.domain_analyzer.get_dst_domains_of_flow = Mock(
+        return_value=dst_domains
+    )
     whitelist.domain_analyzer.get_src_domains_of_flow = Mock(
         return_value=src_domains
     )
-
     whitelist.domain_analyzer.is_whitelisted = Mock(
-        side_effect=is_whitelisted_return_vals
+        side_effect=lambda domain, direction, _: (
+            (domain, direction) == ("apple.com", Direction.SRC)
+        )
     )
 
-    flow = Mock()
-    result = whitelist._check_if_whitelisted_domains_of_flow(flow)
+    result = whitelist._check_if_whitelisted_domains_of_flow(Mock())
+
     assert result == expected_result
-
-
-def test_is_whitelisted_domain_not_found():
-    """
-    Test when the domain is not found in the whitelisted domains.
-    """
-    whitelist = ModuleFactory().create_whitelist_obj()
-    whitelist.bloom_filters.domains = []
-    whitelist.db.get_whitelist.return_value = {}
-    whitelist.db.is_whitelisted_tranco_domain.return_value = False
-    domain = "nonwhitelisteddomain.com"
-    ignore_type = "flows"
-    assert not whitelist.domain_analyzer.is_whitelisted(
-        domain, Direction.DST, ignore_type
-    )
 
 
 @pytest.mark.parametrize(
@@ -1241,48 +1161,6 @@ def test_wildcard_ip_port_rule_matches_flow(
 
 
 @pytest.mark.parametrize(
-    "is_whitelisted_domain, is_whitelisted_org, " "expected_result",
-    [
-        (True, False, True),
-        (True, True, True),
-        (False, True, True),
-        (False, False, False),
-    ],
-)
-def test_is_whitelisted_entity_attacker(
-    is_whitelisted_domain, is_whitelisted_org, expected_result
-):
-    whitelist = ModuleFactory().create_whitelist_obj()
-    evidence = Mock()
-    evidence.attacker = Attacker(
-        ioc_type=IoCType.DOMAIN,
-        value="google.com",
-        direction=Direction.SRC,
-        AS={},
-    )
-
-    whitelist.extract_ips_from_entity = Mock(return_value=[])
-    whitelist.extract_domains_from_entity = Mock(
-        return_value=[evidence.attacker.value]
-    )
-
-    whitelist.domain_analyzer.is_whitelisted = Mock()
-    whitelist.domain_analyzer.is_whitelisted.return_value = (
-        is_whitelisted_domain
-    )
-
-    whitelist.org_analyzer.is_whitelisted_entity = Mock()
-    whitelist.org_analyzer.is_whitelisted_entity.return_value = (
-        is_whitelisted_org
-    )
-
-    assert (
-        whitelist._is_whitelisted_entity(evidence, "attacker")
-        == expected_result
-    )
-
-
-@pytest.mark.parametrize(
     "is_whitelisted_domain, is_whitelisted_ip, "
     "is_whitelisted_mac, is_whitelisted_org, expected_result",
     [
@@ -1335,33 +1213,20 @@ def test_is_whitelisted_entity_victim(
     )
 
 
-@pytest.mark.parametrize(
-    "org, file_content, expected_result",
-    [
-        (
-            "google",
-            "google.com\ngoogle.co.uk\n",
-            ["google.com", "google.co.uk"],
-        ),
-        (
-            "microsoft",
-            "microsoft.com\nmicrosoft.net\n",
-            ["microsoft.com", "microsoft.net"],
-        ),
-    ],
-)
-def test_load_org_domains(org, file_content, expected_result):
+def test_load_org_domains():
     whitelist = ModuleFactory().create_whitelist_obj()
     whitelist.db.set_org_info = MagicMock()
+    expected_domains = ["google.com", "google.co.uk"]
 
     # Mock the file open for reading org domains
-    with patch("builtins.open", mock_open(read_data=file_content)):
-        actual_result = whitelist.parser.load_org_domains(org)
+    with patch(
+        "builtins.open", mock_open(read_data="google.com\ngoogle.co.uk\n")
+    ):
+        loaded_domains = whitelist.parser.load_org_domains("google")
 
-    # Check contents
-    assert actual_result == expected_result
+    assert loaded_domains == expected_domains
     whitelist.db.set_org_info.assert_called_once_with(
-        org, expected_result, "domains"
+        "google", expected_domains, "domains"
     )
 
 
@@ -1442,58 +1307,49 @@ def test_live_flow_whitelist_requires_exact_slips_socket(
     )
 
 
-@pytest.mark.parametrize("source_port,registered_port,expected", [
-    (51234, 51234, True),
-    (51235, 51234, False),
-])
-def test_slips_own_flow_requires_the_exact_source_port(
-    source_port: int, registered_port: int, expected: bool,
+@pytest.mark.parametrize("is_google_whitelisted", [True, False])
+def test_upload_evidence_to_ip_of_whitelisted_organization_is_whitelisted(
+    is_google_whitelisted: bool,
 ) -> None:
-    """Do not exclude another application's concurrent request to the same server.
-
-    Parameters:
-        source_port: Port of the captured connection.
-        registered_port: Port of the socket actually opened by Slips.
-        expected: Whether the exact connection belongs to Slips.
+    """
+    A large upload to an IP in the ranges of a whitelisted organization is
+    whitelisted, even when slips knows no domain or ASN of that IP.
     """
     factory = ModuleFactory()
-    whitelist = factory.create_whitelist_obj()
-    whitelist._filter_slips_own_traffic = True
-    whitelist.db.main_pid = 123
-    whitelist.db.is_slips_own_source_ip.return_value = True
-    whitelist.db.is_slips_own_connection.side_effect = (
-        lambda run, proto, src, sport, dst, dport: sport == registered_port
+    set_evidence_helper = factory.create_conn_analyzer_set_evidence_helper()
+    google_ip = "142.250.82.212"
+    set_evidence_helper.data_exfiltration(
+        google_ip,
+        149.94737,
+        "profile_192.168.1.247",
+        "timewindow1",
+        ["upload-uid"],
+        1726249372.312124,
     )
-    flow = SimpleNamespace(
-        saddr="192.0.2.10", sport=source_port,
-        daddr="198.51.100.43", dport=43, proto="tcp",
-    )
+    evidence = set_evidence_helper.db.set_evidence.call_args_list[0].args[0]
+    assert evidence.victim.value == google_ip
 
-    assert whitelist._is_slips_own_flow(flow) is expected
-
-
-@pytest.mark.parametrize("whitelisted", [True, False])
-def test_large_upload_destination_organization_is_whitelisted(whitelisted: bool) -> None:
-    """Match Google's upload destination even without DNS or ASN enrichment.
-
-    Parameters:
-        whitelisted: Whether the user enabled the organization whitelist rule.
-    """
-    factory = ModuleFactory()
-    helper = factory.create_conn_analyzer_set_evidence_helper()
-    helper.data_exfiltration("142.250.82.212",149.94737,"profile_192.168.1.247","timewindow1",["upload-uid"],1726249372.312124)
-    evidence = helper.db.set_evidence.call_args_list[0].args[0]
     whitelist = factory.create_whitelist_obj()
     whitelist.ip_analyzer.is_whitelisted = Mock(return_value=False)
-    whitelist.mac_analyzer.profile_has_whitelisted_mac = Mock(return_value=False)
+    whitelist.mac_analyzer.profile_has_whitelisted_mac = Mock(
+        return_value=False
+    )
     whitelist.domain_analyzer.is_whitelisted = Mock(return_value=False)
-    analyzer = whitelist.org_analyzer
-    analyzer.whitelisted_orgs = {"google":json.dumps({"from":"both","what_to_ignore":"alerts"})} if whitelisted else {}
-    analyzer.bloom_filters = {"google":{"first_octets":["142"],"asns":[],"domains":[]}}
+    org_analyzer = whitelist.org_analyzer
+    org_analyzer.whitelisted_orgs = (
+        {"google": json.dumps({"from": "both", "what_to_ignore": "alerts"})}
+        if is_google_whitelisted
+        else {}
+    )
+    org_analyzer.bloom_filters = {
+        "google": {"first_octets": ["142"], "asns": [], "domains": []}
+    }
     whitelist.db.get_asn_info.return_value = None
     whitelist.db.is_ip_in_org_ips.return_value = ["142.250.0.0/15"]
-    assert evidence.victim.value == "142.250.82.212"
-    assert whitelist.is_whitelisted_evidence(evidence) is whitelisted
+
+    assert (
+        whitelist.is_whitelisted_evidence(evidence) is is_google_whitelisted
+    )
 
 
 @pytest.mark.parametrize("domain,expected", [

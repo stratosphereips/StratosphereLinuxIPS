@@ -3,7 +3,7 @@
 from typing import Any, List
 from uuid import uuid4
 from datetime import datetime
-from modules.flow_alerts.utils import different_localnet_findings
+from modules.flow_alerts.utils import build_different_localnet_evidence
 from slips_files.common.slips_utils import utils
 from slips_files.core.structures.evidence import (
     Evidence,
@@ -31,17 +31,19 @@ class SetEvidenceHelper:
         ip_outside_localnet: str,
         local_network: str | None = None,
     ) -> None:
-        """Save high source and informational destination subnet findings.
+        """
+        sets one evidence for the source and one for the destination.
 
         Parameters:
-            twid: Detection time window.
-            flow: Connection with distinct source and destination hosts.
-            ip_outside_localnet: Outside direction: srcip, dstip, or both.
-            local_network: Subnet used by the check, or the current subnet.
+            twid: the timewindow of the flow.
+            flow: the connection that caused the detection.
+            ip_outside_localnet: "srcip", "dstip" or "both".
+            local_network: the subnet that was checked. the current one is
+                used if not given.
         """
         if local_network is None:
             local_network = self.db.get_local_network(flow.interface)
-        for evidence in different_localnet_findings(
+        for evidence in build_different_localnet_evidence(
             twid, flow, ip_outside_localnet, local_network
         ):
             self.db.set_evidence(evidence)
