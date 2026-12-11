@@ -482,7 +482,7 @@ class P2PHandler:
             report_pipeline.ltrim(self.constants.P2P_REPORT_HISTORY, 0, 999)
             report_pipeline.expire(
                 self.constants.P2P_REPORT_HISTORY,
-                self.constants.P2P_REPORT_HISTORY_TTL_SECONDS,
+                7 * 24 * 3600,  # 7 days
             )
             report_pipeline.execute()
 
