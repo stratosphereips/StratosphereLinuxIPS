@@ -12,8 +12,12 @@ creates one T Cell per:
 
 Main behavior:
 
-- `PAMP` and `DAMP` evidence with an extracted antigen can create a cell;
-  accepted regex matches start recognition, with weaker priming for `DAMP`
+- `PAMP` and `DAMP` evidence with an extracted antigen can create a cell
+- only accepted regex matches start recognition. unmatched cells stay mature
+- `DAMP` gets a weaker priming profile, with stricter later thresholds and a
+  shorter waiting window
+- `DAMP` antigen matching only moves `0 - mature` cells; waiting cells are
+  rechecked separately
 - antigens are extracted from evidence fields plus linked DNS/HTTP/SSL altflows
 - accepted regexes come from the existing RegexGenerator SQLite store
 - `evidence.profile.ip` is the related host context, while containment and
@@ -26,9 +30,11 @@ Main behavior:
 - co-stimulation and context scores decide whether the cell becomes tolerant,
   activates, requests containment, or stores memory
 - state `1 - antigen-recognized` and state `3 - activated` can each wait for
-  at most one configured Slips time window before timing out to `2 - anergic`
-  or `0 - mature`; waiting cells are explicitly marked as
-  `waiting for co-stimulation` or `waiting for context`
+  at most one configured Slips time window, multiplied by the priming
+  profile's `state_wait_timeout_factor` (default `1.0` for `PAMP`, `0.5` for
+  `DAMP`), before timing out to `2 - anergic` or `0 - mature`; waiting cells
+  are explicitly marked as `waiting for co-stimulation` or
+  `waiting for context`
 - once a cell reaches `5 - memory`, later matching evidence keeps it in memory
   without emitting repeated `memory_stored` actions
 - containment reuses the existing `new_blocking` payload shape
@@ -48,7 +54,7 @@ stateDiagram-v2
     state "5 - memory" as S5
 
     S0 --> S1 : PAMP or DAMP + antigen + regex match
-    S0 --> S0 : no regex match or no antigen
+    S0 --> S0 : no regex match, no antigen, or neither PAMP nor DAMP
     S2 --> S0 : anergy TTL expired
     S1 --> S3 : co-stimulation threshold met
     S1 --> S1 : later PAMP or DAMP re-check
@@ -57,6 +63,8 @@ stateDiagram-v2
     S3 --> S5 : context -> remember
     S3 --> S3 : later PAMP or DAMP re-check
     S3 --> S0 : context timeout
+    S4 --> S4 : later PAMP -> contain, limited by cooldown
+    S4 --> S5 : later PAMP -> remember
     S5 --> S5 : later matching evidence retained
 ```
 
@@ -66,7 +74,11 @@ Artifacts:
 - optional trace file: `<run_output_dir>/t_cell/t_cell_trace.jsonl`
   The configured trace path is always forced under the t_cell module output
   directory.
-- module DB: `<run_output_dir>/t_cell/t_cell.sqlite`
+- module DB: `<run_output_dir>/t_cell/data/t_cell.sqlite` with the
+  `t_cell.store_dir` value shipped in `config/slips.yaml`
+  - without that key, it is `<run_output_dir>/t_cell/t_cell.sqlite`
+  - if `t_cell.persistent_store_dir` is set, live runs store it under
+    `parameters.permanent_dir` instead
 - offline HTML report: `<run_output_dir>/t_cell_report.html`
 
 ## Local HTML Report
