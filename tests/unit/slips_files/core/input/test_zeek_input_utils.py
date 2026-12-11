@@ -13,22 +13,33 @@ from slips_files.common.input_type import InputType
 from slips_files.core.input.zeek.utils.zeek_input_utils import ZeekInputUtils
 
 
-def test_reached_timeout_never_fires_for_pcaps() -> None:
+@pytest.mark.parametrize(
+    "seconds_since_last_line,expected",
+    [(119, False), (121, True)],
+)
+def test_reached_timeout_stops_a_stuck_pcap_zeek(
+    seconds_since_last_line: int, expected: bool
+) -> None:
     """
-    A slow zeek shouldn't make slips think the pcap is done, so pcaps
-    never time out, even long after the last log line.
+    Pcaps time out only if zeek wrote nothing for bro_timeout seconds,
+    even if zeek is still running, so a stuck zeek can't keep slips
+    running forever.
+
+    Parameters:
+        seconds_since_last_line: seconds since the last log line was read.
+        expected: whether the timeout should fire.
     """
     input_process = ModuleFactory().create_input_obj("", InputType.PCAP)
     zeek_utils = input_process.zeek_utils
-    input_process.bro_timeout = 30
+    input_process.bro_timeout = 120
     zeek_utils.pcap_zeek_process = Mock()
-    zeek_utils.cache_lines = {}
-    zeek_utils.last_updated_file_time = datetime.now() - timedelta(hours=1)
-
     zeek_utils.pcap_zeek_process.poll.return_value = None
-    assert zeek_utils.reached_timeout() is False
-    zeek_utils.pcap_zeek_process.poll.return_value = 0
-    assert zeek_utils.reached_timeout() is False
+    zeek_utils.cache_lines = {}
+    zeek_utils.last_updated_file_time = datetime.now() - timedelta(
+        seconds=seconds_since_last_line
+    )
+
+    assert zeek_utils.reached_timeout() is expected
 
 
 def _make_pcap_zeek_utils(
@@ -54,8 +65,8 @@ def _make_pcap_zeek_utils(
     db.get_all_zeek_files.side_effect = lambda: dict(zeek_files)
     input_process = SimpleNamespace(
         args=Mock(),
-        # would stop the reading right away if pcaps used the timer
-        bro_timeout=0,
+        # the drain should end the reading long before this
+        bro_timeout=120,
         conf=Mock(),
         db=db,
         give_profiler=Mock(),

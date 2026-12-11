@@ -242,18 +242,22 @@ class ZeekInputUtils:
 
     def reached_timeout(self) -> bool:
         """
-        Checks if zeek logs stopped changing for bro_timeout seconds, so
-        input can stop reading them.
+        Checks if no new zeek log line arrived for bro_timeout seconds.
 
-        Pcaps never time out. Zeek can take a long time to start or to
-        write its first log lines on a busy machine, so a timer would stop
-        reading too early. read_zeek_files() stops reading a pcap once zeek
-        exits and its logs are fully read instead.
+        Why we need it: interfaces and zeek dirs have no clear end, so
+        this is how input knows zeek stopped writing. For pcaps it's only
+        a safety net in case zeek gets stuck. A pcap normally stops
+        earlier, once zeek exits and its logs are fully read, see
+        read_zeek_files().
+
+        Each input handler sets its own bro_timeout, for example
+        PcapInput uses 120s and InterfaceInput never times out.
 
         Returns:
-            True if no log line arrived for bro_timeout seconds.
+            True if bro_timeout seconds passed since the last line was
+            read, and no lines are waiting to be sent.
         """
-        if self.cache_lines or self.pcap_zeek_process:
+        if self.cache_lines:
             return False
 
         seconds_without_new_lines = utils.get_time_diff(
@@ -749,7 +753,8 @@ class ZeekInputUtils:
                 # this is why we only check successfull startup when
                 # analyzing interface.
                 # read_zeek_files() keeps reading until this zeek process
-                # exits and its logs are fully read.
+                # exits and its logs are fully read, or until no line
+                # arrives for bro_timeout seconds.
                 startup_finished_event.set()
                 return
 
