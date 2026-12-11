@@ -3,6 +3,8 @@
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
+
 from tests.module_factory import ModuleFactory
 
 
@@ -136,3 +138,45 @@ def test_empty_answer_is_asked_again(tmp_path: Path) -> None:
     llm_proxy._handle_request({**payload, "request_id": "second"})
 
     assert backend.generate.call_count == 2
+
+
+@pytest.mark.parametrize("model_answer,is_accepted", [
+    ("For DIFFERENT_LOCALNET, check routing.", False),
+    ("These Anomalous Flow records show unusual HTTPS sizes.", True),
+])
+def test_web_explanation_naming_unselected_evidence_type_is_not_saved(
+    tmp_path: Path, model_answer: str, is_accepted: bool
+) -> None:
+    """Reject answers that name an evidence type the user did not select.
+
+    Parameters:
+        tmp_path: Directory of the saved answers db.
+        model_answer: Text the model answers with.
+        is_accepted: Whether the answer should be sent and saved.
+    """
+    llm_proxy = ModuleFactory().create_llm_obj()
+    llm_proxy.responses_db = ModuleFactory().create_llm_responses_db_obj(
+        tmp_path
+    )
+    llm_proxy._log_operation = Mock()
+    llm_proxy._publish_response = Mock()
+    llm_proxy.backends["local_qwen"].generate = Mock(return_value={
+        "provider": "ollama", "model": "qwen2.5:3b",
+        "text": model_answer, "usage": {},
+    })
+    llm_proxy._handle_request({
+        "request_id": "one", "requester": "web_explain",
+        "backend": "local_qwen", "cache": True,
+        "messages": [{"role": "user", "content": "Explain HTTPS anomaly"}],
+        "metadata": {
+            "cache_key": "a" * 64,
+            "allowed_evidence_types": ["ANOMALOUS_FLOW"],
+        },
+    })
+
+    reply = llm_proxy._publish_response.call_args.args[0]
+    assert reply["success"] is is_accepted
+    saved_answer = llm_proxy.responses_db.read_web_explanation(
+        llm_proxy.responses_db.db_path, "a" * 64
+    )
+    assert (saved_answer is not None) is is_accepted

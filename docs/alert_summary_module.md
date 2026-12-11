@@ -51,6 +51,7 @@ alert_summary:
   explain_alerts: true
   log_verbosity: 2
   allowed_backends: []
+  explanation_backend: local_qwen
   llm_temperature: 0.2
   llm_max_tokens: 220
   llm_response_timeout_seconds: 120
@@ -61,15 +62,25 @@ Configuration reference:
 - `enabled`: enables or disables the module.
 - `explain_alerts`: summarize every new alert automatically.
 - When `enabled` is `true`, you can ask for an explanation of one evidence or
-  a group of evidence in the web interface. At most 20 records of a group are
-  sent to the LLM.
+  a group of evidence in the web interface.
 - Explanations also need the `llm_proxy` module enabled with a ready backend.
+- A group of up to 100 evidence is read in full. From a larger group, only the
+  20 newest and 20 oldest are read.
+- Some selections are explained without asking the LLM:
+  - Different Localnet service sweeps
+  - HTTPS Anomalous Flow groups
+  - Unknown Port groups, and one Unknown Port evidence
+- An LLM answer that names an evidence type you didn't select is not shown.
 - `log_verbosity`: controls how much operational detail is written to
   `<output-dir>/llm-summary/alert_summary.log`. Use `0` for an empty file,
   `1` for startup, shutdown, and failures, `2` for per-alert queueing and
   request flow, and `3` for prompt-budget and reduction-layer details.
 - `allowed_backends`: preferred runtime-ready LLM backend aliases for this
   module. If empty, the module falls back to the shared LLM default backend.
+- `explanation_backend`: the LLM used to explain evidence in the web interface.
+  - If it's empty or not ready, `allowed_backends` is used.
+  - A general-purpose model explains better than a small model trained for
+    alert summaries.
 - `llm_temperature`: low-temperature setting used to keep summaries stable and
   analyst-oriented.
 - `llm_max_tokens`: output budget for the final analyst paragraph.

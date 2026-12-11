@@ -129,9 +129,18 @@ To use the local Qwen3.5 summary model, start llama.cpp as described in the
 `alert_summary`, set `allowed_backends: [slips_summary_q4]`, and set
 `prompt_style: slips_incident`. Use `llm_temperature: 0` and
 `llm_max_tokens: 1024`. Keep a separate general-purpose backend for regex
-generation; this model is trained for incident summaries. On-click evidence
-and group explanations use the same incident-style prompt when this style is
-selected.
+generation; this model is trained for incident summaries.
+
+On-click explanations of evidence in the web interface:
+
+- Use their own short prompt, not the incident prompt above.
+- Can use a different model than the automatic alert summaries, set it in
+  `explanation_backend`.
+- Don't ask the LLM for these, the answer is built from the evidence:
+  - Different Localnet service sweeps
+  - HTTPS Anomalous Flow groups
+  - Unknown Port groups, and one Unknown Port evidence
+- Are not shown if the LLM mentions an evidence type you didn't select.
 
 
 ## Recent alert history

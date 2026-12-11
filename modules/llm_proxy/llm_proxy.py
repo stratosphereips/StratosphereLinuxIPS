@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Tuple
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
+from slips_files.core.structures.evidence import EvidenceType
 from slips_files.core.database.sqlite_db.llm_responses_db import (
     LLMResponsesDB,
 )
@@ -418,18 +419,70 @@ class LLMProxy(IModule):
         """
         backend = self.backends[request["backend"]]
         if payload.get("cache") is not True or not self.responses_db:
-            return backend.generate(request), False
+            return self._ask_model(backend, request, payload), False
 
         response_key = self.responses_db.build_response_key(
             request, backend.config
         )
-        if saved_response := self._read_saved_response(response_key):
+        saved_response = self._read_saved_response(response_key)
+        if (
+            saved_response
+            and not self._find_unrelated_evidence_type_in_answer(
+                saved_response, payload
+            )
+        ):
             # no tokens were used this time
             return {**saved_response, "usage": {}}, True
 
-        result = backend.generate(request)
+        result = self._ask_model(backend, request, payload)
         self._save_response(response_key, result, payload)
         return result, False
+
+    def _ask_model(self, backend, request: dict, payload: dict) -> dict:
+        """
+        Asks the model. Small models sometimes talk about a detection the user
+        didn't select, we throw those answers away.
+
+        Parameters:
+            backend: the backend that gets the request.
+            request: the prepared request.
+            payload: the msg received on the llm_request channel.
+
+        Returns:
+            What the backend returned.
+        """
+        result = backend.generate(request)
+        if unrelated := self._find_unrelated_evidence_type_in_answer(
+            result, payload
+        ):
+            raise LLMRequestError(
+                f"The LLM explanation mentioned {unrelated}, which is not part "
+                "of the selected evidence"
+            )
+        return result
+
+    def _find_unrelated_evidence_type_in_answer(
+        self, result: dict, payload: dict
+    ) -> str:
+        """
+        Checks the answers of web interface explanations. Other requests are
+        not checked.
+
+        Parameters:
+            result: the saved or new answer of the model.
+            payload: the msg received on the llm_request channel.
+
+        Returns:
+            The evidence type that shouldn't be there, or an empty string.
+        """
+        if payload.get("requester") != WEB_EXPLANATION_REQUESTER:
+            return ""
+
+        metadata = payload.get("metadata") or {}
+        return self._find_unrelated_evidence_type_in_text(
+            str(result.get("text") or ""),
+            metadata.get("allowed_evidence_types"),
+        )
 
     def _read_saved_response(self, response_key: str) -> dict | None:
         """
@@ -475,6 +528,36 @@ class LLMProxy(IModule):
             )
         except (OSError, sqlite3.Error, ValueError) as exc:
             self._log_operation(f"Could not save the LLM answer: {exc}")
+
+    @staticmethod
+    def _find_unrelated_evidence_type_in_text(
+        text: str, allowed: object
+    ) -> str:
+        """
+        Looks for the name of an evidence type that the user didn't select,
+        written like PORT_SCAN or like "Port Scan".
+
+        Parameters:
+            text: the explanation the model wrote.
+            allowed: evidence types of the selected evidence.
+
+        Returns:
+            The first evidence type that shouldn't be there, or an empty
+            string.
+        """
+        if not isinstance(allowed, list):
+            return ""
+        selected_types = {str(name).upper() for name in allowed}
+        for evidence_type in EvidenceType:
+            name = evidence_type.name
+            if name in selected_types:
+                continue
+            display_name = name.replace("_", " ").title()
+            if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text, re.I):
+                return name
+            if re.search(rf"(?<!\w){re.escape(display_name)}(?!\w)", text):
+                return name
+        return ""
 
     def _prepare_request(self, payload: dict) -> dict:
         backend_name = str(
