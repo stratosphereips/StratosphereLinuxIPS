@@ -540,6 +540,28 @@ class ProfilerWorker(IModule):
             flow.starttime is not None and flow.type_ in supported_types
         )
 
+    @staticmethod
+    def _has_valid_ips(flow) -> bool:
+        """
+        Parameters:
+            flow: the flow to add to a profile.
+
+        Returns:
+            True if the source is an IP, and the destination is an IP too.
+            software.log and weird.log flows are allowed to have no
+            destination IP.
+        """
+        try:
+            ipaddress.ip_address(flow.saddr)
+        except (ValueError, AttributeError):
+            # e.g. a MAC or an empty saddr
+            return False
+        try:
+            ipaddress.ip_address(flow.daddr)
+        except (ValueError, AttributeError):
+            return flow.type_ in ("software", "weird")
+        return True
+
     def add_flow_to_profile(self, flow):
         """
         This is the main function that takes the columns of a flow
@@ -549,16 +571,8 @@ class ProfilerWorker(IModule):
         """
         if not self._is_supported_flow_type(flow):
             return False
-
-        try:
-            ipaddress.ip_address(flow.saddr)
-        except (ValueError, AttributeError):
+        if not self._has_valid_ips(flow):
             return False
-        try:
-            ipaddress.ip_address(flow.daddr)
-        except (ValueError, AttributeError):
-            if flow.type_ not in ("software", "weird"):
-                return False
 
         flow_starttime = self.convert_starttime_to_unix_ts(flow.starttime)
         self._log_flow_latency(flow, flow_starttime)

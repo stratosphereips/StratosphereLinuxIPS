@@ -26,8 +26,8 @@ import os
 import sys
 import warnings
 
-# Use the same multiprocessing context for the parent and its workers.
-# Configure it before loading Slips so shared locks and queues use that context.
+# must be set before importing anything from slips, so the locks and queues
+# that slips creates use spawn, the same start method on every OS.
 multiprocessing.set_start_method("spawn", force=True)
 
 # this import has to come after set_start_method() above
