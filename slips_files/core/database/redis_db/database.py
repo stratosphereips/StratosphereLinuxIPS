@@ -44,6 +44,7 @@ import redis
 import shlex
 import time
 import json
+from itertools import islice
 import subprocess
 import ipaddress
 import sys
@@ -64,6 +65,7 @@ from slips_files.core.structures.risk_weights import RiskWeight
 RUNNING_IN_DOCKER = os.environ.get("IS_IN_A_DOCKER_CONTAINER", False)
 LOCALHOST = IPV4_LOCALHOST
 VERSION = utils.get_current_version()
+MAX_NETWORK_STATES_TO_READ = 32
 
 
 class RedisDB(
@@ -785,16 +787,23 @@ class RedisDB(
             to, see build_private_ip_reverse_dns_scope(). empty when the IP
             isn't in exactly 1 connected network or its MAC is unknown.
         """
-        network_states = [
-            json.loads(network_state_json)
-            for network_state_json in list(
-                self.r.hgetall(self.constants.NETWORK_STATES).values()
-            )[:32]
-        ]
         device_mac = self.get_mac_addr_from_profile(f"profile_{ip}") or ""
         return build_private_ip_reverse_dns_scope(
-            ip, network_states, device_mac
+            ip, self._get_network_states(), device_mac
         )
+
+    def _get_network_states(self) -> List[dict]:
+        """
+        Returns:
+            the saved state of each connected network, one per interface.
+            only the first MAX_NETWORK_STATES_TO_READ are read, to keep the
+            scope lookup cheap.
+        """
+        saved_states = self.r.hgetall(self.constants.NETWORK_STATES).values()
+        return [
+            json.loads(state)
+            for state in islice(saved_states, MAX_NETWORK_STATES_TO_READ)
+        ]
 
     def set_new_ip(self, ip: str):
         self.publish("new_ip", ip)

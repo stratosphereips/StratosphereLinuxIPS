@@ -100,6 +100,11 @@ def _is_ip_in_network_of_interface(
 
 def is_lookup_in_reverse_dns_scope(lookup: Any, lookup_scope: dict) -> bool:
     """
+    Tells if a saved reverse DNS lookup of a private IP was done in the
+    same scope as the one we are in now. The same private IP can belong to
+    a different device on another network, so a saved name or failure is
+    only safe to reuse when the scope matches.
+
     Parameters:
         lookup: the saved result of an earlier lookup of a private IP.
         lookup_scope: the current scope of the IP, see
