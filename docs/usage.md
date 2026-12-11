@@ -247,6 +247,12 @@ start Slips:
 - Saved history and alerts are never deleted.
 - `-S`/`--stopdaemon` is now `--stop`.
 
+How long Slips waits for modules to finish before stopping:
+
+- Input finished normally: the `wait_for_modules_to_finish` value from `slips.yaml`.
+- You stopped Slips, or the input crashed: at most 30 seconds. After that, the remaining Slips processes are killed.
+- You press Ctrl-C while Slips is already waiting: the wait is cut down to 30 seconds.
+
 #### Restarting
 
 - `--restart` stops the daemon, then starts it again with the same command and folder.

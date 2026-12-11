@@ -246,8 +246,56 @@ def test_interrupt_caps_module_shutdown_wait(
     process_manager = ModuleFactory().create_process_manager_obj()
     process_manager.main.conf.wait_for_modules_to_finish.return_value = 10080
     process_manager.shutdown_signal_received = interrupted
+    process_manager.shutdown_cause = "natural"
 
     assert process_manager._get_module_shutdown_timeout() == expected_seconds
+
+
+@pytest.mark.parametrize(
+    "cause", ["control", "input_failure", "core_failure", "live_update", ""]
+)
+def test_abnormal_shutdown_cannot_wait_the_configured_week(cause: str) -> None:
+    """Use the short grace period for failed capture and unattended stop requests.
+
+    Parameters:
+        cause: Reason that input did not complete normally.
+    """
+    manager = ModuleFactory().create_process_manager_obj()
+    manager.main.conf.wait_for_modules_to_finish.return_value = 10080
+    manager.shutdown_cause = cause
+    assert manager._get_module_shutdown_timeout() == 30
+
+
+def test_failed_input_starts_shutdown_before_the_process_exits() -> None:
+    """A crashed decoder must not wait for its still-draining input process."""
+    manager = ModuleFactory().create_process_manager_obj()
+    manager.all_children_started = True
+    manager.is_slips_live_updating_event.clear()
+    manager.is_input_failed_event.set()
+    manager._did_a_core_module_fail = Mock(return_value=False)
+    manager.is_stop_msg_received = Mock(return_value=False)
+    assert manager.should_stop_slips() is True
+    assert manager.shutdown_cause == "input_failure"
+    assert manager.core_module_failure is False
+    manager.is_stop_msg_received.assert_not_called()
+
+
+def test_stop_signal_shortens_a_long_shutdown_wait() -> None:
+    """A CTRL-C in the middle of a long wait cuts it to the grace period."""
+    manager = ModuleFactory().create_process_manager_obj()
+    week_from_now = time.monotonic() + 604800
+    manager.shutdown_signal_received = False
+    assert manager._get_deadline_after_stop_signal(week_from_now) == (
+        week_from_now
+    )
+
+    manager.shutdown_signal_received = True
+    shortened = manager._get_deadline_after_stop_signal(week_from_now)
+    assert shortened <= (
+        time.monotonic() + manager.INTERRUPT_SHUTDOWN_GRACE_SECONDS
+    )
+    # asking again must not push the deadline back
+    assert manager._get_deadline_after_stop_signal(week_from_now) == shortened
 
 
 def test_interrupt_wait_uses_remaining_global_deadline() -> None:
