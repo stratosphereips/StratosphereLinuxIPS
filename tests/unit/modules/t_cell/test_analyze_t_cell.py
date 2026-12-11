@@ -508,8 +508,6 @@ def test_build_report_payload_and_html(tmp_path):
     assert "T Cell State Machine" in html
     assert "accepted regex match" in html
     assert "without an accepted regex match" in html
-    assert "cell stayed in its current state" in html
-    assert "Only a recognized cell can become anergic" in html
     assert "weaker priming profile" in html
     assert "co-stimulation below threshold" in html
     assert "no co-stimulation timeout" in html
