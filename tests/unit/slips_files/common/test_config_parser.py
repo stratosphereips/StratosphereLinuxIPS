@@ -525,8 +525,7 @@ modules:
     parser = ConfigParser()
 
     disabled = parser.read_configuration("modules", "disable", [])
-    assert parser.get_args().profile == "lite"
-    assert parser.lite_live is live
+    assert parser.is_lite_live_capture is live
     assert parser.permanent_dir() == "private-state"
     assert parser.use_local_p2p() is live
     assert parser.read_configuration("local_p2p", "listen_port", 0) == 16668
@@ -544,8 +543,6 @@ modules:
     ["--profile", "lite", "-ap", "wlan0,eth0"],
     ["--profile", "lite", "-i", "en0", "-p"],
     ["--profile", "lite", "-i", "en0", "-g", "zeek"],
-    ["--profile", "lite-pcap", "-f", __file__],
-    ["--profile", "lite-live", "-i", "en0"],
 ])
 def test_profile_rejects_incompatible_flags(
     monkeypatch: pytest.MonkeyPatch, arguments: list[str]

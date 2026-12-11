@@ -526,23 +526,31 @@ class ArgumentParser(argparse.ArgumentParser):
         except argparse.ArgumentError:
             pass
         args = self.parse_args()
-        if args.profile == LITE and not (
-            getattr(args, "help", False) or args.version
-        ):
-            if args.blocking or args.clearblocking:
-                self.error("--profile cannot be used with firewall options")
-            if (
-                bool(args.filepath) == bool(args.interface)
-                or args.growing
-                or args.access_point
-                or args.input_module
-                or args.db
-            ):
-                self.error(
-                    "--profile lite requires -f PCAP or one interface (-i)"
-                )
-            if args.filepath and not os.path.isfile(args.filepath):
-                self.error(
-                    "--profile lite requires an existing PCAP or PCAPNG file with -f"
-                )
+        is_only_printing_info = getattr(args, "help", False) or args.version
+        if args.profile == LITE and not is_only_printing_info:
+            self._check_lite_profile_flags(args)
         return args
+
+    def _check_lite_profile_flags(self, args: argparse.Namespace) -> None:
+        """
+        Exits with an error if --profile lite is used with flags it can't
+        work with.
+
+        Parameters:
+            args: the parsed command line arguments.
+        """
+        if args.blocking or args.clearblocking:
+            self.error("--profile cannot be used with firewall options")
+
+        has_one_input = bool(args.filepath) != bool(args.interface)
+        has_unsupported_input = (
+            args.growing or args.access_point or args.input_module or args.db
+        )
+        if not has_one_input or has_unsupported_input:
+            self.error("--profile lite requires -f PCAP or one interface (-i)")
+
+        if args.filepath and not os.path.isfile(args.filepath):
+            self.error(
+                "--profile lite requires an existing PCAP or PCAPNG "
+                "file with -f"
+            )

@@ -568,7 +568,7 @@ class ZeekInputUtils:
         constructs the zeek command based on the user given
         pcap/interface/packet filter/etc.
         """
-        lite_live = self.input.conf.lite_live is True
+        is_lite_live_capture = self.input.conf.is_lite_live_capture is True
         builder = ZeekCommandBuilder(
             zeek_or_bro=self.input.zeek_or_bro,
             input_type=self.input.input_type,
@@ -576,11 +576,12 @@ class ZeekInputUtils:
             enable_rotation=self.input.enable_rotation,
             tcp_inactivity_timeout=int(self.input.tcp_inactivity_timeout),
             packet_filter=self.input.packet_filter,
-            lite_live=lite_live,
+            is_lite_live_capture=is_lite_live_capture,
         )
 
         cmd = builder.build(pcap_or_interface, tcpdump_filter=tcpdump_filter)
-        if lite_live:
+        # lite-live.zeek doesn't load the scripts these options configure
+        if is_lite_live_capture:
             return cmd
 
         cmd.extend(self._get_packet_timing_zeek_args())

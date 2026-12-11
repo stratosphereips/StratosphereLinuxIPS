@@ -47,10 +47,15 @@ class ConfigParser(object):
         if self._initialized:
             return
         configfile: str = self.get_config_file()
+        # holds what slips.yaml says, with the --profile settings on top.
+        # values decided at runtime (e.g. whether this is an isolated
+        # analysis) are stored in Redis
         self.config = self.read_config_file(configfile)
-        self.run_profile, self.lite_live = get_run_profile()
+        self.run_profile, self.is_lite_live_capture = get_run_profile()
         if self.run_profile:
-            self.config = apply_lite_profile(self.config, self.lite_live)
+            self.config = apply_lite_profile(
+                self.config, self.is_lite_live_capture
+            )
         self.home_network_ranges = (
             "192.168.0.0/16",
             "172.16.0.0/12",
