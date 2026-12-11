@@ -553,11 +553,202 @@ class RunDataReader:
             ]
         return result
 
+    def _t_cell_rules(self) -> Dict[str, Any]:
+        """Read the effective T Cell gates from this run's configuration.
+
+        Returns:
+            Thresholds, counts, waits, and score weights by priming signal.
+        """
+        config, _ = self._run_config()
+        settings = config.get("t_cell", {})
+        settings = settings if isinstance(settings, dict) else {}
+        parameters = config.get("parameters", {})
+        parameters = parameters if isinstance(parameters, dict) else {}
+
+        def number(source: dict, key: str, default: float) -> float:
+            """Read one finite numeric setting with its fallback.
+
+            Parameters:
+                source: Configuration mapping.
+                key: Setting name.
+                default: Fallback value.
+
+            Returns:
+                A finite numeric value.
+            """
+            try:
+                value = float(source.get(key, default))
+            except (TypeError, ValueError):
+                return default
+            return value if math.isfinite(value) else default
+
+        def integer(source: dict, key: str, default: int) -> int:
+            """Read one integer setting with its fallback.
+
+            Parameters:
+                source: Configuration mapping.
+                key: Setting name.
+                default: Fallback value.
+
+            Returns:
+                An integer value.
+            """
+            try:
+                return int(source.get(key, default))
+            except (TypeError, ValueError):
+                return default
+
+        base = {
+            "co_stimulation": min(
+                1.0,
+                max(0.0, number(settings, "co_stimulation_threshold", 0.65)),
+            ),
+            "effector": min(
+                1.0, max(0.0, number(settings, "effector_threshold", 0.70))
+            ),
+            "memory": min(
+                1.0, max(0.0, number(settings, "memory_threshold", 0.60))
+            ),
+            "effector_related": max(
+                1, integer(settings, "effector_min_related_count", 4)
+            ),
+            "memory_related": max(
+                1, integer(settings, "memory_min_related_count", 3)
+            ),
+        }
+        raw_width = parameters.get("time_window_width", 3600)
+        wait_seconds = (
+            9999999999.0
+            if isinstance(raw_width, str) and "only_one_tw" in raw_width
+            else max(1.0, number(parameters, "time_window_width", 3600))
+        )
+        raw_profiles = settings.get("priming_profiles", {})
+        raw_profiles = raw_profiles if isinstance(raw_profiles, dict) else {}
+        profiles = {}
+        defaults = {
+            "PAMP": (0.0, 0.0, 0.0, 0, 0, 1.0),
+            "DAMP": (0.15, 0.10, 0.05, 1, 1, 0.5),
+        }
+        for signal, offsets in defaults.items():
+            profile = raw_profiles.get(signal, {})
+            profile = profile if isinstance(profile, dict) else {}
+            profiles[signal] = {
+                "co_stimulation": min(
+                    1.0,
+                    max(
+                        0.0,
+                        base["co_stimulation"]
+                        + number(
+                            profile,
+                            "co_stimulation_threshold_offset",
+                            offsets[0],
+                        ),
+                    ),
+                ),
+                "effector": min(
+                    1.0,
+                    max(
+                        0.0,
+                        base["effector"]
+                        + number(
+                            profile, "effector_threshold_offset", offsets[1]
+                        ),
+                    ),
+                ),
+                "memory": min(
+                    1.0,
+                    max(
+                        0.0,
+                        base["memory"]
+                        + number(
+                            profile, "memory_threshold_offset", offsets[2]
+                        ),
+                    ),
+                ),
+                "effector_related": max(
+                    1,
+                    base["effector_related"]
+                    + integer(
+                        profile,
+                        "effector_min_related_count_offset",
+                        offsets[3],
+                    ),
+                ),
+                "memory_related": max(
+                    1,
+                    base["memory_related"]
+                    + integer(
+                        profile, "memory_min_related_count_offset", offsets[4]
+                    ),
+                ),
+                "wait_seconds": max(
+                    1.0,
+                    wait_seconds
+                    * max(
+                        0.01,
+                        number(
+                            profile, "state_wait_timeout_factor", offsets[5]
+                        ),
+                    ),
+                ),
+            }
+        raw_weights = settings.get("co_stimulation_weights", {})
+        raw_weights = raw_weights if isinstance(raw_weights, dict) else {}
+        weights = {
+            key: max(0.0, number(raw_weights, key, default))
+            for key, default in (
+                ("confidence", 0.35),
+                ("related_pamps", 0.25),
+                ("danger", 0.40),
+            )
+        }
+        weight_total = sum(weights.values())
+        if not weight_total:
+            weights = {
+                "confidence": 0.35,
+                "related_pamps": 0.25,
+                "danger": 0.40,
+            }
+            weight_total = 1.0
+        return {
+            "profiles": profiles,
+            "weights": {
+                key: value / weight_total for key, value in weights.items()
+            },
+            "memory_trend_ratio_max": max(
+                0.0, number(settings, "memory_trend_ratio_max", 0.60)
+            ),
+            "anergy_ttl_seconds": max(
+                0, integer(settings, "anergy_ttl_seconds", 21600)
+            ),
+            "novelty_window_seconds": max(
+                1, integer(settings, "novelty_window_seconds", 86400)
+            ),
+            "related_lookback_seconds": max(
+                1, integer(settings, "related_lookback_seconds", 3600)
+            ),
+            "context_recent_window_seconds": max(
+                1, integer(settings, "context_recent_window_seconds", 1800)
+            ),
+            "effector_cooldown_seconds": max(
+                0, integer(settings, "effector_cooldown_seconds", 1800)
+            ),
+            "related_pamps_saturation": max(
+                0.01, number(settings, "related_pamps_saturation", 5.0)
+            ),
+            "danger_saturation": max(
+                0.01, number(settings, "danger_saturation", 2.5)
+            ),
+            "damp_danger_weight": max(
+                0.0, number(settings, "damp_danger_weight", 1.5)
+            ),
+        }
+
     def t_cell_status(self) -> Dict[str, Any]:
         """Read bounded T Cell lifecycle state and recent transitions.
 
         Returns:
-            State totals, active cells, transitions, and store size.
+            State totals, non-mature cells, transitions, and store size.
         """
         path = self._immune_store_path("t_cell", "t_cell.sqlite")
         if not path.is_file():
@@ -572,6 +763,9 @@ class RunDataReader:
             "available": path.is_file(),
             "store_bytes": 0,
             "states": [],
+            "waiting": [],
+            "signals": [],
+            "rules": self._t_cell_rules(),
             "cells": [],
             "transitions": [],
         }
@@ -589,21 +783,145 @@ class RunDataReader:
                     "GROUP BY state,state_name ORDER BY state"
                 )
             ]
+            cell_columns = {
+                row[1] for row in db.execute("PRAGMA table_info(cells)")
+            }
+            if "context_json" in cell_columns:
+                result["waiting"] = [
+                    dict(row)
+                    for row in db.execute(
+                        "SELECT state,json_extract(context_json,'$.waiting_for') "
+                        "AS waiting_for,COUNT(*) AS count FROM cells "
+                        "WHERE state IN (1,3) AND json_valid(context_json) "
+                        "GROUP BY state,waiting_for"
+                    )
+                ]
+            optional_cell_columns = (
+                "matched_regex",
+                "matched_value",
+                "last_co_stimulation",
+                "last_effector_score",
+                "last_memory_score",
+                "anergic_until",
+                "last_evidence_id",
+            )
+            cell_details = [
+                name if name in cell_columns else f"NULL AS {name}"
+                for name in optional_cell_columns
+            ]
+            if "context_json" in cell_columns:
+                cell_details.extend(
+                    [
+                        "CASE WHEN json_valid(context_json) THEN "
+                        "json_extract(context_json,'$.waiting_for') END "
+                        "AS waiting_for",
+                        "CASE WHEN json_valid(context_json) THEN "
+                        "json_extract(context_json,'$.wait_deadline') END "
+                        "AS wait_deadline",
+                    ]
+                )
+            else:
+                cell_details.extend(
+                    ["NULL AS waiting_for", "NULL AS wait_deadline"]
+                )
             result["cells"] = [
                 dict(row)
                 for row in db.execute(
                     "SELECT profile_ip,regex_type,antigen_value,state,state_name,"
-                    "last_transition_at,updated_at FROM cells WHERE state>0 "
-                    "ORDER BY updated_at DESC LIMIT 100"
+                    "last_transition_at,updated_at,"
+                    + ",".join(cell_details)
+                    + " FROM cells WHERE state>0 ORDER BY "
+                    "CASE WHEN state IN (1,3,4,5) THEN 0 ELSE 1 END,"
+                    "updated_at DESC LIMIT 100"
                 )
             ]
+            transition_columns = {
+                row[1] for row in db.execute("PRAGMA table_info(transitions)")
+            }
+            transition_details = [
+                (
+                    "evidence_id"
+                    if "evidence_id" in transition_columns
+                    else "NULL AS evidence_id"
+                ),
+                (
+                    "matched_regex"
+                    if "matched_regex" in transition_columns
+                    else "NULL AS matched_regex"
+                ),
+                (
+                    "matched_value"
+                    if "matched_value" in transition_columns
+                    else "NULL AS matched_value"
+                ),
+            ]
+            if "scores_json" in transition_columns:
+                transition_details.extend(
+                    "CASE WHEN json_valid(scores_json) THEN "
+                    f"json_extract(scores_json,'$.{name}') END AS {name}"
+                    for name in (
+                        "value",
+                        "threshold",
+                        "effector_score",
+                        "memory_score",
+                        "recent_related_count",
+                        "priming_signal",
+                        "confidence",
+                        "related_pamp_count",
+                        "profile_danger_score",
+                        "effector_threshold",
+                        "effector_min_related_count",
+                        "memory_threshold",
+                        "memory_min_related_count",
+                        "novelty_score",
+                        "recent_pressure",
+                        "previous_pressure",
+                        "trend_ratio",
+                    )
+                )
+            else:
+                transition_details.extend(
+                    f"NULL AS {name}"
+                    for name in (
+                        "value",
+                        "threshold",
+                        "effector_score",
+                        "memory_score",
+                        "recent_related_count",
+                        "priming_signal",
+                        "confidence",
+                        "related_pamp_count",
+                        "profile_danger_score",
+                        "effector_threshold",
+                        "effector_min_related_count",
+                        "memory_threshold",
+                        "memory_min_related_count",
+                        "novelty_score",
+                        "recent_pressure",
+                        "previous_pressure",
+                        "trend_ratio",
+                    )
+                )
             result["transitions"] = [
                 dict(row)
                 for row in db.execute(
                     "SELECT id,profile_ip,regex_type,antigen_value,from_state,to_state,"
-                    "reason,created_at FROM transitions ORDER BY id DESC LIMIT 100"
+                    "reason,created_at,"
+                    + ",".join(transition_details)
+                    + " FROM transitions ORDER BY id DESC LIMIT 100"
                 )
             ]
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='observations'"
+            ).fetchone():
+                result["signals"] = [
+                    dict(row)
+                    for row in db.execute(
+                        "SELECT evidence_signal,COUNT(*) AS count "
+                        "FROM observations GROUP BY evidence_signal"
+                    )
+                ]
         return result
 
     def explanation_status(self) -> Dict[str, Any]:

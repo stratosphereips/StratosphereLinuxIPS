@@ -495,43 +495,25 @@ class TCell(IModule):
 
         match = self._find_best_regex_match(candidate)
         if not match:
-            if cell["state"] == STATE_MATURE:
-                cell = self._transition_cell(
-                    cell=cell,
-                    to_state=STATE_ANERGIC,
+            self._update_cell(
+                cell,
+                now,
+                last_observation_id=observation_id,
+                last_evidence_id=evidence.id,
+                context=self._merge_cell_context_values(
+                    cell,
                     reason="no_regex_match",
-                    evidence=evidence,
                     observation_id=observation_id,
-                    now=now,
-                    scores={"anergic_until": now + self.anergy_ttl_seconds},
-                    extra_updates={
-                        "anergic_until": now + self.anergy_ttl_seconds
-                    },
-                )
-            else:
-                self._update_cell(
-                    cell,
-                    now,
-                    last_observation_id=observation_id,
-                    last_evidence_id=evidence.id,
-                )
-                self._update_cell_context(
-                    cell,
-                    now,
-                    reason="no_regex_match_after_activation",
-                    observation_id=observation_id,
-                )
-                self._log_event(
-                    action="no_regex_match",
-                    state=cell["state"],
-                    evidence=evidence,
-                    cell=cell,
-                    details=(
-                        "cell already active; keeping current state without "
-                        "a new regex match"
-                    ),
-                    verbosity=LOG_VERBOSITY_DECISIONS,
-                )
+                ),
+            )
+            self._log_event(
+                action="no_regex_match",
+                state=cell["state"],
+                evidence=evidence,
+                cell=cell,
+                details="no accepted regex matched; keeping the current state",
+                verbosity=LOG_VERBOSITY_DECISIONS,
+            )
             return None
 
         match_updates = {

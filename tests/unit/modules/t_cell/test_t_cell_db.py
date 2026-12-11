@@ -41,6 +41,53 @@ def test_t_cell_storage_resolves_relative_persistent_store_dir_inside_permanent_
     storage.close()
 
 
+def test_t_cell_store_resets_legacy_unmatched_anergy_only(tmp_path):
+    storage = _build_storage(tmp_path)
+    for antigen, reason in (
+        ("unmatched.example", "no_regex_match"),
+        ("timed-out.example", "co_stimulation_timeout"),
+    ):
+        cell_key = f"10.0.0.50|dns_domain|{antigen}"
+        storage.upsert_cell(
+            {
+                "cell_key": cell_key,
+                "profile_ip": "10.0.0.50",
+                "regex_type": "dns_domain",
+                "antigen_value": antigen,
+                "state": 2,
+                "state_name": "2 - anergic",
+                "anergic_until": 9999.0,
+                "context": {},
+                "created_at": 100.0,
+                "updated_at": 100.0,
+            }
+        )
+        storage.insert_transition(
+            {
+                "cell_key": cell_key,
+                "profile_ip": "10.0.0.50",
+                "regex_type": "dns_domain",
+                "antigen_value": antigen,
+                "evidence_id": antigen,
+                "from_state": 0 if reason == "no_regex_match" else 1,
+                "to_state": 2,
+                "reason": reason,
+                "created_at": 100.0,
+            }
+        )
+    storage.close()
+
+    reopened = _build_storage(tmp_path)
+    unmatched = reopened.get_cell("10.0.0.50|dns_domain|unmatched.example")
+    timed_out = reopened.get_cell("10.0.0.50|dns_domain|timed-out.example")
+    assert unmatched["state"] == 0
+    assert unmatched["anergic_until"] is None
+    assert timed_out["state"] == 2
+    assert timed_out["anergic_until"] == 9999.0
+    assert len(reopened.get_transitions(unmatched["cell_key"])) == 1
+    reopened.close()
+
+
 def test_t_cell_storage_crud_and_pruning(tmp_path):
     storage = _build_storage(tmp_path)
     observation_id = storage.insert_observation(

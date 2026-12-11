@@ -123,7 +123,7 @@ stateDiagram-v2
     state "5 - memory" as S5
 
     S0 --> S1 : PAMP or DAMP + antigen extracted\n+ accepted regex match
-    S0 --> S2 : PAMP or DAMP + antigen extracted\n+ no regex match
+    S0 --> S0 : PAMP or DAMP + antigen extracted\n+ no regex match
     S0 --> S0 : no antigen extracted
 
     S2 --> S0 : anergy TTL expired
@@ -181,9 +181,9 @@ The runtime flow is:
    does nothing else.
 8. If the cell is `2 - anergic` and the TTL expired, it transitions back to
    `0 - mature`.
-9. If no accepted regex matches the antigen, the mature cell goes
-   `0 -> 2 - anergic` and stores a new `anergic_until`, regardless of whether
-   the evidence was `PAMP` or `DAMP`.
+9. If no accepted regex matches the antigen, the cell stays in its current
+   state. A mature cell can check a later PAMP or DAMP observation again. No
+   anergy timer is set.
 10. If a regex matches, the cell goes `0 -> 1`, stores the chosen regex
     metadata, and stores a priming profile snapshot derived from the signal
     (`PAMP` or `DAMP`).
@@ -226,6 +226,24 @@ State `5` stores the matched regex and the full context snapshot in the T Cell
 SQLite DB when the cell first enters memory. It does not emit a new Slips
 evidence. Later matching evidence keeps the cell in `5 - memory`, but it does
 not create repeated `memory_stored` actions for the same cell.
+
+## Live web view
+
+The **T Cell** tab of the web interface shows the cells of the current run.
+When reading it, keep in mind:
+
+- the PAMP and DAMP counts only include the observations still kept in the T
+  Cell store
+- the cell and transition tables show at most 100 rows each
+- state counts describe the cells now, transition rows are past changes
+- an activated cell passed only the co-stimulation check, it didn't request
+  containment yet
+- an effector cell requested containment. whether traffic was blocked depends
+  on the blocking and simulation settings of the run
+
+Stores written by older versions may have cells that became anergic because no
+regex matched them. They are moved back to mature when the store is opened, and
+their transitions history is kept.
 
 ## Antigen Extraction
 

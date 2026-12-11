@@ -12,9 +12,10 @@ creates one T Cell per:
 
 Main behavior:
 
-- both `PAMP` and `DAMP` evidence can start antigen recognition and cell
-  creation, but `DAMP` gets a weaker priming profile with stricter later
-  thresholds and a shorter waiting window
+- `PAMP` and `DAMP` evidence with an extracted antigen can create a cell
+- only accepted regex matches start recognition. unmatched cells stay mature
+- `DAMP` gets a weaker priming profile, with stricter later thresholds and a
+  shorter waiting window
 - `DAMP` antigen matching only moves `0 - mature` cells; waiting cells are
   rechecked separately
 - antigens are extracted from evidence fields plus linked DNS/HTTP/SSL altflows
@@ -53,8 +54,7 @@ stateDiagram-v2
     state "5 - memory" as S5
 
     S0 --> S1 : PAMP or DAMP + antigen + regex match
-    S0 --> S2 : PAMP or DAMP + antigen + no regex match
-    S0 --> S0 : no antigen, or neither PAMP nor DAMP
+    S0 --> S0 : no regex match, no antigen, or neither PAMP nor DAMP
     S2 --> S0 : anergy TTL expired
     S1 --> S3 : co-stimulation threshold met
     S1 --> S1 : later PAMP or DAMP re-check
