@@ -84,7 +84,7 @@ On a live interface, lite also:
 - keeps ordinary flows for 1 hour and linked flows for 3 days, and aims to
   keep the flow database under 128 MiB.
 
-Always turned off:
+Features that are always turned off with the lite profile:
 
 - ML, LLM and immune modules, baseline learning and online enrichment.
 - the beaconing classifier and packet timing.
@@ -93,17 +93,13 @@ Always turned off:
 
 Changing the settings:
 
-- use `-c config/my-config.yaml` for your whitelist, permanent directory, P2P
-  port or discovery group.
-- lite overrides the module and resource settings of your file. Modules you
-  disable stay disabled.
-- your file is never modified.
-- `parameters.analysis_direction` from your file is kept: `all` profiles
-  source and destination hosts, `out` profiles source hosts only.
-- add `-w` to start the web interface.
-- add `-D` to run as a daemon. `--restart` keeps the same arguments, to change
-  them, stop the daemon and start it again.
-- P2P needs the Pigeon binary at `p2p4slips/p2p4slips`.
+- To set your own whitelist, permanent directory, P2P port or discovery group,
+  pass your own configuration file with `-c config/my-config.yaml`.
+- The lite profile replaces the module and resource settings in your file with
+  its own, but any module you have disabled in your file stays disabled.
+- Slips never changes your configuration file, because the lite settings are
+  only applied while it is running.
+- The `parameters.analysis_direction` setting from your file will be used.
 
 ## Reading the input
 
