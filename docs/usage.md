@@ -247,10 +247,11 @@ start Slips:
 - Saved history and alerts are never deleted.
 - `-S`/`--stopdaemon` is now `--stop`.
 
-The configured `wait_for_modules_to_finish` applies after normal input completion.
-Stop requests and failed capture allow modules up to 30 seconds to finish before
-remaining owned workers are terminated. A stop signal also shortens a longer
-drain wait already in progress, rather than waiting for its original deadline.
+How long Slips waits for modules to finish before stopping:
+
+- Input finished normally: the `wait_for_modules_to_finish` value from `slips.yaml`.
+- You stopped Slips, or the input crashed: at most 30 seconds. After that, the remaining Slips processes are killed.
+- You press Ctrl-C while Slips is already waiting: the wait is cut down to 30 seconds.
 
 #### Restarting
 
