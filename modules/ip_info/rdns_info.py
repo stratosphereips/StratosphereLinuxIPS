@@ -7,7 +7,14 @@ import time
 from functools import lru_cache
 from typing import Any, Awaitable, Callable
 
+import dns.exception
+import dns.resolver
+import dns.reversename
+
 from modules.ip_info.negative_cache import NegativeCache
+from slips_files.common.network_context import (
+    was_reverse_dns_looked_up_recently,
+)
 from slips_files.core.database.database_manager import DBManager
 
 
@@ -43,7 +50,11 @@ class RDNS:
         return socket.AF_INET6 if ":" in ip else socket.AF_INET
 
     def _save_rdns_result(
-        self, ip: str, status: str, hostname: str = ""
+        self,
+        ip: str,
+        status: str,
+        hostname: str = "",
+        lookup_scope: dict | None = None,
     ) -> dict | bool:
         """Cache a reverse lookup result, including unsuccessful attempts.
 
@@ -51,6 +62,9 @@ class RDNS:
             ip: Address queried using the system resolver.
             status: resolved, no_record, or error.
             hostname: Returned name, when the lookup succeeded.
+            lookup_scope: the network, DNS servers and MAC that the lookup
+                of a private IP was done for. saved with the result, so the
+                name is only used again for the same network and device.
 
         Returns:
             The resolved name mapping, or False when no name was found.
@@ -70,6 +84,11 @@ class RDNS:
                     "status": status,
                     "checked_at": now,
                     "retry_after": now + retry_delay,
+                    **(
+                        {**lookup_scope, "hostname": hostname}
+                        if lookup_scope
+                        else {}
+                    ),
                 },
             },
         )
@@ -79,20 +98,64 @@ class RDNS:
             self.failed_lookups.add(ip)
         return rdns_info or False
 
+    def _resolve_private_ip_with_its_network_dns(
+        self, ip: str, lookup_scope: dict
+    ) -> dict | bool:
+        """
+        Asks the DNS servers of the network of the private IP directly.
+        The resolver cache of the OS is not used, because it may have the
+        answer of another network that uses the same private IPs.
+
+        Parameters:
+            ip: the private IP to look up.
+            lookup_scope: the network, DNS servers and MAC of the IP, see
+                build_private_ip_reverse_dns_scope().
+
+        Returns:
+            {"reverse_dns": name}, or False when there's no name or the
+            network changed during the lookup.
+        """
+        resolver = dns.resolver.Resolver(configure=False)
+        resolver.nameservers = lookup_scope["dns_servers"]
+        try:
+            answer = resolver.resolve(
+                dns.reversename.from_address(ip), "PTR", lifetime=2
+            )
+            hostname = str(answer[0].target).rstrip(".")
+            status = "resolved"
+        except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+            hostname, status = "", "no_record"
+        except (dns.exception.DNSException, OSError):
+            hostname, status = "", "error"
+        # if we changed network or the IP changed device while waiting for
+        # the answer, the name is not about the device that uses the IP now
+        if self.db.get_private_ip_reverse_dns_scope(ip) != lookup_scope:
+            return False
+        return self._save_rdns_result(ip, status, hostname, lookup_scope)
+
     def get_rdns(self, ip: str) -> dict | bool:
         """
         get reverse DNS of an ip
         returns RDNS of the given ip or False if not found
         :param ip: str
         """
-        if self.failed_lookups.has(ip):
+        address = ipaddress.ip_address(ip)
+        lookup_scope = {}
+        if not address.is_global:
+            lookup_scope = self.db.get_private_ip_reverse_dns_scope(ip)
+            if not lookup_scope:
+                return False
+        if address.is_global and self.failed_lookups.has(ip):
             return False
         previous_lookup = self.db.get_ip_info(ip, "reverse_dns_lookup")
-        if (
-            isinstance(previous_lookup, dict)
-            and previous_lookup.get("retry_after", 0) > time.time()
+        if was_reverse_dns_looked_up_recently(
+            previous_lookup, address.is_global, lambda: lookup_scope
         ):
             return False
+        if lookup_scope:
+            return self._resolve_private_ip_with_its_network_dns(
+                ip, lookup_scope
+            )
         try:
             # works with both ipv4 and ipv6
             reverse_dns: str = socket.gethostbyaddr(ip)[0]

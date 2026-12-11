@@ -9,9 +9,9 @@ from urllib.parse import urlparse
 
 
 from modules.regex_generator.match_strength import (
-    compute_match_strength,
     measure_regex_specificity,
 )
+from modules.t_cell.regex_matcher import RegexMatcher
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
@@ -140,6 +140,7 @@ class TCell(IModule):
             self.output_dir, "t_cell_trace.jsonl"
         )
         self.storage = None
+        self.regex_matcher = RegexMatcher(self.print)
         self.state_wait_timeout_seconds = 3600.0
         self.observation_retention_seconds = 604800
         self.anergy_ttl_seconds = 21600
@@ -2474,30 +2475,19 @@ class TCell(IModule):
             regex_text = str(record.get("regex", ""))
             if not regex_text:
                 continue
-            try:
-                compiled_regex = re.compile(regex_text)
-                if not compiled_regex.search(candidate.value):
-                    continue
-            except re.error:
+            match_scores = self.regex_matcher.score_regex_match(
+                regex_text, candidate.value
+            )
+            if match_scores is None:
                 continue
-
-            specificity_features = measure_regex_specificity(regex_text)
-            specificity = float(
-                specificity_features.get("specificity_ratio", 0.0)
-            )
-            wildcard_penalty = float(
-                specificity_features.get("wildcard_penalty", 1.0)
-            )
-            match_strength = compute_match_strength(
-                compiled_regex,
-                candidate.value,
-                regex_features=specificity_features,
+            match_strength, specificity, negative_wildcard_penalty = (
+                match_scores
             )
             created_at = float(record.get("created_at") or 0.0)
             sort_key = (
                 match_strength,
                 specificity,
-                -wildcard_penalty,
+                negative_wildcard_penalty,
                 created_at,
             )
             if best_key is not None and sort_key <= best_key:

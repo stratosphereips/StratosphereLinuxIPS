@@ -40,6 +40,15 @@ Main behavior:
 - containment reuses the existing `new_blocking` payload shape
 - all T Cell state is stored in its own SQLite DB and log file
 
+Slow generated regexes:
+
+- Matching and scoring each generated regex has a time limit of 10 ms.
+- A regex that goes over it is skipped and logged once. T Cell goes on with
+  the other regexes.
+- The same regex is skipped right away for the next evidence. This also
+  covers regexes saved by older Slips versions.
+- Each worker remembers at most 256 slow regexes.
+
 ## State Machine
 
 ```mermaid

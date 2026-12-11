@@ -25,6 +25,37 @@ from modules.supported_module_names import Modules
 from slips_files.common.slips_utils import utils
 
 
+def test_alert_shows_includes_p2p_only_when_it_has_peer_evidence() -> None:
+    """An alert gets the "Includes P2P" badge only when a peer reported
+    some of its evidence."""
+    _factory = ModuleFactory()
+    playwright = pytest.importorskip("playwright.sync_api")
+    assets = Path("modules/web_interface")
+    script = (assets / "app.js").read_text().split("let viewPreferencesTimer = null;", 1)[0]
+    with playwright.sync_playwright() as engine:
+        browser = engine.chromium.launch(channel="chrome", headless=True)
+        try:
+            page = browser.new_page()
+            page.route("**/*", lambda route: route.fulfill(body=script, content_type="text/javascript") if urlparse(route.request.url).path == "/app.js" else route.fulfill(path=str(assets / ("index.html" if urlparse(route.request.url).path == "/" else urlparse(route.request.url).path[1:]))))
+            page.goto("http://slips.test/")
+            badges = page.evaluate("""() => {
+              const examples=[
+                {evidence_types:[{type:'UNKNOWN_PORT',count:1}]},
+                {evidence_types:[{type:'UNKNOWN_PORT',count:1},{type:'P2P_REPORT',count:1}]},
+                {evidence:[{evidence_type:'MALICIOUS_IP_FROM_P2P_NETWORK'}]},
+                {evidence:[{record_type:'P2P_REPORT',evidence_type:'ARP_SCAN'}]},
+              ];
+              return examples.map((alertRecord,index)=>{
+                state.alertsWorkspace.items=[{alert_id:`alert-${index}`,alert_time:Date.now()/1000,evidence_count:2,...alertRecord}];
+                renderAlertTimeline();
+                return document.querySelector('#alerts-list .p2p-origin')?.textContent || null;
+              });
+            }""")
+            assert badges == [None, "Includes P2P", "Includes P2P", "Includes P2P"]
+        finally:
+            browser.close()
+
+
 def test_browser_title_shows_alert_count_from_each_status_poll() -> None:
     """The browser tab title must show the number of alerts of each status
     poll, also when Overview is not the open tab. The page must not ask the
@@ -2955,7 +2986,7 @@ def test_host_flows_include_other_ips_of_the_device_only_in_device_view(tmp_path
             await Promise.all([loadHostFlows(), loadHostSummary()]); clearError();
         }""", {"host": host, "theme": theme, "scope": scope})
         expected = "2" if scope.startswith("device") else "0"
-        assert page.locator("#host-summary .summary-card").nth(2).locator("strong").inner_text() == expected
+        assert page.locator("#host-summary .summary-card").nth(4).locator("strong").inner_text() == expected
         assert page.locator("#host-flows-tab-count").count() == 0
         assert page.evaluate("state.pages.hostFlows.items.length") == int(expected)
         if scope.startswith("device"):
@@ -3056,7 +3087,8 @@ def test_host_header_shows_every_address_of_the_device(theme: str) -> None:
         assert "Example device manufacturer" in heading.inner_text()
         assert "b8:7b:d4:97:ce:be" in heading.inner_text()
         assert heading.locator(".mac-badge").text_content() == "U"
-        assert "Current 0 / 5 · Peak 3.36 / 5" == page.locator("#host-score-pill").inner_text()
+        assert page.locator("#host-current-score strong").inner_text() == "0 / 5"
+        assert page.locator("#host-peak-score strong").inner_text() == "3.36 / 5"
         for width in (900, 1334, 1920):
             page.set_viewport_size({"width": width, "height": 1100})
             geometry = page.evaluate("""addresses => {
@@ -3073,7 +3105,7 @@ def test_host_header_shows_every_address_of_the_device(theme: str) -> None:
                         range.setStart(list.firstChild,start); range.setEnd(list.firstChild,start+ip.length);
                         return [...range.getClientRects()].every(fits);
                     }),
-                    identity:[...header.querySelectorAll('.host-label,.host-name,#host-subtitle,#host-score-pill')]
+                    identity:[...header.querySelectorAll('.host-label,.host-name,#host-subtitle')]
                         .every(node => fits(node.getBoundingClientRect())),
                     controls:[...header.querySelectorAll('button,select,input')]
                         .filter(node => !node.hidden && node.getClientRects().length)
@@ -3081,6 +3113,16 @@ def test_host_header_shows_every_address_of_the_device(theme: str) -> None:
             }""", addresses)
             assert all(geometry.values()), (width, geometry)
             assert address_list.bounding_box()["width"] > 400
+            assert page.evaluate("""() => {
+                const cards=[...byId('host-summary').children];
+                return cards[0].id==='host-current-score' && cards[1].id==='host-peak-score'
+                    && cards.slice(0,2).every(card => {
+                        const score=card.querySelector('.slips-score');
+                        const box=card.getBoundingClientRect();const value=score.getBoundingClientRect();
+                        return parseFloat(getComputedStyle(score).fontSize)>=23
+                            && value.left>=box.left && value.right<=box.right && box.right<=innerWidth;
+                    });
+            }"""), width
         page.set_viewport_size({"width": 1334, "height": 1100})
         page.screenshot(path=f"output/host-device-addresses-{theme}.png")
         rotated = addresses[:-1] + ["2001:db8:1234:abcd:aaaa:bbbb:cccc:dddd"]
@@ -3762,7 +3804,7 @@ def test_first_host_opened_from_list_uses_range_of_list_and_starts_without_filte
         assert page.locator("#host-evidence-search").input_value() == ""
         assert page.locator("#host-range").input_value() == "all"
         assert page.evaluate("state.host.evidence_count") == 1
-        assert "Peak 0.49" in page.locator("#host-score-pill").inner_text()
+        assert page.locator("#host-peak-score strong").inner_text() == "0.49 / 5"
         notice = page.locator("#host-activity-filter-notice")
         assert not notice.is_visible()
         page.locator("#host-evidence-threat").evaluate("node => { node.value='high_or_more'; node.dispatchEvent(new Event('change')); }")
@@ -4877,7 +4919,8 @@ def test_p2p_graph_shows_who_reported_which_host_and_filters_reports(theme: str,
                 """
                 path = urlparse(route.request.url).path
                 if path in {"/", "/app.js", "/style.css"}:
-                    route.fulfill(path=str(assets / ("index.html" if path == "/" else path[1:])))
+                    route.fulfill(path=str(assets / ("index.html" if path == "/" else path[1:])),
+                        headers={"Content-Security-Policy": "default-src 'self'; style-src 'self'; script-src 'self'"} if path == "/" else {})
                 elif path == "/api/p2p-graph":
                     graph_requests.append(path)
                     route.fulfill(json=payload)
@@ -4898,7 +4941,7 @@ def test_p2p_graph_shows_who_reported_which_host_and_filters_reports(theme: str,
 
             page.route("**/*", respond)
             page.goto("http://slips.test/")
-            page.wait_for_function("typeof loadP2PGraph === 'function'")
+            page.wait_for_function("() => typeof loadP2PGraph === 'function'")
             page.evaluate("""theme => {
                 clearTimeout(state.timer); clearTimeout(state.statusTimer); clearInterval(state.titleTimer);
                 state.networkOnly=false; state.computerName='Cherry'; setTheme(theme);
@@ -4906,10 +4949,12 @@ def test_p2p_graph_shows_who_reported_which_host_and_filters_reports(theme: str,
                 state.hostNames.set('192.0.2.2',{name:'rpi-one',checkedAt:Date.now()});
             }""", theme)
             page.get_by_role("button", name="P2P Graph", exact=True).click()
-            page.wait_for_function("state.p2pGraph.groups.length===5")
+            page.wait_for_function("() => state.p2pGraph.groups.length===5")
             page.evaluate("clearTimeout(state.timer)")
             assert page.locator("#p2p-graph").is_visible()
             assert page.locator("#p2p-report-graph .p2p-graph-route").count() == 5
+            assert page.locator("#p2p-report-graph .p2p-graph-route path").evaluate_all("paths=>paths.every(path=>getComputedStyle(path).stroke!=='none')")
+            assert page.locator("#p2p-report-graph .p2p-graph-report rect").evaluate_all("rectangles=>rectangles.every(rect=>getComputedStyle(rect).stroke!=='none')")
             assert "rpi-one" in page.locator("#p2p-report-graph").text_content()
             original_boxes = page.locator("#p2p-report-graph [role='button']").count()
             clear_selection = page.get_by_role("button", name="Clear selection", exact=True)
@@ -4962,7 +5007,7 @@ def test_p2p_graph_shows_who_reported_which_host_and_filters_reports(theme: str,
             assert "192.0.2.99" in detail.locator(".peer-connection").inner_text()
             detail.locator(".p2p-graph-report-select").nth(1).click()
             detail.locator("details.json-details").evaluate("node=>node.open=true")
-            page.wait_for_function("document.querySelector('#p2p-graph-detail pre')")
+            page.wait_for_function("() => document.querySelector('#p2p-graph-detail pre')")
             original = json.loads(detail.locator("details pre").inner_text())
             assert original["evaluation"]["provenance"][0]["evidence_type"] == "UNKNOWN_PORT"
             page.evaluate("""() => {
@@ -4975,18 +5020,18 @@ def test_p2p_graph_shows_who_reported_which_host_and_filters_reports(theme: str,
             assert page.evaluate("window.keptDetailNode===byId('p2p-graph-detail').lastChild && window.keptGraphMessage===state.p2pGraph.message")
             assert detail.locator("details.json-details").evaluate("node=>node.open")
             detail.get_by_role("button", name="Open local evidence", exact=True).click()
-            page.wait_for_function("state.activeTab==='hosts' && state.hostActivity==='evidence' && !state.requests.has('hostEvidence')")
+            page.wait_for_function("() => state.activeTab==='hosts' && state.hostActivity==='evidence' && !state.requests.has('hostEvidence')")
             page.locator("#host-evidence-table").wait_for(state="visible")
             assert page.locator("#host-evidence-table").is_visible()
             assert "Local test evidence" in page.locator("#host-evidence-table").inner_text()
             page.get_by_role("button", name="P2P Graph", exact=True).click()
-            page.wait_for_function("!state.requests.has('p2p-graph')")
+            page.wait_for_function("() => !state.requests.has('p2p-graph')")
             detail.get_by_role("button", name="Open local alerts", exact=True).click()
-            page.wait_for_function("state.activeTab==='hosts' && state.hostActivity==='alerts' && !state.requests.has('hostAlerts')")
+            page.wait_for_function("() => state.activeTab==='hosts' && state.hostActivity==='alerts' && !state.requests.has('hostAlerts')")
             page.locator("#host-alerts-panel").wait_for(state="visible")
             assert page.locator("#host-alerts-panel").is_visible()
             page.get_by_role("button", name="P2P Graph", exact=True).click()
-            page.wait_for_function("!state.requests.has('p2p-graph')")
+            page.wait_for_function("() => !state.requests.has('p2p-graph')")
             page.evaluate("clearTimeout(state.timer)")
             before_filters = len(graph_requests)
             page.locator("#p2p-graph-type").select_option("UNKNOWN_PORT")
@@ -5002,6 +5047,8 @@ def test_p2p_graph_shows_who_reported_which_host_and_filters_reports(theme: str,
             page.locator("#p2p-graph-search").fill("2001:db8::99")
             page.locator("#p2p-graph-search").press("Enter")
             assert page.locator("#p2p-report-graph .p2p-graph-route").count() == 1
+            assert page.locator("#p2p-report-graph").evaluate("graph=>graph.viewBox.baseVal.height") == 200
+            assert page.locator("#p2p-graph-scroll").bounding_box()["height"] < 400
             page.locator("#p2p-report-graph .p2p-graph-route").click()
             assert detail.locator(".p2p-graph-delivery").inner_text() == "This Slips · Cherry → All peers"
             assert "Individual recipients are not recorded" in detail.inner_text()
@@ -5496,7 +5543,8 @@ def test_continue_catchup_button_posts_peer_and_shows_result(
         "peers": [{"peer_id": peer, "ip": "192.168.1.170", "connected": True,
             "trust": .386, "reliability": .979, "reports_received": 1}],
         "catch_up": {"connected_peers": 1, "total": 19, "local_total": 99, "imported_total": 18,
-            "transfers": [{"peer": peer, "state": "partial", "lane": "fresh", "received": 0, "skipped": 0, "bytes": 0}],
+            "transfers": [{"peer": peer, "state": "partial", "lane": "fresh", "received": 0, "skipped": 0, "bytes": 0,
+                "pause_reason": "No reply after the initial request and 10 retries, 2 seconds apart."}],
             "incidents": [{"author": peer, "via": peer, "target": "192.168.1.196", "last_seen": 1793307160,
                 "evidence_type": "DNS_ARPA_SCAN", "confidence": .7, "threat": 2, "state": "observed"}]}}
 
@@ -5539,7 +5587,22 @@ def test_continue_catchup_button_posts_peer_and_shows_result(
               document.querySelectorAll('.panel').forEach(panel=>panel.classList.toggle('active',panel.id==='p2p'));
               await loadP2P();
             }""", theme)
+            assert not page.locator("#p2p-messages-section").evaluate("section=>section.open")
+            assert not page.locator("#p2p-catchup").evaluate("section=>section.open")
+            assert page.evaluate("document.querySelector('.p2p-peer-overview').compareDocumentPosition(byId('p2p-messages-section')) & Node.DOCUMENT_POSITION_FOLLOWING")
+            assert page.evaluate("byId('p2p-messages-section').compareDocumentPosition(byId('p2p-catchup')) & Node.DOCUMENT_POSITION_FOLLOWING")
+            page.locator("#p2p-catchup > summary").click()
             assert page.locator("#p2p-catchup-transfers-table tbody tr").count() == 1
+            assert "10 retries, 2 seconds apart" in page.locator("#p2p-catchup-transfers-table").inner_text()
+            page.evaluate("""() => {
+              Object.assign(state.p2p.catch_up.transfers[0],{state:'receiving',waiting:true,retries:5,retry_limit:10,retry_interval_seconds:2});
+              renderP2PCatchup(state.p2p.catch_up);
+            }""")
+            assert "Retry 4 of 10 · 2 seconds apart" in page.locator("#p2p-catchup-transfers-table").inner_text()
+            page.evaluate("""() => {
+              state.p2p.catch_up.transfers[0].state='partial';
+              renderP2PCatchup(state.p2p.catch_up);
+            }""")
             assert page.locator("#p2p-catchup-exchange-section").get_attribute("open") is None
             assert "18" in page.locator("#p2p-catchup-counts").inner_text()
             assert "99" in page.locator("#p2p-catchup-counts").inner_text()

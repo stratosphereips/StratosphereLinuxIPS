@@ -459,8 +459,32 @@ class P2PHandler:
             if direction == "received" and message_type in ("report", "blame"):
                 self._count_report_of_peer(pipe, message)
             pipe.execute()
-        self.r.lpush(self.constants.P2P_MESSAGE_HISTORY, json.dumps(record))
+        record_json = json.dumps(record)
+        self.r.lpush(self.constants.P2P_MESSAGE_HISTORY, record_json)
         self.r.ltrim(self.constants.P2P_MESSAGE_HISTORY, 0, 999)
+        if message_type in {"report", "blame", "catchup"}:
+            self._save_p2p_report_to_history(record_json)
+
+    def _save_p2p_report_to_history(self, report_json: str) -> None:
+        """
+        Pings with peers can fill all the 1000 entries of the message
+        history, and the web interface would lose the reports. so reports
+        are also kept in their own list of 1000, which expires 7 days
+        after the last report.
+
+        Parameters:
+            report_json: the JSON of the report, blame or catch-up message.
+        """
+        with self.r.pipeline() as report_pipeline:
+            report_pipeline.lpush(
+                self.constants.P2P_REPORT_HISTORY, report_json
+            )
+            report_pipeline.ltrim(self.constants.P2P_REPORT_HISTORY, 0, 999)
+            report_pipeline.expire(
+                self.constants.P2P_REPORT_HISTORY,
+                7 * 24 * 3600,  # 7 days
+            )
+            report_pipeline.execute()
 
     def _p2p_message_counts_key(self) -> str:
         """Per-timewindow key so old counters don't accumulate forever."""

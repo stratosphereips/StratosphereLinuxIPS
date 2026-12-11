@@ -47,7 +47,7 @@ def add_run_profile_argument(parser: ArgumentParser) -> None:
         "--profile",
         choices=(LITE,),
         metavar="lite",
-        help="Reduce resource use for PCAPs (-f) and live capture (-i).",
+        help="Runs a less resource-intensive version of Slips.",
     )
 
 
@@ -120,7 +120,6 @@ def _build_lite_settings(config: dict, is_live_capture: bool) -> dict:
     beacon_settings = config.get(Modules.BEACON_DETECTOR.value) or {}
     settings = {
         "modules": {"disable": disabled_modules},
-        "parameters": {"analysis_direction": "out"},
         "update": {"auto_update_slips": False},
         "web_interface": {"enabled": False},
         "global_p2p": {"use_global_p2p": False},

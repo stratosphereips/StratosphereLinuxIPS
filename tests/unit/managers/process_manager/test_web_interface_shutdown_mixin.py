@@ -8,6 +8,35 @@ from modules.supported_module_names import Modules
 from tests.module_factory import ModuleFactory
 
 
+@pytest.mark.parametrize("normal_completion", [False, True])
+def test_worker_timeout_keeps_interactive_web_choice(normal_completion: bool) -> None:
+    """Keep the web choice when worker cleanup times out without a second Ctrl-C.
+
+    Parameters:
+        normal_completion: Input finished naturally instead of a first Ctrl-C.
+    """
+    manager = ModuleFactory().create_process_manager_obj()
+    manager.main.args.webinterface = True
+    manager.main.conf.web_interface_port = 55213
+    manager.keyboard_interrupt_received = not normal_completion
+    manager.force_shutdown_requested = False
+    manager.core_module_failure = False
+    manager.get_hitlist_in_order = Mock(return_value=([], []))
+    manager._set_stop_event_within_deadline = Mock(return_value=True)
+    manager._wait_for_modules_to_stop = Mock()
+    manager._ask_user_to_stop_web_interface = Mock(return_value=False)
+    manager._wait_until_web_interface_should_stop = Mock()
+    manager._stop_web_interface = Mock()
+    with patch("managers.process_manager.shutdown_mixin.time.monotonic", return_value=31):
+        reason = manager._stop_modules_within_deadline(30, 30, Mock())
+    assert reason == "Killing modules that did not stop within 30 seconds."
+    assert manager.force_shutdown_requested is False
+    with patch("managers.process_manager.web_interface_shutdown_mixin.WebInterface.is_verified_server_running", return_value=True):
+        manager._handle_web_interface_after_analysis(normal_completion)
+    manager._ask_user_to_stop_web_interface.assert_called_once_with()
+    manager._wait_until_web_interface_should_stop.assert_called_once_with(55213)
+
+
 def test_wait_defers_web_stopped_message_while_server_is_running() -> None:
     """Do not report the launcher exit as an HTTP server shutdown."""
     process_manager = ModuleFactory().create_process_manager_obj()

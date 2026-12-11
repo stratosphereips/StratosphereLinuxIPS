@@ -26,8 +26,10 @@ SECONDS_BETWEEN_STEPS = 0.25
 SECONDS_BETWEEN_STEPS_WHEN_IDLE = 2
 SECONDS_BETWEEN_DB_CLEANUPS = 60
 # we wait this long for a page before asking for it again
-SECONDS_TO_WAIT_FOR_A_PAGE = 10
-MAX_REQUESTS_OF_THE_SAME_PAGE = 2
+SECONDS_TO_WAIT_FOR_A_PAGE = 2
+MAX_RETRIES_OF_THE_SAME_PAGE = 10
+# the first request plus its retries
+MAX_REQUESTS_OF_THE_SAME_PAGE = MAX_RETRIES_OF_THE_SAME_PAGE + 1
 # pause after each received page
 SECONDS_BETWEEN_PAGES_OF_A_PEER = 0.35
 # what sending 1 request costs from the bytes allowance
@@ -521,9 +523,15 @@ class CatchupExchanger:
         """
         max_transfer_bytes = self.settings.initial_transfer_mib * BYTES_PER_MIB
         if self._is_peer_stuck_on_same_page(transfer, page, cursor):
-            transfer["state"] = "partial"
+            transfer.update(
+                state="partial",
+                pause_reason="The peer returned a page that did not advance.",
+            )
         elif transfer["bytes"] >= max_transfer_bytes:
-            transfer["state"] = "partial"
+            transfer.update(
+                state="partial",
+                pause_reason="The transfer reached its download budget.",
+            )
         elif page.get("more"):
             transfer.update(after=cursor, upto=highest_seq)
         elif transfer["lane"] == "fresh":
@@ -534,6 +542,10 @@ class CatchupExchanger:
                 history_cursor=highest_seq,
                 after=0,
             )
+            if transfer.get("missing"):
+                transfer["pause_reason"] = (
+                    "Some requested history was unavailable on the peer."
+                )
 
     @staticmethod
     def _is_peer_stuck_on_same_page(
@@ -639,7 +651,15 @@ class CatchupExchanger:
                 if self._is_waiting_for_page(transfer):
                     continue
                 if self._did_peer_stop_answering(transfer):
-                    transfer.update(state="partial", waiting=False)
+                    transfer.update(
+                        state="partial",
+                        waiting=False,
+                        pause_reason=(
+                            "No reply after the initial request and "
+                            f"{MAX_RETRIES_OF_THE_SAME_PAGE} retries, "
+                            f"{SECONDS_TO_WAIT_FOR_A_PAGE} seconds apart."
+                        ),
+                    )
                     self.incidents_keeper.store_transfer_state(
                         network, peer, transfer
                     )
@@ -675,7 +695,8 @@ class CatchupExchanger:
     def _is_waiting_for_page(transfer: dict[str, Any]) -> bool:
         """
         True while we pause between 2 pages, or when the request was sent
-        less than 10s ago and the page may still arrive.
+        less than SECONDS_TO_WAIT_FOR_A_PAGE ago and the page may still
+        arrive.
         """
         if time.time() < transfer.get("not_before", 0):
             return True
@@ -687,7 +708,8 @@ class CatchupExchanger:
 
     @staticmethod
     def _did_peer_stop_answering(transfer: dict[str, Any]) -> bool:
-        """True when we asked for the same page twice and got nothing."""
+        """True when we asked for the same page and all its retries got
+        no answer."""
         return bool(
             transfer.get("waiting")
             and transfer.get("retries", 0) >= MAX_REQUESTS_OF_THE_SAME_PAGE
@@ -728,6 +750,9 @@ class CatchupExchanger:
             "started": time.time(),
             "since": time.time()
             - self.settings.history_days * SECONDS_PER_DAY,
+            # shown in the web interface next to the retry progress
+            "retry_limit": MAX_RETRIES_OF_THE_SAME_PAGE,
+            "retry_interval_seconds": SECONDS_TO_WAIT_FOR_A_PAGE,
         }
 
     def _send_request_for_next_page(

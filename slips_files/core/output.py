@@ -37,53 +37,9 @@ class Output(IObserver):
     """
 
     name = "output"
-    _SHARED_STATE = (
-        "slips_logfile_lock",
-        "errors_logfile_lock",
-        "cli_lock",
-        "_cli_has_dangling_line",
-        # defined below, see begin_startup_announcements()
-        "_startup_queue",
-        "_startup_in_progress",
-        "_startup_queue_lock",
-        "_startup_deadline",
-        "_startup_queued",
-    )
-    # While slips' processes/modules are still announcing their startup
-    # (see begin_startup_announcements()), every OTHER printed message
-    # is held here instead of going straight to the cli/logfiles, so it
-    # can't land in the middle of the startup progress report and break
-    # up its lines. Nothing is delayed except the printing itself - the
-    # code that queued the message keeps running normally. Queued
-    # messages are flushed, in the order they arrived, as soon as the
-    # last process/module announces itself.
-    _startup_queue = multiprocessing.Queue()
-    _startup_in_progress = multiprocessing.Value("b", False)
-    _startup_queue_lock = multiprocessing.Lock()
-    # monotonic-clock deadline after which queued messages are
-    # force-flushed even if the expected total was never reached - a
-    # safety net for the case where a module dies/errors out before
-    # announcing itself, which would otherwise stall all cli/logfile
-    # output for the rest of the run
-    _startup_deadline = multiprocessing.Value("d", 0.0)
-    # Each run explicitly shares its logger locks and startup queue with children.
     STARTUP_QUEUE_TIMEOUT_SECS = 120
     # max time a flush may take to read every queued message
     STARTUP_FLUSH_TIMEOUT_SECS = 10
-
-    def __getstate__(self) -> dict:
-        """
-        Carry the shared locks to a spawned child.
-        Class attributes are not pickled, so without this, the child would
-        create its own locks and theyd be useless :D
-        """
-        state = self.__dict__.copy()
-        for name in self._SHARED_STATE:
-            state[name] = getattr(self, name)
-        return state
-
-    def __setstate__(self, state: dict) -> None:
-        self.__dict__.update(state)
 
     def __init__(
         self,
@@ -97,17 +53,11 @@ class Output(IObserver):
         slips_args=None,
     ):
         super().__init__()
-        # Instance attributes travel with the logger under spawn/forkserver.
-        # Class attributes alone would be recreated independently in children.
-
-        # Output is instantiated once in the main process and handed to every
-        # child process. These multiprocessing locks are sent along with it
-        # (see __getstate__) so they actually serialize writes to the shared
-        # stdout/logfiles across processes. threading.Lock() would not do
-        # that, since each process gets its own independent copy of it,
-        # letting concurrent prints from different processes interleave
-        # and corrupt each other's output (e.g. a partial in-place \r update
-        # from one process landing in the middle of another process' line).
+        # the locks and the queue are created here and not as class
+        # attributes, so they are pickled with the logger and the children
+        # use the same ones as the parent. class attributes are created
+        # again in every child that imports this file, and their
+        # semaphores leak.
         self.slips_logfile_lock = multiprocessing.Lock()
         self.errors_logfile_lock = multiprocessing.Lock()
         self.cli_lock = multiprocessing.Lock()
@@ -117,6 +67,10 @@ class Output(IObserver):
         # printing a normal line first closes it out with a newline instead
         # of overwriting/merging with it.
         self._cli_has_dangling_line = multiprocessing.Value("b", False)
+        # while the modules announce their startup, every other message
+        # waits here so it doesn't break the startup lines. the queue is
+        # printed when the last module announced itself, or after
+        # STARTUP_QUEUE_TIMEOUT_SECS.
         self._startup_queue = multiprocessing.Queue()
         self._startup_in_progress = multiprocessing.Value("b", False)
         self._startup_queue_lock = multiprocessing.Lock()

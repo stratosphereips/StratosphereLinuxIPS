@@ -8,6 +8,9 @@ from typing import Any, Awaitable, Callable
 
 import redis
 
+from slips_files.common.network_context import (
+    was_reverse_dns_looked_up_recently,
+)
 from slips_files.core.database.database_manager import DBManager
 
 # rowid of a stored flow, and the flow itself
@@ -272,9 +275,10 @@ class HostInfo:
         if ip_info.get("reverse_dns"):
             return
         previous_lookup = ip_info.get("reverse_dns_lookup")
-        if (
-            isinstance(previous_lookup, dict)
-            and previous_lookup.get("retry_after", 0) > time.time()
+        if was_reverse_dns_looked_up_recently(
+            previous_lookup,
+            address.is_global,
+            lambda: self.db.get_private_ip_reverse_dns_scope(ip),
         ):
             return
         self.db.set_new_ip(ip)

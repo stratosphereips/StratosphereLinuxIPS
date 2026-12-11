@@ -11,6 +11,7 @@
   - [Choose the web port](#choose-the-web-port)
   - [Login](#login)
   - [Stopping Slips and the web page](#stopping-slips-and-the-web-page)
+  - [Keeping an SSH tunnel to the web page open](#keeping-an-ssh-tunnel-to-the-web-page-open)
   - [Several runs at the same time](#several-runs-at-the-same-time)
 - [Reopen a saved run](#reopen-a-saved-run)
 - [Header and shared controls](#header-and-shared-controls)
@@ -134,6 +135,33 @@ keep the rules because silently dropping enforcement would be unsafe.
 
 A second Ctrl-C, SIGTERM, SIGHUP, SIGQUIT, daemon stop, core-module failure, and update shutdowns stop the web server with Slips without prompting. SIGKILL and SIGSTOP cannot be caught by any process, so no application can perform cleanup for those signals. In a non-interactive session where Slips cannot read a console answer, the web interface is stopped instead of leaving the command blocked indefinitely.
 
+### Keeping an SSH tunnel to the web page open
+
+- When Slips runs on another computer, for example in a classroom Docker, the browser reaches the page through an SSH tunnel.
+- Closing the tunnel, losing Wi-Fi or suspending your computer cuts the page, but Slips keeps running. Open the tunnel again, there is no need to restart the analysis.
+- Example for a Docker reached through the `bsyclass` SSH alias on port 9101, with the web page on port 55213:
+
+```sh
+ssh -NT -p 9101 \
+  -o ExitOnForwardFailure=yes \
+  -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+  -L 127.0.0.1:15513:127.0.0.1:55213 bsyclass
+```
+
+- Keep it running and open **http://127.0.0.1:15513/**. Only the web port is forwarded. Redis doesn't need a tunnel.
+- `ServerAlive*` keeps an idle tunnel open and notices a broken one in about 90 seconds. After your computer is back online, run the command again.
+- `ExitOnForwardFailure` makes SSH exit when the local port is already used, instead of staying connected without a tunnel.
+- To find out if the problem is the tunnel or the server, run:
+
+```sh
+# inside the Docker
+curl --max-time 5 -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:55213/login
+# on the computer of the browser
+curl --max-time 5 -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:15513/login
+```
+
+- `200` means the login page works. If only the Docker answers, the tunnel is the problem.
+
 ### Several runs at the same time
 
 - Several Slips runs can each have their own web page at the same time.
@@ -214,6 +242,12 @@ The header is the same on every tab.
 - A public IP that has no DNS name can show the organization that owns it.
   - Hover the name to see where it comes from: **ASN organization** (the cached ASN data), or **Organization IP range** (the organization IP ranges saved on this computer).
   - No request is sent to the internet for this, and it does not change any whitelist rule.
+- Reverse DNS names of private IPs:
+  - The same private IP can be a different device on every network, so Slips ties its reverse DNS name to the network, the DNS servers of that network and the MAC of the device.
+  - The lookup asks the DNS server of that network directly. The resolver cache of the system is not used, because it may have the answer of another network.
+  - Older private reverse DNS names saved without a network and a MAC stay in the history, but are not shown as the current name. Slips looks them up again in the background.
+  - Names from DHCP, mDNS and the ones you saved are not affected.
+  - Public IPs keep using the shared reverse DNS cache.
 
 ### Network filter
 
@@ -901,7 +935,8 @@ Filters:
 
 What the graph can't show:
 
-- It reads the newest 1,000 messages and up to 200 saved reports of this run. It is not a complete history.
+- It reads the newest 1,000 reports and up to 200 saved reports of this run. It is not a complete history.
+- Reports are kept in their own list, apart from the connection updates, so frequent pings with peers can't push reports out of the graph. Both lists keep 1,000 entries, and the report list expires 7 days after the last report.
 - It only shows what this Slips recorded. A received message means it arrived here. A sent message shows who it was meant for.
 - A broadcast is drawn once, to **All peers**.
 - Reports between two other peers are only visible if this Slips recorded them.
@@ -956,6 +991,13 @@ The **Reports and message activity** table:
 - Select a row to see its content next to the table, with **Copy JSON**.
 - When only the saved report is left and the original message is gone, the details show the saved fields and say that the message is missing.
 - The message counters start when the P2P module starts. The number of received reports, in total and for each peer, counts only this run.
+- The summary cards count the messages of the current time window. The history views use the selected range.
+
+Reports from peers in other tabs:
+
+- Evidence that a peer reported has a **From P2P** tag in **Evidence**.
+- An alert with such evidence shows **Includes P2P**.
+- A connection or a ping with a peer is not evidence, so it adds no tag. No tags doesn't mean that the connection to the peer is broken.
 
 **Network catch-up** has three tables:
 
@@ -1309,7 +1351,7 @@ The page of one host:
 - Each column scrolls on its own, so the header stays visible.
 - A host with alerts opens on Alerts. Without alerts it opens on Evidence, and without evidence on Flows. After you choose a tab yourself, the page keeps using it.
 - The page uses the time range of the list, also a custom one. The summary cards, the peak score, the highest threat, the score chart and the tables all use that range and the network filter. Choose **Full run** to see older evidence.
-- The top of the page shows the current score next to the peak score of the chosen range.
+- The first two summary cards show the current score and the peak score of the chosen range, with the alert threshold.
 - For a device, the top of the page lists all its IPv4 and IPv6 addresses.
 - **Whitelist** opens the rule editor next to the host.
 - Click an IP in the evidence or flows of a host to open that address, with a **Back** button. Back brings the earlier host back with its selected evidence, filters, time range, page and scroll position. The page remembers up to twelve hosts this way.

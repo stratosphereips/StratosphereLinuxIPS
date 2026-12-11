@@ -532,8 +532,7 @@ Limits of trust:
 
 #### Fixed limits
 
-These values are technical, so they can't be changed in the config file. They
-are set in `modules/p2p_trust/catchup_settings.py`.
+These values are set in `modules/p2p_trust/catchup_settings.py`.
 
 | Limit | Value | What it does and why |
 | --- | --- | --- |
@@ -548,6 +547,7 @@ are set in `modules/p2p_trust/catchup_settings.py`.
 | Stored incidents | 10000 records | For all networks together. One author can use only a part of it. When the limit is reached, Slips refuses new records. |
 | Journal size | 64 MiB | When the journal reaches this size, Slips refuses new incidents. New revisions of stored incidents, and the removal of expired ones, still work. |
 | Reconnect wait | 60 seconds | A connection that keeps dropping does not cause full downloads again and again. |
+| Page retries | 10, 2 seconds apart | A page without an answer is asked again. After the last retry (about 22 seconds) the transfer pauses. A valid answer resets the retries for the next page. Retries never raise the download limits. |
 
 ### Catch-up in the web interface
 

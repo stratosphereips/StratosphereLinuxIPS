@@ -9654,6 +9654,11 @@ class RunDataReader:
         )
         for host in hosts:
             saved_identity = saved_identities.get(host["ip"], {})
+            if self._is_unsaved_private_reverse_dns_name(
+                host["ip"], host, saved_identity
+            ):
+                host["hostname"] = ""
+                host["hostname_source"] = ""
             live_fields = live_identity.get(host["ip"], {}).get("fields") or {}
             must_match_selected_network = (
                 bool(network_ids) and host.get("scope") == "local"
@@ -9676,6 +9681,31 @@ class RunDataReader:
             if saved_identity.get("mac"):
                 host["mac"] = saved_identity["mac"]
             host["mac_address_type"] = classify_mac(host.get("mac"))
+
+    @staticmethod
+    def _is_unsaved_private_reverse_dns_name(
+        ip: str, host_record: Dict[str, Any], saved_identity: Dict[str, Any]
+    ) -> bool:
+        """
+        The same private IP can be a different device on every network, so
+        a reverse DNS name of a private IP is only shown when the hosts db
+        saved it for this network and device.
+
+        Parameters:
+            ip: the IP of the host.
+            host_record: the host from redis or the web history db, with
+                its hostname_source.
+            saved_identity: what the hosts db returned for the IP.
+
+        Returns:
+            True if the name of this private IP came from reverse DNS and
+            the hosts db has no saved name for it.
+        """
+        return (
+            not ipaddress.ip_address(ip).is_global
+            and host_record.get("hostname_source") == "rDNS"
+            and not saved_identity.get("name")
+        )
 
     @staticmethod
     def _is_ip_of_another_device(
@@ -10163,6 +10193,10 @@ class RunDataReader:
             {"name": ..., "source": ...}. name is empty if nothing is
             known.
         """
+        if self._is_unsaved_private_reverse_dns_name(
+            ip, snapshot, saved_identity
+        ):
+            snapshot = {**snapshot, "hostname": ""}
         device_changed = self._is_ip_of_another_device(
             saved_identity, snapshot.get("mac")
         )
@@ -10251,6 +10285,10 @@ class RunDataReader:
             if there is none or the cache db cannot be read.
         """
         if getattr(self, "cache", None) is None:
+            return ""
+        # private IPs get their rDNS name from the hosts db, scoped to
+        # their network
+        if not ipaddress.ip_address(ip).is_global:
             return ""
         try:
             reverse_dns = self.cache.hget("IPsInfo:reverse_dns", ip)
@@ -11592,6 +11630,8 @@ class RunDataReader:
                     ip_index * len(ip_info_fields) + field_index
                 ]
                 ip_info[ip_info_field] = self._loads(cache_reply, cache_reply)
+            if not ipaddress.ip_address(ip).is_global:
+                ip_info["reverse_dns"] = ""
             identities[ip] = self._build_host_identity(
                 profile_fields, dns_resolution, ip_info
             )
@@ -11888,7 +11928,7 @@ class RunDataReader:
             latest = self._get_latest_host_event_time(connection)
             full_total = int(
                 connection.execute(
-                    "SELECT COUNT(*) AS count FROM host_snapshots"
+                    "SELECT COUNT(*) AS count FROM host_snapshots WHERE ip != ''"
                 ).fetchone()["count"]
             )
             evidence_columns = {
@@ -12008,7 +12048,7 @@ class RunDataReader:
                 },
                 "last_seen",
             )
-            clauses = ["1 = 1"]
+            clauses = ["hs.ip != ''"]
             params: List[Any] = []
             if start is not None:
                 # look for the last seen time only of the hosts that were
@@ -13553,6 +13593,8 @@ class RunDataReader:
                     result[field] = self._loads(value, value)
         except (AttributeError, redis.RedisError):
             pass
+        if not ipaddress.ip_address(ip).is_global:
+            result.pop("reverse_dns", None)
         return result
 
     def _ip_context_for_ip(
@@ -17421,11 +17463,11 @@ class RunDataReader:
         analysis = self.redis.hgetall("analysis")
         run_start = self._event_timestamp(analysis.get("analysis_start"))
         run_end = self._event_timestamp(analysis.get("analysis_end"))
-        messages = []
-        for message_json in self.redis.lrange("p2p_message_history", 0, 999):
-            message = self._loads(message_json, {})
-            if self._is_p2p_message_of_run(message, run_start, run_end):
-                messages.append(message)
+        messages = [
+            message
+            for message in self._read_p2p_report_history()
+            if self._is_p2p_message_of_run(message, run_start, run_end)
+        ]
         peers = self._get_p2p_peers_from_redis()
         reports: List[Dict[str, Any]] = []
         trust_db_path = self._get_report_validation_db_path().with_name(
@@ -17462,6 +17504,33 @@ class RunDataReader:
             "message_limit": 1000,
             "report_limit": 200,
         }
+
+    def _read_p2p_report_history(self) -> List[Dict[str, Any]]:
+        """
+        Reads the reports, blames and catch-up messages of the p2p history.
+        The connection heartbeats can fill all the 1000 entries of
+        "p2p_message_history", so reports are also kept in their own
+        "p2p_report_history" list, and both lists are read here.
+
+        Returns:
+            at most 1000 distinct reports, newest first.
+        """
+        report_jsons = self.redis.lrange("p2p_report_history", 0, 999)
+        message_jsons = self.redis.lrange("p2p_message_history", 0, 999)
+        reports = []
+        for report_json in dict.fromkeys([*report_jsons, *message_jsons]):
+            report = self._loads(report_json, {})
+            if isinstance(report, dict) and report.get("message_type") in {
+                "report",
+                "blame",
+                "catchup",
+            }:
+                reports.append(report)
+        reports.sort(
+            key=lambda report: self._event_timestamp(report.get("timestamp")),
+            reverse=True,
+        )
+        return reports[:1000]
 
     def _is_p2p_message_of_run(
         self, message: Any, run_start: float, run_end: float
@@ -18161,6 +18230,16 @@ class RunDataReader:
             "trust_range": trust_range,
             "reports": current_reports[:200],
             "catch_up": catchup,
+            "report_activity": self._filter_p2p_records_by_selected_networks(
+                [
+                    report
+                    for report in self._read_p2p_report_history()
+                    if not run_start
+                    or self._event_timestamp(report.get("timestamp"))
+                    >= run_start
+                ]
+            ),
+            "counter_scope": "current_timewindow",
             "activity": [
                 message
                 for message in activity

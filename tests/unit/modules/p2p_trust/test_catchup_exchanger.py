@@ -255,3 +255,168 @@ def test_page_item_whose_record_is_not_a_dict_is_skipped(
     )
 
     assert (accepted, skipped) == (1, 1)
+
+
+def _freeze_exchanger_clocks(
+    monkeypatch: pytest.MonkeyPatch, seconds_passed: list[float]
+) -> None:
+    """Makes the exchanger see seconds_passed[0] seconds since the test began,
+    so we can move time forward without sleeping."""
+    start = time.time()
+    monkeypatch.setattr(
+        "modules.p2p_trust.catchup_exchanger.time.time",
+        lambda: start + seconds_passed[0],
+    )
+    monkeypatch.setattr(
+        "modules.p2p_trust.catchup_exchanger.time.monotonic",
+        lambda: seconds_passed[0],
+    )
+
+
+def test_unanswered_page_is_asked_again_ten_times_two_seconds_apart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A peer that never answers gets the same request 11 times in total,
+    then the transfer pauses and we stop asking."""
+    _factory = ModuleFactory()
+    seconds_passed = [0.0]
+    _freeze_exchanger_clocks(monkeypatch, seconds_passed)
+    keeper = create_incidents_keeper(tmp_path)
+    send_to_peer = Mock()
+    exchanger = CatchupExchanger(
+        keeper, lambda: NETWORK_ID, lambda: "me", send_to_peer
+    )
+    exchanger.update_peer_connection("other", True, True)
+    exchanger.run_one_transfer_step()
+    assert send_to_peer.call_count == 1
+
+    for retry_number in range(1, 11):
+        seconds_passed[0] = retry_number * 2 - 0.25
+        exchanger.run_one_transfer_step()
+        assert send_to_peer.call_count == retry_number
+        seconds_passed[0] = retry_number * 2
+        exchanger.run_one_transfer_step()
+        assert send_to_peer.call_count == retry_number + 1
+        transfer = keeper.get_transfer_state(NETWORK_ID, "other")
+        assert transfer["state"] == "receiving"
+
+    sent_requests = [call.args[1] for call in send_to_peer.call_args_list]
+    assert sent_requests == [sent_requests[0]] * 11
+
+    seconds_passed[0] = 22
+    exchanger.run_one_transfer_step()
+    paused_transfer = keeper.get_transfer_state(NETWORK_ID, "other")
+    assert paused_transfer["state"] == "partial"
+    assert not paused_transfer["waiting"]
+    assert "10 retries, 2 seconds apart" in paused_transfer["pause_reason"]
+
+    seconds_passed[0] = 100
+    exchanger.run_one_transfer_step()
+    assert send_to_peer.call_count == 11
+
+
+@pytest.mark.parametrize("unanswered_requests", [1, 10])
+def test_late_answer_continues_the_transfer_and_resets_the_retries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    unanswered_requests: int,
+) -> None:
+    """A page that arrives after some retries is imported once, and the next
+    page starts with a fresh retry count."""
+    _factory = ModuleFactory()
+    seconds_passed = [0.0]
+    _freeze_exchanger_clocks(monkeypatch, seconds_passed)
+    keeper = create_incidents_keeper(tmp_path)
+    send_to_peer, on_incident_imported = Mock(), Mock()
+    exchanger = CatchupExchanger(
+        keeper,
+        lambda: NETWORK_ID,
+        lambda: "me",
+        send_to_peer,
+        on_incident_imported,
+    )
+    exchanger.update_peer_connection("other", True, True)
+    exchanger.run_one_transfer_step()
+    for retry_number in range(1, unanswered_requests + 1):
+        seconds_passed[0] = retry_number * 2
+        exchanger.run_one_transfer_step()
+
+    our_request = send_to_peer.call_args.args[1]
+    page = {
+        **our_request,
+        "message_type": "catchup_page",
+        "verified": True,
+        "items": [
+            {
+                "record": build_incident(),
+                "seal": "signed",
+                "verified_author": "origin",
+            }
+        ],
+        "cursor": 1,
+        "upto": 1,
+        "more": False,
+        "generation": "source",
+    }
+    exchanger.handle_catchup_message("other", page)
+    exchanger.handle_catchup_message("other", page)
+    on_incident_imported.assert_called_once()
+    assert keeper.get_transfer_state(NETWORK_ID, "other")["retries"] == 0
+
+    seconds_passed[0] += 0.5
+    exchanger.run_one_transfer_step()
+    history_request = send_to_peer.call_args.args[1]
+    assert history_request["lane"] == "history"
+    assert keeper.get_transfer_state(NETWORK_ID, "other")["retries"] == 1
+
+    exchanger.handle_catchup_message(
+        "other",
+        {
+            **page,
+            **history_request,
+            "message_type": "catchup_page",
+            "items": [],
+        },
+    )
+    assert keeper.get_transfer_state(NETWORK_ID, "other")["state"] == (
+        "complete"
+    )
+    stored_incidents = CatchupIncidentsKeeper.read_incidents_for_web(
+        keeper.path, NETWORK_ID
+    )
+    assert stored_incidents["total"] == 1
+
+
+def test_transfer_pauses_when_it_reaches_the_download_limit(
+    tmp_path: Path,
+) -> None:
+    """Retries never let a transfer download more than
+    initial_transfer_mib."""
+    _factory = ModuleFactory()
+    keeper = create_incidents_keeper(tmp_path)
+    send_to_peer = Mock()
+    exchanger = CatchupExchanger(
+        keeper, lambda: NETWORK_ID, lambda: "me", send_to_peer
+    )
+    exchanger.update_peer_connection("other", True, True)
+    exchanger.run_one_transfer_step()
+    transfer = keeper.get_transfer_state(NETWORK_ID, "other")
+    transfer["bytes"] = 2 * 1048576 - 1
+    keeper.store_transfer_state(NETWORK_ID, "other", transfer)
+
+    exchanger.handle_catchup_message(
+        "other",
+        {
+            **send_to_peer.call_args.args[1],
+            "message_type": "catchup_page",
+            "verified": True,
+            "items": [],
+            "cursor": 1,
+            "upto": 1,
+            "more": True,
+            "generation": "source",
+        },
+    )
+    paused_transfer = keeper.get_transfer_state(NETWORK_ID, "other")
+    assert paused_transfer["state"] == "partial"
+    assert "download budget" in paused_transfer["pause_reason"]

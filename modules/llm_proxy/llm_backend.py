@@ -79,7 +79,20 @@ class LLMBackend:
                     connect=self.config.timeout,
                     read=self.config.timeout,
                 ),
+                # a local llama.cpp server that is down won't come up on
+                # a retry, so we report it right away
+                retries=False if self.config.provider == "llama_cpp" else None,
             )
+        except urllib3.exceptions.NewConnectionError as exc:
+            raise LLMRequestError(
+                f"Cannot connect to {self.config.alias} at "
+                f"{self.config.base_url}. Check that the model server is running."
+            ) from exc
+        except urllib3.exceptions.TimeoutError as exc:
+            raise LLMRequestError(
+                f"{self.config.alias} did not respond within "
+                f"{self.config.timeout} seconds. The model server may be busy."
+            ) from exc
         except urllib3.exceptions.HTTPError as exc:
             raise LLMRequestError(
                 f"{self.config.alias} request failed: {exc}"

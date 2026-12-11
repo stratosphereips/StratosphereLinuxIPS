@@ -3142,6 +3142,23 @@ function summarizeAlertEvidenceTypes(record) {
   return types.length > 3 ? `${leading} · +${types.length - 3} more types` : leading;
 }
 
+/** Builds the "Includes P2P" badge of an alert that has evidence reported by other peers.
+ * Connections and pings with peers are not evidence, so they don't add the badge.
+ * @param {object} alertRecord Alert summary or detail with its evidence.
+ * @returns {HTMLElement|null} The badge, or null when no peer evidence is linked.
+ */
+function createAlertPeerBadge(alertRecord) {
+  const peerEvidenceTypes = new Set(["P2P_REPORT", "MALICIOUS_IP_FROM_P2P_NETWORK"]);
+  const linkedEvidenceTypes = countAlertEvidenceTypes(alertRecord);
+  const hasPeerEvidence = linkedEvidenceTypes.some(({type}) => peerEvidenceTypes.has(type))
+    || (alertRecord.evidence || []).some(isPeerReport)
+    || String(alertRecord.modules || "").split(",").includes("p2p_trust");
+  if (!hasPeerEvidence) return null;
+  const badge = text("small", "Includes P2P", "info-pill p2p-origin");
+  badge.title = "This alert includes evidence reported by another Slips.";
+  return badge;
+}
+
 /** Draw the first pane of the Alerts tab: the hosts with alerts, or the alerts themselves when they are not grouped. */
 function renderAlertHostList() {
   const container = byId("alerts-host-list");
@@ -3180,6 +3197,8 @@ function renderAlertHostList() {
       const score = text("span", numeric(record.alert_score).toFixed(2), `alerts-row-score threat-${record.threat_level}`);
       score.title = `Score: ${numeric(record.alert_score).toFixed(2)}`;
       top.append(buildDeviceIdentityNode(record, "ip_alerted"), score);
+      const peerBadge = createAlertPeerBadge(record);
+      if (peerBadge) top.append(peerBadge);
       const summary = summarizeAlertEvidenceTypes(record);
       row.title = summary;
       row.append(top,
@@ -3322,6 +3341,8 @@ function renderAlertTimeline() {
     top.className = "alerts-alert-row-top";
     top.append(text("span", buildTimeElement(record.alert_time, formatTime)),
       text("span", numeric(record.alert_score).toFixed(2), `threat-${record.threat_level}`));
+    const peerBadge = createAlertPeerBadge(record);
+    if (peerBadge) top.append(peerBadge);
     const title = summarizeAlertEvidenceTypes(record);
     row.title = title;
     row.append(top, text("span", title, "alerts-alert-row-title"),
@@ -3367,6 +3388,8 @@ function renderAlertDetailPane(record) {
   const context = document.createElement("div");
   context.append(threat(record.threat_level),
     text("small", ["alert · ", buildTimeElement(record.alert_time), ` · ${record.label || "unclassified"}`]));
+  const peerBadge = createAlertPeerBadge(record);
+  if (peerBadge) context.append(peerBadge);
   const actions = document.createElement("div");
   actions.className = "alerts-detail-actions";
   const back = text("button", "← Back to alerts", "secondary");
@@ -6235,7 +6258,11 @@ function renderP2PMetricChart(history, peers, metric, timeBounds) {
 
 /** Build the rows of the P2P messages table: the saved messages, plus the reports that are only in the trust db. */
 function buildP2PMessageRows(payload) {
-  const activity = (payload.activity || []).filter((record) => record && typeof record === "object")
+  // the same report can be in both lists
+  const distinctMessages = new Map([...(payload.activity || []), ...(payload.report_activity || [])]
+    .filter((record) => record && typeof record === "object")
+    .map((record) => [buildP2PMessageKey(record), record]));
+  const activity = [...distinctMessages.values()]
     .map((record) => {
       const content = record.message && typeof record.message === "object" ? record.message : null;
       const evaluation = content?.evaluation && typeof content.evaluation === "object"
@@ -6568,6 +6595,7 @@ function renderP2PPeers() {
   ], (row) => {
     state.p2pSelectedPeer = state.p2pSelectedPeer?.peer_id === row.peer_id ? null : row;
     state.p2pVisibleMessages = 12;
+    byId("p2p-messages-section").open = true;
     renderP2PPeers();
     renderP2PMessages();
   });
@@ -6676,6 +6704,7 @@ function selectP2PGraphRoute(key) {
   state.p2pGraph.detailLimit = 20;
   renderP2PGraphSelection();
   renderP2PGraphDetail();
+  byId("p2p-graph-detail").hidden = false;
 }
 
 /** Get the key used to pick the color of an IP or peer in the graph.
@@ -6763,7 +6792,7 @@ function drawP2PGraph(groups) {
   const svg = byId("p2p-report-graph");
   const scroll = byId("p2p-graph-scroll");
   const savedScroll = [scroll.scrollLeft, scroll.scrollTop];
-  const height = Math.max(520, groups.length * 106 + 130);
+  const height = Math.max(200, groups.length * 106 + 80);
   svg.setAttribute("viewBox", `0 0 1200 ${height}`);
   svg.replaceChildren();
   const definitions = createP2PGraphSvgElement("defs");
@@ -6795,8 +6824,10 @@ function drawP2PGraph(groups) {
   const short = (value, limit) => value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
   groups.forEach((group, index) => {
     const y = 110 + index * 106;
-    const route = createP2PGraphSvgElement("g", { class: "p2p-graph-route", "data-route": group.key,
-      style: `--target-color:${color(group.target)};--sender-color:${color(group.sender.ip || group.sender.id)};--receiver-color:${color(group.receiver.ip || group.receiver.id)}` });
+    const route = createP2PGraphSvgElement("g", { class: "p2p-graph-route", "data-route": group.key });
+    route.style.setProperty("--target-color", color(group.target));
+    route.style.setProperty("--sender-color", color(group.sender.ip || group.sender.id));
+    route.style.setProperty("--receiver-color", color(group.receiver.ip || group.receiver.id));
     const fromY = positions.sender.get(group.sender.id).y, toY = positions.receiver.get(group.receiver.id).y;
     route.append(createP2PGraphSvgElement("path", { d: `M276,${fromY} C350,${fromY} 370,${y} 438,${y}`, "marker-end": "url(#p2p-graph-arrow)" }),
       createP2PGraphSvgElement("path", { d: `M790,${y} C850,${y} 850,${toY} 924,${toY}`, "marker-end": "url(#p2p-graph-arrow)" }));
@@ -6816,7 +6847,8 @@ function drawP2PGraph(groups) {
   ["sender", "receiver"].forEach((role) => positions[role].forEach((peer) => {
     const x = role === "sender" ? 16 : 924;
     const node = createP2PGraphSvgElement("g", { class: `p2p-graph-peer${peer.id === "@local" ? " graph-local" : ""}`,
-      "data-peer": peer.id, style: `--peer-color:${color(peer.ip || peer.id)}` });
+      "data-peer": peer.id });
+    node.style.setProperty("--peer-color", color(peer.ip || peer.id));
     node.append(createP2PGraphSvgElement("rect", { x, y: peer.y - 34, width: 260, height: 68, rx: 10 }),
       createP2PGraphSvgElement("title", {}, `${peer.label}\n${peer.detail}\n${peer.id === "@local" ? state.p2pGraph.payload.local_peer_id || "This instance" : peer.id}`),
       createP2PGraphSvgElement("text", { x: x + 14, y: peer.y - 6, class: "p2p-graph-peer-name" }, short(peer.label, 28)),
@@ -6872,6 +6904,7 @@ function renderP2PGraphDetail() {
   const graph = state.p2pGraph;
   const group = graph.groups.find((item) => item.key === graph.selected);
   const panel = byId("p2p-graph-detail");
+  panel.hidden = !group;
   if (!group) {
     if (graph.detailSignature !== "empty") panel.replaceChildren(text("p", "Select a report card or arrow to inspect its evidence and reported network activity.", "muted"));
     graph.detailSignature = "empty";
@@ -6945,7 +6978,7 @@ function renderP2PGraph() {
   graph.groups = visible;
   if (!visible.some((group) => group.key === graph.selected)) { graph.selected = null; graph.message = null; }
   const reports = all.reduce((count, group) => count + group.records.length, 0);
-  byId("p2p-graph-status").textContent = `${visible.length} of ${all.length} matching routes · ${reports} recorded reports · latest ${graph.payload.message_limit || 1000} messages and up to ${graph.payload.report_limit || 200} stored reports from this run`;
+  byId("p2p-graph-status").textContent = `${visible.length} of ${all.length} routes · ${reports} recorded reports · retained report history, separate from connection updates`;
   byId("p2p-graph-empty").hidden = visible.length > 0;
   byId("p2p-graph-scroll").hidden = !visible.length;
   const signature = JSON.stringify([visible.map((group) => [group.key, group.records, group.sender, group.receiver]), state.computerName, document.documentElement.dataset.theme]);
@@ -7116,6 +7149,10 @@ function renderP2PCatchup(payload = {}) {
       progress.append(text("strong", stateNames[item.state] || item.state || "Waiting", `p2p-transfer-state ${item.state || ""}`),
         text("small", item.lane === "fresh" ? "Recent activity" : item.lane === "history" ? "Incident history" : ""));
       if (item.coverage_start) progress.append(text("small", ["History since ", buildTimeElement(item.coverage_start)]));
+      if (item.state === "receiving" && item.waiting && item.retries > 1 && item.retry_limit) {
+        progress.append(text("small", `Retry ${item.retries - 1} of ${item.retry_limit} · ${item.retry_interval_seconds} seconds apart`));
+      }
+      if (item.state === "partial" && item.pause_reason) progress.append(text("small", item.pause_reason));
       return progress;
     },
     (item) => compact(item.received || 0),
@@ -7206,6 +7243,11 @@ async function loadP2P() {
     else status = "P2P is listening. No peers are connected.";
   }
   byId("p2p-status").textContent = status;
+  const receivedReports = numeric(counts.reports_received);
+  byId("p2p-report-status").textContent = receivedReports
+    ? `${compact(receivedReports)} detection reports received in the current scoring window. Peer evidence has a From P2P tag in Evidence, and alerts with peer evidence show Includes P2P.`
+    : "No detection reports received in the current scoring window. Connections and pings do not create P2P evidence or alert tags. Earlier reports stay in recent messages and the report graph.";
+  byId("p2p-message-summary").textContent = `${compact(counts.reports_sent)} reports sent · ${compact(receivedReports)} received`;
   byId("p2p-updated").replaceChildren(document.createTextNode("Updated "), buildTimeElement(Date.now(), formatShortTime));
   const reliability = (payload.peers || []).filter((peer) => peer.reliability !== null
     && peer.reliability !== undefined).map((peer) => Number(peer.reliability))
@@ -7214,9 +7256,9 @@ async function loadP2P() {
     ? (reliability.reduce((sum, value) => sum + value, 0) / reliability.length).toFixed(2) : "—";
   setSummaryCards([
     ["Connected peers", `${compact(counts.connected)} / ${compact(counts.known)}`],
-    ["Reports sent", compact(counts.reports_sent)],
-    ["Reports received", compact(counts.reports_received)],
-    ["Requests sent / received", `${compact(counts.requests_sent)} / ${compact(counts.requests_received)}`],
+    ["Reports sent · current window", compact(counts.reports_sent)],
+    ["Reports received · current window", compact(counts.reports_received)],
+    ["Requests sent / received · current window", `${compact(counts.requests_sent)} / ${compact(counts.requests_received)}`],
     ["Average reliability", average],
   ], "p2p-summary");
   const identity = byId("p2p-identity");
@@ -9449,6 +9491,8 @@ function renderHostCards(host) {
   const evidenceRangeLabel = byId("host-range").selectedOptions[0]?.textContent || "selected range";
   const evidenceScopeLabel = `${evidenceRangeLabel}${networkScoped ? " · current network" : ""}`;
   setSummaryCards([
+    ["Current score", slipsScore(host)],
+    ["Peak score", pastPeakSlipsScore(host)],
     [`Alerts · ${evidenceScopeLabel}`, exactAggregates ? compact(host.alert_count) : "—"],
     [`Evidence · ${evidenceScopeLabel}`, exactAggregates ? compact(host.evidence_count) : "—"],
     [networkScoped ? "Flows in / out · current network" : "Flows in / out", exactAggregates ? compact(host.load?.flows) : "—"],
@@ -9459,11 +9503,12 @@ function renderHostCards(host) {
       : `${compact(verifiedNetworks)} network${verifiedNetworks === 1 ? "" : "s"}`],
   ], "host-summary");
   const summaryCards = byId("host-summary").children;
-  summaryCards[2].append(text("small", `${compact(host.load?.inbound_flows)} in / ${compact(host.load?.outbound_flows)} out`));
-  summaryCards[3].append(text("small", `${formatBytes(host.load?.inbound_bytes)} in / ${formatBytes(host.load?.outbound_bytes)} out`));
-  const scorePill = byId("host-score-pill");
-  scorePill.replaceChildren(text("span", "Current "), slipsScore(host),
-    text("span", " · Peak "), pastPeakSlipsScore(host));
+  ["host-current-score", "host-peak-score"].forEach((id, index) => {
+    summaryCards[index].id = id;
+    summaryCards[index].classList.add("host-score-card");
+  });
+  summaryCards[4].append(text("small", `${compact(host.load?.inbound_flows)} in / ${compact(host.load?.outbound_flows)} out`));
+  summaryCards[5].append(text("small", `${formatBytes(host.load?.inbound_bytes)} in / ${formatBytes(host.load?.outbound_bytes)} out`));
   const identity = byId("host-identity");
   const editingCurrentHost = identity.dataset.profileIp === host.ip
     && identity.contains(document.activeElement)
