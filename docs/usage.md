@@ -56,6 +56,53 @@ All the input flows are converted to an internal format. So once read, Slips wor
 - The commands below work the same in [Docker](https://stratospherelinuxips.readthedocs.io/en/develop/installation.html#slips-in-docker) and [native installs](https://stratospherelinuxips.readthedocs.io/en/develop/installation.html#installing-slips-natively).
 
 
+## Lite profile
+
+Add `--profile lite` to use less CPU and memory. Without it, Slips uses your
+normal configuration.
+
+```bash
+# analyze a PCAP or PCAPNG file
+./slips.py --profile lite -m -f capture.pcap -o output/lite-pcap
+
+# capture live with local P2P (use your interface, e.g. eth0 or wlan0)
+./slips.py --profile lite -i en0 -o output/lite-live --keep-history
+```
+
+What runs:
+
+| Input | Detections |
+|---|---|
+| PCAP (`-f`) | network and ARP scans, SSH, DNS, HTTP and SMB rules, connection checks, YARA leak detection, periodic connections |
+| Live interface (`-i`) | network and ARP scans, flow rules including SSH and DNS, local P2P |
+
+On a live interface, lite also:
+
+- loads fewer Zeek scripts.
+- starts with one profiler and one evidence worker. The profiler adds workers
+  under load.
+- keeps ordinary flows for 1 hour and linked flows for 3 days, and aims to
+  keep the flow database under 128 MiB.
+
+Always turned off:
+
+- ML, LLM and immune modules, baseline learning and online enrichment.
+- the beaconing classifier and packet timing.
+- global P2P, firewall blocking, P2P history catch-up, trust rewards for
+  agreeing peers and asking peers about each flow.
+
+Changing the settings:
+
+- use `-c config/my-config.yaml` for your whitelist, permanent directory, P2P
+  port or discovery group.
+- lite overrides the module and resource settings of your file. Modules you
+  disable stay disabled.
+- your file is never modified.
+- add `-w` to start the web interface.
+- add `-D` to run as a daemon. `--restart` keeps the same arguments, to change
+  them, stop the daemon and start it again.
+- P2P needs the Pigeon binary at `p2p4slips/p2p4slips`.
+
 ## Reading the input
 
 The table below shows the different parameter Slips uses for different inputs.

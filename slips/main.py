@@ -40,6 +40,7 @@ from slips_files.common.style import (
     yellow,
 )
 from slips_files.common.input_type import InputType
+from slips_files.common.parsers.run_profiles import LITE
 from slips_files.core.database.database_manager import DBManager
 from slips_files.core.helpers.bloom_filters_manager import BFManager
 from slips_files.core.helpers.whitelist.whitelist_backup import WhitelistBackup
@@ -104,6 +105,7 @@ class Main:
                 self.input_information,
                 self.line_type,
             ) = self.checker.get_input_type()
+            self._check_lite_profile_file_type()
             self.checker.verify_flags_that_require_an_interface(
                 self.input_type
             )
@@ -116,6 +118,18 @@ class Main:
             # should be initialised after self.input_type is set
             self.host_ip_man = HostIPManager(self)
             self.ap_manager = APManager(self)
+
+    def _check_lite_profile_file_type(self):
+        """
+        Exits with an error if --profile lite is used with a file that isn't
+        a PCAP or PCAPNG. This needs the input type, so the argument parser
+        can't check it.
+        """
+        is_lite_with_a_file = self.args.profile == LITE and self.args.filepath
+        if is_lite_with_a_file and self.input_type != InputType.PCAP:
+            self.conf.get_parser().error(
+                "--profile lite requires a PCAP or PCAPNG file with -f"
+            )
 
     def check_zeek_or_bro(self):
         """

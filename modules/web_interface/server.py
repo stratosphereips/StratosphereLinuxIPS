@@ -18083,27 +18083,40 @@ class RunDataReader:
                 item["peer_id"],
             )
         )
-        p2p_log = self.output_dir / Modules.P2P_TRUST.value / "p2p.log"
+        worker_pid = self.redis.hget("PIDs", Modules.P2P_TRUST)
+        worker_running = False
+        if worker_pid:
+            try:
+                worker = psutil.Process(int(worker_pid))
+                worker_running = worker.status() not in {
+                    psutil.STATUS_ZOMBIE,
+                    psutil.STATUS_DEAD,
+                } and worker.ppid() == int(self.redis.hget("PIDs", "main"))
+            except (TypeError, ValueError, psutil.Error):
+                pass
+
         listener = ""
         local_peer_id = ""
-        multiaddress = str(self.redis.get("multiAddress") or "").strip()
-        matches = re.findall(
-            r"(/(?:ip4|ip6)/[^\s]+/p2p/([^\s/]+))", multiaddress
-        )
-        if matches:
-            listener, local_peer_id = matches[-1]
-        else:
-            try:
-                log_tail = p2p_log.read_text(
-                    encoding="utf-8", errors="replace"
-                )[-65536:]
-                matches = re.findall(
-                    r"(/(?:ip4|ip6)/[^\s]+/p2p/([^\s/]+))", log_tail
-                )
-                if matches:
-                    listener, local_peer_id = matches[-1]
-            except OSError:
-                pass
+        if worker_running:
+            multiaddress = str(self.redis.get("multiAddress") or "").strip()
+            matches = re.findall(
+                r"(/(?:ip4|ip6)/[^\s]+/p2p/([^\s/]+))", multiaddress
+            )
+            if matches:
+                listener, local_peer_id = matches[-1]
+            else:
+                p2p_log = self.output_dir / Modules.P2P_TRUST.value / "p2p.log"
+                try:
+                    with p2p_log.open("rb") as log:
+                        log.seek(max(0, p2p_log.stat().st_size - 65536))
+                        log_tail = log.read(65536).decode("utf-8", "replace")
+                    matches = re.findall(
+                        r"(/(?:ip4|ip6)/[^\s]+/p2p/([^\s/]+))", log_tail
+                    )
+                    if matches:
+                        listener, local_peer_id = matches[-1]
+                except OSError:
+                    pass
         current_reports = self._filter_p2p_records_by_selected_networks(
             [report for report in reports if report["this_run"]]
         )
@@ -18136,7 +18149,8 @@ class RunDataReader:
         ][:100]
         catchup["connected_peers"] = len(connected)
         return {
-            "enabled": bool(self.redis.hget("PIDs", Modules.P2P_TRUST)),
+            "enabled": bool(worker_pid),
+            "worker_running": worker_running,
             "listener": listener,
             "local_peer_id": local_peer_id,
             "peers": peers,

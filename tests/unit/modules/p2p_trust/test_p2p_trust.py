@@ -468,6 +468,47 @@ def test_start_pigeon_passes_runtime_arguments_to_go():
     assert mock_popen.call_args.kwargs["stderr"] == subprocess.STDOUT
 
 
+@pytest.mark.parametrize(
+    "has_source,build_ok,starts",
+    [(False, False, False), (True, False, False), (True, True, True)],
+)
+def test_start_pigeon_recovers_missing_binary(
+    tmp_path: Path, has_source: bool, build_ok: bool, starts: bool
+) -> None:
+    """Check that startup builds a missing executable when sources exist.
+
+    Parameters:
+        tmp_path: Directory for the test submodule files.
+        has_source: Whether the submodule has been checked out.
+        build_ok: Whether the build succeeds.
+        starts: Whether the worker can launch Pigeon.
+    """
+    _factory = ModuleFactory()
+    trust = create_trust()
+    trust.pigeon_binary_dir = tmp_path
+    trust.port = 6668
+    trust.host = "192.0.2.1"
+    trust.create_p2p_logfile = False
+    trust.p2p_trust_runtime_dir = tmp_path
+    trust._build_pigeon_binary = Mock(return_value=build_ok)
+    trust._get_pigeon_command = Mock(return_value=[trust.pigeon_binary])
+    if has_source:
+        (tmp_path / "go.mod").touch()
+
+    with (
+        patch("modules.p2p_trust.p2p_trust.shutil.which",
+              side_effect=[None, trust.pigeon_binary]),
+        patch("modules.p2p_trust.p2p_trust.subprocess.Popen") as launch,
+    ):
+        launch.return_value.poll.return_value = None
+        trust._start_pigeon()
+
+    assert trust._build_pigeon_binary.called is has_source
+    assert launch.called is starts
+    if not has_source:
+        assert "git submodule update --init p2p4slips" in trust.print.call_args.args[0]
+
+
 def test_bootstrap_peers_are_the_known_peers_of_the_current_subnet():
     """
     Peers we met before in this subnet are dialed directly, the ones of other

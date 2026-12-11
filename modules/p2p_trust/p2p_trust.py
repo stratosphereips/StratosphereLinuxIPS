@@ -1854,6 +1854,30 @@ class Trust(IModule):
                 self.go_director.catchup = None
         return True
 
+    def _build_missing_pigeon_binary(self) -> bool:
+        """
+        Builds pigeon when its binary doesn't exist. That's only possible if
+        the p2p4slips submodule was downloaded, if not, this tells the user
+        how to get it.
+
+        Returns:
+            True if the binary exists now.
+        """
+        if not (Path(self.pigeon_binary_dir) / "go.mod").is_file():
+            self.print(
+                "Pigeon is missing. From the Slips checkout, run "
+                "'git submodule update --init p2p4slips' and "
+                "'go -C p2p4slips build -buildvcs=false', then restart Slips.",
+                0,
+                1,
+            )
+            return False
+
+        if not self._build_pigeon_binary("because the executable is missing"):
+            return False
+
+        return bool(shutil.which(self.pigeon_binary))
+
     def _start_pigeon(self) -> None:
         """
         Start the p2p4slips process when local p2p is enabled.
@@ -1869,12 +1893,8 @@ class Trust(IModule):
             return
 
         if not shutil.which(self.pigeon_binary):
-            self.print(
-                f"Warning: P2p4slips binary not found in "
-                f'"{self.pigeon_binary}". '
-                f"Did you include it in PATH?. Exiting process."
-            )
-            return
+            if not self._build_missing_pigeon_binary():
+                return
 
         if not self._rebuild_pigeon_if_too_old():
             return
@@ -2359,8 +2379,7 @@ class Trust(IModule):
             return
 
         ret_code = self.pigeon.poll()
-        if ret_code not in (None, 0):
-            # The pigeon stopped with some error
+        if ret_code is not None:
             self.print(
                 f"Pigeon process suddenly terminated with "
                 f"return code {ret_code}. Stopping module."
