@@ -117,8 +117,3 @@ What the report tells you:
 
 See [docs/t_cell_module.md](../../docs/t_cell_module.md) for the full design,
 configuration, formulas, and DB schema.
-
-The live web **T Cell** tab shows current state counts, waiting stages, the
-latest 100 non-mature cells, and the latest 100 transitions. Open a cell or
-transition's details to see its saved regex match, scores, wait deadline, and
-triggering evidence ID when available.

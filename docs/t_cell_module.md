@@ -229,31 +229,21 @@ not create repeated `memory_stored` actions for the same cell.
 
 ## Live web view
 
-The **T Cell** tab explains the current state counts and the most recent state
-change. It shows how many stored observations were classified as `PAMP` or
-`DAMP`, plus how many cells are waiting for co-stimulation or later context.
-It also summarizes the reasons in the latest 100 state changes.
-Those observation counts reflect the records still retained in the T Cell
-store. The cell table lists up to 100 non-mature cells, prioritizing
-recognized, activated, effector, and memory states. The transition table lists
-the latest 100 state changes. Expand **Details** to inspect the matched regex,
-last scores, wait deadline, saved threshold values, and triggering evidence ID
-when the store has them. State counts describe cells now; transition rows are
-past changes and are not current-cell counts. An effector state records a
-containment request; whether traffic was blocked depends on the run's blocking
-and simulation settings.
+The **T Cell** tab of the web interface shows the cells of the current run.
+When reading it, keep in mind:
 
-The collapsed **How does a cell reach each state?** help describes the event
-that moved the cell into each state, with the relevant thresholds from this
-run. Hover over a state circle for a short explanation of that state. Transition
-details show the accepted regex and saved score components, thresholds, recent
-related PAMP counts, and novelty or pressure values when present in the store.
-An activated cell has passed only the co-stimulation gate; it has not yet
-requested containment.
+- the PAMP and DAMP counts only include the observations still kept in the T
+  Cell store
+- the cell and transition tables show at most 100 rows each
+- state counts describe the cells now, transition rows are past changes
+- an activated cell passed only the co-stimulation check, it didn't request
+  containment yet
+- an effector cell requested containment. whether traffic was blocked depends
+  on the blocking and simulation settings of the run
 
-Older stores may contain cells sent from mature to anergic by the former
-no-regex-match behavior. The T Cell store resets those cells to mature when it
-opens; historical transitions remain available for review.
+Stores written by older versions may have cells that became anergic because no
+regex matched them. They are moved back to mature when the store is opened, and
+their transitions history is kept.
 
 ## Antigen Extraction
 
