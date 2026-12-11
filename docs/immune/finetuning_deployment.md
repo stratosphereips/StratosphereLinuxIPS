@@ -206,9 +206,9 @@ cat output/test18/alerts/alerts_summary.log
 
 Each Slips alert gets one summary paragraph in `alerts/alerts_summary.log`, or a one-line error entry if the request failed. The operational logs `alert_summary/alert_summary.log` and `llm_proxy/llm_proxy.log` (`log_verbosity` 2 or 3) show which backend was used, the estimated prompt size, and when each request was sent and answered.
 
-> **Known issue:** with file input (`-f`), Slips currently stops `alert_summary` before all alerts are summarized, so most entries in `alerts_summary.log` end as `LLM summary unavailable` or are missing ([Slips #2239](https://github.com/stratosphereips/StratosphereLinuxIPS/issues/2239)). Live capture (`-i`) is the setting that works today. See [Known Limitations](#known-limitations).
+> **Slips version:** use the `develop` branch or a Slips release newer than 1.1.24. In Slips 1.1.24 and earlier, file input (`-f`) stops `alert_summary` before all alerts are summarized, so most entries in `alerts_summary.log` end as `LLM summary unavailable` or are missing ([Slips #2239](https://github.com/stratosphereips/StratosphereLinuxIPS/issues/2239), fixed in [#2240](https://github.com/stratosphereips/StratosphereLinuxIPS/pull/2240)). See [Known Limitations](#known-limitations).
 
-**Tested on a Raspberry Pi 5** (8 GB, NVMe, official Slips Docker image 1.1.24, `llama-server` with the Qwen3.5-0.8B risk model q4_k_m, configuration as in Step 3, and the one-function change to `alert_summary` described in [Known Limitations](#known-limitations)):
+**Tested on a Raspberry Pi 5** (8 GB, NVMe, official Slips Docker image 1.1.24, `llama-server` with the Qwen3.5-0.8B risk model q4_k_m, configuration as in Step 3, and a one-function change to `alert_summary` that was later replaced by the fix in [Slips #2240](https://github.com/stratosphereips/StratosphereLinuxIPS/pull/2240)):
 
 | Measure | Result |
 |---------|--------|
@@ -224,6 +224,8 @@ Example summary from this run:
 
 > The current alert indicates a suspicious connection to an unknown destination port (5888/TCP) from an internal IP (192.168.1.107), with multiple reconnection attempts to the same external IP (66.63.168.35), suggesting potential unauthorized access or data exfiltration. [...] The repeated reconnection attempts and connection to a non-standard port warrant further investigation into the legitimacy of the connection and potential security risks.
 
+Re-tested with Slips `develop` including the fix ([#2240](https://github.com/stratosphereips/StratosphereLinuxIPS/pull/2240)) and no other change: on the same capture Slips raised 25 alerts and summarized all 25 (36–65 s per summary, median 43 s), then exited on its own.
+
 The summaries are generated one at a time, so a burst of alerts is summarized with a delay of about one minute per alert.
 
 ---
@@ -238,7 +240,7 @@ The summaries are generated one at a time, so a burst of alerts is summarized wi
 
 ### Known Limitations
 - **Slips' prompt differs from the training prompt:** the `alert_summary` module builds its own prompts (grouped evidence, recursive reduction of large alerts, recent history), while the models were trained on the compact DAG format. The default `slips.yaml` uses the Qwen2.5-1.5B risk model for this module. Mitigation: training on the Slips request format is planned ([Slips-tools #36](https://github.com/stratosphereips/Slips-tools/issues/36)).
-- **Summaries lost when Slips analyzes a file:** with file input (`-f`), Slips stops `alert_summary` and `llm_proxy` when the input is processed, before `evidence_handler`, which keeps raising alerts from its backlog, and without waiting for replies already requested from the model. On the Pi, where a reply takes about a minute, no alert got a summary: in v1.1.24, 6 of 19 alerts were written as `LLM summary unavailable` and 13 never reached the module; in `develop` (279d63b), 3 of 25 and 22. The test above was run with a one-function change that keeps `alert_summary` running while it has work, which summarized 18 of 18 alerts. Live capture (`-i`) keeps Slips running and is mostly unaffected, but a stop or an update loses the summaries in progress. Mitigation: reported with the cause and a proposed fix in [Slips #2239](https://github.com/stratosphereips/StratosphereLinuxIPS/issues/2239) (stop `alert_summary` and `llm_proxy` after `evidence_handler`, and wait for pending requests at shutdown).
+- **Summaries lost in Slips 1.1.24 and earlier (fixed):** with file input (`-f`), these versions stop `alert_summary` and `llm_proxy` when the input is processed, before `evidence_handler`, which keeps raising alerts from its backlog, and without waiting for replies already requested from the model. On the Pi, where a reply takes about a minute, no alert got a summary: in v1.1.24, 6 of 19 alerts were written as `LLM summary unavailable` and 13 never reached the module; in `develop` before the fix, 3 of 25 and 22. Live capture (`-i`) is mostly unaffected, but a stop or an update loses the summaries in progress. Mitigation: fixed in [Slips #2240](https://github.com/stratosphereips/StratosphereLinuxIPS/pull/2240) (the LLM modules now stop after `evidence_handler` and finish their pending work); use `develop` or the next Slips release. Details in [Slips #2239](https://github.com/stratosphereips/StratosphereLinuxIPS/issues/2239).
 - **Two model files for two tasks:** cause/risk and summary are separate models. Mitigation: run both servers, or use the unified Qwen2.5-1.5B model, which handles all tasks in one file ([Unified Fine-Tuned Model: Evaluation Results](finetuning_unified_results.md)).
 
 ---

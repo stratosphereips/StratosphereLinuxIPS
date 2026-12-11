@@ -72,7 +72,7 @@ Training follows the general procedure in [Fine-Tuning Approach](finetuning_proc
 | Optimizer | adamw_8bit |
 | Precision | BF16 |
 | Quantization (training) | 4bit (QLoRA) |
-| Hardware | A100 80GB MiG 20GB slice (e-infra.cz cloud) |
+| Hardware | single GPU, 20 GB VRAM slice (e-infra.cz cloud) |
 
 ```bash
 python3 train_qwen.py --config config_summary_4096_20gb.yaml
