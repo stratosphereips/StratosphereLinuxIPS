@@ -9,8 +9,8 @@ from slips_files.common.output_paths import (
 )
 from slips_files.common.printer import Printer
 from slips_files.common.network_context import (
-    get_reverse_dns_context,
-    matches_reverse_dns_context,
+    build_private_ip_reverse_dns_scope,
+    is_lookup_in_reverse_dns_scope,
 )
 from slips_files.common.slips_utils import utils
 from slips_files.common.parsers.config_parser import ConfigParser
@@ -44,6 +44,7 @@ import redis
 import shlex
 import time
 import json
+from itertools import islice
 import subprocess
 import ipaddress
 import sys
@@ -64,6 +65,7 @@ from slips_files.core.structures.risk_weights import RiskWeight
 RUNNING_IN_DOCKER = os.environ.get("IS_IN_A_DOCKER_CONTAINER", False)
 LOCALHOST = IPV4_LOCALHOST
 VERSION = utils.get_current_version()
+MAX_NETWORK_STATES_TO_READ = 32
 
 
 class RedisDB(
@@ -747,33 +749,61 @@ class RedisDB(
             info_type == "reverse_dns"
             and not ipaddress.ip_address(ip).is_global
         ):
-            lookup = self.get_ip_info(ip, "reverse_dns_lookup")
-            if not matches_reverse_dns_context(
-                lookup, self.get_reverse_dns_context(ip)
+            if not self._is_private_reverse_dns_name_of_current_device(
+                ip, data
             ):
-                return None
-            if lookup.get("hostname") != data:
                 return None
         return data
 
-    def get_reverse_dns_context(self, ip: str) -> dict:
-        """Read the network and device owning a private address for a lookup.
+    def _is_private_reverse_dns_name_of_current_device(
+        self, ip: str, reverse_dns_name: Any
+    ) -> bool:
+        """
+        The cached name of a private IP may be about a device of another
+        network that used the same IP.
 
         Parameters:
-            ip: Observed private address.
+            ip: the private IP.
+            reverse_dns_name: the name cached for the IP.
 
         Returns:
-            Unambiguous local DNS settings and owner, or an empty mapping.
+            True if the name was looked up in the current network of the IP
+            and for the device that uses the IP now.
         """
-        states = [
-            json.loads(raw)
-            for raw in list(
-                self.r.hgetall(self.constants.NETWORK_STATES).values()
-            )[:32]
-        ]
-        return get_reverse_dns_context(
-            ip, states, self.get_mac_addr_from_profile(f"profile_{ip}") or ""
+        lookup = self.get_ip_info(ip, "reverse_dns_lookup")
+        if not is_lookup_in_reverse_dns_scope(
+            lookup, self.get_private_ip_reverse_dns_scope(ip)
+        ):
+            return False
+        return lookup.get("hostname") == reverse_dns_name
+
+    def get_private_ip_reverse_dns_scope(self, ip: str) -> dict:
+        """
+        Parameters:
+            ip: the private IP to look up.
+
+        Returns:
+            the network, DNS servers and MAC to tie the lookup of this IP
+            to, see build_private_ip_reverse_dns_scope(). empty when the IP
+            isn't in exactly 1 connected network or its MAC is unknown.
+        """
+        device_mac = self.get_mac_addr_from_profile(f"profile_{ip}") or ""
+        return build_private_ip_reverse_dns_scope(
+            ip, self._get_network_states(), device_mac
         )
+
+    def _get_network_states(self) -> List[dict]:
+        """
+        Returns:
+            the saved state of each connected network, one per interface.
+            only the first MAX_NETWORK_STATES_TO_READ are read, to keep the
+            scope lookup cheap.
+        """
+        saved_states = self.r.hgetall(self.constants.NETWORK_STATES).values()
+        return [
+            json.loads(state)
+            for state in islice(saved_states, MAX_NETWORK_STATES_TO_READ)
+        ]
 
     def set_new_ip(self, ip: str):
         self.publish("new_ip", ip)
@@ -994,6 +1024,25 @@ class RedisDB(
             self.r.hdel(key, requester)
             return 0
         return value
+
+    def save_web_explanation(
+        self, explanation_id: str, explanation: dict
+    ) -> None:
+        """
+        Saves the LLM reply to an explanation asked from the web
+        interface, for 7 days, and marks it as no longer pending.
+
+        Parameters:
+            explanation_id: sha256 of what was asked to be explained.
+            explanation: the reply, with its success, text, error and
+                backend.
+        """
+        self.r.setex(
+            f"web:explain:result:{explanation_id}",
+            7 * 86400,
+            json.dumps(explanation),
+        )
+        self.r.delete(f"web:explain:pending:{explanation_id}")
 
     def get_pending_llm_request_count(self, requester: str) -> int:
         """
@@ -1263,6 +1312,13 @@ class RedisDB(
     def get_redis_pid(self):
         """returns the pid of the current redis server"""
         return int(self.r.info()["process_id"])
+
+    def get_cache_redis_pid(self) -> int:
+        """
+        Returns the pid of the redis server that has the cache db. The web
+        interface uses it to plot the cpu and memory of that server.
+        """
+        return int(self.rcache.info("server")["process_id"])
 
     def get_dns_resolution(self, ip: str):
         """

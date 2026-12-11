@@ -1,1 +1,1 @@
-"""SMB detector tests."""
+"""Tests for the SMB analyzer module."""

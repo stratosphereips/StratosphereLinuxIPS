@@ -406,12 +406,12 @@ class EvidenceHandler(ICore):
     def pre_main(self):
         if not self.db.is_running_non_stop():
             self.print(f"Using threshold: {green(self.detection_threshold)}")
-        count = (
+        number_of_evidence_workers = (
             LITE_LIVE_WORKERS_PER_STAGE
-            if self.conf.lite_live is True
+            if self.conf.is_lite_live_capture is True
             else DEFAULT_EVIDENCE_HANDLER_WORKERS
         )
-        for worker_id in range(count):
+        for worker_id in range(number_of_evidence_workers):
             self.start_evidence_worker(worker_id)
 
     def main(self):

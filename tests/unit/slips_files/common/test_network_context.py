@@ -4,7 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from slips_files.common.network_context import get_reverse_dns_context, network_state_at
+from slips_files.common.network_context import (
+    build_private_ip_reverse_dns_scope,
+    network_state_at,
+)
 from tests.module_factory import ModuleFactory
 
 
@@ -29,7 +32,7 @@ def test_private_dns_requires_an_unambiguous_network_and_owner(ip: str, mac: str
     states = [state]
     if other_network:
         states.append({**state, "gateway_mac": "aa:bb:cc:dd:ee:02"})
-    assert bool(get_reverse_dns_context(ip, states, mac)) is expected
+    assert bool(build_private_ip_reverse_dns_scope(ip, states, mac)) is expected
 
 
 @pytest.fixture

@@ -122,8 +122,10 @@ class IPAnalyzer(IWhitelistAnalyzer):
         keys = []
         for value in values:
             keys.extend(
-                f"{value}|{kind}"
-                for kind in self.get_evidence_types_to_match(evidence_type)
+                f"{value}|{matching_type}"
+                for matching_type in self.get_evidence_types_to_match(
+                    evidence_type
+                )
             )
             keys.append(value)
         return keys

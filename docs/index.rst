@@ -62,6 +62,7 @@ This documentation gives an overview how Slips works, how to use it and how to h
    installation
    usage
    web_interface
+   multiple_interfaces
    architecture
    detection_modules
    horizontal_port_scans
@@ -82,6 +83,8 @@ This documentation gives an overview how Slips works, how to use it and how to h
    exporting
    evidence_signals
    P2P
+   p2p_catchup
+   p2p_catchup_plan
    fides
    create_new_module
    datasets
