@@ -38,7 +38,10 @@ class ZeekInputUtils:
         self.zeek_pids: List[int] = []
         # the zeek process reading the given pcap, only set for pcap input
         self.pcap_zeek_process: Optional[subprocess.Popen] = None
-        self.has_seen_pcap_zeek_exit = False
+        # the dir zeek writes its logs to, and the pcap or interface it
+        # reads. spelled the same way the observer got them.
+        self.zeek_dir: Optional[str] = None
+        self.pcap_or_interface: Optional[str] = None
         self.zeek_processes = OwnedProcesses()
         # is set by zeek_input_utils if slips is live updating and
         # requesting to stop the zeek proc.
@@ -242,45 +245,48 @@ class ZeekInputUtils:
         Checks if zeek logs stopped changing for bro_timeout seconds, so
         input can stop reading them.
 
-        For pcaps, we don't start counting until zeek is done reading the
-        pcap, because zeek can take a long time to start or to write its
-        first log lines on a busy machine.
+        Pcaps never time out. Zeek can take a long time to start or to
+        write its first log lines on a busy machine, so a timer would stop
+        reading too early. read_zeek_files() stops reading a pcap once zeek
+        exits and its logs are fully read instead.
 
         Returns:
             True if no log line arrived for bro_timeout seconds.
         """
-        if self.cache_lines:
-            return False
-
-        now = datetime.datetime.now()
-        if self._is_pcap_zeek_still_running_or_just_exited():
-            self.last_updated_file_time = now
+        if self.cache_lines or self.pcap_zeek_process:
             return False
 
         seconds_without_new_lines = utils.get_time_diff(
-            self.last_updated_file_time, now
+            self.last_updated_file_time, datetime.datetime.now()
         )
         return seconds_without_new_lines >= self.input.bro_timeout
 
-    def _is_pcap_zeek_still_running_or_just_exited(self) -> bool:
+    def _has_pcap_zeek_exited(self) -> bool:
         """
-        Tells reached_timeout() to restart the idle timer while zeek is
-        still reading the pcap, and once more right after it exits.
-        The second restart gives zeek's last log lines time to reach us.
-
         Returns:
-            True if the idle timer should start counting from now.
+            True if zeek was reading a pcap and is done with it.
         """
-        if not self.pcap_zeek_process:
-            return False
+        return (
+            self.pcap_zeek_process is not None
+            and self.pcap_zeek_process.poll() is not None
+        )
 
-        if self.pcap_zeek_process.poll() is None:
-            return True
+    def _add_zeek_files_the_observer_missed(self) -> None:
+        """
+        Adds to the db every zeek log the observer hasn't added yet.
 
-        if not self.has_seen_pcap_zeek_exit:
-            self.has_seen_pcap_zeek_exit = True
-            return True
-        return False
+        Once zeek exits, all its logs are on disk. But the observer adds
+        them to the db from its own thread, so it may still be behind,
+        and the drain would skip the logs it didn't add yet.
+        Paths are built the same way the observer builds them, so a log
+        both of us add is stored once.
+        """
+        for root, _, filenames in os.walk(self.zeek_dir):
+            for filename in filenames:
+                if filename.endswith(".log"):
+                    self.input.db.add_zeek_file(
+                        os.path.join(root, filename), self.pcap_or_interface
+                    )
 
     def close_all_handles(self) -> None:
         # We reach here after the break that happens
@@ -367,7 +373,12 @@ class ZeekInputUtils:
             # Try to keep track of when was the last update so we stop this
             # reading
             self.last_updated_file_time = datetime.datetime.now()
+            # draining means zeek is gone, so its logs won't grow anymore.
+            # we read what is left in them, then stop.
             is_draining = False
+            # the updated slips instance needs the flows left, so a live
+            # update drain goes on even if slips is asked to stop.
+            ignore_stop_requests = False
             while True:
                 is_live_updating = (
                     self.input.is_slips_live_updating_event is not None
@@ -381,8 +392,13 @@ class ZeekInputUtils:
                     self.shutdown_zeek_runtime()
                     self.refresh_zeek_files(force=True)
                     is_draining = True
+                    ignore_stop_requests = True
+                elif not is_draining and self._has_pcap_zeek_exited():
+                    self._add_zeek_files_the_observer_missed()
+                    self.refresh_zeek_files(force=True)
+                    is_draining = True
 
-                if self.input.should_stop() and not is_draining:
+                if self.input.should_stop() and not ignore_stop_requests:
                     break
 
                 self.check_if_time_to_del_rotated_files()
@@ -510,6 +526,8 @@ class ZeekInputUtils:
         False otherwise.
         """
         observer.start(zeek_dir, pcap_or_interface)
+        self.zeek_dir = zeek_dir
+        self.pcap_or_interface = pcap_or_interface
 
         zeek_files = os.listdir(zeek_dir)
         if len(zeek_files) > 0 and not self.args.is_slips_started_by_an_update:
@@ -730,8 +748,8 @@ class ZeekInputUtils:
                 # _did_zeek_startup_successfully zeek would have alreadu finished!
                 # this is why we only check successfull startup when
                 # analyzing interface.
-                # reached_timeout() doesn't start counting the idle time
-                # until this zeek process exits.
+                # read_zeek_files() keeps reading until this zeek process
+                # exits and its logs are fully read.
                 startup_finished_event.set()
                 return
 
@@ -851,7 +869,6 @@ class ZeekInputUtils:
         self.zeek_pids.append(zeek.pid)
         if self.input.input_type == InputType.PCAP:
             self.pcap_zeek_process = zeek
-            self.has_seen_pcap_zeek_exit = False
         self.zeek_processes.track(zeek.pid)
         return zeek
 

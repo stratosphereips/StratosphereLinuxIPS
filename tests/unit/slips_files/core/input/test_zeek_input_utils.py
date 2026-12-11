@@ -13,45 +13,120 @@ from slips_files.common.input_type import InputType
 from slips_files.core.input.zeek.utils.zeek_input_utils import ZeekInputUtils
 
 
-def test_pcap_idle_timeout_waits_for_zeek_to_exit(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_reached_timeout_never_fires_for_pcaps() -> None:
     """
-    A slow zeek shouldn't make slips think the pcap is done.
-    The idle timer should only start after zeek exits, and new log lines
-    after that should restart it.
-
-    Parameters:
-        monkeypatch: replaces the clock so the test doesn't sleep.
+    A slow zeek shouldn't make slips think the pcap is done, so pcaps
+    never time out, even long after the last log line.
     """
     input_process = ModuleFactory().create_input_obj("", InputType.PCAP)
     zeek_utils = input_process.zeek_utils
     input_process.bro_timeout = 30
     zeek_utils.pcap_zeek_process = Mock()
+    zeek_utils.cache_lines = {}
+    zeek_utils.last_updated_file_time = datetime.now() - timedelta(hours=1)
+
     zeek_utils.pcap_zeek_process.poll.return_value = None
-    started = datetime(2026, 1, 1)
-    zeek_utils.last_updated_file_time = started
-    clock = Mock(return_value=started + timedelta(seconds=300))
-    monkeypatch.setattr(
-        "slips_files.core.input.zeek.utils.zeek_input_utils.datetime",
-        SimpleNamespace(datetime=SimpleNamespace(now=clock)),
-    )
-    # zeek is still running after 300s
     assert zeek_utils.reached_timeout() is False
-
     zeek_utils.pcap_zeek_process.poll.return_value = 0
-    zeek_exited_at = started + timedelta(seconds=301)
-    clock.return_value = zeek_exited_at
-    assert zeek_utils.reached_timeout() is False
-    clock.return_value = zeek_exited_at + timedelta(seconds=29)
     assert zeek_utils.reached_timeout() is False
 
-    # a late log line restarts the timer
-    zeek_utils.last_updated_file_time = zeek_exited_at + timedelta(seconds=20)
-    clock.return_value = zeek_exited_at + timedelta(seconds=40)
-    assert zeek_utils.reached_timeout() is False
-    clock.return_value = zeek_exited_at + timedelta(seconds=51)
-    assert zeek_utils.reached_timeout() is True
+
+def _make_pcap_zeek_utils(
+    zeek_dir: Path, should_stop: bool, polls_before_exit: int
+) -> tuple[ZeekInputUtils, SimpleNamespace, dict]:
+    """
+    Builds a ZeekInputUtils reading a pcap, with a fake zeek process that
+    exits after the given number of poll() calls, and a fake db that keeps
+    the zeek files in a dict.
+
+    Parameters:
+        zeek_dir: dir the fake zeek wrote its logs to.
+        should_stop: what input.should_stop() returns.
+        polls_before_exit: poll() calls that say zeek is still running.
+
+    Returns:
+        the zeek utils, the fake input process, and the db's zeek files.
+    """
+    zeek_files: dict = {}
+    db = Mock()
+    db.is_running_non_stop.return_value = False
+    db.add_zeek_file.side_effect = zeek_files.__setitem__
+    db.get_all_zeek_files.side_effect = lambda: dict(zeek_files)
+    input_process = SimpleNamespace(
+        args=Mock(),
+        # would stop the reading right away if pcaps used the timer
+        bro_timeout=0,
+        conf=Mock(),
+        db=db,
+        give_profiler=Mock(),
+        is_slips_live_updating_event=None,
+        is_zeek_tabs=False,
+        lines=0,
+        print=Mock(),
+        should_stop=Mock(return_value=should_stop),
+        store_flows_read_per_second=Mock(),
+        testing=False,
+    )
+    zeek_utils = ZeekInputUtils(input_process)
+    zeek_utils.dos_protector.get_number_of_flows_to_skip = Mock(
+        return_value=0
+    )
+    zeek_utils.zeek_dir = str(zeek_dir)
+    zeek_utils.pcap_or_interface = "capture.pcap"
+    polls = iter([None] * polls_before_exit)
+    zeek_utils.pcap_zeek_process = Mock()
+    zeek_utils.pcap_zeek_process.poll.side_effect = lambda: next(polls, 0)
+    return zeek_utils, input_process, zeek_files
+
+
+def test_read_zeek_files_drains_pcap_logs_after_zeek_exits(
+    tmp_path: Path,
+) -> None:
+    """
+    Reading a pcap stops only after zeek exits and every log is read,
+    including the logs the observer didn't add to the db yet.
+    """
+    conn_log = tmp_path / "conn.log"
+    conn_log.write_text(
+        json.dumps({"ts": 1, "uid": "flow-1"})
+        + "\n"
+        + json.dumps({"ts": 2, "uid": "flow-2"})
+        + "\n",
+        encoding="utf-8",
+    )
+    # the observer missed this one
+    dns_log = tmp_path / "dns.log"
+    dns_log.write_text(
+        json.dumps({"ts": 3, "uid": "flow-3"}) + "\n", encoding="utf-8"
+    )
+    zeek_utils, input_process, zeek_files = _make_pcap_zeek_utils(
+        tmp_path, should_stop=False, polls_before_exit=5
+    )
+    zeek_files[str(conn_log)] = "capture.pcap"
+
+    assert zeek_utils.read_zeek_files() == 3
+    assert input_process.give_profiler.call_count == 3
+    assert zeek_files[str(dns_log)] == "capture.pcap"
+
+
+def test_read_zeek_files_pcap_drain_stops_when_slips_stops(
+    tmp_path: Path,
+) -> None:
+    """
+    Unlike a live update drain, a pcap drain stops when slips is asked
+    to stop.
+    """
+    conn_log = tmp_path / "conn.log"
+    conn_log.write_text(
+        json.dumps({"ts": 1, "uid": "flow-1"}) + "\n", encoding="utf-8"
+    )
+    zeek_utils, input_process, zeek_files = _make_pcap_zeek_utils(
+        tmp_path, should_stop=True, polls_before_exit=0
+    )
+    zeek_files[str(conn_log)] = "capture.pcap"
+
+    assert zeek_utils.read_zeek_files() == 0
+    input_process.give_profiler.assert_not_called()
 
 
 @pytest.mark.parametrize(
