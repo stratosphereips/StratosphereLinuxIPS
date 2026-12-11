@@ -105,7 +105,7 @@ class RegexGenerator(IModule):
         self.benign_match_strength_threshold = 75.0
         self.type_weights = {regex_type: 1.0 for regex_type in REGEX_TYPES}
         self.pending_request = None
-        self.capacity_paused = False
+        self.is_paused_for_full_store = False
         self.next_generation_at = 0.0
         self._rng = random.Random()
         self.read_configuration()
@@ -199,26 +199,51 @@ class RegexGenerator(IModule):
         return True
 
     def should_stop(self) -> bool:
-        """Finish an in-flight generation request before shutdown.
+        """
+        Don't stop while the LLM still owes us a reply.
 
         Returns:
-            True when shutdown was requested and no request remains.
+            True when slips is stopping and no reply is pending.
         """
         if self.termination_event.is_set() and self.pending_request:
             return False
         return super().should_stop()
 
-    def _pause_for_capacity(self) -> None:
-        """Log the first transition to a full persistent regex store."""
-        if self.capacity_paused:
+    def _log_pause_for_full_store(self) -> None:
+        """Says that generation is paused, only once per pause."""
+        if self.is_paused_for_full_store:
             return
-        self.capacity_paused = True
+        self.is_paused_for_full_store = True
         message = (
             "Regex generation paused: persistent store reached its size limit; "
             "saved patterns are preserved."
         )
         self.log_detail(message)
         self.print(message, 1, 0)
+
+    def _wait_while_store_is_full(self, now: float) -> bool:
+        """
+        There's no point asking the LLM for a regex that can't be stored, so
+        check again in a minute.
+
+        Parameters:
+            now: current unix timestamp.
+
+        Returns:
+            True if the store is full and nothing should be generated now.
+        """
+        if self.storage is not None and self.storage.is_store_full():
+            self._log_pause_for_full_store()
+            self.next_generation_at = now + 60
+            time.sleep(0.5)
+            return True
+
+        if self.is_paused_for_full_store:
+            message = "Regex generation resumed: persistent store is below its limit."
+            self.log_detail(message)
+            self.print(message, 1, 0)
+            self.is_paused_for_full_store = False
+        return False
 
     def main(self):
         self._handle_one_tw_closed_message()
@@ -235,16 +260,8 @@ class RegexGenerator(IModule):
             time.sleep(min(0.5, self.next_generation_at - now))
             return
 
-        if self.storage is not None and self.storage.at_capacity():
-            self._pause_for_capacity()
-            self.next_generation_at = now + 60
-            time.sleep(0.5)
+        if self._wait_while_store_is_full(now):
             return
-        if self.capacity_paused:
-            message = "Regex generation resumed: persistent store is below its limit."
-            self.log_detail(message)
-            self.print(message, 1, 0)
-            self.capacity_paused = False
 
         available_backends = self.db.get_available_llm_backends()
         backend = self._select_backend(available_backends)
@@ -532,6 +549,8 @@ class RegexGenerator(IModule):
         )
         self._finalize_request(response)
         self.pending_request = None
+        # the reply is handled. without this should_stop() thinks there's
+        # still a message to read and never lets this module stop
         self.channel_tracker[self.db.channels.LLM_RESPONSE][
             "msg_received"
         ] = False
@@ -784,7 +803,7 @@ class RegexGenerator(IModule):
         record["rejection_reason"] = None
         record["matched_benign_value"] = None
         if not self.storage.store_generated_regex(record):
-            self._pause_for_capacity()
+            self._log_pause_for_full_store()
             self.log_detail(
                 f"Could not store accepted regex request_id={record['request_id']}: "
                 "generated regex store size limit reached."

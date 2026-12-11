@@ -40,6 +40,20 @@ except ImportError:
 class ShutdownMixin:
     """Provide shutdown orchestration and process cleanup helpers."""
 
+    # modules that outlive the first shutdown group, in stopping order. each
+    # stage reads what the stages before it produce.
+    LATE_STOP_STAGES = (
+        (Modules.EVIDENCE_HANDLER,),
+        (
+            Modules.T_CELL,
+            Modules.BLOCKING,
+            Modules.ARP_POISONER,
+            Modules.EXPORTING_ALERTS,
+        ),
+        (Modules.ALERT_SUMMARY,),
+        (Modules.LLM_PROXY,),
+    )
+
     INTERRUPT_SHUTDOWN_GRACE_SECONDS = 30
 
     def _close_queues_owned_by_main(self) -> None:
@@ -271,33 +285,9 @@ class ShutdownMixin:
         # indicate that they're done processing using a semaphore
         # slips won't reach this function unless they are done already.
         # so no need to kill them last
-        pids_to_kill_last = [
-            self.main.db.get_pid_of("evidence_handler"),
-            self.main.db.get_pid_of(Modules.T_CELL),
-        ]
-
-        if self.main.args.blocking:
-            pids_to_kill_last.append(self.main.db.get_pid_of(Modules.BLOCKING))
-            pids_to_kill_last.append(
-                self.main.db.get_pid_of(Modules.ARP_POISONER)
-            )
-
-        if Modules.EXPORTING_ALERTS not in self.main.db.get_disabled_modules():
-            pids_to_kill_last.append(
-                self.main.db.get_pid_of(Modules.EXPORTING_ALERTS)
-            )
-        pids_to_kill_last.extend(
-            (
-                self.main.db.get_pid_of(Modules.ALERT_SUMMARY),
-                self.main.db.get_pid_of(Modules.LLM_PROXY),
-            )
-        )
-        # remove all None PIDs. this happens when a module in that list
-        # isnt started in the current run. e.g. virustotal module starts then
-        # stops immediately if no API is found. so its pid will be None.
-        pids_to_kill_last = [
-            pid for pid in pids_to_kill_last if pid is not None
-        ]
+        pids_to_kill_last = []
+        for _, stage_pids in self._get_late_stop_stages():
+            pids_to_kill_last.extend(stage_pids)
 
         # now get the process obj of each pid
         to_kill_first: List[Process] = []
@@ -308,9 +298,48 @@ class ShutdownMixin:
             else:
                 to_kill_first.append(process)
 
-        priority = {pid: index for index, pid in enumerate(pids_to_kill_last)}
-        to_kill_last.sort(key=lambda process: priority[process.pid])
+        # stop the last modules in the same order they're listed above
+        stop_position_of_pid = {
+            pid: position for position, pid in enumerate(pids_to_kill_last)
+        }
+        to_kill_last.sort(
+            key=lambda process: stop_position_of_pid[process.pid]
+        )
         return to_kill_first, to_kill_last
+
+    def _get_late_stop_stages(self) -> List[Tuple[object, List[int]]]:
+        """
+        Pair each late stop stage with its stop event and running modules.
+
+        Returns:
+            (stop event, PIDs) of every stage, in stopping order. Modules
+            that didn't start in this run have no PID.
+        """
+        stages = []
+        for stop_event, modules in zip(
+            self.late_stop_events, self.LATE_STOP_STAGES
+        ):
+            pids = [self.main.db.get_pid_of(module) for module in modules]
+            stages.append((stop_event, [p for p in pids if p is not None]))
+        return stages
+
+    def get_termination_event_of(self, module_short_name: str) -> object:
+        """
+        Get the termination event a module should stop on.
+
+        Parameters:
+            module_short_name: Module short name, e.g. "alert_summary".
+
+        Returns:
+            The event of the module's late stop stage, or termination_event
+            if it stops with the first group.
+        """
+        for stop_event, modules in zip(
+            self.late_stop_events, self.LATE_STOP_STAGES
+        ):
+            if module_short_name in modules:
+                return stop_event
+        return self.termination_event
 
     def wait_for_processes_to_finish(
         self,
@@ -464,6 +493,29 @@ class ShutdownMixin:
             and self.shutdown_cause == "natural"
         )
 
+    def _did_profiler_finish_all_flows(
+        self, profiler_exit_code: Optional[int]
+    ) -> bool:
+        """
+        Checks if the profiler exited because it was done, not because it
+        crashed.
+        Input waits for the profiler's done event before it exits, so for a
+        short moment the input process can still be alive after the
+        profiler exited normally.
+
+        Parameters:
+            profiler_exit_code: exit code of the profiler process.
+
+        Returns:
+            True if the profiler exited with 0 after input and profiler
+            both said they're done.
+        """
+        return (
+            profiler_exit_code == 0
+            and self.is_input_done_event.is_set()
+            and self.is_profiler_done_event.is_set()
+        )
+
     def _did_a_core_module_fail(self) -> bool:
         """
         Check whether a core process has failed unexpectedly.
@@ -495,17 +547,15 @@ class ShutdownMixin:
             if not evidence_running:
                 failed_modules.append(("evidence", evidence_exit_code))
         else:
-            # Input waits for the profiler's completion event before exiting.
-            # Its process can still be alive briefly after a successful drain.
-            profiler_completed = (
-                profiler_exit_code == 0
-                and self.is_input_done_event.is_set()
-                and self.is_profiler_done_event.is_set()
+            # input can stop before the profiler if it's done reading the
+            # file. the profiler should never stop before the input, unless
+            # it finished its work and input is about to exit too.
+            profiler_stopped_before_input = (
+                not profiler_running and input_running
             )
             if (
-                not profiler_running
-                and input_running
-                and not profiler_completed
+                profiler_stopped_before_input
+                and not self._did_profiler_finish_all_flows(profiler_exit_code)
             ):
                 failed_modules.append(("profiler", profiler_exit_code))
 
@@ -592,24 +642,30 @@ class ShutdownMixin:
             self.warn_about_pending_modules(alive_processes + to_kill_last)
             return alive_processes, to_kill_last
 
-        to_kill_first = []
-        # tell evidence to stop since all the modules are done
         stop_event_deadline = (
             deadline
             if deadline is not None
             else time.monotonic() + self.INTERRUPT_SHUTDOWN_GRACE_SECONDS
         )
-        if not self._set_stop_event_within_deadline(
-            self.evidence_handler_termination_event, stop_event_deadline
-        ):
-            return to_kill_first, to_kill_last
+        # each stage only gets its stop signal once the one before it exited
+        waiting_processes = to_kill_last
+        for stop_event, stage_pids in self._get_late_stop_stages():
+            if not self._set_stop_event_within_deadline(
+                stop_event, stop_event_deadline
+            ):
+                return [], waiting_processes
 
-        alive_processes = self.wait_for_processes_to_finish(
-            to_kill_last, deadline
-        )
-        if alive_processes:
-            self.warn_about_pending_modules(alive_processes)
-            return to_kill_first, alive_processes
+            stage = [p for p in waiting_processes if p.pid in stage_pids]
+            waiting_processes = [
+                p for p in waiting_processes if p.pid not in stage_pids
+            ]
+            alive_processes = self.wait_for_processes_to_finish(
+                stage, deadline
+            )
+            if alive_processes:
+                still_running = alive_processes + waiting_processes
+                self.warn_about_pending_modules(still_running)
+                return [], still_running
 
         return None, None
 

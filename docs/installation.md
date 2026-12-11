@@ -64,12 +64,12 @@ Check the alerts slips generated that are stored in the host:
 
 ##### Native installation
 
-Run from the repository root, using **Python 3.11** in a virtual environment
+Run from the repository root, using **Python 3.12** in a virtual environment
 (do not use the system's default Python 3.14).
 
 ```bash
-brew install python@3.11 redis zeek yara
-python3.11 -m venv .venv
+brew install python@3.12 redis zeek yara
+python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r install/requirements.txt
 python slips.py -h

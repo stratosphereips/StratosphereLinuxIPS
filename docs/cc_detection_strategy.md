@@ -126,7 +126,7 @@ Finding the interval:
 
 - Use the median of the recent intervals of the channel as its usual interval.
 - Measure the spread with the median absolute deviation and with quantiles. A few unusual connections change them less than they change a mean and standard deviation.
-- [`utils.py`](../modules/anomaly_detection_services/utils.py) already has these.
+- [`utils.py`](../modules/service_anomaly_detector/utils.py) already has these.
 
 Score these separately:
 

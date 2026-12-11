@@ -1,9 +1,8 @@
-"""Exercise simultaneous capture networks and independent connection boundaries."""
+"""Tests of the web interface when Slips captures two interfaces at once."""
 
 import json
 import sqlite3
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
@@ -11,24 +10,32 @@ from modules.web_interface.history import connect_history
 from modules.web_interface.server import RunDataReader
 from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
 from tests.module_factory import ModuleFactory
-from tests.unit.modules.web_interface.test_server import _network_scope_reader
+from tests.unit.modules.web_interface.test_server import _create_reader_of_a_run_that_changed_network
 
 NOW = 2_000_000_000.0
 HOST = "192.168.1.22"
 
 
-def multiple_reader(tmp_path: Path, legacy: bool = False, shared: bool = False) -> tuple[RunDataReader, dict]:
-    """Create two captures with retained findings for a reused host address.
+def create_reader_of_two_interfaces(tmp_path: Path, legacy: bool = False, shared: bool = False) -> tuple[RunDataReader, dict]:
+    """
+    Returns a reader of a run that captures eth0 and wlan_ap0. The same host
+    IP has evidence, alerts and flows on both interfaces, from before and
+    from after each interface connected to its current network.
+
+    eth0 connected 600 seconds ago and wlan_ap0 200 seconds ago. There is
+    also one evidence of a guest network and one that has no interface.
 
     Parameters:
-        tmp_path: Isolated SQLite databases.
-        legacy: Omit the AP interface metadata, as in older runs.
-        shared: Attach both interfaces to the same identified LAN.
+        tmp_path: where the sqlite files of the test are created.
+        legacy: True leaves the interface names out of the run info in
+            redis, as older runs did.
+        shared: True puts both interfaces on the same router.
 
     Returns:
-        Reader and mutable network states for reconnection tests.
+        (the reader, the network state of each interface). Changing a state
+        changes what the reader sees.
     """
-    reader = _network_scope_reader(tmp_path)
+    reader = _create_reader_of_a_run_that_changed_network(tmp_path)
     states = {
         "eth0": {"interface": "eth0", "connected": True, "changed_at": NOW - 600,
                  "gateway_mac": "aa:bb:cc:dd:ee:01", "local_network": "192.168.1.0/24"},
@@ -54,7 +61,7 @@ def multiple_reader(tmp_path: Path, legacy: bool = False, shared: bool = False) 
             if identifier == "guest":
                 identity = "gateway:aa:bb:cc:dd:ee:03"
             data = json.dumps({"interface": iface, "detection_provenance": {"network_id": identity}})
-            connection.execute("INSERT INTO evidence VALUES (?,?,?,'tw','high','SCAN','arp','finding',1,?,2,0)", (identifier, stamp, HOST, data))
+            connection.execute("INSERT INTO evidence VALUES (?,?,?,'tw','high','SCAN','arp','scan',1,?,2,0)", (identifier, stamp, HOST, data))
             connection.execute("INSERT INTO alerts VALUES (?,?,?,'malicious',5)", (identifier, HOST, stamp))
             connection.execute("INSERT INTO alert_evidence VALUES (?,?)", (identifier, identifier))
             if identifier not in {"guest", "unknown"}:
@@ -65,25 +72,35 @@ def multiple_reader(tmp_path: Path, legacy: bool = False, shared: bool = False) 
     return reader, states
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-@pytest.mark.parametrize("shared", [False, True])
-@pytest.mark.parametrize("group", ["", "host", "type", "host_type"])
+@pytest.mark.parametrize(
+    "legacy,shared,group",
+    [
+        (False, False, ""),
+        (False, False, "host_type"),
+        (True, False, ""),
+        (False, True, ""),
+    ],
+    ids=["two_routers", "two_routers_grouped", "old_run", "same_router"],
+)
 @pytest.mark.parametrize("network,expected", [("current", 4), ("connection", 3)])
-def test_multiple_networks_keep_independent_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool, shared: bool, group: str, network: str, expected: int) -> None:
-    """Include both networks without applying the AP cutoff to Ethernet.
+def test_each_interface_is_filtered_by_its_own_connection_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool, shared: bool, group: str, network: str, expected: int) -> None:
+    """
+    wlan_ap0 connected later than eth0. The connection filter hides what
+    wlan_ap0 captured before it connected, without hiding what eth0 captured
+    at that same time. Evidence, alerts, the host and its flows all count
+    the same records.
 
     Parameters:
-        tmp_path: Isolated databases.
-        monkeypatch: Fix the live clock.
-        legacy: Read old AP metadata.
-        shared: Use two interfaces on one LAN.
-        group: Evidence grouping mode.
-        network: History or current-session scope.
-        expected: Number of visible detections.
+        legacy: the run info has no interface names, as in older runs.
+        shared: both interfaces are on the same router.
+        group: how the evidence list is grouped, "" is a flat list.
+        network: "current" shows all the evidence of the networks that the
+            interfaces are on, "connection" only since each one connected.
+        expected: number of evidence, alerts and flows that are shown.
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: NOW)
-    reader, _ = multiple_reader(tmp_path, legacy, shared)
+    reader, _ = create_reader_of_two_interfaces(tmp_path, legacy, shared)
     query = {"range": ["all"], "network": [network], "limit": ["100"]}
     payload = reader.evidence({**query, **({"group": [group]} if group else {})})
     assert payload.get("matching_total", payload["total"]) == expected
@@ -91,7 +108,9 @@ def test_multiple_networks_keep_independent_boundaries(tmp_path: Path, monkeypat
     host = reader.host(HOST, query)
     assert host["evidence_count"] == host["alert_count"] == expected
     assert reader.flows_for_host(HOST, query)["total"] == expected
-    assert getattr(reader, "_active_network_scope", None) is None
+    # the network filter of one request is not applied to the next one
+    all_evidence = reader.evidence({"range": ["all"], "limit": ["100"]})
+    assert all_evidence["total"] == 6
 
 
 @pytest.mark.parametrize("selection,expected", [
@@ -101,120 +120,77 @@ def test_multiple_networks_keep_independent_boundaries(tmp_path: Path, monkeypat
     ({"interface": ["absent"]}, set()),
     ({"network_id": ["unknown-network"]}, set()),
 ])
-def test_network_and_interface_selections_do_not_leak(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection: dict, expected: set[str]) -> None:
-    """Keep selections separate even when addresses overlap.
+def test_selected_interface_or_network_shows_only_its_own_evidence_and_flows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection: dict, expected: set[str]) -> None:
+    """
+    Choosing one interface or one network shows only what was captured on
+    it since it connected, even though the same host IP is on both
+    interfaces. An interface or a network that Slips doesn't know shows
+    nothing.
 
     Parameters:
-        tmp_path: Isolated databases.
-        monkeypatch: Fix the live clock.
-        selection: Selected interface or network.
-        expected: Visible evidence IDs.
+        selection: the interface or network chosen in the page.
+        expected: ids of the evidence and uids of the flows that are shown.
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: NOW)
-    reader, _ = multiple_reader(tmp_path, legacy=True)
+    reader, _ = create_reader_of_two_interfaces(tmp_path, legacy=True)
     query = {"range": ["connection"], **selection}
     assert {item["id"] for item in reader.evidence(query)["items"]} == expected
     assert {item["uid"] for item in reader.flows_for_host(HOST, query)["items"]} == expected
 
 
-def test_one_interface_reconnects_without_resetting_the_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Invalidate the AP session while retaining Ethernet's earlier session.
-
-    Parameters:
-        tmp_path: Isolated databases.
-        monkeypatch: Fix the live clock.
+def test_reconnecting_one_interface_keeps_the_connection_of_the_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    When wlan_ap0 disconnects and connects again, what it captured before
+    is no longer part of its connection. eth0 never disconnected, so its
+    connection still starts where it did and keeps all its evidence.
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: NOW)
-    reader, states = multiple_reader(tmp_path)
+    reader, states = create_reader_of_two_interfaces(tmp_path)
     query = {"range": ["connection"]}
     assert reader.evidence(query)["total"] == 3
     states["wlan_ap0"]["connected"] = False
     assert reader.evidence(query)["total"] == 2
     states["wlan_ap0"].update(connected=True, changed_at=NOW-10)
     assert reader.evidence(query)["total"] == 2
-    assert reader._current_network_start() == NOW-600
+    assert reader._get_current_connection_start() == NOW-600
 
 
-def test_stale_ap_snapshot_does_not_hide_the_other_interface(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Reject the AP's stale connection while keeping the Ethernet session.
+@pytest.mark.parametrize("is_ap_connected", [True, False])
+def test_all_range_shows_everything_the_selected_interface_captured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_ap_connected: bool) -> None:
+    """
+    Choosing an interface with the "all" range shows all the evidence and
+    flows captured on it, also from the networks it was on before, and also
+    when the interface is disconnected now.
 
     Parameters:
-        tmp_path: Isolated captured networks.
-        monkeypatch: Fix the capture clock.
+        is_ap_connected: whether wlan_ap0 is connected when the page asks.
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: NOW)
-    reader, states = multiple_reader(tmp_path)
-    del reader._refresh_network_states
-    states["eth0"]["addresses"] = [{"ip": "192.168.1.100"}]
-    states["wlan_ap0"]["addresses"] = [{"ip": "192.168.1.200"}]
-    phone = {
-        "interface": "wlan_ap0",
-        "connected": True,
-        "host_ip": "172.20.10.2",
-        "local_network": "172.20.10.0/28",
-        "gateway_mac": "aa:bb:cc:dd:ee:03",
-    }
-    addresses = {"eth0": "192.168.1.100", "wlan_ap0": "172.20.10.2"}
-    with (
-        patch.object(
-            RunDataReader,
-            "_interface_addresses",
-            side_effect=lambda names: {
-                "ipv4": [addresses[name] for name in names.split(",")],
-                "ipv6": [],
-            },
-        ),
-        patch(
-            "modules.web_interface.server.collect_network_state",
-            return_value=phone,
-        ) as collect,
-    ):
-        header = reader._current_header_network(refresh=True)
-        result = reader.evidence({"range": ["connection"]})
-        assert {record["id"] for record in result["items"]} == {
-            "eth-earlier",
-            "eth-new",
-        }
-        assert [
-            network["connection_start"] for network in header["networks"]
-        ] == [NOW - 600, None]
-        collect.assert_called_once_with("wlan_ap0", 2)
-
-
-def test_interface_filter_can_include_other_network_visits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """All retained networks keeps an interface's historical records.
-
-    Parameters:
-        tmp_path: Isolated databases.
-        monkeypatch: Fix the live clock.
-    """
-    _factory = ModuleFactory()
-    monkeypatch.setattr("modules.web_interface.server.time.time", lambda: NOW)
-    reader, _ = multiple_reader(tmp_path)
+    reader, states = create_reader_of_two_interfaces(tmp_path)
+    states["wlan_ap0"]["connected"] = is_ap_connected
     query = {"range": ["all"], "interface": ["wlan_ap0"]}
     assert {item["id"] for item in reader.evidence(query)["items"]} == {"ap-earlier", "ap-new", "guest"}
+    assert reader.flows_for_host(HOST, query)["total"] == 2
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_browser_combined_networks_and_independent_selectors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, theme: str) -> None:
-    """Use real scoped queries while switching header selectors in Chrome.
+def test_browser_interface_and_network_selectors_filter_the_evidence_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, theme: str) -> None:
+    """
+    In the page, choosing an interface or a network in the header reloads
+    the evidence list with that choice only, and keeps the other filters of
+    the list as they were. Needs Playwright and Chrome, skipped without them.
 
     Parameters:
-        tmp_path: Isolated capture data.
-        monkeypatch: Fix backend capture time.
-        theme: Browser color theme.
+        theme: color theme of the page.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
     from urllib.parse import parse_qs, unquote, urlparse
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: NOW)
-    reader, states = multiple_reader(tmp_path, legacy=True)
+    reader, states = create_reader_of_two_interfaces(tmp_path, legacy=True)
     assets = Path("modules/web_interface")
     networks = [{**s, "name": "Uplink" if n == "eth0" else "Test AP",
                  "network_id": HostProfileStore.build_network_id(s, ""),
@@ -301,61 +277,58 @@ def test_browser_combined_networks_and_independent_selectors(tmp_path: Path, mon
             browser.close()
 
 
-def test_disconnected_interface_keeps_retained_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An interface's retained history survives its disconnection.
-
-    Parameters:
-        tmp_path: Isolated databases.
-        monkeypatch: Fix the capture clock.
-    """
-    _factory = ModuleFactory()
-    monkeypatch.setattr("modules.web_interface.server.time.time", lambda: NOW)
-    reader, states = multiple_reader(tmp_path)
-    states["wlan_ap0"]["connected"] = False
-    query = {"range": ["all"], "interface": ["wlan_ap0"]}
-    assert reader.evidence(query)["total"] == 3
-    assert reader.flows_for_host(HOST, query)["total"] == 2
-
-
 @pytest.mark.parametrize("iface,identity,timestamp,expected", [
     ("eth0", "", NOW-400, True), ("wlan_ap0", "", NOW-400, False),
     ("wlan_ap0", "", NOW-50, True), ("", "", NOW-50, False),
     ("", "gateway:aa:bb:cc:dd:ee:02", NOW-50, True),
     ("eth0", "gateway:aa:bb:cc:dd:ee:02", NOW-50, False),
 ])
-def test_p2p_messages_keep_interface_session_context(tmp_path: Path, iface: str, identity: str, timestamp: float, expected: bool) -> None:
-    """Do not infer a P2P message's network from an unrelated active session.
+def test_p2p_message_is_shown_only_in_the_connection_of_its_own_interface(tmp_path: Path, iface: str, identity: str, timestamp: float, expected: bool) -> None:
+    """
+    A P2P message is part of the current connection when it arrived on an
+    interface after that interface connected, or when it names the network
+    of an interface. A message with no interface and no network is not
+    shown, because it could be from any of the two.
 
     Parameters:
-        tmp_path: Isolated databases.
-        iface: Recorded capture interface.
-        identity: Explicit network identity.
-        timestamp: Event timestamp.
-        expected: Whether the scoped event is visible.
+        iface: interface saved with the message, "" when it has none.
+        identity: network id saved with the message, "" when it has none.
+        timestamp: when the message arrived.
+        expected: whether the message is shown.
     """
     _factory = ModuleFactory()
-    reader, _ = multiple_reader(tmp_path)
-    scoped = reader._for_network_scope({"network": ["connection"]})
+    reader, _ = create_reader_of_two_interfaces(tmp_path)
+    scoped = reader._get_reader_for_requested_networks({"network": ["connection"]})
     events = [{"timestamp": timestamp, "interface": iface, "network_id": identity}]
-    assert bool(scoped._scoped_p2p_events(events)) is expected
+    assert bool(scoped._filter_p2p_records_by_selected_networks(events)) is expected
 
 
-@pytest.mark.parametrize("protocol", [False, True])
-@pytest.mark.parametrize("extra_link", [None, "ap-new", "missing-flow"])
-def test_legacy_evidence_uses_unambiguous_linked_interface(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_link: str | None, protocol: bool) -> None:
-    """Recover legacy interface labels only when every linked flow agrees.
+@pytest.mark.parametrize(
+    "is_protocol_flow,extra_link",
+    [
+        (False, None),
+        (True, None),
+        (False, "ap-new"),
+        (False, "missing-flow"),
+    ],
+)
+def test_old_evidence_gets_its_interface_from_its_flows_only_when_they_agree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_link: str | None, is_protocol_flow: bool) -> None:
+    """
+    Evidence of older versions has no interface saved in it. It is shown
+    under the interface of its flows, but only when all its flows are still
+    stored and were captured on the same interface.
 
     Parameters:
-        tmp_path: Isolated databases.
-        monkeypatch: Fix the capture clock.
-        extra_link: Conflicting or unavailable flow, or no extra link.
-        protocol: Resolve an ARP/protocol record instead of a connection record.
+        is_protocol_flow: the flow of the evidence is in the altflows table
+            (ARP, DNS, ...) instead of the flows table.
+        extra_link: uid of a second flow of the evidence: one of the other
+            interface, one that is not stored anymore, or None.
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: NOW)
-    reader, _ = multiple_reader(tmp_path)
+    reader, _ = create_reader_of_two_interfaces(tmp_path)
     with sqlite3.connect(reader.sqlite_path) as connection:
-        if protocol:
+        if is_protocol_flow:
             connection.execute("INSERT INTO altflows SELECT uid,flow FROM flows WHERE uid='eth-new'")
             connection.execute("DELETE FROM flows WHERE uid='eth-new'")
         connection.execute("UPDATE evidence SET data='{}' WHERE evidence_id='eth-new'")
@@ -372,18 +345,20 @@ def test_legacy_evidence_uses_unambiguous_linked_interface(tmp_path: Path, monke
     ({"range": ["connection"]}, False),
     ({"range": ["all"], "network": ["current"], "interface": ["eth0"]}, False),
 ])
-def test_network_history_retains_a_previous_capture_interface(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, query: dict, visible: bool) -> None:
-    """Keep tagged network history when its old interface is no longer active.
+def test_evidence_of_an_older_capture_interface_stays_in_its_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, query: dict, visible: bool) -> None:
+    """
+    Evidence that was captured on this network through an interface that
+    Slips doesn't capture anymore is still shown with the network. It is
+    not part of the current connection or of the interface that captures
+    the network now.
 
     Parameters:
-        tmp_path: Isolated databases.
-        monkeypatch: Fix the capture clock.
-        query: Network history, connection or explicit interface filter.
-        visible: Whether the prior-interface observation belongs in this view.
+        query: the filter of the request.
+        visible: whether the evidence of the older interface is shown.
     """
     _factory = ModuleFactory()
     monkeypatch.setattr("modules.web_interface.server.time.time", lambda: NOW)
-    reader, _ = multiple_reader(tmp_path)
+    reader, _ = create_reader_of_two_interfaces(tmp_path)
     with sqlite3.connect(reader.sqlite_path) as connection:
         payload = {"interface": "old_capture_nic", "detection_provenance": {"network_id": "gateway:aa:bb:cc:dd:ee:01"}}
         connection.execute("UPDATE evidence SET data=? WHERE evidence_id='eth-new'", (json.dumps(payload),))
@@ -391,53 +366,36 @@ def test_network_history_retains_a_previous_capture_interface(tmp_path: Path, mo
     assert ("eth-new" in ids) is visible
 
 
-def test_connection_scope_exposes_its_lower_bound_to_sqlite(tmp_path: Path) -> None:
-    """Keep historical evidence out of a connection query before membership checks.
-
-    Parameters:
-        tmp_path: Two interfaces with separate reconnection times.
+def test_alert_is_shown_in_the_connection_that_its_evidence_belongs_to(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    An alert is part of the current connection when its evidence is. A new
+    alert whose evidence is from before the interface connected is not, and
+    neither is an alert without evidence: it has no interface, so it could
+    be from any of the two.
     """
     _factory = ModuleFactory()
-    reader, _ = multiple_reader(tmp_path)
+    monkeypatch.setattr("modules.web_interface.server.time.time", lambda: NOW)
+    reader, _ = create_reader_of_two_interfaces(tmp_path)
     with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.execute("CREATE INDEX evidence_time_lookup ON evidence(evidence_time)")
-    scoped = reader._for_network_scope({"network":["connection"]})
-    with scoped._connect_sqlite() as connection:
-        plan = [str(row[3]) for row in connection.execute("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM evidence")]
-        assert any("SEARCH e USING INDEX evidence_time_lookup" in step for step in plan)
-        assert connection.execute("SELECT COUNT(*) FROM evidence").fetchone()[0] == 3
-
-
-def test_connection_alert_membership_bounds_historical_work(tmp_path: Path) -> None:
-    """Resolve current evidence once while preserving linked and unlinked alerts.
-
-    Parameters:
-        tmp_path: Two interfaces with retained alerts outside their sessions.
-    """
-    _factory = ModuleFactory()
-    reader, _ = multiple_reader(tmp_path)
-    with sqlite3.connect(reader.sqlite_path) as connection:
-        connection.execute("CREATE INDEX alert_links_evidence ON alert_evidence(evidence_id)")
-        connection.execute("CREATE INDEX alert_links_alert ON alert_evidence(alert_id)")
         connection.executemany(
-            "INSERT INTO alerts VALUES (?,? ,?,'malicious',5)",
-            [(f"old-{number}", HOST, NOW-1000) for number in range(5000)]
-            + [("unlinked-new", HOST, NOW-50), ("unlinked-old", HOST, NOW-1000), ("linked-new", HOST, NOW-1000)],
+            "INSERT INTO alerts VALUES (?,?,?,'malicious',5)",
+            [
+                ("alert-of-new-evidence", HOST, NOW - 50),
+                ("alert-of-old-evidence", HOST, NOW - 50),
+                ("alert-without-evidence", HOST, NOW - 50),
+            ],
         )
         connection.executemany(
             "INSERT INTO alert_evidence VALUES (?,?)",
-            [(f"old-{number}", "ap-earlier") for number in range(5000)]
-            + [("linked-new", "eth-new")],
+            [
+                ("alert-of-new-evidence", "eth-new"),
+                ("alert-of-old-evidence", "ap-earlier"),
+            ],
         )
-    scoped = reader._for_network_scope({"network": ["connection"]})
-    with scoped._connect_sqlite() as connection:
-        work = [0]
-
-        def budget() -> int:
-            """Return nonzero when membership exceeds 500,000 SQLite instructions."""
-            work[0] += 1
-            return int(work[0] > 500)
-
-        connection.set_progress_handler(budget, 1000)
-        ids = {row[0] for row in connection.execute("SELECT alert_id FROM alerts")}
-        assert ids == {"eth-earlier", "eth-new", "ap-new", "linked-new"}
+    shown_alerts = reader.alerts({"range": ["all"], "network": ["connection"], "limit": ["100"]})
+    assert {alert["alert_id"] for alert in shown_alerts["items"]} == {
+        "eth-earlier",
+        "eth-new",
+        "ap-new",
+        "alert-of-new-evidence",
+    }

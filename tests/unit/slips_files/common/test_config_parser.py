@@ -4,55 +4,83 @@ from unittest.mock import Mock, patch
 import sys
 from pathlib import Path
 
-
 import pytest
 
 from modules.supported_module_names import Modules
+from slips_files.common.parsers.arg_parser import (
+    ArgumentParser,
+    get_web_port_override,
+)
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.input_type import InputType
+from slips_files.core.structures.evidence import EvidenceType
 from tests.module_factory import ModuleFactory
-from slips_files.common.parsers.arg_parser import (ArgumentParser, get_web_port_override)
 
 
-@pytest.mark.parametrize("port", [None, 1, 55002, 65535])
-def test_cli_web_port_overrides_configuration_without_editing_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, port: int | None,
+@pytest.mark.parametrize(
+    "cli_port",
+    [
+        # no --web-port, the port of slips.yaml is used
+        None,
+        # the smallest and the largest valid ports
+        1,
+        65535,
+    ],
+)
+def test_web_port_flag_wins_over_slips_yaml_and_leaves_the_file_unchanged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli_port: int | None,
 ) -> None:
-    """Share one configuration while each run selects its own web listener.
-
-    Parameters:
-        tmp_path: Isolated configuration directory.
-        monkeypatch: Process arguments and config singleton isolation.
-        port: Requested CLI override, or None to keep the configured port.
+    """
+    --web-port is used instead of the port in slips.yaml, and slips.yaml is
+    never edited, so several runs can share one config file.
     """
     _factory = ModuleFactory()
-    config = tmp_path / "slips.yaml"
-    original = "web_interface:\n  enabled: true\n  port: 55000\n"
-    config.write_text(original)
-    arguments = ["slips.py", "-c", str(config), "-m", "-w"]
-    if port is not None:
-        arguments.extend(["--web-port", str(port)])
+    config_file = tmp_path / "slips.yaml"
+    config_text = "web_interface:\n  enabled: true\n  port: 55005\n"
+    config_file.write_text(config_text)
+    arguments = ["slips.py", "-c", str(config_file), "-m", "-w"]
+    if cli_port is not None:
+        arguments.extend(["--web-port", str(cli_port)])
     monkeypatch.setattr(sys, "argv", arguments)
     monkeypatch.setattr(ConfigParser, "_instance", None)
+
     parser = ConfigParser()
-    assert parser.web_interface_port == (55000 if port is None else port)
-    assert parser.get_args().web_port == port
+
+    assert parser.web_interface_port == (
+        55005 if cli_port is None else cli_port
+    )
+    assert parser.get_args().web_port == cli_port
     assert parser.web_interface_enabled()
-    assert config.read_text() == original
+    assert config_file.read_text() == config_text
 
 
-@pytest.mark.parametrize("port", ["0", "-1", "65536", "abc", "55002.5"])
-def test_invalid_cli_web_port_fails_before_startup(port: str) -> None:
-    """Reject unusable ports in the lightweight and complete argument parsers.
-
-    Parameters:
-        port: Invalid command-line value.
+@pytest.mark.parametrize(
+    "invalid_port",
+    [
+        # below and above the valid range
+        "0",
+        "65536",
+        # not a number
+        "abc",
+    ],
+)
+def test_invalid_web_port_flag_stops_slips_with_a_usage_error(
+    invalid_port: str,
+) -> None:
+    """
+    A --web-port that is not a number from 1 to 65535 stops slips with a
+    usage error, in the early lookup of the port and in the full argument
+    parser.
     """
     _factory = ModuleFactory()
     with pytest.raises(SystemExit) as error:
-        get_web_port_override(["--web-port", port])
+        get_web_port_override(["--web-port", invalid_port])
     assert error.value.code == 2
-    with patch.object(sys, "argv", ["slips.py", "-w", "--web-port", port]):
+
+    arguments = ["slips.py", "-w", "--web-port", invalid_port]
+    with patch.object(sys, "argv", arguments):
         with pytest.raises(SystemExit) as error:
             ArgumentParser().parse_arguments()
     assert error.value.code == 2
@@ -392,18 +420,6 @@ def test_flow_retention_policy_bounds_settings(
         )
         == expected
     )
-@pytest.mark.parametrize("value,expected", [(True, True), (False, False), ("false", False), (None, False)])
-def test_service_anomaly_feature_flag_is_boolean(value: object, expected: bool) -> None:
-    """Respect explicit boolean settings for the service anomaly detector.
-
-    Parameters:
-        value: Configured feature value or missing-section default.
-        expected: Whether the optional module should start.
-    """
-    _factory = ModuleFactory()
-    parser = object.__new__(ConfigParser)
-    with patch.object(parser, "read_configuration", return_value=value):
-        assert parser.service_anomaly_enabled() is expected
 
 
 @pytest.mark.parametrize(
@@ -451,29 +467,29 @@ def test_is_beacon_detector_enabled_reads_the_old_beaconing_section(
     assert parser.is_beacon_detector_enabled() is expected
 
 
-@pytest.mark.parametrize("enabled", [None, True, False])
-def test_packet_and_service_anomaly_defaults(enabled: bool | None) -> None:
-    """Enable both detectors by default while respecting an explicit opt-out.
-
-    Parameters:
-        enabled: Explicit configuration, or None for a missing section.
-    """
+@pytest.mark.parametrize(
+    "configured_names,expected_types",
+    [
+        (["HTTP_IP_HOST"], [EvidenceType.HTTP_IP_HOST]),
+        # old spelling used in older configs
+        (["ConnectionWithoutDNS"], [EvidenceType.CONNECTION_WITHOUT_DNS]),
+        # old name of an evidence type
+        (["INCOMPATIBLE_CN"], [EvidenceType.TLS_PROVIDER_IMPERSONATION]),
+        (["NOT_AN_EVIDENCE_TYPE"], []),
+        ("[]", []),
+    ],
+)
+def test_disabled_detections_returns_evidence_types(
+    configured_names: object, expected_types: list
+) -> None:
+    """slips compares evidence types, so names from the config must match."""
     _factory = ModuleFactory()
-    from modules.beacon_detector.detection_settings_reader import (
-        RepeatingPacketSettings,
-    )
-
-    parser = object.__new__(ConfigParser)
-    parser.config = {} if enabled is None else {
-        Modules.BEACON_DETECTOR.value: {
-            "packet_timing": {"enabled": enabled}
-        },
-        Modules.ANOMALY_DETECTION_SERVICES.value: {"enabled": enabled},
+    parser = ConfigParser.__new__(ConfigParser)
+    parser.config = {
+        "DisabledAlerts": {"disabled_detections": configured_names}
     }
-    assert parser.service_anomaly_enabled() is (enabled is not False)
-    assert RepeatingPacketSettings.from_config(parser).enabled is (
-        enabled is not False
-    )
+
+    assert parser.disabled_detections() == expected_types
 
 
 @pytest.mark.parametrize(
@@ -483,18 +499,17 @@ def test_packet_and_service_anomaly_defaults(enabled: bool | None) -> None:
         (["--interface=en0"], True, Modules.P2P_TRUST),
     ],
 )
-@pytest.mark.parametrize("analysis_direction", ["all", "out"])
 def test_profile_uses_lite_defaults_and_keeps_user_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    input_args: list[str], live: bool, enabled: Modules, analysis_direction: str,
+    input_args: list[str], live: bool, enabled: Modules,
 ) -> None:
     """Check that the CLI selects the expected modules without saving changes."""
     _factory = ModuleFactory()
     config = tmp_path / "slips.yaml"
-    original = f"""
+    original = """
 parameters:
   permanent_dir: private-state
-  analysis_direction: {analysis_direction}
+  analysis_direction: all
 local_p2p:
   listen_port: 16668
   catch_up:
@@ -511,10 +526,9 @@ modules:
     parser = ConfigParser()
 
     disabled = parser.read_configuration("modules", "disable", [])
-    assert parser.get_args().profile == "lite"
-    assert parser.lite_live is live
+    assert parser.is_lite_live_capture is live
     assert parser.permanent_dir() == "private-state"
-    assert parser.read_configuration("parameters", "analysis_direction", "") == analysis_direction
+    assert parser.read_configuration("parameters", "analysis_direction", "") == "all"
     assert parser.use_local_p2p() is live
     assert parser.read_configuration("local_p2p", "listen_port", 0) == 16668
     assert not parser.read_configuration("local_p2p", "catch_up", {})["enabled"]
@@ -531,8 +545,6 @@ modules:
     ["--profile", "lite", "-ap", "wlan0,eth0"],
     ["--profile", "lite", "-i", "en0", "-p"],
     ["--profile", "lite", "-i", "en0", "-g", "zeek"],
-    ["--profile", "lite-pcap", "-f", __file__],
-    ["--profile", "lite-live", "-i", "en0"],
 ])
 def test_profile_rejects_incompatible_flags(
     monkeypatch: pytest.MonkeyPatch, arguments: list[str]

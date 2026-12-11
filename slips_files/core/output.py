@@ -53,9 +53,11 @@ class Output(IObserver):
         slips_args=None,
     ):
         super().__init__()
-        # Instance attributes carry the parent's locks and queue to workers.
-        # Import-time allocations in forkserver children lose their cleanup
-        # callbacks when multiprocessing initializes the worker.
+        # the locks and the queue are created here and not as class
+        # attributes, so they are pickled with the logger and the children
+        # use the same ones as the parent. class attributes are created
+        # again in every child that imports this file, and their
+        # semaphores leak.
         self.slips_logfile_lock = multiprocessing.Lock()
         self.errors_logfile_lock = multiprocessing.Lock()
         self.cli_lock = multiprocessing.Lock()
@@ -65,7 +67,10 @@ class Output(IObserver):
         # printing a normal line first closes it out with a newline instead
         # of overwriting/merging with it.
         self._cli_has_dangling_line = multiprocessing.Value("b", False)
-        # Hold ordinary messages until startup announcements finish or time out.
+        # while the modules announce their startup, every other message
+        # waits here so it doesn't break the startup lines. the queue is
+        # printed when the last module announced itself, or after
+        # STARTUP_QUEUE_TIMEOUT_SECS.
         self._startup_queue = multiprocessing.Queue()
         self._startup_in_progress = multiprocessing.Value("b", False)
         self._startup_queue_lock = multiprocessing.Lock()
