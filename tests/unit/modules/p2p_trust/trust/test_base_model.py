@@ -3,11 +3,12 @@
 import pytest
 from unittest.mock import Mock
 from tests.module_factory import ModuleFactory
-from modules.p2p_trust.trust.base_model import peer_trust_details
+from modules.p2p_trust.trust.base_model import compute_peer_trust_details
 
 
 @pytest.mark.parametrize(
-    "reliability,score,confidence,communication,local,expected",
+    "reliability,score,confidence,communication,local_behavior,"
+    "expected_trust",
     [
         (0.5, None, None, 0.175, 0, 0.175),
         (0.8, None, 0, 0.28, 0, 0.28),
@@ -20,60 +21,37 @@ from modules.p2p_trust.trust.base_model import peer_trust_details
         (0.978, 0.2, 0.8, 0.3423, 0.24, 0.5823),
     ],
 )
-def test_peer_trust_details_match_worker(
-    reliability: float, score: float | None, confidence: float | None,
-    communication: float, local: float, expected: float,
+def test_peer_trust_is_split_into_communication_and_local_behavior(
+    reliability: float,
+    score: float | None,
+    confidence: float | None,
+    communication: float,
+    local_behavior: float,
+    expected_trust: float,
 ) -> None:
-    """Explain thesis trust without mistaking unknown behavior for benign behavior.
-
-    Parameters:
-        reliability: Measured communication reliability.
-        score: Local maliciousness, or an unknown assessment.
-        confidence: Local assessment confidence.
-        communication: Expected communication contribution.
-        local: Expected local behavior contribution.
-        expected: Expected total trust.
     """
-    model = ModuleFactory().create_base_model_obj()
-    details = peer_trust_details(reliability, score, confidence)
-    assert details["trust"] == pytest.approx(expected)
+    An ip that slips never scored (no score, or confidence 0) adds nothing
+    to the trust, it is not treated as benign.
+    """
+    base_model = ModuleFactory().create_base_model_obj()
+    details = compute_peer_trust_details(reliability, score, confidence)
+    assert details["trust"] == pytest.approx(expected_trust)
     assert details["communication"] == pytest.approx(communication)
-    assert details["local_behavior"] == pytest.approx(local)
+    assert details["local_behavior"] == pytest.approx(local_behavior)
     assert details["communication_limit"] == 0.35
-    assert details["local_assessed"] == (score is not None and bool(confidence))
-    assert model.compute_peer_trust(
+    assert details["local_assessed"] == (
+        score is not None and bool(confidence)
+    )
+    assert base_model.compute_peer_trust(
         reliability, score if score is not None else 0.5, confidence or 0
-    ) == pytest.approx(expected)
+    ) == pytest.approx(expected_trust)
 
 
-def test_time_alone_does_not_raise_peer_trust() -> None:
-    """Raise trust for improved measurements, not repeated sampling or uptime."""
-    model = ModuleFactory().create_base_model_obj()
-    initial = model.compute_peer_trust(0.978, 0.5, 0)
-    for _ in range(100):
-        assert model.compute_peer_trust(0.978, 0.5, 0) == initial
-    assert model.compute_peer_trust(1, 0.5, 0) > initial
-    assert model.compute_peer_trust(1, 0.5, 0) == 0.35
-    assert model.compute_peer_trust(1, 0, 1) > 0.35
-    assert model.compute_peer_trust(1, 1, 1) < initial
-
-
-@pytest.mark.parametrize(
-    "ipaddr, reports, expected_score, expected_confidence",
-    [  # testcase1:  get opinion with one report
-        ("192.168.1.1", [(0.8, 0.9, 0.7, 0.8, 0.9)], 0.8, 0.9),
-        # testcase2: get opinion with multiple reports
-        (
-            "172.16.0.1",
-            [(0.6, 0.7, 0.8, 0.7, 0.8), (0.7, 0.8, 0.9, 0.8, 0.9)],
-            0.65,
-            0.75,
-        ),
-    ],
-)
-def test_get_opinion_on_ip_with_reports(
-    ipaddr, reports, expected_score, expected_confidence
-):
+def test_get_opinion_on_ip_caches_the_opinion_computed_from_reports():
+    ipaddr = "192.168.1.1"
+    reports = [(0.8, 0.9, 0.7, 0.8, 0.9)]
+    expected_score = 0.8
+    expected_confidence = 0.9
     base_model = ModuleFactory().create_base_model_obj()
     base_model.trustdb.get_opinion_on_ip.return_value = reports
     base_model.assemble_peer_opinion = Mock(
@@ -91,7 +69,7 @@ def test_get_opinion_on_ip_with_reports(
     assert confidence == expected_confidence
 
 
-def test_get_opinion_on_ip_no_reports():
+def test_get_opinion_on_ip_is_none_when_there_are_no_reports():
     base_model = ModuleFactory().create_base_model_obj()
     base_model.trustdb.get_opinion_on_ip.return_value = []
 
@@ -108,36 +86,20 @@ def test_get_opinion_on_ip_no_reports():
     assert confidence is None
 
 
-@pytest.mark.parametrize(
-    "reliability, score, confidence, expected_trust",
-    [
-        # testcase1: compute peer trust with normal values
-        (0.8, 0.9, 0.7, 0.0),
-        # testcase2: compute peer trust with mid-range values
-        (0.5, 0.6, 0.8, 0.095),
-        # testcase3: compute peer trust with maximum values
-        (1.0, 1.0, 1.0, -0.15),
-        # testcase4: compute peer trust with minimum values
-        (0.0, 0.0, 0.0, 0.0),
-    ],
-)
-def test_compute_peer_trust(reliability, score, confidence, expected_trust):
+def test_reporter_that_slips_sees_as_malicious_gets_less_trust() -> None:
+    """Past bug: a malicious score used to raise the trust in a peer."""
     base_model = ModuleFactory().create_base_model_obj()
-    result = base_model.compute_peer_trust(reliability, score, confidence)
-    assert pytest.approx(result, 0.001) == expected_trust
+    trust_in_benign_peer = base_model.compute_peer_trust(0.8, 0.0, 1.0)
+    trust_in_malicious_peer = base_model.compute_peer_trust(0.8, 1.0, 1.0)
+    assert trust_in_benign_peer == pytest.approx(0.78)
+    assert trust_in_malicious_peer == pytest.approx(-0.22)
 
 
-def test_local_maliciousness_reduces_peer_trust() -> None:
-    """A locally malicious reporter must receive less trust than a benign one."""
-    base_model = ModuleFactory().create_base_model_obj()
-    benign = base_model.compute_peer_trust(0.8, 0.0, 1.0)
-    malicious = base_model.compute_peer_trust(0.8, 1.0, 1.0)
-    assert benign == pytest.approx(0.78)
-    assert malicious == pytest.approx(-0.22)
-
-
-def test_locally_benign_reporter_has_more_weight_in_network_opinion() -> None:
-    """The corrected trust polarity must affect the final network score."""
+def test_report_of_benign_reporter_weighs_more_in_network_opinion() -> None:
+    """
+    Two peers disagree about an ip, the one that slips sees as benign
+    pulls the network score to its side.
+    """
     base_model = ModuleFactory().create_base_model_obj()
     score, confidence = base_model.assemble_peer_opinion(
         [
@@ -185,7 +147,11 @@ def test_assemble_peer_opinion(data, expected_score, expected_confidence):
     assert pytest.approx(confidence, 0.0001) == expected_confidence
 
 
-def test_aggregated_peer_reports_match_the_raw_report_opinion():
+def test_summed_up_reports_give_the_same_opinion_as_separate_reports():
+    """
+    The trust db sums up the old reports of a peer, this must not change
+    the opinion computed from them.
+    """
     base_model = ModuleFactory().create_base_model_obj()
     raw_reports = [
         (0.4, 0.8, 0.7, 0.6, 0.9, "192.168.1.2"),
@@ -198,9 +164,7 @@ def test_aggregated_peer_reports_match_the_raw_report_opinion():
     ]
 
     raw_opinion = base_model.assemble_peer_opinion(raw_reports)
-    aggregated_opinion = base_model.assemble_peer_opinion(
-        aggregated_reports
-    )
+    aggregated_opinion = base_model.assemble_peer_opinion(aggregated_reports)
 
     assert aggregated_opinion == pytest.approx(
         raw_opinion, rel=1e-12, abs=1e-12

@@ -167,6 +167,8 @@ class ISQLite(ABC):
             query += f" WHERE {condition}"
         if order_by:
             query += f" ORDER BY {order_by}"
+        if limit:
+            query += f" LIMIT {int(limit)}"
         if params:
             cursor = self.execute(query, params)
         else:

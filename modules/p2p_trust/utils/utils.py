@@ -31,23 +31,20 @@ def validate_ip_address(ip: str) -> bool:
 
 
 def is_unicast_ip(ip: str) -> bool:
-    """Accept an individual IP address for peer reputation checks.
-
-    Parameters:
-        ip: Address to check.
-
-    Returns:
-        True for a unicast address, including private addresses.
+    """
+    True if the given ip is the address of 1 host, private ips included.
+    False for multicast, broadcast, loopback, 0.0.0.0 and invalid ips. we
+    don't share reports about those with other peers.
     """
     try:
-        address = ipaddress.ip_address(ip)
+        ip_obj = ipaddress.ip_address(ip)
     except (TypeError, ValueError):
         return False
     return not (
-        address.is_multicast
-        or address.is_unspecified
-        or address.is_loopback
-        or str(address) == "255.255.255.255"
+        ip_obj.is_multicast
+        or ip_obj.is_unspecified
+        or ip_obj.is_loopback
+        or str(ip_obj) == "255.255.255.255"
     )
 
 
@@ -114,23 +111,28 @@ def get_ip_info_from_slips(
     ip_address: str, db
 ) -> Tuple[Optional[float], Optional[float]]:
     """
-    Get Slips's first-hand score and confidence for a peer assessment.
+    Get the score and confidence that slips itself gave to the IP, without
+    what other peers said about it.
 
     :param ip_address: The IP address to check
-    :return: Tuple with score and confidence. If no local assessment exists,
-        return (None, None).
+    :return: Tuple with score and confidence. (None, None) if slips has no
+        opinion about this ip.
     """
 
-    # The trust database keeps first-hand observations separately. Redis IP
-    # metadata may also contain a reputation learned from the network.
+    # the trust db only has the scores that slips computed itself. the ip
+    # info in redis may also have a score that we learned from the network,
+    # so we try the trust db first.
     trust_db = getattr(db, "trust_db", None)
     if trust_db is not None:
-        reputation = trust_db.get_reporter_reputation(ip_address)
-        if isinstance(reputation, tuple) and len(reputation) == 2:
-            return reputation
+        score_and_confidence = trust_db.get_reporter_reputation(ip_address)
+        if (
+            isinstance(score_and_confidence, tuple)
+            and len(score_and_confidence) == 2
+        ):
+            return score_and_confidence
 
-    # Fall back for integrations that do not initialize local P2P storage.
-    # Higher scores mean greater maliciousness.
+    # we get here when there is no trust db.
+    # the higher the score, the more malicious this ip
     try:
         if threat_level := db.get_ip_info(ip_address, "threat_level"):
             if threat_level == "info":
@@ -190,14 +192,16 @@ def build_score_confidence(
 
     :param score: The score value
     :param confidence: The confidence value
-    :param provenance: Optional bounded detector metadata for report validation.
+    :param provenance: list of the detections that caused this score (each
+        one is the detection_provenance dict of an evidence). only added to
+        the dictionary when given.
     :return: The evaluation dictionary
     """
 
-    result = {"score": score, "confidence": confidence}
+    evaluation = {"score": score, "confidence": confidence}
     if provenance:
-        result["provenance"] = provenance
-    return result
+        evaluation["provenance"] = provenance
+    return evaluation
 
 
 def send_evaluation_to_go(
@@ -216,7 +220,8 @@ def send_evaluation_to_go(
     :param score: The score for that IP
     :param confidence: The confidence for that IP
     :param recipient: The peer that should receive the report. Use "*" wildcard to broadcast to everyone
-    :param provenance: Optional local detector metadata, without analyst notes.
+    :param provenance: list of the detections that caused this score, see
+        build_score_confidence()
     :return: None
     """
 
@@ -260,7 +265,8 @@ def send_blame_to_go(
     :param ip: The IP that is being blamed
     :param score: The score for that IP
     :param confidence: The confidence for that IP
-    :param provenance: Optional local detector metadata, without analyst notes.
+    :param provenance: list of the detections that caused this score, see
+        build_score_confidence()
     :return: None
     """
 

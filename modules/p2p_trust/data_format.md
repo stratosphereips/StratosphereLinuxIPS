@@ -75,15 +75,18 @@ Unix timestamp. `connected` is always present in current messages; `ip` and
 `reliability` are included when known. Legacy updates without `connected` are
 treated as connected.
 
-Authenticated TCP connection updates also persist the peer ID and the exact
-remote IP and port in the local P2P trust database. At startup, Slips offers
-recent endpoints from any directly connected local IPv4 subnet to Pigeon as
-bootstrap addresses. Pigeon listens on all local interfaces, since the
-capture interface may differ from the interface that reaches a peer. Pigeon
-still verifies the peer ID during the libp2p connection.
-This lets known peers reconnect when multicast DNS discovery is unavailable,
-and supports peers listening on different configured ports. New peers continue
-to be discovered through mDNS.
+Reconnecting to known peers:
+
+- Authenticated TCP connection updates also save the peer ID and the exact
+  remote IP and port in the local P2P trust database.
+- At startup, Slips gives Pigeon the recent endpoints that are in any directly
+  connected local IPv4 subnet, to use as bootstrap addresses.
+- Pigeon listens on all local interfaces, because the capture interface may
+  not be the interface that reaches a peer.
+- Pigeon still verifies the peer ID during the libp2p connection.
+- This lets known peers reconnect when multicast DNS discovery is not
+  available, and works with peers that listen on different configured ports.
+- New peers are still discovered through mDNS.
 
 Unlike go data, peer updates are expected to be sent separately, therefore a the dictionary type is required instead of
 a list.
@@ -115,9 +118,11 @@ on. Nodes advertise the Evaluation type with the type attribute in each message.
 
 At the time of writing this, the only supported type is `score_confidence` and there are two values shared - score and
 confidence.
-On the wire, `score` is maliciousness from 0 (benign) to 1 (malicious),
-and `confidence` is from 0 to 1. The signed -1 to +1 scale in the thesis is
-used locally to assess a reporter, not for these message values.
+
+- In messages, `score` is maliciousness from 0 (benign) to 1 (malicious), and
+  `confidence` is from 0 to 1.
+- The signed -1 to +1 scale of the thesis is only used locally to judge a
+  reporter. It is not used for these message values.
 
 The nodes always report the key type - currently, only IP addresses are supported, nodes should drop any unknown key
 types. A valid report can look like this:

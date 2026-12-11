@@ -290,7 +290,7 @@ class ModuleLoadingMixin:
                 self.main.logger,
                 self.main.args.output,
                 self.main.redis_port,
-                self.termination_event,
+                self.get_termination_event_of(short_name),
                 self.main.args,
                 self.main.conf,
                 self.main.pid,

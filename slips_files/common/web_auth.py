@@ -1,5 +1,5 @@
-# SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-FileCopyrightText: 2021 Sebastian Garcia
+# <sebastian.garcia@agents.fel.cvut.cz> SPDX-License-Identifier: GPL-2.0-only
 """
 Minimal session/login support shared by
 (webinterface/app.py's Flask app, and modules/web_interface/server.py's
@@ -7,10 +7,11 @@ raw BaseHTTPRequestHandler). Gates access behind the same password used
 for redis (see redis_auth.py) - one secret for a single local analyst to
 remember.
 
-This is deliberately not a full user-accounts system: Slips is a
-single-user tool, so one shared password behind a signed, persistent
-session cookie is the right amount of protection.
+This is deliberately not a full user-accounts system: slips is a
+single-user tool, so one shared password behind a signed session cookie
+that stays valid for a year is the right amount of protection.
 """
+
 from collections.abc import Mapping
 import hmac
 import json
@@ -33,11 +34,19 @@ _login_attempts: Dict[str, Tuple[int, float]] = {}
 _MAX_TRACKED_IPS = 1000
 
 
-def _session_signing_key() -> bytes:
-    """Derive a stable session key from the persistent web password hash.
+def _get_session_signing_key() -> bytes:
+    """
+    Returns the key that signs the session tokens.
+
+    It is made from the web password hash stored in web_auth.json, so all
+    the web servers of this slips installation use the same key, and a
+    login is still valid after slips restarts. Setting the web password
+    again changes the key, which logs everybody out.
+
+    Raises ValueError if the stored hash is not 32 bytes long.
 
     Returns:
-        Key shared by web server processes until the web password changes.
+        The 32 bytes of the key.
     """
     ensure_web_password_matches_redis_password()
     with open(get_web_auth_path(), "r") as auth_file:
@@ -51,7 +60,7 @@ def issue_token() -> str:
     """returns a new signed, time-limited session token"""
     expiry = int(time.time()) + SESSION_TTL_SECONDS
     mac = hmac.new(
-        _session_signing_key(), str(expiry).encode(), sha256
+        _get_session_signing_key(), str(expiry).encode(), sha256
     ).hexdigest()
     return f"{expiry}.{mac}"
 
@@ -68,40 +77,55 @@ def validate_token(token: Optional[str]) -> bool:
     if time.time() > expiry:
         return False
     try:
-        key = _session_signing_key()
+        signing_key = _get_session_signing_key()
     except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        # without a readable password hash no token can be checked
         return False
-    expected = hmac.new(key, expiry_str.encode(), sha256).hexdigest()
+    expected = hmac.new(signing_key, expiry_str.encode(), sha256).hexdigest()
     return hmac.compare_digest(mac, expected)
 
 
-def session_cookie_name() -> str:
-    """Keep independent Slips logins separate on a shared browser hostname.
+def get_session_cookie_name() -> str:
+    """
+    Returns the name of the session cookie of this slips installation.
+
+    Browsers share the cookies of a host between all its ports. So the
+    name ends with a few characters made from the signing key, and two
+    slips installations opened on the same host (e.g. localhost) don't
+    overwrite each other's login.
 
     Returns:
-        Stable cookie name for these persistent web credentials.
+        "slips_session_" followed by 16 hex characters. They change when
+        the web password is set again.
     """
-    identity = sha256(_session_signing_key()).hexdigest()[:16]
-    return f"{SESSION_COOKIE_NAME}_{identity}"
+    key_fingerprint = sha256(_get_session_signing_key()).hexdigest()[:16]
+    return f"{SESSION_COOKIE_NAME}_{key_fingerprint}"
 
 
-def validate_session_cookies(values: Mapping[str, str]) -> bool:
-    """Validate this installation's cookie, accepting older sessions on upgrade.
+def is_session_cookie_valid(cookies: Mapping[str, str]) -> bool:
+    """
+    Returns True if the browser sent a valid session cookie of this slips
+    installation.
+
+    The cookie named by get_session_cookie_name() is the one that counts when
+    it was sent. Only when it is missing, the old "slips_session" cookie
+    is checked, so whoever logged in before slips was updated stays
+    logged in.
 
     Parameters:
-        values: Cookie names and values supplied by the browser.
+        cookies: the cookies sent by the browser, name -> value.
 
     Returns:
-        Whether this installation's session is valid. A present scoped cookie
-        takes priority over the legacy shared name.
+        True if the session is valid. False also when the web password
+        file can't be read.
     """
     try:
-        name = session_cookie_name()
+        cookie_name = get_session_cookie_name()
     except (OSError, RuntimeError, ValueError, KeyError, TypeError):
         return False
-    if name in values:
-        return validate_token(values[name])
-    return validate_token(values.get(SESSION_COOKIE_NAME))
+    if cookie_name in cookies:
+        return validate_token(cookies[cookie_name])
+    return validate_token(cookies.get(SESSION_COOKIE_NAME))
 
 
 def is_locked_out(client_ip: str) -> bool:
@@ -132,10 +156,10 @@ def record_successful_login(client_ip: str) -> None:
 
 
 def _password_hint() -> str:
-    """Identify the shared Redis/web password file in the login hint.
-
+    """
     Returns:
-        Instructions for finding the Redis password.
+        The hint shown on the login page. It names the file that has the
+        redis password, which is also the web password by default.
     """
     path = get_redis_auth_conf_path()
     return f"Check {path} for the Redis password."

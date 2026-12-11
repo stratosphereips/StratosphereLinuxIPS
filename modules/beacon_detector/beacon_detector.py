@@ -120,9 +120,9 @@ class BeaconDetector(IModule):
         self.warned_dropped_short_histories = 0
 
     def subscribe_to_channels(self) -> None:
-        self.checked_histories = {"new_flow": self.db.subscribe("new_flow")}
+        self.channels = {"new_flow": self.db.subscribe("new_flow")}
         if self.packet_timing_settings.enabled:
-            self.checked_histories["new_packet_timing"] = self.db.subscribe(
+            self.channels["new_packet_timing"] = self.db.subscribe(
                 "new_packet_timing"
             )
 

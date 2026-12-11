@@ -6,7 +6,7 @@ river==0.22.0
 numpy==2.1.3
 watchdog==6.0.0
 redis==8.0.0
-urllib3==2.7.0
+urllib3==2.8.0
 pandas==2.3.3
 tzlocal==5.3.1
 cabby==0.1.23
@@ -17,8 +17,7 @@ tensorflow==2.19.1
 Keras==3.15.1
 validators==0.35.0
 ipwhois==1.3.0
-dnspython==2.8.0; python_version < "3.11"
-dnspython==2.9.0; python_version >= "3.11"
+dnspython==2.9.2
 matplotlib==3.10.7
 slackclient==2.9.4
 psutil==7.1.3
@@ -26,9 +25,7 @@ six==1.17.0
 pytest==9.1.1
 pytest-mock==3.15.1
 pytest-xdist==3.8.0
-scipy==1.15.1; python_version < "3.11"
-scipy==1.17.1; python_version >= "3.11" and python_version < "3.12"
-scipy==1.18.0; python_version >= "3.12"
+scipy==1.18.1
 scikit-learn==1.7.2
 GitPython==3.2.1
 protobuf==5.29.6
@@ -42,7 +39,7 @@ yappi==1.7.3
 pytest-sugar==1.1.1
 aid_hash==1.1
 cachetools==7.2.7
-black==26.3.1
+black==26.10.1
 ruff==0.16.7
 pre-commit==4.3.0
 coverage==7.11.0

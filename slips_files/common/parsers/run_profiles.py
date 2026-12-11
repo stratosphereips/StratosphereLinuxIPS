@@ -77,12 +77,7 @@ def apply_lite_profile(config: dict, live: bool) -> dict:
     )
 
     local_p2p = config.get("local_p2p") or {}
-    beacon_detector = config.get(Modules.BEACON_DETECTOR.value) or {}
-    # the section name used before the module was renamed
-    old_beaconing = config.get("beaconing") or {}
-    packet_timing = beacon_detector.get(
-        "packet_timing", old_beaconing.get("packet_timing")
-    )
+    beacon_settings = config.get(Modules.BEACON_DETECTOR.value) or {}
     overrides = {
         "modules": {"disable": sorted(disabled)},
         "parameters": {"analysis_direction": "out"},
@@ -104,7 +99,7 @@ def apply_lite_profile(config: dict, live: bool) -> dict:
         Modules.BEACON_DETECTOR.value: {
             "model_file": "",
             "packet_timing": {
-                **(packet_timing or {}),
+                **(beacon_settings.get("packet_timing") or {}),
                 "enabled": False,
             },
         },
