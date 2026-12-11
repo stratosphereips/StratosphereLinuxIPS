@@ -532,8 +532,7 @@ Limits of trust:
 
 #### Fixed limits
 
-These values are technical, so they can't be changed in the config file. They
-are set in `modules/p2p_trust/catchup_settings.py`.
+These values are set in `modules/p2p_trust/catchup_settings.py`.
 
 | Limit | Value | What it does and why |
 | --- | --- | --- |

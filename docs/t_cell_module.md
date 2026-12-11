@@ -16,15 +16,6 @@ waiting cells for the same responsible IP.
 The module is started by the normal Slips module loader and is enabled by
 default through `t_cell.enabled: true`.
 
-Slow generated regexes:
-
-- Matching and scoring each generated regex has a time limit of 10 ms.
-- A regex that goes over it is skipped and logged once. T Cell goes on with
-  the other regexes.
-- The same regex is skipped right away for the next evidence. This also
-  covers regexes saved by older Slips versions.
-- Each worker remembers at most 256 slow regexes.
-
 ## Goals
 
 The module adds a second-stage decision layer without changing detector
