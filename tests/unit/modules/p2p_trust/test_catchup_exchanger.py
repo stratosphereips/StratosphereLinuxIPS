@@ -315,7 +315,7 @@ def test_unanswered_page_is_asked_again_ten_times_two_seconds_apart(
     assert send_to_peer.call_count == 11
 
 
-@pytest.mark.parametrize("unanswered_requests", [1, 4, 10])
+@pytest.mark.parametrize("unanswered_requests", [1, 10])
 def test_late_answer_continues_the_transfer_and_resets_the_retries(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

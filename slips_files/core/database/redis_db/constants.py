@@ -122,6 +122,7 @@ class Constants:
     P2P_REPORTS_BY_PEER = "p2p_reports_by_peer"
     P2P_MESSAGE_HISTORY = "p2p_message_history"
     P2P_REPORT_HISTORY = "p2p_report_history"
+    P2P_REPORT_HISTORY_TTL_SECONDS = 7 * 24 * 3600
     P2P_CONNECTIONS = "p2p:connections"
     P2P_CONNECTIONS_LAST_SEEN = "p2p:connections:last_seen"
     P2P_ACTIVE_CONNECTIONS = "p2p:active_connections"

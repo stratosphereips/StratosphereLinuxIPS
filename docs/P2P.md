@@ -568,8 +568,6 @@ are set in `modules/p2p_trust/catchup_settings.py`.
   state.
 - A failed request is shown next to the action. It does not mark the whole
   dashboard as unavailable.
-- A paused transfer shows why it paused, for example no answer after the
-  last retry, or the history limit was reached.
 
 **P2P Graph**
 
