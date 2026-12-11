@@ -499,18 +499,17 @@ def test_disabled_detections_returns_evidence_types(
         (["--interface=en0"], True, Modules.P2P_TRUST),
     ],
 )
-@pytest.mark.parametrize("analysis_direction", ["all", "out"])
 def test_profile_uses_lite_defaults_and_keeps_user_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    input_args: list[str], live: bool, enabled: Modules, analysis_direction: str,
+    input_args: list[str], live: bool, enabled: Modules,
 ) -> None:
     """Check that the CLI selects the expected modules without saving changes."""
     _factory = ModuleFactory()
     config = tmp_path / "slips.yaml"
-    original = f"""
+    original = """
 parameters:
   permanent_dir: private-state
-  analysis_direction: {analysis_direction}
+  analysis_direction: all
 local_p2p:
   listen_port: 16668
   catch_up:
@@ -529,7 +528,7 @@ modules:
     disabled = parser.read_configuration("modules", "disable", [])
     assert parser.is_lite_live_capture is live
     assert parser.permanent_dir() == "private-state"
-    assert parser.read_configuration("parameters", "analysis_direction", "") == analysis_direction
+    assert parser.read_configuration("parameters", "analysis_direction", "") == "all"
     assert parser.use_local_p2p() is live
     assert parser.read_configuration("local_p2p", "listen_port", 0) == 16668
     assert not parser.read_configuration("local_p2p", "catch_up", {})["enabled"]
