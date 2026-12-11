@@ -47,7 +47,7 @@ def add_run_profile_argument(parser: ArgumentParser) -> None:
         "--profile",
         choices=(LITE,),
         metavar="lite",
-        help="Reduce resource use for PCAPs (-f) and live capture (-i).",
+        help="Runs a less resource-intensive version of Slips.",
     )
 
 
