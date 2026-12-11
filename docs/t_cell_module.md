@@ -16,10 +16,14 @@ waiting cells for the same responsible IP.
 The module is started by the normal Slips module loader and is enabled by
 default through `t_cell.enabled: true`.
 
-Each generated pattern has a 10 ms deadline for matching and scoring. When a
-pattern exceeds it, T Cell logs a warning, continues with other patterns, and
-remembers to skip that pattern on later evidence. This applies to previously
-stored patterns as well. Each worker keeps at most 256 such patterns in memory.
+Slow generated regexes:
+
+- Matching and scoring each generated regex has a time limit of 10 ms.
+- A regex that goes over it is skipped and logged once. T Cell goes on with
+  the other regexes.
+- The same regex is skipped right away for the next evidence. This also
+  covers regexes saved by older Slips versions.
+- Each worker remembers at most 256 slow regexes.
 
 ## Goals
 

@@ -2475,12 +2475,14 @@ class TCell(IModule):
             regex_text = str(record.get("regex", ""))
             if not regex_text:
                 continue
-            scores = self.regex_matcher.score_regex(
+            match_scores = self.regex_matcher.score_regex_match(
                 regex_text, candidate.value
             )
-            if scores is None:
+            if match_scores is None:
                 continue
-            match_strength, specificity, negative_wildcard_penalty = scores
+            match_strength, specificity, negative_wildcard_penalty = (
+                match_scores
+            )
             created_at = float(record.get("created_at") or 0.0)
             sort_key = (
                 match_strength,
