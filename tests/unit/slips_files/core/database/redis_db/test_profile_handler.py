@@ -1690,3 +1690,18 @@ def test_publish_new_letter_sends_only_the_last_500_symbols(
         published_msg = json.loads(handler.publish.call_args.args[1])
         assert len(published_msg["new_symbol"]) <= 500
         assert published_msg["sequence_length"] == number_of_symbols
+
+
+@pytest.mark.parametrize('cached_vendor',['Unknown','unknown',None])
+def test_mac_vendor_recovery_accepts_normalized_mac_notation(cached_vendor: str | None) -> None:
+    """Recover a missing vendor while checking the actual owning MAC.
+
+    Parameters:
+        cached_vendor: Missing or placeholder vendor saved before recovery.
+    """
+    handler=ModuleFactory().create_profile_handler_obj()
+    handler.get_mac_vendor_from_profile=Mock(return_value=cached_vendor)
+    handler.get_mac_addr_from_profile=Mock(return_value='f0:4d:a2:ae:f1:87')
+    handler.set_profileid_field=Mock()
+    assert handler.set_mac_vendor_to_profile('profile_192.168.1.175','F0-4D-A2-AE-F1-87','Dell Inc.') is True
+    handler.set_profileid_field.assert_called_once()

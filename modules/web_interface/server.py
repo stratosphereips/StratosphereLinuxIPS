@@ -7033,6 +7033,19 @@ class RunDataReader:
             if identity.get("mac"):
                 host["mac"] = identity["mac"]
             host["mac_address_type"] = classify_mac(host.get("mac"))
+            cached_vendor = str(host.get("mac_vendor") or "").strip()
+            if not cached_vendor or cached_vendor.lower() in {
+                "unknown",
+                "vendor unknown",
+            }:
+                try:
+                    offline_vendor = utils.get_mac_vendor_from_mac_addr(
+                        host.get("mac", "")
+                    )
+                except OSError:
+                    offline_vendor = None
+                if offline_vendor:
+                    host["mac_vendor"] = offline_vendor
 
     def _annotation_networks(self, query: Dict[str, List[str]]) -> List[str]:
         """Use the selected capture network when resolving saved private host names.

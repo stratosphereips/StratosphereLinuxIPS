@@ -20,7 +20,7 @@ import redis
 import validators
 
 from slips_files.common.slips_utils import utils
-from slips_files.common.mac import classify_mac
+from slips_files.common.mac import classify_mac, normalize_mac
 from slips_files.core.structures.flow_attributes import Role
 
 
@@ -785,8 +785,11 @@ class ProfileHandler:
         is only called when we don't already have a vendor for the given
         profile
         """
-        if self.get_mac_vendor_from_profile(profileid):
-            # it already exists
+        cached_vendor = self.get_mac_vendor_from_profile(profileid)
+        if cached_vendor and cached_vendor.strip().lower() not in {
+            "unknown",
+            "vendor unknown",
+        }:
             return False
 
         # we only wanna update the vendor of an ip if we have a mac for it
@@ -799,7 +802,11 @@ class ProfileHandler:
         # before setting the mac vendor
         if cached_mac_addr := self.get_mac_addr_from_profile(profileid):
             cached_mac_addr: str
-            if cached_mac_addr == mac_addr:
+            normalized_mac = normalize_mac(mac_addr)
+            if (
+                normalized_mac
+                and normalize_mac(cached_mac_addr) == normalized_mac
+            ):
                 # now we're sure that the vendor of the given mac addr,
                 # is the vendor of this profileid
                 self.set_profileid_field(
