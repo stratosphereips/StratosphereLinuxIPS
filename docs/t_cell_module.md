@@ -583,8 +583,10 @@ Recommended usage:
 Performance note:
 
 - with `decision_trace_mode: off`, there is effectively no extra trace cost
-- cells responding to one evidence event share the same observation windows
-  for scoring and tracing. The next event reads fresh observations and matches
+- cells responding to one evidence event share the observation windows, danger
+  totals and related PAMP indexes. Each cell still excludes signals it already
+  used. The next event reads fresh observations and matches
+- waiting decisions save the score and waiting status together in one write
 - tracing also ranks contributors and writes their details to the trace file
 
 ### Offline HTML Report
