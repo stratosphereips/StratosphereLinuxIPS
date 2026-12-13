@@ -2,6 +2,13 @@
 
 A federated learning module for Slips that enables collaborative intrusion detection across multiple network monitoring nodes while preserving data privacy.
 
+The thesis experiments ran it in StratoCyberLab with the
+[SCL Federation Experiment Runner](https://github.com/stratosphereips/SCL-Federation-Experiment-Runner)
+and the [Network Topology plugin](https://github.com/stratosphereips/SCL-Network-Topology-Creator),
+which builds the Slips image from this branch. What the branch changes in
+Slips outside this module, and one known error it brings with it, are listed
+under [Changes outside the module](#changes-outside-the-module).
+
 ## Architecture
 
 ### Model Structure
@@ -161,7 +168,7 @@ the module at start.
 |------|-------------|
 | `average` (default) | plain mean of own + peers, per shared tensor |
 | `trust_weighted` | weighted blend on RAW local trust: own anchored at weight 1, each peer weighs `1 − clamp01(score·confidence)` of OUR local SLIPS threat verdict on the peer's IP (`slips_reputation` in the trust sqlite, read-only): 1 = benign/fully trusted, 0 = confidently malicious; no local verdict → 1. `merged = (own + Σ w_p·peer_p)/(1 + Σ w_p)` per shared tensor — weights are absolute, never rescaled with other peers |
-| `mean_with_closest` | per shared tensor (a layer's weight and bias separately): average own (50/50) with the single **peer** tensor closest to own in L2; no peers → own, one peer → plain average. Not Byzantine-robust (formerly mislabeled `byzantine`) |
+| `mean_with_closest` | per shared tensor (a layer's weight and bias separately): average own (50/50) with the single **peer** tensor closest to own in L2; no peers → own, one peer → plain average. Not Byzantine-robust |
 | `proximity` | per shared tensor (weight and bias separately): weighted mean of own + peers with Gaussian-kernel weights `exp(-d²/2σ²)` on each candidate's L2 distance to own (own weight 1); σ = median pairwise candidate distance of that tensor; σ≈0 → plain average |
 | `distance_weighted` | own pinned at 1/2, peers split the other 1/2 **proportional** to their flat-L2 distance to own (one distance per peer, latest models, fresh per merge) — farther peers pull MORE (inverse of `proximity`); identical candidates → plain average, one peer → 50/50 |
 
@@ -531,7 +538,7 @@ the module's, or with an invalid value, stops the module at start. With
 scaler is the global one. The file is reproducible: `fit_global_scaler.sh
 OUT.json ROOT...` in
 [SCL-Federation-Experiment-Runner](https://github.com/stratosphereips/SCL-Federation-Experiment-Runner)
-(`thesis_experiments/`, branch `jsvobo/thesis-experiments`) runs the fit inside
+(`thesis_experiments/`) runs the fit inside
 the module's image, `partial_fit` one conn log at a time, and writes the
 artifact with its `source` line, plus a per-file flow count in
 `OUT.files.tsv` next to it.
@@ -606,33 +613,23 @@ flow.
 
 ### Hyperparameter Summary
 
-\begin{table}[h]
-\centering
-\caption{Federated Learning hyperparameters}
-\label{tab:fl-hyperparams}
-\begin{tabular}{@{}lll@{}}
-\toprule
-\textbf{Parameter} & \textbf{Value} & \textbf{Description} \\
-\midrule
-$E_{\text{local}}$  & 15  & Local training epochs (fc1 + head; config/slips.yaml, code default 10) \\
-$E_{\text{merge}}$  & 5   & Fine-tuning epochs after the merge point (fc1 + head, both models) \\
-$\eta$              & 0.01 & Learning rate (Adam, \texttt{learning\_rate}) \\
-$\beta_1, \beta_2, \epsilon$ & 0.9, 0.999, $10^{-8}$ & Adam moment decays and epsilon \\
-$\lambda$           & $10^{-4}$ & Decoupled (AdamW-style) weight decay \\
-$B_{\text{min}}$    & 30  & Minimum training buffer (checked before undersampling) \\
-$T_w$               & 1200 s & Module window width (federation experiment configs: 300 s) \\
-$\Delta_T$          & $\sim\mathcal{U}(0, 300\,\text{s})$ & Per-peer first-window offset (hostname-seeded) \\
-$K$                 & 1   & Label finalization delay (windows) \\
-$T_{\text{alert}}$  & 3600 s & Alert lookback (\texttt{alert\_uid\_retention\_windows} $\times T_w$) \\
-$\theta_{\text{RATL}}$ & 5 & SLIPS live alert gate (\texttt{detection.risk\_accumulated\_threat\_level}) \\
-\multicolumn{3}{@{}l}{}\\
-\textbf{Class-Weighted Loss} & & \\
-\midrule
-\multicolumn{3}{@{}l}{$w_c = \dfrac{N_{\text{mal}} + N_{\text{ben}}}{2 \cdot \max(N_c, 1)}$ \quad for $c \in \{\text{Benign}, \text{Malicious}\}$} \\
-\multicolumn{3}{@{}l}{$\mathcal{L} = -\dfrac{\sum_{i} w_{y_i} \log \hat{p}_{i, y_i}}{\sum_{i} w_{y_i}}$ \quad (per-batch weights)} \\
-\bottomrule
-\end{tabular}
-\end{table}
+| Parameter | Value | Description |
+|---|---|---|
+| $E_{\text{local}}$ | 15 | Local training epochs (fc1 + head; config/slips.yaml, code default 10) |
+| $E_{\text{merge}}$ | 5 | Fine-tuning epochs after the merge point (fc1 + head, both models) |
+| $\eta$ | 0.01 | Learning rate (Adam, `learning_rate`) |
+| $\beta_1, \beta_2, \epsilon$ | 0.9, 0.999, $10^{-8}$ | Adam moment decays and epsilon |
+| $\lambda$ | $10^{-4}$ | Decoupled (AdamW-style) weight decay |
+| $B_{\text{min}}$ | 30 | Minimum training buffer (checked before undersampling) |
+| $T_w$ | 1200 s | Module window width (federation experiment configs: 300 s) |
+| $\Delta_T$ | $\sim\mathcal{U}(0, 300\ \text{s})$ | Per-peer first-window offset (hostname-seeded) |
+| $K$ | 1 | Label finalization delay (windows) |
+| $T_{\text{alert}}$ | 3600 s | Alert lookback (`alert_uid_retention_windows` × $T_w$) |
+| $\theta_{\text{RATL}}$ | 5 | SLIPS live alert gate (`detection.risk_accumulated_threat_level`) |
+
+Class-weighted loss (per-batch weights), for $c \in \{\text{benign}, \text{malicious}\}$:
+
+$$w_c = \frac{N_{\text{mal}} + N_{\text{ben}}}{2 \cdot \max(N_c, 1)}, \qquad \mathcal{L} = -\frac{\sum_i w_{y_i} \log \hat{p}_{i, y_i}}{\sum_i w_{y_i}}$$
 
 Values are the defaults (code / config/slips.yaml); the federation experiment
 configs override some (see Configuration). The module reads no SLIPS alert
@@ -859,4 +856,47 @@ If P2P channels are unavailable, local training continues normally but model sha
 
 **Model not loading on startup**: Check `train_from_scratch: false` in config and verify that both `latest_local_state.bin` and `latest_local_scaler.bin` exist in `modules/federated_network_module/artifacts/`.
 
-**Stale `__pycache__` causing silent training failure**: When the module source is updated, old `.pyc` bytecode cache can cause Python to load stale code where `fit_incremental_model` is a `pass`-only abstractmethod. Fix: the module's `init()` calls `shutil.rmtree()` on `__pycache__` at startup. Also documented in `bugs.md`.
+**Stale `__pycache__` causing silent training failure**: When the module source is updated, old `.pyc` bytecode cache can cause Python to load stale code where `fit_incremental_model` is a `pass`-only abstractmethod. Fix: the module's `init()` calls `shutil.rmtree()` on `__pycache__` at startup.
+
+**`errors.log` full of `AttributeError: '<record>' object has no attribute 'proto'`**: a known error of this branch, outside the module; see [Known error](#known-error). It does not affect this module.
+
+## Changes outside the module
+
+The branch starts from Slips `develop` at `ccd0b1581` (2026-09-30). Outside
+this directory and its tests it changes:
+
+- **Registration**: the module name in `modules/supported_module_names.py`,
+  the evidence type `FEDERATED_NETWORK_MALICIOUS_FLOW` in
+  `slips_files/core/structures/evidence.py` (used only with `emit_evidence`),
+  `torch>=2.0.0` in `install/requirements.txt`, the
+  `federated_network_module` section of `config/slips.yaml`, and
+  `.secrets.baseline`.
+- **ARP**: `arp.scan_detection_rate` in `modules/arp/arp.py`, the share of a
+  detected ARP scan's flows that the ARP module cites as evidence (chosen per
+  flow uid; default 1.0, all of them, as before). The experiments use it to
+  give the peers different detection strength.
+- **Own IPs**: the ARP filter, `conn_analyzer`, `flow_alerts/dns` and the
+  evidence handler ask `get_own_ips()` for local addresses only, without the
+  public-IP lookup.
+- **P2P**: Sebastian Garcia's port of the P2P transport, trust validation and
+  feedback (commit `910f90e1d`, also on `sebas/fix_p2p`), through which the
+  peers exchange models. It touches `modules/p2p_trust/`, the web interface,
+  the databases, `managers/`, the whitelist, the `p2p4slips` submodule and
+  their tests.
+
+To list every change: `git diff ccd0b1581 -- .
+':(exclude)modules/federated_network_module'
+':(exclude)tests/unit/modules/federated_network_module'`.
+
+### Known error
+
+The P2P port adds a check to `is_whitelisted_flow()`
+(`slips_files/core/helpers/whitelist/whitelist.py`) that reads `flow.proto`
+from every flow. Zeek records other than conn flows (SSH, SSL, HTTP, Weird,
+Software, Notice) have no `proto`, so for each of them the profiler logs
+`AttributeError: '<record>' object has no attribute 'proto'` to `errors.log`
+and the record is never stored in its profile, so no detection sees it. Conn
+flows and ARP records, the only input of this module, are not affected. The
+error is in every commit the thesis used and is kept on this branch so that
+the experiments can be repeated as they ran; Slips `develop` has a fixed
+version of the check (`_is_slips_own_flow()`).
