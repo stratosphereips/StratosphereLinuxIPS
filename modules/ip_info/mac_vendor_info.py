@@ -45,6 +45,7 @@ class MACVendor:
             try:
                 utils.load_mac_vendor_index("databases/macaddress-db.json")
                 self.mac_vendor_db_loaded = True
+                self.check_if_we_have_pending_offline_mac_queries()
                 return True
             except OSError:
                 # update manager hasn't downloaded it yet
@@ -140,7 +141,11 @@ class MACVendor:
 
         # don't look for the vendor again if we already have it for this
         # profileid
-        if self.db.get_mac_vendor_from_profile(profileid):
+        cached_vendor = self.db.get_mac_vendor_from_profile(profileid)
+        if cached_vendor and str(cached_vendor).strip().lower() not in {
+            "unknown",
+            "vendor unknown",
+        }:
             return True
 
         mac_info: dict = {"MAC": mac_addr}

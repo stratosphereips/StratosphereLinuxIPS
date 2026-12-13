@@ -9681,6 +9681,19 @@ class RunDataReader:
             if saved_identity.get("mac"):
                 host["mac"] = saved_identity["mac"]
             host["mac_address_type"] = classify_mac(host.get("mac"))
+            cached_vendor = str(host.get("mac_vendor") or "").strip()
+            if not cached_vendor or cached_vendor.lower() in {
+                "unknown",
+                "vendor unknown",
+            }:
+                try:
+                    offline_vendor = utils.get_mac_vendor_from_mac_addr(
+                        host.get("mac", "")
+                    )
+                except OSError:
+                    offline_vendor = None
+                if offline_vendor:
+                    host["mac_vendor"] = offline_vendor
 
     @staticmethod
     def _is_unsaved_private_reverse_dns_name(

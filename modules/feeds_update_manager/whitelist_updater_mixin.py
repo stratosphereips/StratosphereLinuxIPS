@@ -4,6 +4,8 @@
 
 
 import contextlib
+import codecs
+import json
 import os
 import time
 
@@ -107,8 +109,12 @@ class WhitelistUpdaterMixin:
             self.log("Updating the MAC database.")
             try:
                 download_bytes = self._write_mac_db(response)
-            except requests.exceptions.RequestException as e:
-                self.log(f"Error downloading the MAC database: {e}")
+            except (
+                requests.exceptions.RequestException,
+                ValueError,
+                UnicodeError,
+            ) as error:
+                self.log(f"Error downloading the MAC database: {error}")
                 return False
 
         self._mark_feed_as_updated(
@@ -132,30 +138,85 @@ class WhitelistUpdaterMixin:
         Returns:
             The size of the download in bytes.
         """
-        tmp_path = f"{self.path_to_mac_db}.tmp"
+        temporary_database_path = f"{self.path_to_mac_db}.{os.getpid()}.tmp"
         download_bytes = 0
+        decoder = codecs.getincrementaldecoder("utf-8-sig")()
+        json_decoder = json.JSONDecoder()
+        pending_text = ""
+        parse_state = "start"
+        record_count = 0
         try:
-            with open(tmp_path, "wb") as mac_db:
-                # a ",{" separator may be split between 2 chunks, so a
-                # trailing "," is held back until the next chunk arrives
-                pending = b""
+            with open(
+                temporary_database_path, "w", encoding="utf-8"
+            ) as mac_database:
                 for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
                     download_bytes += len(chunk)
-                    data = pending + chunk
-                    pending = b"," if data.endswith(b",") else b""
-                    if pending:
-                        data = data[:-1]
-                    mac_db.write(
-                        data.replace(b"]", b"")
-                        .replace(b"[", b"")
-                        .replace(b",{", b"\n{")
+                    pending_text += decoder.decode(chunk)
+                    while pending_text.strip():
+                        pending_text = pending_text.lstrip()
+                        if parse_state == "start":
+                            if not pending_text.startswith("["):
+                                raise ValueError(
+                                    "MAC feed must be a JSON array"
+                                )
+                            parse_state = "first"
+                            pending_text = pending_text[1:]
+                            continue
+                        if parse_state == "end":
+                            raise ValueError("Unexpected text after MAC feed")
+                        if pending_text.startswith("]") and parse_state in {
+                            "first",
+                            "separator",
+                        }:
+                            parse_state = "end"
+                            pending_text = pending_text[1:]
+                            continue
+                        if parse_state == "separator":
+                            if not pending_text.startswith(","):
+                                raise ValueError(
+                                    "Missing separator in MAC feed"
+                                )
+                            parse_state = "value"
+                            pending_text = pending_text[1:]
+                            continue
+                        try:
+                            vendor_entry, consumed = json_decoder.raw_decode(
+                                pending_text
+                            )
+                        except json.JSONDecodeError:
+                            break
+                        if consumed > 1024 * 1024:
+                            raise ValueError("MAC feed record exceeds 1 MiB")
+                        if (
+                            not isinstance(vendor_entry, dict)
+                            or not isinstance(
+                                vendor_entry.get("macPrefix"), str
+                            )
+                            or not isinstance(
+                                vendor_entry.get("vendorName"), str
+                            )
+                        ):
+                            raise ValueError("Invalid MAC assignment in feed")
+                        mac_database.write(json.dumps(vendor_entry) + "\n")
+                        record_count += 1
+                        pending_text = pending_text[consumed:]
+                        parse_state = "separator"
+                    if len(pending_text) > 1024 * 1024:
+                        raise ValueError("MAC feed record exceeds 1 MiB")
+                pending_text += decoder.decode(b"", final=True)
+                if (
+                    parse_state != "end"
+                    or not record_count
+                    or pending_text.strip()
+                ):
+                    raise ValueError(
+                        "Incomplete or empty MAC feed; keeping the previous database"
                     )
-                mac_db.write(pending)
-            os.replace(tmp_path, self.path_to_mac_db)
+            os.replace(temporary_database_path, self.path_to_mac_db)
             return download_bytes
         except Exception:
             with contextlib.suppress(FileNotFoundError):
-                os.remove(tmp_path)
+                os.remove(temporary_database_path)
             raise
 
     def _update_online_whitelist(self) -> None:

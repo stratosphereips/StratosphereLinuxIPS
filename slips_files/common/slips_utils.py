@@ -16,6 +16,9 @@ from git import Repo
 import socket
 import requests
 import json
+import re
+
+from slips_files.common.mac import normalize_mac, classify_mac
 import platform
 import os
 import subprocess
@@ -88,6 +91,7 @@ class Utils(object):
         self.aid = aid_hash.AID()
         self.used_inetrface = None
         self.mac_vendor_indexes: dict[str, dict[str, str]] = {}
+        self.mac_vendor_file_versions: dict[str, tuple[int, int, int]] = {}
         self._public_ip_cache: tuple[tuple, str | None] | None = None
         self._public_ip_lock = Lock()
         self._gateway_mac_cache: dict[tuple[str, str], str] = {}
@@ -161,31 +165,45 @@ class Utils(object):
         self, db_path: str = "databases/macaddress-db.json"
     ) -> dict[str, str]:
         """
-        Load the MAC vendor database and cache it by path.
+        Load the offline registry again when an atomic feed update replaces it.
 
         Parameters:
         db_path: Relative path to the JSON lines MAC vendor database.
 
         Return:
-        Mapping of MAC OUIs to vendor names.
+        Mapping of 24-, 28- and 36-bit assignments to vendor names.
         """
-        if db_path in self.mac_vendor_indexes:
+        file_status = os.stat(db_path)
+        file_version = (
+            file_status.st_ino,
+            file_status.st_size,
+            file_status.st_mtime_ns,
+        )
+        if self.mac_vendor_file_versions.get(db_path) == file_version:
             return self.mac_vendor_indexes[db_path]
 
         vendor_index: dict[str, str] = {}
-        with open(db_path, "r") as mac_db:
-            for line in mac_db:
+        with open(db_path, encoding="utf-8") as mac_database:
+            for raw_entry in mac_database:
                 try:
-                    mac_entry = json.loads(line)
-                except json.decoder.JSONDecodeError:
+                    vendor_entry = json.loads(raw_entry)
+                except json.JSONDecodeError:
                     continue
-
-                assignment = mac_entry.get("macPrefix")
-                vendor_name = mac_entry.get("vendorName")
-                if assignment and vendor_name:
-                    vendor_index[assignment.upper()] = vendor_name
+                if not isinstance(vendor_entry, dict):
+                    continue
+                prefix = str(vendor_entry.get("macPrefix", ""))
+                prefix = re.sub(r"[:.\-]", "", prefix).upper()
+                vendor_name = vendor_entry.get("vendorName")
+                if (
+                    len(prefix) in (6, 7, 9)
+                    and re.fullmatch(r"[0-9A-F]+", prefix)
+                    and isinstance(vendor_name, str)
+                    and vendor_name.strip()
+                ):
+                    vendor_index[prefix] = vendor_name.strip()
 
         self.mac_vendor_indexes[db_path] = vendor_index
+        self.mac_vendor_file_versions[db_path] = file_version
         return vendor_index
 
     @staticmethod
@@ -208,7 +226,7 @@ class Utils(object):
         self, mac_addr: str, db_path: str = "databases/macaddress-db.json"
     ) -> Optional[str]:
         """
-        Resolve a MAC vendor from the offline OUI database.
+        Resolve the most specific public assignment without a network request.
 
         Parameters:
         mac_addr: MAC address to resolve.
@@ -217,11 +235,15 @@ class Utils(object):
         Return:
         Vendor name when available, otherwise None.
         """
-        oui = self.get_mac_oui(mac_addr)
-        if not oui:
+        normalized_mac = normalize_mac(mac_addr)
+        if classify_mac(normalized_mac) != "universally_administered":
             return None
-
-        return self.load_mac_vendor_index(db_path).get(oui)
+        compact_mac = normalized_mac.replace(":", "").upper()
+        vendor_index = self.load_mac_vendor_index(db_path)
+        for prefix_length in (9, 7, 6):
+            if vendor_name := vendor_index.get(compact_mac[:prefix_length]):
+                return vendor_name
+        return None
 
     def get_profile_mac_vendor(
         self, profileid: str, db, db_path: str = "databases/macaddress-db.json"

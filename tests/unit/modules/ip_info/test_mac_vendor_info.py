@@ -263,3 +263,29 @@ def test_check_if_we_have_pending_mac_queries_empty_queue(mocker):
     )
     mac_vendor.check_if_we_have_pending_offline_mac_queries()
     mock_get_vendor_offline.assert_not_called()
+
+
+@pytest.mark.parametrize('placeholder',['Unknown','unknown','Vendor unknown'])
+async def test_unknown_vendor_does_not_prevent_offline_recovery(placeholder: str) -> None:
+    """An earlier failed lookup must not permanently hide a known vendor.
+
+    Parameters:
+        placeholder: Previously saved missing-vendor marker.
+    """
+    mac_vendor=ModuleFactory().create_ip_info_obj().mac_vendor
+    mac_vendor.db.get_mac_vendor_from_profile.return_value=placeholder
+    mac_vendor.get_vendor_offline=Mock(return_value='Dell Inc.')
+    executor=AsyncMock()
+    result=await mac_vendor.get_vendor_async('F0:4D:A2:AE:F1:87','profile_192.168.1.175',executor)
+    assert result['Vendor']=='Dell Inc.'
+    executor.assert_not_awaited()
+
+
+async def test_loading_offline_database_recovers_already_queued_hosts(mocker) -> None:
+    """Pending hosts get their vendors without waiting for another MAC event."""
+    mac_vendor=ModuleFactory().create_ip_info_obj().mac_vendor
+    mac_vendor.pending_mac_queries.put(('F0:4D:A2:AE:F1:87','profile_192.168.1.175'))
+    mocker.patch('modules.ip_info.mac_vendor_info.utils.load_mac_vendor_index',return_value={})
+    mocker.patch('modules.ip_info.mac_vendor_info.utils.get_mac_vendor_from_mac_addr',return_value='Dell Inc.')
+    assert await mac_vendor.read_mac_db() is True
+    mac_vendor.db.set_mac_vendor_to_profile.assert_called_once_with('profile_192.168.1.175','F0:4D:A2:AE:F1:87','Dell Inc.')

@@ -801,27 +801,34 @@ to search for Geolocation.
 
 ### Mac Vendors
 
-Slips is shipped with an offline database ```databases/macaddress-db.json``` for
-MAC address vendor mapping.
+Slips keeps a full downloaded assignment snapshot in
+`databases/macaddress-db.json`. Vendor lookup uses that local file first, without
+sending the MAC address to a remote service. It recognizes MA-L (24-bit), MA-M
+(28-bit), and MA-S/IAB (36-bit) assignments, choosing the most specific prefix.
+CID entries are retained in the snapshot; locally administered, multicast and
+randomized addresses do not establish a hardware manufacturer.
 
-Slips updates this database by default every 2 weeks using the following online db
+The feed updater downloads the snapshot from
+<https://maclookup.app/downloads/json-database/get-db>. The default refresh period
+is two weeks. Set `threatintelligence.mac_db_update` to `86400` for daily refreshes
+while online, and keep `TI_files_update_period` positive so the feed updater runs.
+`threatintelligence.mac_db` selects the snapshot source. Updates are validated and
+installed atomically: a failed, partial or invalid download leaves the existing
+snapshot usable. Running readers reload their cached index when the file changes.
 
-https://maclookup.app/downloads/json-database/get-db?t=22-08-19&h=d1d39c52de447a7e7194331f379e1e99f94f35f1
+For an offline installation, copy `databases/macaddress-db.json` from an updated
+installation to the same relative path before starting Slips. This downloaded file
+is not tracked by Git, so a fresh clone alone does not include it. The classroom
+TGZ includes a snapshot for offline use. Preserve it when moving an installation.
+An offline snapshot contains the public assignments known when downloaded; it
+cannot identify unregistered, undisclosed or randomized addresses, or assignments
+published after the snapshot. No database can guarantee a manufacturer for every
+possible MAC address.
 
-You can change how often this db is updated by changing the value of
-```mac_db_update``` in ```config/slips.yaml```.
-
-Slips gets the MAC address of each IP from dhcp.log and arp.log and then searches the offline
-database using the OUI.
-
-If the vendor isn't found in the offline MAC database,
-Slips tries to get the MAc using the online database https://www.macvendorlookup.com
-
-The offline database is updated manually and shipped with slips, you can find it in
-the ```databases/``` dir.
-
-Slips makes sure it doesn't perform duplicate searches of the same MAC Address either online, or offline.
-
+The host inventory can recover a missing vendor directly from this file, including
+after enrichment metadata expires. If the offline file has no match, IP Info may
+try `https://api.macvendors.com` as a fallback; a working offline snapshot needs no
+per-address online request for known assignments.
 
 ### Host identity archive
 
