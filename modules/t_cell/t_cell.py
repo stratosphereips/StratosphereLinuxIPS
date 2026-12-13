@@ -287,7 +287,7 @@ class TCell(IModule):
 
     def main(self):
         self.storage.enforce_retention(time.time())
-        if msg := self.get_msg("evidence_added"):
+        if msg := self.get_msg("evidence_added", timeout=0.1):
             self._process_evidence_message(msg)
 
     @staticmethod

@@ -373,7 +373,18 @@ class IModule(ABC, Process):
             return True
         return version is None and channel in self.unversioned_channels
 
-    def get_msg(self, channel: str) -> Optional[dict]:
+    def get_msg(
+        self, channel: str, *, timeout: float | None = None
+    ) -> Optional[dict]:
+        """Read a compatible message from a subscribed channel.
+
+        Parameters:
+            channel: Name of the subscribed Redis channel.
+            timeout: Seconds to wait for a message, or the Redis polling default.
+
+        Returns:
+            The next compatible message, if one is available.
+        """
         try:
             if channel not in self.channels:
                 self.print(
@@ -382,7 +393,11 @@ class IModule(ABC, Process):
                 )
                 return None
 
-            message = self.db.get_message(self.channels[channel])
+            subscription = self.channels[channel]
+            if timeout is None:
+                message = self.db.get_message(subscription)
+            else:
+                message = self.db.get_message(subscription, timeout=timeout)
             if utils.is_msg_intended_for(message, channel):
                 # discard msgs if sent be a newer/older version of slips.
                 # may happen temporarily during handover, where the new
