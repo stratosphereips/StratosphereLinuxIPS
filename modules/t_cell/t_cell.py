@@ -262,7 +262,7 @@ class TCell(IModule):
         return False
 
     def main(self):
-        if msg := self.get_msg("evidence_added"):
+        if msg := self.get_msg("evidence_added", timeout=0.1):
             self._process_evidence_message(msg)
 
     @staticmethod
