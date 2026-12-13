@@ -11,7 +11,10 @@ from modules.regex_generator.match_strength import (
     compute_match_strength,
     measure_regex_specificity,
 )
-from modules.t_cell.observation_history import ObservationHistory
+from modules.t_cell.observation_history import (
+    ObservationHistory,
+    ObservationWindow,
+)
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
@@ -1105,16 +1108,9 @@ class TCell(IModule):
     ) -> RegexMatch:
         observation_id = history.observation_id
         responsible_ip = history.profile_ip
-        if (
-            cell.get("last_observation_id") != observation_id
-            or cell.get("last_evidence_id") != evidence.id
-        ):
-            cell = self._update_cell(
-                cell,
-                now,
-                last_observation_id=observation_id,
-                last_evidence_id=evidence.id,
-            )
+        cell.update(
+            last_observation_id=observation_id, last_evidence_id=evidence.id
+        )
 
         consumed_observation_ids = (
             self._get_consumed_transition_observation_ids(cell)
@@ -1155,15 +1151,10 @@ class TCell(IModule):
             priming_profile=priming_profile,
             exclude_observation_ids=consumed_observation_ids,
         )
-        cell = self._update_cell(
-            cell,
-            now,
-            last_co_stimulation=co_stimulation["value"],
-        )
-        cell = self._update_cell_context(
-            cell,
-            now,
-            co_stimulation=co_stimulation,
+        # Save the evaluation with the state transition or waiting status.
+        cell["last_co_stimulation"] = co_stimulation["value"]
+        cell["context"] = self._merge_cell_context_values(
+            cell, co_stimulation=co_stimulation
         )
 
         if cell["state"] < STATE_ACTIVATED:
@@ -1328,17 +1319,10 @@ class TCell(IModule):
             priming_profile=priming_profile,
             exclude_observation_ids=consumed_observation_ids,
         )
-        cell = self._update_cell(
-            cell,
-            now,
+        cell.update(
             last_effector_score=context["effector_score"],
             last_memory_score=context["memory_score"],
-        )
-        cell = self._update_cell_context(
-            cell,
-            now,
-            co_stimulation=co_stimulation,
-            context=context,
+            context=self._merge_cell_context_values(cell, context=context),
         )
 
         if context["effector"]:
@@ -1527,11 +1511,11 @@ class TCell(IModule):
         exclude_observation_ids = self._normalize_observation_ids(
             exclude_observation_ids
         )
-        pamp_observations = history.read_window(
+        pamp_observations = history.get_scoring_window(
             now - self.related_lookback_seconds,
             evidence_signal="PAMP",
         )
-        damp_observations = history.read_window(
+        damp_observations = history.get_scoring_window(
             now - self.related_lookback_seconds,
             evidence_signal="DAMP",
         )
@@ -1539,11 +1523,11 @@ class TCell(IModule):
         confidence = float(current_observation.get("confidence", 0.0))
         related_exclusions = set(exclude_observation_ids)
         related_exclusions.add(int(observation_id))
-        related_pamp_count = self._count_related_observations(
-            pamp_observations,
-            candidate,
+        related_pamp_count = pamp_observations.count_related(
+            candidate.regex_type,
+            candidate.value,
             match.regex_hash,
-            exclude_observation_ids=related_exclusions,
+            related_exclusions,
         )
         related_pamp_score = self._clamp01(
             related_pamp_count / self.related_pamps_saturation
@@ -1638,31 +1622,31 @@ class TCell(IModule):
         recent_start = now - self.context_recent_window_seconds
         previous_start = now - (2 * self.context_recent_window_seconds)
 
-        recent_pamp_observations = history.read_window(
+        recent_pamp_observations = history.get_scoring_window(
             recent_start,
             evidence_signal="PAMP",
         )
-        recent_damp_observations = history.read_window(
+        recent_damp_observations = history.get_scoring_window(
             recent_start,
             evidence_signal="DAMP",
         )
-        previous_pamp_observations = history.read_window(
+        previous_pamp_observations = history.get_scoring_window(
             previous_start,
             until_ts=recent_start,
             evidence_signal="PAMP",
         )
-        previous_damp_observations = history.read_window(
+        previous_damp_observations = history.get_scoring_window(
             previous_start,
             until_ts=recent_start,
             evidence_signal="DAMP",
         )
         related_exclusions = set(exclude_observation_ids)
         related_exclusions.add(int(observation_id))
-        recent_related_count = self._count_related_observations(
-            recent_pamp_observations,
-            candidate,
+        recent_related_count = recent_pamp_observations.count_related(
+            candidate.regex_type,
+            candidate.value,
             match.regex_hash,
-            exclude_observation_ids=related_exclusions,
+            related_exclusions,
         )
         recent_related_score = self._clamp01(
             recent_related_count / self.related_pamps_saturation
@@ -2634,39 +2618,6 @@ class TCell(IModule):
             return victim_ip
         return ""
 
-    def _count_related_observations(
-        self,
-        observations: list[dict],
-        candidate: AntigenCandidate,
-        regex_hash: str,
-        exclude_observation_ids: set[int] | None = None,
-    ) -> int:
-        exclude_observation_ids = self._normalize_observation_ids(
-            exclude_observation_ids
-        )
-        count = 0
-        for observation in observations:
-            if self._observation_is_excluded(
-                observation,
-                exclude_observation_ids,
-            ):
-                continue
-            if self._is_related_observation(
-                observation, candidate, regex_hash
-            ):
-                count += 1
-        return count
-
-    def _is_related_observation(
-        self,
-        observation: dict,
-        candidate: AntigenCandidate,
-        regex_hash: str,
-    ) -> bool:
-        return bool(
-            self._get_observation_relations(observation, candidate, regex_hash)
-        )
-
     @staticmethod
     def _get_observation_relations(
         observation: dict,
@@ -2699,38 +2650,24 @@ class TCell(IModule):
         except (TypeError, ValueError):
             return False
 
-    def _sum_danger(
-        self,
-        observations: list[dict],
-        exclude_observation_ids: set[int] | None = None,
-    ) -> float:
-        exclude_observation_ids = self._normalize_observation_ids(
-            exclude_observation_ids
-        )
-        return sum(
-            float(obs.get("threat_level_value", 0.0))
-            * float(obs.get("confidence", 0.0))
-            for obs in observations
-            if not self._observation_is_excluded(
-                obs,
-                exclude_observation_ids,
-            )
-        )
-
     def _compute_danger_scores(
         self,
-        pamp_observations: list[dict],
-        damp_observations: list[dict],
-        exclude_observation_ids: set[int] | None = None,
+        pamp_window: ObservationWindow,
+        damp_window: ObservationWindow,
+        exclude_observation_ids: set[int],
     ) -> dict:
-        pamp_raw = self._sum_danger(
-            pamp_observations,
-            exclude_observation_ids=exclude_observation_ids,
-        )
-        damp_raw = self._sum_danger(
-            damp_observations,
-            exclude_observation_ids=exclude_observation_ids,
-        )
+        """Normalize the shared danger totals after cell-specific exclusions.
+
+        Parameters:
+            pamp_window: Relevant PAMP observations.
+            damp_window: Relevant DAMP observations.
+            exclude_observation_ids: Observations already used by the cell.
+
+        Returns:
+            Separate and combined danger scores.
+        """
+        pamp_raw = pamp_window.sum_danger(exclude_observation_ids)
+        damp_raw = damp_window.sum_danger(exclude_observation_ids)
         combined_raw = pamp_raw + (self.damp_danger_weight * damp_raw)
         return {
             "pamp_score": self._normalize_danger(pamp_raw),

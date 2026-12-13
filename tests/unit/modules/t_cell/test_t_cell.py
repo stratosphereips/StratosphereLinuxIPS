@@ -1176,7 +1176,9 @@ def test_share_windows_across_waiting_cells_for_one_event(
         storage,
         "get_recent_observations",
         wraps=storage.get_recent_observations,
-    ) as read_window:
+    ) as read_window, patch.object(
+        storage, "upsert_cell", wraps=storage.upsert_cell
+    ) as save_cell:
         for event_number in (1, 2):
             damp = _build_evidence(
                 f"damp-{event_number}",
@@ -1185,6 +1187,7 @@ def test_share_windows_across_waiting_cells_for_one_event(
             )
             _process_evidence_at(t_cell, damp, 1001)
             assert read_window.call_count == 2 * event_number
+            assert save_cell.call_count == 2 * event_number
             for cell in storage.get_all_cells():
                 score = cell["context"]["co_stimulation"]
                 assert score["confidence_evidence_id"] == damp.id
@@ -1504,3 +1507,35 @@ def test_t_cell_trace_file_is_forced_inside_output_dir(tmp_path):
     assert t_cell.trace_file_path == str(
         tmp_path / "selected-output" / "outside_trace.jsonl"
     )
+
+
+def test_scoring_window_uses_union_and_excludes_consumed_evidence() -> None:
+    """Count both relations once and exclude each cell's consumed signal."""
+    t_cell = ModuleFactory().create_t_cell_obj()
+    from modules.t_cell.observation_history import ObservationWindow
+
+    matching_antigen = {"regex_type": "dns_domain", "value": "host.example"}
+    matching_regex = {"regex_hash": "shared-pattern"}
+    observations = [
+        {
+            "id": observation_id,
+            "antigens": antigens,
+            "matched_regexes": matches,
+            "threat_level_value": 0.75,
+            "confidence": confidence,
+        }
+        for observation_id, antigens, matches, confidence in (
+            (1, [matching_antigen], [matching_regex], 1.0),
+            (2, [matching_antigen], [], 0.5),
+            (3, [], [matching_regex], 0.25),
+            (4, [], [], 0.75),
+        )
+    ]
+    window = ObservationWindow(observations)
+    assert window.count_related("dns_domain", "host.example", "shared-pattern", set()) == 3
+    assert window.count_related("dns_domain", "host.example", "shared-pattern", {1, 4, 99}) == 2
+    assert window.count_related("tls_sni", "host.example", "", set()) == 0
+    empty_window = ObservationWindow([])
+    danger = t_cell._compute_danger_scores(window, empty_window, {1, 4, 99})
+    assert danger["combined_score"] == pytest.approx((0.375 + 0.1875) / t_cell.danger_saturation)
+    assert danger["damp_score"] == 0
