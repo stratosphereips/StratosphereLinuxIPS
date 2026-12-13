@@ -20,9 +20,9 @@ def test_host_identity_recovers_vendor_from_offline_database(
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
-    reader._get_networks_of_saved_host_names = Mock(return_value=[])
+    reader._annotation_networks = Mock(return_value=[])
     mocker.patch(
-        "modules.web_interface.server.run_read_only_host_profiles_query",
+        "modules.web_interface.server.read_host_profiles",
         return_value={},
     )
     lookup = mocker.patch(
@@ -52,9 +52,9 @@ def test_unreadable_offline_database_does_not_break_host_inventory(
     """
     _factory = ModuleFactory()
     reader = RunDataReader.__new__(RunDataReader)
-    reader._get_networks_of_saved_host_names = Mock(return_value=[])
+    reader._annotation_networks = Mock(return_value=[])
     mocker.patch(
-        "modules.web_interface.server.run_read_only_host_profiles_query",
+        "modules.web_interface.server.read_host_profiles",
         return_value={},
     )
     mocker.patch(

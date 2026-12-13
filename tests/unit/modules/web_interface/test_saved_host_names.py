@@ -33,9 +33,9 @@ def test_expired_names_are_restored_in_labels_inventory_details_and_search(
         "gateway_mac": "aa:bb:cc:dd:ee:01",
     }
     store = HostProfileStore(
-        reader.host_profiles_path, "first-run", lambda _: state, ["en0"]
+        _factory.logger, reader.host_profiles_path, 12345, "first-run", lambda _: state, ["en0"]
     )
-    store._save(
+    store._save_host_facts(
         "192.168.1.128",
         "en0",
         now - 14 * 86400,
@@ -43,9 +43,9 @@ def test_expired_names_are_restored_in_labels_inventory_details_and_search(
         observed_traffic=True,
     )
     returned = HostProfileStore(
-        reader.host_profiles_path, "returned-run", lambda _: state, ["en0"]
+        _factory.logger, reader.host_profiles_path, 12345, "returned-run", lambda _: state, ["en0"]
     )
-    returned._save(
+    returned._save_host_facts(
         "192.168.1.128",
         "en0",
         now - 60,
@@ -104,16 +104,16 @@ def test_reassigned_ip_does_not_use_stale_snapshot_or_dns_cache(
         "gateway_mac": "aa:bb:cc:dd:ee:01",
     }
     store = HostProfileStore(
-        reader.host_profiles_path, "old", lambda _: state, ["en0"]
+        _factory.logger, reader.host_profiles_path, 12345, "old", lambda _: state, ["en0"]
     )
-    store._save(
+    store._save_host_facts(
         "192.168.1.128",
         "en0",
         100,
         [("mac", "00:08:9b:d1:04:d2"), ("hostname", "elhuevito")],
         observed_traffic=True,
     )
-    store._save(
+    store._save_host_facts(
         "192.168.1.128",
         "en0",
         300,
