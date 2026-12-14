@@ -7,10 +7,41 @@ import sys
 import argparse
 import textwrap
 
-from slips_files.common.parsers.run_profiles import (
-    LITE,
-    add_run_profile_argument,
+from slips_files.run_profiles.run_profiles import (
+    LITE_PROFILES,
 )
+
+
+def add_run_profile_argument(parser: argparse.ArgumentParser) -> None:
+    """
+    Adds the --profile flag to the given command line parser.
+
+    Parameters:
+        parser: the parser of slips.py, or the small parser that reads the
+            profile before the config is loaded.
+    """
+    parser.add_argument(
+        "--profile",
+        choices=LITE_PROFILES,
+        help="Runs a less resource-intensive version of Slips. ml-lite also "
+        "runs the ML and anomaly detection modules.",
+    )
+
+
+def create_run_profile_parser() -> argparse.ArgumentParser:
+    """
+    Creates a small parser that only knows --profile and the input flags.
+    The config parser uses it to read the profile before the full argument
+    parsing, because the profile changes the config. Any other flag is
+    ignored.
+    """
+    profile_parser = argparse.ArgumentParser(
+        add_help=False, allow_abbrev=False
+    )
+    add_run_profile_argument(profile_parser)
+    profile_parser.add_argument("-i", "--interface")
+    profile_parser.add_argument("-im", "--input-module")
+    return profile_parser
 
 
 def parse_web_port(value: str) -> int:
@@ -527,7 +558,7 @@ class ArgumentParser(argparse.ArgumentParser):
             pass
         args = self.parse_args()
         is_only_printing_info = getattr(args, "help", False) or args.version
-        if args.profile == LITE and not is_only_printing_info:
+        if args.profile in LITE_PROFILES and not is_only_printing_info:
             self._check_lite_profile_flags(args)
         return args
 
@@ -547,10 +578,12 @@ class ArgumentParser(argparse.ArgumentParser):
             args.growing or args.access_point or args.input_module or args.db
         )
         if not has_one_input or has_unsupported_input:
-            self.error("--profile lite requires -f PCAP or one interface (-i)")
+            self.error(
+                f"--profile {args.profile} requires -f PCAP or one interface (-i)"
+            )
 
         if args.filepath and not os.path.isfile(args.filepath):
             self.error(
-                "--profile lite requires an existing PCAP or PCAPNG "
+                f"--profile {args.profile} requires an existing PCAP or PCAPNG "
                 "file with -f"
             )

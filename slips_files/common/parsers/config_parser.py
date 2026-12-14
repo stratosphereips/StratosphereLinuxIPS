@@ -19,8 +19,8 @@ from slips_files.common.parsers.arg_parser import (
     ArgumentParser,
     get_web_port_override,
 )
-from slips_files.common.parsers.run_profiles import (
-    apply_lite_profile,
+from slips_files.run_profiles.run_profiles import (
+    apply_run_profile,
     get_run_profile,
 )
 from slips_files.common.input_type import InputType
@@ -53,8 +53,8 @@ class ConfigParser(object):
         self.config = self.read_config_file(configfile)
         self.run_profile, self.is_lite_live_capture = get_run_profile()
         if self.run_profile:
-            self.config = apply_lite_profile(
-                self.config, self.is_lite_live_capture
+            self.config = apply_run_profile(
+                self.config, self.is_lite_live_capture, self.run_profile
             )
         self.home_network_ranges = (
             "192.168.0.0/16",

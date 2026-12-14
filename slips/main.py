@@ -40,7 +40,7 @@ from slips_files.common.style import (
     yellow,
 )
 from slips_files.common.input_type import InputType
-from slips_files.common.parsers.run_profiles import LITE
+from slips_files.run_profiles.run_profiles import LITE_PROFILES
 from slips_files.core.database.database_manager import DBManager
 from slips_files.core.helpers.bloom_filters_manager import BFManager
 from slips_files.core.helpers.whitelist.whitelist_backup import WhitelistBackup
@@ -125,10 +125,12 @@ class Main:
         a PCAP or PCAPNG. This needs the input type, so the argument parser
         can't check it.
         """
-        is_lite_with_a_file = self.args.profile == LITE and self.args.filepath
+        is_lite_with_a_file = (
+            self.args.profile in LITE_PROFILES and self.args.filepath
+        )
         if is_lite_with_a_file and self.input_type != InputType.PCAP:
             self.conf.get_parser().error(
-                "--profile lite requires a PCAP or PCAPNG file with -f"
+                f"--profile {self.args.profile} requires a PCAP or PCAPNG file with -f"
             )
 
     def check_zeek_or_bro(self):

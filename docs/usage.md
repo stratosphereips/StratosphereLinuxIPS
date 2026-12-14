@@ -9,6 +9,9 @@
 - [Running Several slips instances](#running-several-slips-instances)
   - [Analyze a PCAP while a live capture is running](#analyze-a-pcap-while-a-live-capture-is-running)
   - [Keep detections across a live-interface restart](#keep-detections-across-a-live-interface-restart)
+- [Lite Profiles](#lite-profiles)
+  - [Lite profile](#lite-profile)
+  - [ML Lite profile](#ml-lite-profile)
 - [Reading the output](#reading-the-output)
   - [The Web Interface](#the-web-interface)
 - [Saving the database](#saving-the-database)
@@ -55,51 +58,6 @@ All the input flows are converted to an internal format. So once read, Slips wor
 - Optional: the Kalipso terminal interface (install the `modules/kalipso` submodule separately).
 - The commands below work the same in [Docker](https://stratospherelinuxips.readthedocs.io/en/develop/installation.html#slips-in-docker) and [native installs](https://stratospherelinuxips.readthedocs.io/en/develop/installation.html#installing-slips-natively).
 
-
-## Lite profile
-
-Add `--profile lite` to use less CPU and memory. Without it, Slips uses your
-normal configuration.
-
-```bash
-# analyze a PCAP or PCAPNG file
-./slips.py --profile lite -m -f capture.pcap -o output/lite-pcap
-
-# capture live with local P2P (use your interface, e.g. eth0 or wlan0)
-./slips.py --profile lite -i en0 -o output/lite-live --keep-history
-```
-
-What runs:
-
-| Input | Detections |
-|---|---|
-| PCAP (`-f`) | network and ARP scans, SSH, DNS, HTTP and SMB rules, connection checks, YARA leak detection, periodic connections |
-| Live interface (`-i`) | network and ARP scans, flow rules including SSH and DNS, local P2P |
-
-On a live interface, lite also:
-
-- loads fewer Zeek scripts.
-- starts with one profiler and one evidence worker. The profiler adds workers
-  under load.
-- keeps ordinary flows for 1 hour and linked flows for 3 days, and aims to
-  keep the flow database under 128 MiB.
-
-Features that are always turned off with the lite profile:
-
-- ML, LLM and immune modules, baseline learning and online enrichment.
-- the beaconing classifier and packet timing.
-- global P2P, firewall blocking, P2P history catch-up, trust rewards for
-  agreeing peers and asking peers about each flow.
-
-Changing the settings:
-
-- To set your own whitelist, permanent directory, P2P port or discovery group,
-  pass your own configuration file with `-c config/my-config.yaml`.
-- The lite profile replaces the module and resource settings in your file with
-  its own, but any module you have disabled in your file stays disabled.
-- Slips never changes your configuration file, because the lite settings are
-  only applied while it is running.
-- The `parameters.analysis_direction` setting from your file will be used.
 
 ## Reading the input
 
@@ -409,6 +367,109 @@ bro -C -i <interface> tcp_inactivity_timeout=60mins tcp_attempt_delay=1min <path
 - Slips treats the folder like one made by `-i` and keeps waiting for flows until you stop it.
 - **Required:** pass `-i` with the same interface Zeek is monitoring.
 
+
+## Lite Profiles
+
+Use a lite profile when:
+
+- You want Slips to use less CPU, memory and disk.
+- You want to run many Slips instances at the same time on the same machine.
+
+There are two lite profiles:
+
+- `lite`: the lightest one, with no ML modules.
+- `ml-lite`: the same as `lite`, plus a few ML and anomaly detection modules.
+
+### Lite profile
+
+Add `--profile lite` to use less CPU and memory. Without it, Slips uses your
+normal configuration.
+
+```bash
+# analyze a PCAP or PCAPNG file
+./slips.py --profile lite -m -f capture.pcap -o output/lite-pcap
+
+# capture live with local P2P (use your interface, e.g. eth0 or wlan0)
+./slips.py --profile lite -i en0 -o output/lite-live --keep-history
+```
+
+What runs:
+
+| Input | Detections |
+|---|---|
+| PCAP (`-f`) | network and ARP scans, SSH, DNS, HTTP and SMB rules, connection checks, YARA leak detection, periodic connections |
+| Live interface (`-i`) | network and ARP scans, flow rules including SSH and DNS, local P2P |
+
+On a live interface, lite also:
+
+- loads fewer Zeek scripts.
+- starts with one profiler and one evidence worker. The profiler adds workers
+  under load.
+- keeps ordinary flows for 1 hour and linked flows for 3 days, and aims to
+  keep the flow database under 128 MiB.
+
+Features that are always turned off with the lite profile:
+
+- ML, LLM and immune modules, baseline learning and online enrichment.
+- the beaconing classifier and packet timing.
+- global P2P, firewall blocking, P2P history catch-up, trust rewards for
+  agreeing peers and asking peers about each flow.
+
+Changing the settings:
+
+- To set your own whitelist, permanent directory, P2P port or discovery group,
+  pass your own configuration file with `-c config/my-config.yaml`.
+- The lite profile replaces the module and resource settings in your file with
+  its own, but any module you have disabled in your file stays disabled.
+- Slips never changes your configuration file, because the lite settings are
+  only applied while it is running.
+- The `parameters.analysis_direction` setting from your file will be used.
+
+### ML Lite profile
+
+`--profile ml-lite` uses the same input, storage and P2P settings as
+`--profile lite`, and also runs these ML modules:
+
+- `ml_linear_model`: classifies flows using the bundled linear model.
+- `ml_online_model`: classifies flows using the bundled River model.
+- `https_anomaly_detector`: learns each host's usual HTTPS behavior.
+- `service_anomaly_detector`: learns local services, their clients, usual
+  hours and connection lengths.
+
+```bash
+# analyze a PCAP or PCAPNG file, with the web interface
+./slips.py --profile ml-lite -m -f capture.pcap -o output/ml-lite-pcap -w
+
+# capture live
+./slips.py --profile ml-lite -i en0 -o output/ml-lite-live -w
+```
+
+What's different from lite:
+
+- Uses more CPU and memory.
+- RNN, T-cell, LLM, alert summary and regex generator modules stay off,
+  even if they're enabled in your config.
+- The ML modules don't write their performance metric logs, to save disk
+  writes.
+
+Changing the settings:
+
+- Models, training modes and anomaly thresholds are read from your config
+  as usual. The default ML `mode: test` uses the bundled trained models.
+- A module in `modules.disable`, or with `enabled: false`, stays disabled.
+
+Requirements:
+
+- NumPy, pandas, scikit-learn and River, in the versions that match the
+  bundled models. TensorFlow isn't needed.
+
+Limitations:
+
+- The anomaly detectors need training data first. Their training hours are
+  counted using the timestamps in the capture, not the time Slips takes to
+  analyze it.
+- Short PCAPs may never finish training, so they produce no anomaly
+  evidence.
 
 ## Reading the output
 

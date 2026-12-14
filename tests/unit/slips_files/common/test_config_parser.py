@@ -493,20 +493,22 @@ def test_disabled_detections_returns_evidence_types(
 
 
 @pytest.mark.parametrize(
-    "input_args,live,enabled", [
+    "capture_arguments,live,expected_enabled_module", [
         (["-f", __file__], False, Modules.LEAK_DETECTOR),
         (["-i", "en0"], True, Modules.P2P_TRUST),
         (["--interface=en0"], True, Modules.P2P_TRUST),
     ],
 )
+@pytest.mark.parametrize("profile_name", ["lite", "ml-lite"])
 def test_profile_uses_lite_defaults_and_keeps_user_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    input_args: list[str], live: bool, enabled: Modules,
+    capture_arguments: list[str], live: bool, expected_enabled_module: Modules,
+    profile_name: str,
 ) -> None:
     """Check that the CLI selects the expected modules without saving changes."""
     _factory = ModuleFactory()
-    config = tmp_path / "slips.yaml"
-    original = """
+    configuration_path = tmp_path / "slips.yaml"
+    original_yaml = """
 parameters:
   permanent_dir: private-state
   analysis_direction: all
@@ -517,26 +519,26 @@ local_p2p:
 modules:
   disable: [arp]
 """
-    config.write_text(original)
+    configuration_path.write_text(original_yaml)
     monkeypatch.setattr(
         sys, "argv",
-        ["slips.py", "-c", str(config), "--profile", "lite", *input_args],
+        ["slips.py", "-c", str(configuration_path), "--profile", profile_name, *capture_arguments],
     )
     monkeypatch.setattr(ConfigParser, "_instance", None)
-    parser = ConfigParser()
+    configuration_parser = ConfigParser()
 
-    disabled = parser.read_configuration("modules", "disable", [])
-    assert parser.is_lite_live_capture is live
-    assert parser.permanent_dir() == "private-state"
-    assert parser.read_configuration("parameters", "analysis_direction", "") == "all"
-    assert parser.use_local_p2p() is live
-    assert parser.read_configuration("local_p2p", "listen_port", 0) == 16668
-    assert not parser.read_configuration("local_p2p", "catch_up", {})["enabled"]
-    assert Modules.ARP.value in disabled
-    assert Modules.ML_LINEAR_MODEL.value in disabled
-    assert (Modules.P2P_TRUST.value not in disabled) is live
-    assert enabled.value not in disabled
-    assert config.read_text() == original
+    disabled_modules = configuration_parser.read_configuration("modules", "disable", [])
+    assert configuration_parser.is_lite_live_capture is live
+    assert configuration_parser.permanent_dir() == "private-state"
+    assert configuration_parser.read_configuration("parameters", "analysis_direction", "") == "all"
+    assert configuration_parser.use_local_p2p() is live
+    assert configuration_parser.read_configuration("local_p2p", "listen_port", 0) == 16668
+    assert not configuration_parser.read_configuration("local_p2p", "catch_up", {})["enabled"]
+    assert Modules.ARP.value in disabled_modules
+    assert (Modules.ML_LINEAR_MODEL.value not in disabled_modules) is (profile_name == "ml-lite")
+    assert (Modules.P2P_TRUST.value not in disabled_modules) is live
+    assert expected_enabled_module.value not in disabled_modules
+    assert configuration_path.read_text() == original_yaml
 
 
 @pytest.mark.parametrize("arguments", [
@@ -545,6 +547,7 @@ modules:
     ["--profile", "lite", "-ap", "wlan0,eth0"],
     ["--profile", "lite", "-i", "en0", "-p"],
     ["--profile", "lite", "-i", "en0", "-g", "zeek"],
+    ["--profile", "ml-lite"],
 ])
 def test_profile_rejects_incompatible_flags(
     monkeypatch: pytest.MonkeyPatch, arguments: list[str]

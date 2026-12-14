@@ -12,7 +12,7 @@ from typing import List, Any, Dict, Iterator, Optional
 import modules
 from modules.supported_module_names import Modules
 from slips_files.common.abstracts.imodule import IModule
-from slips_files.common.parsers.run_profiles import (
+from slips_files.run_profiles.lite_profile import (
     LITE_LIVE_WORKERS_PER_STAGE,
 )
 from slips_files.core.evidence_handler import DEFAULT_EVIDENCE_HANDLER_WORKERS
