@@ -17,6 +17,9 @@ from slips_files.common.flow_classifier import FlowClassifier
 from slips_files.common.log_rotation import RotatingTextLog
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
+from slips_files.core.flows.suricata import SuricataTLS
+from slips_files.core.flows.zeek import SSL
+from slips_files.core.helpers.whitelist.whitelist import Whitelist
 from slips_files.core.structures.evidence import (
     Attacker,
     Direction,
@@ -325,6 +328,7 @@ class HTTPSAnomalyDetector(IModule):
 
     def init(self):
         self.classifier = FlowClassifier()
+        self.whitelist = Whitelist(self.logger, self.db, self.bloom_filters)
         self.read_configuration()
         self.operational_log_path = self.get_module_specific_output_path(
             "https_anomaly_detector.log"
@@ -775,19 +779,19 @@ class HTTPSAnomalyDetector(IModule):
     def build_victim(
         self, server: str, sni: str, daddr: str
     ) -> Optional[Victim]:
-        if sni:
-            return Victim(
-                direction=Direction.DST,
-                ioc_type=IoCType.DOMAIN,
-                value=sni,
-                SNI=sni,
-            )
         if daddr and utils.is_valid_ip(daddr):
             return Victim(
                 direction=Direction.DST,
                 ioc_type=IoCType.IP,
                 value=daddr,
                 SNI=sni or None,
+            )
+        if sni:
+            return Victim(
+                direction=Direction.DST,
+                ioc_type=IoCType.DOMAIN,
+                value=sni,
+                SNI=sni,
             )
         if server and server != "<unknown_server>":
             return Victim(
@@ -1492,17 +1496,65 @@ class HTTPSAnomalyDetector(IModule):
 
         host_habits.current_hour = None
 
+    def is_ssl_detection_whitelisted(
+        self, profileid: str, ssl_flow: SSL | SuricataTLS, destination_ip: str
+    ) -> bool:
+        """Check evidence rules before adding a connection to the HTTPS model.
+
+        Parameters:
+            profileid: Local host profile used by the detector.
+            ssl_flow: Observed TLS record, including the server name and ports.
+            destination_ip: Observed server IP from TLS or the connection record.
+
+        Returns:
+            Whether the connection matches an Anomalous Flow exception.
+        """
+        victim = self.build_victim("", ssl_flow.server_name, destination_ip)
+        if victim and self.whitelist.is_whitelisted_evidence_endpoint(
+            victim,
+            EvidenceType.ANOMALOUS_FLOW,
+            dst_port=ssl_flow.dport,
+            use_refreshed_rules=True,
+        ):
+            return True
+
+        source_ip = self.profile_ip(profileid)
+        if not utils.is_valid_ip(source_ip):
+            return False
+        return self.whitelist.is_whitelisted_evidence_endpoint(
+            Attacker(
+                direction=Direction.SRC, ioc_type=IoCType.IP, value=source_ip
+            ),
+            EvidenceType.ANOMALOUS_FLOW,
+            src_port=ssl_flow.sport,
+            dst_port=ssl_flow.dport,
+            use_refreshed_rules=True,
+        )
+
     def process_ssl_event(
         self,
         profileid: str,
-        ssl_flow,
+        ssl_flow: SSL | SuricataTLS,
         conn_info: dict,
         twid_number: int,
-    ):
+    ) -> None:
         ts = self.get_traffic_ts(
             ssl_flow,
             fallback_ts=self.to_float(conn_info.get("starttime"), 0.0),
         )
+        destination_ip = ssl_flow.daddr or conn_info.get("daddr", "")
+        if self.is_ssl_detection_whitelisted(
+            profileid, ssl_flow, destination_ip
+        ):
+            host_habits = self.habits_per_host.get(profileid)
+            if (
+                host_habits
+                and host_habits.current_hour
+                and host_habits.current_hour.start_ts < self.get_hour_start(ts)
+            ):
+                self.close_current_hour(profileid, host_habits)
+            return
+
         host_habits = self.open_current_hour(profileid, ts)
         host_habits.last_twid = twid_number
         hour_activity = host_habits.current_hour
@@ -1510,7 +1562,7 @@ class HTTPSAnomalyDetector(IModule):
             return
 
         sni = getattr(ssl_flow, "server_name", "") or ""
-        server = sni or conn_info.get("daddr", "") or "<unknown_server>"
+        server = sni or destination_ip or "<unknown_server>"
         uid = getattr(ssl_flow, "uid", "")
         self.log_event(
             3,
@@ -1643,7 +1695,7 @@ class HTTPSAnomalyDetector(IModule):
                 ssl_flow=ssl_flow,
                 server=server,
                 sni=sni,
-                daddr=conn_info.get("daddr", ""),
+                daddr=destination_ip,
                 extra={"bytes_total": bytes_total},
             )
 

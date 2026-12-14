@@ -127,6 +127,8 @@ class DomainAnalyzer(IWhitelistAnalyzer):
         direction: Direction,
         should_ignore: str,
         evidence_type: str | None,
+        *,
+        use_refreshed_rules: bool = False,
     ) -> bool:
         """
         Parameters:
@@ -134,6 +136,7 @@ class DomainAnalyzer(IWhitelistAnalyzer):
             direction: is the given domain src or dst domain?
             should_ignore: 'flows' or 'alerts'.
             evidence_type: the type of the evidence being checked, if any.
+            use_refreshed_rules: Skip keys absent from the refreshed filter.
 
         Returns:
             True if a domain rule in the whitelist file matches the
@@ -148,7 +151,7 @@ class DomainAnalyzer(IWhitelistAnalyzer):
                 # this process rebuilds its bloom filter. for evidence,
                 # check redis anyway so the new rule isn't missed until
                 # then.
-                if not evidence_type:
+                if use_refreshed_rules or not evidence_type:
                     continue
             info = self.db.is_whitelisted(key, "domains")
             if not info:
@@ -196,6 +199,8 @@ class DomainAnalyzer(IWhitelistAnalyzer):
         direction: Direction,
         should_ignore: str,
         evidence_type: str | None = None,
+        *,
+        use_refreshed_rules: bool = False,
     ) -> bool:
         """
         Checks the whitelisted domains and tranco whitelisted domains for
@@ -205,6 +210,8 @@ class DomainAnalyzer(IWhitelistAnalyzer):
         :param should_ignore: which whitelist to check? can be flows or alerts
         :param evidence_type: only given when checking an evidence. used to
          match rules that are limited to one evidence type
+        :param use_refreshed_rules: skip Redis lookups for keys absent from
+         the periodically refreshed filter when screening every connection.
         """
         # the reason why this function doesnt support the Attacker or
         # Victim as a parameter directly is that we may call it on other
@@ -220,7 +227,11 @@ class DomainAnalyzer(IWhitelistAnalyzer):
             return False
 
         if self.enable_local_whitelist and self._is_in_local_whitelist(
-            domain, direction, should_ignore, evidence_type
+            domain,
+            direction,
+            should_ignore,
+            evidence_type,
+            use_refreshed_rules=use_refreshed_rules,
         ):
             return True
 

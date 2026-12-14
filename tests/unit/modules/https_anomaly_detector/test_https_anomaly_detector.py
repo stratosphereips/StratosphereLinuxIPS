@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
+import json
 from unittest.mock import Mock, patch
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from tests.module_factory import ModuleFactory
 from modules.https_anomaly_detector.https_anomaly_detector import (
     HTTPSAnomalyDetector,
 )
+from slips_files.core.flows.zeek import SSL
 from slips_files.core.structures.evidence import EvidenceType, ThreatLevel
 
 
@@ -303,3 +305,86 @@ def test_https_description_handles_odd_numbers(
     assert description == (
         f"Unusual hourly HTTPS activity from 192.168.1.26. {expected}."
     )
+
+
+@pytest.mark.parametrize(
+    "destination_ip, server_name",
+    [
+        ("142.251.209.10", ""),
+        ("203.0.113.8", "signaler-pa.clients6.google.com"),
+    ],
+)
+def test_hourly_anomaly_excludes_whitelisted_tls_connections(
+    tmp_path: Path, destination_ip: str, server_name: str
+) -> None:
+    """Keep Google TLS out of an otherwise detectable hour.
+
+    Parameters:
+        tmp_path: Isolated module output directory.
+        destination_ip: TLS destination with or without a matching address rule.
+        server_name: TLS server name with or without a matching Google domain.
+    """
+    _factory = ModuleFactory()
+    module, db = _create_https_anomaly_module(tmp_path)
+    module.whitelist.ip_analyzer.enable_local_whitelist = True
+    module.whitelist.domain_analyzer.enable_local_whitelist = True
+    module.whitelist.domain_analyzer.enable_online_whitelist = False
+    module.whitelist.bloom_filters.ips = set()
+    module.whitelist.bloom_filters.domains = set()
+    module.whitelist.org_analyzer.bloom_filters = {
+        "google": {"first_octets": {"142"}, "domains": {"google.com"}}
+    }
+    module.whitelist.org_analyzer.whitelisted_orgs = {
+        "google": json.dumps({"from": "dst", "what_to_ignore": "alerts"})
+    }
+    db.is_whitelisted.return_value = None
+    db.get_mac_addr_from_profile.return_value = None
+    db.get_asn_info.return_value = None
+    db.is_ip_in_org_ips.return_value = ["142.250.0.0/15"]
+    db.is_domain_in_org_domains.return_value = False
+    db.get_org_info.return_value = ["google.com"]
+    module.use_adwin_drift = False
+    module.training_hours = 0
+    module.score_feature = Mock(return_value=6.0)
+    profileid = "profile_192.168.1.20"
+    ssl_flow = Mock(
+        spec=SSL,
+        uid="whitelisted-tls",
+        starttime="1700000000",
+        daddr=destination_ip,
+        server_name=server_name,
+        sport="63782",
+        dport="443",
+        ja3="whitelisted-client",
+        ja3s="whitelisted-server",
+    )
+
+    module.process_ssl_event(profileid, ssl_flow, {}, 7)
+    assert profileid not in module.habits_per_host
+    db.set_evidence.assert_not_called()
+
+    other_flow = Mock(
+        spec=SSL,
+        uid="other-tls",
+        starttime=ssl_flow.starttime,
+        daddr="93.184.216.34",
+        server_name="other.example.com",
+        sport="63783",
+        dport="443",
+        ja3="other-client",
+        ja3s="other-server",
+    )
+    module.process_ssl_event(profileid, other_flow, {"total_bytes": 1000}, 7)
+    module.process_ssl_event(profileid, ssl_flow, {"total_bytes": 2000}, 7)
+    host_habits = module.habits_per_host[profileid]
+    assert host_habits.known_servers == {"other.example.com"}
+    assert host_habits.known_ja3 == {"other-client"}
+    assert host_habits.current_hour.ssl_flows == 1
+
+    ssl_flow.starttime = "1700003600"
+    module.process_ssl_event(profileid, ssl_flow, {}, 8)
+    hourly = db.set_evidence.call_args.args[0]
+    assert hourly.detection_details["https_anomaly"]["kind"] == "hourly"
+    assert hourly.uid == ["other-tls"]
+    assert "1 encrypted connection" in hourly.description
+    assert host_habits.current_hour is None

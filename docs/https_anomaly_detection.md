@@ -18,8 +18,13 @@ The module subscribes to SSL/TLS events and reads related connection metadata fr
 
 Main fields used:
 
-- SSL: `uid`, `server_name` (SNI), `ja3`, `ja3s`, `dport`, `sport`
+- SSL: `uid`, destination IP, `server_name` (SNI), `ja3`, `ja3s`, `dport`, `sport`
 - Conn (correlated): destination IP, total bytes, timing info
+
+Connections matching an evidence whitelist rule for Anomalous Flow are
+excluded from this detector's hourly counts, linked flows, and baseline.
+Other connections in the same hour are still evaluated. Evidence rules
+leave captured traffic available in the flow history.
 
 ## Traffic-time logic
 

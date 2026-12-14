@@ -138,6 +138,8 @@ class IPAnalyzer(IWhitelistAnalyzer):
         port: int | str | None = None,
         evidence_type: str | None = None,
         dst_port: int | str | None = None,
+        *,
+        use_refreshed_rules: bool = False,
     ) -> bool:
         """
         checks the given IP in the whitelisted IPs read from whitelist.conf
@@ -150,6 +152,8 @@ class IPAnalyzer(IWhitelistAnalyzer):
          match rules that are limited to one evidence type
         :param dst_port: the destination port, when the ip is the source of
          an evidence. used to match rules like 1.2.3.4->*:80
+        :param use_refreshed_rules: skip Redis lookups for keys absent from
+         the periodically refreshed filter when screening every connection.
         """
         if not self.enable_local_whitelist:
             return False
@@ -172,7 +176,7 @@ class IPAnalyzer(IWhitelistAnalyzer):
                 # this process rebuilds its bloom filter. for evidence,
                 # check redis anyway so the new rule isn't missed until
                 # then.
-                if not evidence_type:
+                if use_refreshed_rules or not evidence_type:
                     continue
 
             ip_info: str | None = self.db.is_whitelisted(key, "IPs")
