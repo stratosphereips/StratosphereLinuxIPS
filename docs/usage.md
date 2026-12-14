@@ -2,6 +2,8 @@
 
 ## Table of contents
 
+- [Lite profile](#lite-profile)
+- [ML Lite profile](#ml-lite-profile)
 - [Reading the input](#reading-the-input)
 - [Daemonized vs interactive mode](#daemonized-vs-interactive-mode)
   - [Running Slips as a daemon](#running-slips-as-a-daemon)
@@ -103,40 +105,49 @@ Changing the settings:
 
 ## ML Lite profile
 
-Use `--profile ml-lite` to keep the lightweight input, storage and P2P
-settings while also running these detectors:
+`--profile ml-lite` uses the same input, storage and P2P settings as
+`--profile lite`, and also runs these modules:
 
-- `ml_linear_model`: classify flows with the supplied linear model.
-- `ml_online_model`: classify flows with the supplied River model.
-- `https_anomaly_detector`: learn each host's usual HTTPS behavior.
-- `service_anomaly_detector`: learn local services and their clients,
-  usual hours and connection lengths.
+- `ml_linear_model`: classifies flows using the bundled linear model.
+- `ml_online_model`: classifies flows using the bundled River model.
+- `https_anomaly_detector`: learns each host's usual HTTPS behavior.
+- `service_anomaly_detector`: learns local services, their clients, usual
+  hours and connection lengths.
 
 ```bash
+# analyze a PCAP or PCAPNG file, with the web interface
 ./slips.py --profile ml-lite -m -f capture.pcap -o output/ml-lite-pcap -w
+
+# capture live
 ./slips.py --profile ml-lite -i en0 -o output/ml-lite-live -w
 ```
 
-RNN, T-cell, LLM, summary and regex-generator modules stay disabled, even
-if their feature flags are enabled in the configuration. ML metric logs
-are disabled to reduce disk writes. Other Lite restrictions still apply;
-LAN P2P is enabled only for live capture. `-w` enables the web interface.
+What's different from lite:
 
-The default ML `mode: test` uses the bundled trained artifacts. Configure
-models, training modes and anomaly thresholds in your YAML as usual.
-An explicit `modules.disable` entry or a detector's `enabled: false` still
-opts that detector out. Neither profile edits your configuration file.
+- Uses more CPU and memory.
+- RNN, T-cell, LLM, alert summary and regex generator modules stay off,
+  even if they're enabled in your config.
+- The ML modules don't write their performance metric logs, to save disk
+  writes.
 
-Install NumPy, pandas, scikit-learn and River in the selected Python
-environment. Use the dependency versions matching the bundled artifacts;
-TensorFlow is not needed. The Linux kit provides `bash setup.sh ml-lite`
-for these optional dependencies, then `source activate.sh` as usual.
+Changing the settings:
 
-ML Lite uses more CPU and memory than Lite. Anomaly detectors first need
-training data: their configured hours refer to timestamps in the capture,
-not the time Slips spends processing it. Short PCAPs may stay in training
-and produce no anomaly findings. ML Lite does not shorten those training
-requirements or change detection thresholds.
+- Models, training modes and anomaly thresholds are read from your config
+  as usual. The default ML `mode: test` uses the bundled trained models.
+- A module in `modules.disable`, or with `enabled: false`, stays disabled.
+
+Requirements:
+
+- NumPy, pandas, scikit-learn and River, in the versions that match the
+  bundled models. TensorFlow isn't needed.
+
+Limitations:
+
+- The anomaly detectors need training data first. Their training hours are
+  counted using the timestamps in the capture, not the time Slips takes to
+  analyze it.
+- Short PCAPs may never finish training, so they produce no anomaly
+  evidence.
 
 ## Reading the input
 
