@@ -285,21 +285,27 @@ def test_failed_input_starts_shutdown_before_the_process_exits() -> None:
 def test_stop_signal_shortens_a_long_shutdown_wait() -> None:
     """A CTRL-C in the middle of a long wait cuts it to the grace period."""
     manager = ModuleFactory().create_process_manager_obj()
-    week_from_now = time.monotonic() + 604800
+    # a fixed clock keeps float rounding out of the comparisons below
+    now = 1000.0
+    week_from_now = now + 604800
     manager.shutdown_deadline = week_from_now
     manager.shutdown_signal_received = False
-    manager._get_seconds_left_to_shutdown()
-    assert manager.shutdown_deadline == week_from_now
-
-    manager.shutdown_signal_received = True
-    assert (
+    with patch(
+        "managers.process_manager.shutdown_mixin.time.monotonic",
+        return_value=now,
+    ):
         manager._get_seconds_left_to_shutdown()
-        <= manager.INTERRUPT_SHUTDOWN_GRACE_SECONDS
-    )
-    shortened = manager.shutdown_deadline
-    # asking again must not push the deadline back
-    manager._get_seconds_left_to_shutdown()
-    assert manager.shutdown_deadline == shortened
+        assert manager.shutdown_deadline == week_from_now
+
+        manager.shutdown_signal_received = True
+        assert (
+            manager._get_seconds_left_to_shutdown()
+            == manager.INTERRUPT_SHUTDOWN_GRACE_SECONDS
+        )
+        shortened = manager.shutdown_deadline
+        # asking again must not push the deadline back
+        manager._get_seconds_left_to_shutdown()
+        assert manager.shutdown_deadline == shortened
 
 
 def test_interrupt_wait_uses_remaining_global_deadline() -> None:
