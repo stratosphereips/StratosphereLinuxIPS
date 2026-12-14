@@ -12,11 +12,13 @@ from slips_files.common.parsers.arg_parser import (
     get_web_port_override,
 )
 from slips_files.common.parsers.config_parser import ConfigParser
-from slips_files.common.parsers.run_profiles import (
+from slips_files.run_profiles.ml_lite_profile import (
     ML_AND_ANOMALY_DETECTION_MODULES,
-    ML_LITE,
     ML_LITE_FORCED_OFF_MODULES,
-    apply_lite_profile,
+)
+from slips_files.run_profiles.run_profiles import (
+    ML_LITE,
+    apply_run_profile,
 )
 from slips_files.common.input_type import InputType
 from slips_files.core.structures.evidence import EvidenceType
@@ -572,7 +574,7 @@ def test_ml_lite_runs_ml_modules_and_keeps_heavy_modules_off(live: bool) -> None
     user_config = {
         module.value: {"enabled": True} for module in ML_LITE_FORCED_OFF_MODULES
     }
-    profile_config = apply_lite_profile(user_config, live, ML_LITE)
+    profile_config = apply_run_profile(user_config, live, ML_LITE)
 
     disabled_modules = set(profile_config["modules"]["disable"])
     for module in ML_AND_ANOMALY_DETECTION_MODULES:
@@ -596,7 +598,7 @@ def test_ml_lite_keeps_user_ml_settings_and_disabled_modules(live: bool) -> None
         Modules.HTTPS_ANOMALY_DETECTOR.value: {"training_hours": 4},
         Modules.SERVICE_ANOMALY_DETECTOR.value: {"enabled": False},
     }
-    profile_config = apply_lite_profile(user_config, live, ML_LITE)
+    profile_config = apply_run_profile(user_config, live, ML_LITE)
 
     linear_model_settings = profile_config[Modules.ML_LINEAR_MODEL.value]
     assert Modules.ML_ONLINE_MODEL.value in profile_config["modules"]["disable"]

@@ -5,7 +5,7 @@ import threading
 from multiprocessing import Process
 from typing import List, Optional
 
-from slips_files.common.parsers.run_profiles import (
+from slips_files.run_profiles.lite_profile import (
     LITE_LIVE_WORKERS_PER_STAGE,
 )
 from slips_files.core.profiler_worker import ProfilerWorker

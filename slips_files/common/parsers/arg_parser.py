@@ -7,7 +7,7 @@ import sys
 import argparse
 import textwrap
 
-from slips_files.common.parsers.run_profiles import (
+from slips_files.run_profiles.run_profiles import (
     LITE_PROFILES,
 )
 

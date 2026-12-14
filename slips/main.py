@@ -40,7 +40,7 @@ from slips_files.common.style import (
     yellow,
 )
 from slips_files.common.input_type import InputType
-from slips_files.common.parsers.run_profiles import LITE_PROFILES
+from slips_files.run_profiles.run_profiles import LITE_PROFILES
 from slips_files.core.database.database_manager import DBManager
 from slips_files.core.helpers.bloom_filters_manager import BFManager
 from slips_files.core.helpers.whitelist.whitelist_backup import WhitelistBackup
