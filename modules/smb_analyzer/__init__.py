@@ -1,1 +1,1 @@
-"""SMB behavior detection from Zeek records."""
+"""Finds suspicious SMB (Windows file sharing) behavior in Zeek logs."""

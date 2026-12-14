@@ -245,25 +245,9 @@ login_fields_to_slips_fields_map = {
     "password": "password",  #  pragma: allowlist secret
 }
 
-packet_timing_fields_to_slips_fields_map = {
-    "ts": "starttime",
-    "uid": "uid",
-    "id.orig_h": "saddr",
-    "id.resp_h": "daddr",
-    "id.orig_p": "sport",
-    "id.resp_p": "dport",
-    "is_orig": "is_orig",
-    "kind": "kind",
-    "history": "history",
-    "service": "service",
-    "times": "times",
-    "lengths": "lengths",
-    "event_count": "event_count",
-    "orig_bytes": "orig_bytes",
-    "resp_bytes": "resp_bytes",
-}
 
-
+# one map for smb_mapping.log, smb_files.log, smb_cmd.log, ntlm.log and
+# dce_rpc.log. the slips_* fields are added by zeek-scripts/smb-logging.zeek
 smb_fields_to_slips_fields_map = {
     "ts": "starttime",
     "uid": "uid",
@@ -294,4 +278,22 @@ smb_fields_to_slips_fields_map = {
     "slips_event_ts": "event_ts",
     "slips_write_seen": "write_seen",
     "slips_read_seen": "read_seen",
+}
+
+packet_timing_fields_to_slips_fields_map = {
+    "ts": "starttime",
+    "uid": "uid",
+    "id.orig_h": "saddr",
+    "id.resp_h": "daddr",
+    "id.orig_p": "sport",
+    "id.resp_p": "dport",
+    "is_orig": "is_orig",
+    "kind": "kind",
+    "history": "history",
+    "service": "service",
+    "times": "times",
+    "lengths": "lengths",
+    "event_count": "event_count",
+    "orig_bytes": "orig_bytes",
+    "resp_bytes": "resp_bytes",
 }

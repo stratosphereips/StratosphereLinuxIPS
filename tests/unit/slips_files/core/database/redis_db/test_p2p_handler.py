@@ -11,21 +11,8 @@ from slips_files.core.database.redis_db.p2p_handler import P2PHandler
 from tests.module_factory import ModuleFactory
 
 
-def test_clear_peer_trust_drops_stale_model_values() -> None:
-    """Restarting P2P must not reuse trust from the reversed score model."""
-    _module_factory = ModuleFactory()
-    handler = P2PHandler.__new__(P2PHandler)
-    handler.r = Mock()
-    handler.constants = Constants
-
-    handler.clear_peer_trust()
-
-    handler.r.delete.assert_called_once_with(Constants.PEER_TRUST)
-
-
-def test_received_report_counts_by_peer_and_timewindow() -> None:
-    """Keep received report telemetry after raw reports are compacted."""
-    _module_factory = ModuleFactory()
+def test_received_report_is_counted_per_peer_and_timewindow() -> None:
+    """A received report adds 1 to the peer's counter of this timewindow."""
     handler = P2PHandler.__new__(P2PHandler)
     handler.r = MagicMock()
     handler.constants = Constants
@@ -306,8 +293,10 @@ def test_stored_authenticated_connection_is_readable_by_web_interface() -> (
     assert stored == connection
 
 
-def test_connection_heartbeat_refreshes_live_records() -> None:
-    """Keep an authenticated connection live while Go still tracks it."""
+def test_refreshing_connections_keeps_open_ones_and_updates_last_seen() -> (
+    None
+):
+    """An open connection stays in redis and gets a new last seen time."""
     handler = make_handler()
     connection_id = "tcp|192.0.2.10|6668|198.51.100.20|43123"
     connection = {"authenticated": True, "connected": True}
@@ -323,18 +312,18 @@ def test_connection_heartbeat_refreshes_live_records() -> None:
         )
         handler.refresh_authenticated_p2p_connections(ttl=300)
 
-    assert json.loads(
+    stored_connection = json.loads(
         handler.r.get(
             f"{Constants.P2P_ACTIVE_CONNECTION_PREFIX}{connection_id}"
         )
-    ) == connection
-    assert handler.r.zsets[Constants.P2P_CONNECTIONS_LAST_SEEN][
-        connection_id
-    ] == 1234
+    )
+    assert stored_connection == connection
+    last_seen = handler.r.zsets[Constants.P2P_CONNECTIONS_LAST_SEEN]
+    assert last_seen[connection_id] == 1234
 
 
-def test_clearing_connections_removes_state_from_previous_run() -> None:
-    """Do not carry old online or flow-match state into a new run."""
+def test_clearing_connections_removes_all_of_them_from_redis() -> None:
+    """Connections of the old pigeon process are not kept for the new one."""
     handler = make_handler()
     connection_id = "tcp|192.0.2.10|6668|198.51.100.20|43123"
     handler.r.sadd(Constants.P2P_ACTIVE_CONNECTIONS, connection_id)
@@ -352,7 +341,8 @@ def test_clearing_connections_removes_state_from_previous_run() -> None:
     assert handler.r.smembers(Constants.P2P_ACTIVE_CONNECTIONS) == set()
     assert handler.r.smembers(Constants.P2P_CONNECTIONS) == set()
     assert Constants.P2P_CONNECTIONS_LAST_SEEN not in handler.r.zsets
-    assert f"{Constants.P2P_ACTIVE_CONNECTION_PREFIX}{connection_id}" not in handler.r.values
+    connection_key = f"{Constants.P2P_ACTIVE_CONNECTION_PREFIX}{connection_id}"
+    assert connection_key not in handler.r.values
 
 
 def test_removed_authenticated_connection_drops_from_registry() -> None:

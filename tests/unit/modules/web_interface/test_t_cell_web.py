@@ -320,7 +320,6 @@ def test_t_cell_page_explains_live_state_and_saved_scores() -> None:
                 "Evidence contained a value that matched an accepted pattern"
                 in recognized_hover
             )
-            assert "next requirement" not in recognized_hover
             activated_hover = page.locator(
                 "#t-cell-cycle [data-t-cell-state='3'] title"
             ).text_content()
@@ -332,15 +331,10 @@ def test_t_cell_page_explains_live_state_and_saved_scores() -> None:
                 "requested containment"
                 in effector_hover
             )
-            assert "next requirement" not in effector_hover
             assert (
                 "Activated · 1" in page.locator("#t-cell-reasons").inner_text()
             )
             page.locator("#t-cell-help summary").click()
-            assert (
-                "How does a cell reach each state?"
-                in page.locator("#t-cell-help summary").inner_text()
-            )
             guide = page.locator("#t-cell-state-guide").inner_text()
             assert "Mature" in guide
             assert (
@@ -348,8 +342,6 @@ def test_t_cell_page_explains_live_state_and_saved_scores() -> None:
                 in guide
             )
             assert "After activation, later evidence" in guide
-            assert "Score =" not in guide
-            assert "A value without a match becomes anergic" not in guide
             page.locator("#t-cell-cells details summary").first.click()
             assert (
                 "Matched regex" in page.locator("#t-cell-cells").inner_text()

@@ -80,8 +80,8 @@ def expire_rotated_logs(
         (output_dir / "alerts", ("alerts.log", "alerts.json")),
         (output_dir / "web_interface", ("server.log",)),
         (
-            output_dir / Modules.ANOMALY_DETECTION_HTTPS.value,
-            (f"{Modules.ANOMALY_DETECTION_HTTPS.value}.log",),
+            output_dir / Modules.HTTPS_ANOMALY_DETECTOR.value,
+            (f"{Modules.HTTPS_ANOMALY_DETECTOR.value}.log",),
         ),
     ):
         for filename in filenames:

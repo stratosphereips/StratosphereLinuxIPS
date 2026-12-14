@@ -17,13 +17,13 @@ import json
 import base64
 import hashlib
 
-from modules.p2p_trust.catchup import (
-    Catchup,
-    CatchupSettings,
-    CatchupStore,
-    message_summary,
-    network_scope,
+from modules.p2p_trust.catchup_exchanger import (
+    CatchupExchanger,
+    build_network_id_from_gateway,
+    summarize_catchup_message,
 )
+from modules.p2p_trust.catchup_incidents_keeper import CatchupIncidentsKeeper
+from modules.p2p_trust.catchup_settings import CatchupSettings
 
 from slips_files.common.ips import IPV4_LOCALHOST, LOCALHOST_HOSTNAME
 from slips_files.common.style import green
@@ -36,11 +36,13 @@ from slips_files.core.database.redis_db.redis_auth import (
 )
 import modules.p2p_trust.trust.base_model as reputation_model
 import modules.p2p_trust.utils.utils as p2p_utils
-from modules.p2p_trust.trust.report_validation import (
-    ReportValidator,
-    observation_record,
-    local_reputation_half_life,
+from modules.p2p_trust.trust.observation_record_builder import (
+    build_observation_record,
 )
+from modules.p2p_trust.trust.report_validation_settings import (
+    LOCAL_REPUTATION_HALF_LIFE_SECONDS,
+)
+from modules.p2p_trust.trust.report_validator import ReportValidator
 from slips_files.core.database.sqlite_db.host_profiles import HostProfileStore
 from modules.supported_module_names import Modules
 from modules.p2p_trust.utils.go_director import GoDirector
@@ -57,6 +59,56 @@ from slips_files.core.structures.evidence import (
 )
 
 LOCALHOST = IPV4_LOCALHOST
+
+# the mDNS group name that peers use to find each other. peers with a
+# different name never find each other
+RENDEZVOUS = "slips"
+
+# the only message types pigeon puts in the p2p_gopy channel
+MESSAGE_TYPES_SENT_BY_PIGEON = ("peer_update", "connection_update", "go_data")
+
+# how often we look for new reviews (verdicts) given in the web interface
+SECONDS_BETWEEN_WEB_REVIEW_CHECKS = 5
+# how often we store the trust of each connected peer in the trust db
+SECONDS_BETWEEN_PEER_TRUST_SAMPLES = 60
+# how often past evidence of slips is copied to the catch-up db
+SECONDS_BETWEEN_CATCHUP_IMPORTS = 1
+# sleep of the main loop, so an idle module doesn't use a whole cpu core
+MAIN_LOOP_SLEEP_SECONDS = 0.05
+# a blame is forwarded to the blocking module when this much of the peers
+# agree with it, even if blame_threshold is not reached
+MIN_PEER_SUPPORT_TO_FORWARD_BLAME = 0.85
+
+# -- blocks requested by catch-up (local_p2p.catch_up.protection) --
+# a catch-up block lasts this long. it is also how old the local evidence
+# and the last incident of a peer can be to still count.
+# same value as PROTECTION_FRESHNESS_SECONDS in catchup_incidents_keeper.py
+CATCHUP_BLOCK_SECONDS = 300
+# max blocks catch-up can keep active at the same time in 1 network.
+# same value as the LIMIT of get_active_protection_requests() in
+# catchup_incidents_keeper.py
+MAX_ACTIVE_CATCHUP_BLOCKS = 32
+# only this many of the configured peer_ids are used. same value as the
+# limit in get_fresh_incidents_of_target() in catchup_incidents_keeper.py
+MAX_PEERS_ALLOWED_TO_SUPPORT_A_BLOCK = 64
+# our own evidence is enough for a catch-up block when it is at least this
+# malicious, this confident, and comes from one of these detection methods
+MIN_LOCAL_SCORE_FOR_CATCHUP_BLOCK = 0.8
+MIN_LOCAL_CONFIDENCE_FOR_CATCHUP_BLOCK = 0.9
+DETECTION_METHODS_TRUSTED_FOR_CATCHUP_BLOCK = {
+    "SIGNATURE",
+    "INTEGRITY",
+    "HONEYPOT",
+}
+# without local evidence, this many peers and this many different detector
+# families have to report the same target
+MIN_PEERS_FOR_CATCHUP_BLOCK = 2
+MIN_DETECTOR_FAMILIES_FOR_CATCHUP_BLOCK = 2
+# a mac of a real network card (not broadcast, multicast, empty ...)
+MAC_TYPES_OF_A_REAL_DEVICE = {
+    "locally_administered",
+    "universally_administered",
+}
 
 
 def validate_slips_data(message_data: str) -> (str, int):
@@ -148,8 +200,9 @@ class Trust(IModule):
 
         self.gopy_channel = self.gopy_channel_raw + str_port
         self.pygo_channel = self.pygo_channel_raw + str_port
-        # Older Pigeon binaries did not add the Slips version to messages.
-        # Only this local, dedicated Go-to-Python channel accepts that format.
+        # old pigeon binaries don't add the slips version to their msgs.
+        # only the channel pigeon uses to talk to us accepts msgs
+        # without a version.
         self.unversioned_channels = frozenset({self.gopy_channel})
         self.storage_name = self.db.constants.IPS_INFO
         if self.rename_redis_ip_info:
@@ -212,27 +265,22 @@ class Trust(IModule):
         conf = ConfigParser()
         self.create_p2p_logfile: bool = conf.create_p2p_logfile()
         self.p2p_listen_port: int = conf.p2p_listen_port()
-        self.local_reputation_half_life = local_reputation_half_life(
-            conf.read_configuration(
-                "local_p2p", "local_reputation_half_life_hours", 24
-            )
-        )
-        self.rendezvous: str = conf.read_configuration(
-            "local_p2p", "rendezvous", "slips"
-        )
 
     def get_local_IP(self) -> str:
-        """Return the capture interface's IPv4 address without Internet access.
-
-        Returns:
-            IPv4 address on the selected interface or default-route interface.
+        """
+        Returns the IPv4 of the interface slips is monitoring (-i). when
+        slips is not given an interface, the interface of the default
+        route is used.
+        Doesn't need internet access. Raises ValueError when no IPv4 is
+        found.
         """
         interface = self.args.interface
         if not interface:
-            gateway = (
+            default_gateway = (
                 netifaces.gateways().get("default", {}).get(netifaces.AF_INET)
             )
-            interface = gateway[1] if gateway else None
+            # default_gateway is (gateway ip, interface name, ...)
+            interface = default_gateway[1] if default_gateway else None
         if interface:
             for address in netifaces.ifaddresses(interface).get(
                 netifaces.AF_INET, []
@@ -245,33 +293,8 @@ class Trust(IModule):
 
     def _configure(self):
         self.trust_db = self.db.trust_db
-        settings = CatchupSettings.from_config(
-            ConfigParser().read_configuration("local_p2p", "catch_up", {})
-        )
-        catchup_config = ConfigParser().read_configuration(
-            "local_p2p", "catch_up", {}
-        )
-        self.catchup_protection = (
-            catchup_config.get("protection", {})
-            if isinstance(catchup_config, dict)
-            else {}
-        )
-        self.catchup = (
-            Catchup(
-                CatchupStore(
-                    Path(self.db.get_p2p_trust_dir()) / "catchup.sqlite",
-                    settings,
-                ),
-                self._catchup_network_identity,
-                self._catchup_own_id,
-                self._send_catchup,
-                self._catchup_imported,
-                self._catchup_left_network,
-            )
-            if settings.enabled
-            else None
-        )
-        self.report_validation = ReportValidator(
+        self.catchup = self._create_catchup_exchanger()
+        self.report_validator = ReportValidator(
             Path(self.db.get_p2p_trust_dir()) / "report_validation.sqlite",
             ConfigParser().read_configuration(
                 "local_p2p", "report_agreement", {}
@@ -282,9 +305,8 @@ class Trust(IModule):
             self.logger,
             self.trust_db,
             self.db,
-            self.report_validation,
-            self._network_identity,
-            self.local_reputation_half_life,
+            self.report_validator,
+            self._get_network_id,
         )
 
         self.go_director = GoDirector(
@@ -302,178 +324,376 @@ class Trust(IModule):
             is_slips_started_by_an_update=getattr(
                 self.args, "is_slips_started_by_an_update", False
             ),
-            report_validation=self.report_validation,
-            network_identity=self._network_identity,
+            report_validator=self.report_validator,
+            get_network_id=self._get_network_id,
             catchup=self.catchup,
         )
 
-    def _catchup_own_id(self) -> str:
-        """Return the authenticated local Pigeon identity, or empty before startup."""
-        address = str(self.db.get_multiaddr() or "")
+    def _create_catchup_exchanger(self) -> CatchupExchanger | None:
+        """
+        Reads local_p2p.catch_up from the config and returns the
+        CatchupExchanger that talks to the peers, or None when catch-up is
+        disabled.
+        Also sets self.catchup_protection_config, the "protection" part
+        of that config (when catch-up is allowed to ask for a block).
+        """
+        catchup_config = ConfigParser().read_configuration(
+            "local_p2p", "catch_up", {}
+        )
+        settings = CatchupSettings.from_config(catchup_config)
+        self.catchup_protection_config = (
+            catchup_config.get("protection", {})
+            if isinstance(catchup_config, dict)
+            else {}
+        )
+        if not settings.enabled:
+            return None
+        return CatchupExchanger(
+            CatchupIncidentsKeeper(
+                Path(self.db.get_p2p_trust_dir()) / "catchup.sqlite",
+                settings,
+            ),
+            self._get_catchup_network_id,
+            self._get_own_peer_id,
+            self._send_catchup_message,
+            self._record_imported_catchup_incident,
+            self._release_catchup_blocks_of_network,
+        )
+
+    def _get_own_peer_id(self) -> str:
+        """
+        Returns our own peer id, the part after /p2p/ in our multiaddress.
+        Returns "" until pigeon starts and stores the multiaddress.
+        """
+        multiaddress = str(self.db.get_multiaddr() or "")
         return (
-            address.rsplit("/p2p/", 1)[-1].strip()
-            if "/p2p/" in address
+            multiaddress.rsplit("/p2p/", 1)[-1].strip()
+            if "/p2p/" in multiaddress
             else ""
         )
 
-    def _catchup_network_identity(self) -> str:
-        """Return the monitored router and subnet identity, or empty while disconnected."""
-        state = self.db.get_network_state(getattr(self.args, "interface", ""))
-        return network_scope(state) if isinstance(state, dict) else ""
+    def _get_catchup_network_id(self) -> str:
+        """
+        Returns the id catch-up uses for the network we are in now,
+        "gateway:<mac of the router>|<subnet>".
+        Returns "" when we are not connected to a network.
+        """
+        network_state = self.db.get_network_state(
+            getattr(self.args, "interface", "")
+        )
+        return (
+            build_network_id_from_gateway(network_state)
+            if isinstance(network_state, dict)
+            else ""
+        )
 
-    def _send_catchup(self, peer: str, message: dict) -> None:
-        """Send a bounded directed catch-up message to peer; retain compact telemetry."""
-        payload = base64.b64encode(
+    def _send_catchup_message(self, peer_id: str, message: dict) -> None:
+        """
+        Sends a catch-up message to 1 peer through pigeon, and stores a
+        short summary of it for the p2p graph of the web interface.
+        """
+        encoded_message = base64.b64encode(
             json.dumps(message, allow_nan=False).encode()
         ).decode()
         self.db.publish(
             self.pygo_channel,
-            json.dumps({"recipient": peer, "message": payload}),
+            json.dumps({"recipient": peer_id, "message": encoded_message}),
         )
         self.db.record_p2p_message(
             "sent",
             {
-                **message_summary(message),
-                "peer": peer,
+                **summarize_catchup_message(message),
+                "peer": peer_id,
             },
         )
 
-    def _catchup_imported(self, peer: str, record: dict) -> None:
-        """Record one accepted historical delivery for P2P Graph; peer delivered record."""
+    def _record_imported_catchup_incident(
+        self, sender_peer_id: str, incident: dict
+    ) -> None:
+        """
+        Called for every catch-up incident we accept from a peer.
+        Stores it for the p2p graph of the web interface, then checks if
+        its target should be blocked.
+
+        sender_peer_id is the peer that sent us the incident. the peer
+        that detected it is incident["author"].
+        """
         self.db.record_p2p_message(
             "received",
             {
                 "message_type": "catchup",
-                "peer": peer,
-                "target": record["target"],
-                "origin_peer": record["author"],
-                "observed_at": record["last_seen"],
-                "incident": record["incident"],
-                "state": record["state"],
+                "peer": sender_peer_id,
+                "target": incident["target"],
+                "origin_peer": incident["author"],
+                "observed_at": incident["last_seen"],
+                "incident": incident["incident"],
+                "state": incident["state"],
                 "reported_detections": [
                     {
-                        "evidence_type": record.get("evidence_type", ""),
-                        "description": record.get("description", ""),
-                        "module": record.get("module", ""),
-                        "observed_at": record["last_seen"],
+                        "evidence_type": incident.get("evidence_type", ""),
+                        "description": incident.get("description", ""),
+                        "module": incident.get("module", ""),
+                        "observed_at": incident["last_seen"],
                     }
                 ],
             },
         )
-        self._consider_catchup_protection(record)
+        self._block_or_unblock_target_of_incident(incident)
 
-    def _catchup_left_network(self, network: str) -> None:
-        """Release only catch-up-owned protection from the departed network."""
-        for action in self.catchup.store.active_actions(network):
-            self.db.publish(
-                "new_blocking",
-                json.dumps(
-                    {
-                        "ip": action["target"],
-                        "block": False,
-                        "lease_owner": action["owner"],
-                    }
-                ),
-            )
-            self.catchup.store.action(
-                network,
-                action["target"],
-                action["owner"],
-                time.time(),
-                "release requested",
+    def _release_catchup_blocks_of_network(self, network_id: str) -> None:
+        """
+        Called when we move to another network. Asks the blocking module
+        to remove the blocks that catch-up asked for in the network we
+        left. Blocks made by the rest of slips are not touched.
+        """
+        keeper = self.catchup.incidents_keeper
+        for block_request in keeper.get_active_protection_requests(network_id):
+            self._release_catchup_block(
+                network_id, block_request["target"], block_request["owner"]
             )
 
-    def _consider_catchup_protection(self, record: dict) -> None:
-        """Request an owned short firewall block for independently supported fresh record."""
-        from modules.p2p_trust.trust.report_validation import dependency_family
+    def _block_or_unblock_target_of_incident(self, incident: dict) -> None:
+        """
+        Asks the blocking module to block the target of this catch-up
+        incident for up to 5 minutes when there is enough support for it
+        (see _has_enough_support_to_block()), and takes back a block we
+        asked for earlier when the support is gone.
 
-        catchup = getattr(self, "catchup", None)
-        policy = getattr(self, "catchup_protection", {})
-        if (
-            not isinstance(catchup, Catchup)
-            or not isinstance(policy, dict)
-            or policy.get("enabled", True) is not True
+        A peer alone can never cause a block, and we never block our own
+        IPs or the gateway.
+        """
+        if not self._is_catchup_blocking_enabled():
+            return
+        target = incident["target"]
+        network_id = self._get_catchup_network_id()
+        if self._is_own_ip_or_gateway(target):
+            return
+
+        has_local_evidence = self._has_strong_local_evidence_of(target)
+        allowed_peer_ids = self._get_peers_allowed_to_support_a_block()
+        supporting_incidents = self._get_incidents_supporting_a_block(
+            network_id, target, has_local_evidence, allowed_peer_ids
+        )
+        has_enough_support = self._has_enough_support_to_block(
+            supporting_incidents, has_local_evidence, allowed_peer_ids
+        )
+        keeper = self.catchup.incidents_keeper
+        is_blocked_by_catchup = self._is_block_request_active(
+            keeper.get_protection_request(network_id, target)
+        )
+        lease_owner = (
+            "p2p-catchup:"
+            + hashlib.sha256(f"{network_id}|{target}".encode()).hexdigest()
+        )
+        if not has_enough_support:
+            if is_blocked_by_catchup:
+                self._release_catchup_block(network_id, target, lease_owner)
+            return
+
+        if not is_blocked_by_catchup and self._is_catchup_block_limit_reached(
+            network_id
         ):
             return
-        if not self.db.get_pid_of(Modules.BLOCKING):
-            return
-        target, network = record["target"], self._catchup_network_identity()
-        if target in utils.get_own_ips(ret="List", include_public=False):
-            return
-        state = (
+        self._request_catchup_block(
+            network_id, target, lease_owner, supporting_incidents
+        )
+
+    def _is_catchup_blocking_enabled(self) -> bool:
+        """
+        True when catch-up is running, local_p2p.catch_up.protection is
+        enabled and the blocking module is running.
+        """
+        catchup = getattr(self, "catchup", None)
+        config = getattr(self, "catchup_protection_config", {})
+        if not isinstance(catchup, CatchupExchanger) or not isinstance(
+            config, dict
+        ):
+            return False
+        if config.get("enabled", True) is not True:
+            return False
+        return bool(self.db.get_pid_of(Modules.BLOCKING))
+
+    def _is_own_ip_or_gateway(self, ip: str) -> bool:
+        if ip in utils.get_own_ips(ret="List", include_public=False):
+            return True
+        network_state = (
             self.db.get_network_state(getattr(self.args, "interface", ""))
             or {}
         )
-        if target == state.get("gateway_ip"):
-            return
-        score, confidence, provenance = self.report_validation.local_report(
-            f"{self._network_identity()}|{target}", max_age=300
-        )
-        local = bool(
-            score is not None
-            and score >= 0.8
-            and confidence >= 0.9
-            and any(
-                item.get("method") in {"SIGNATURE", "INTEGRITY", "HONEYPOT"}
-                for item in provenance
+        return ip == network_state.get("gateway_ip")
+
+    def _has_strong_local_evidence_of(self, target: str) -> bool:
+        """
+        True when our own detectors saw this IP doing something very
+        malicious in the last 5 minutes: score >= 0.8, confidence >= 0.9
+        and a detection method we trust (signature, integrity or
+        honeypot).
+        """
+        score, confidence, provenance = (
+            self.report_validator.get_local_opinion_of_target(
+                f"{self._get_network_id()}|{target}",
+                max_age=CATCHUP_BLOCK_SECONDS,
             )
         )
-        pinned = policy.get("peer_ids", [])
-        pinned = set(pinned[:64]) if isinstance(pinned, list) else set()
-        support = catchup.store.fresh_support(
-            network, target, None if local else sorted(pinned)
+        if score is None:
+            return False
+        is_method_trusted = any(
+            detector_info.get("method")
+            in DETECTION_METHODS_TRUSTED_FOR_CATCHUP_BLOCK
+            for detector_info in provenance
         )
-        if ipaddress.ip_address(target).is_private:
-            mac = normalize_mac(
-                self.db.get_mac_addr_from_profile(f"profile_{target}")
+        return (
+            score >= MIN_LOCAL_SCORE_FOR_CATCHUP_BLOCK
+            and confidence >= MIN_LOCAL_CONFIDENCE_FOR_CATCHUP_BLOCK
+            and is_method_trusted
+        )
+
+    def _get_peers_allowed_to_support_a_block(self) -> set[str]:
+        """
+        Returns the peer ids in local_p2p.catch_up.protection.peer_ids.
+        Incidents of these peers can cause a block without evidence of
+        our own. Only the first 64 are used.
+        """
+        peer_ids = getattr(self, "catchup_protection_config", {}).get(
+            "peer_ids", []
+        )
+        if not isinstance(peer_ids, list):
+            return set()
+        return set(peer_ids[:MAX_PEERS_ALLOWED_TO_SUPPORT_A_BLOCK])
+
+    def _get_incidents_supporting_a_block(
+        self,
+        network_id: str,
+        target: str,
+        has_local_evidence: bool,
+        allowed_peer_ids: set[str],
+    ) -> list[dict]:
+        """
+        Returns the fresh and strong incidents about target that count as
+        support for blocking it. With local evidence the incidents of any
+        peer count, without it only the ones of the allowed peers.
+
+        Private IPs are given to different devices over time. so for a
+        private target we only keep the incidents about the device (mac)
+        that has this IP now.
+        """
+        incidents = (
+            self.catchup.incidents_keeper.get_fresh_incidents_of_target(
+                network_id,
+                target,
+                None if has_local_evidence else sorted(allowed_peer_ids),
             )
-            support = [
-                item
-                for item in support
-                if classify_mac(mac)
-                in {"locally_administered", "universally_administered"}
-                and normalize_mac(item.get("target_mac")) == mac
-            ]
-        peers = {
-            item["author"] for item in support if item["author"] in pinned
+        )
+        if not ipaddress.ip_address(target).is_private:
+            return incidents
+        mac = normalize_mac(
+            self.db.get_mac_addr_from_profile(f"profile_{target}")
+        )
+        return [
+            incident
+            for incident in incidents
+            if classify_mac(mac) in MAC_TYPES_OF_A_REAL_DEVICE
+            and normalize_mac(incident.get("target_mac")) == mac
+        ]
+
+    def _has_enough_support_to_block(
+        self,
+        supporting_incidents: list[dict],
+        has_local_evidence: bool,
+        allowed_peer_ids: set[str],
+    ) -> bool:
+        """
+        A target can be blocked when there are supporting incidents and
+        one of these is true:
+        - our own detectors have strong evidence about it
+        - at least 2 allowed peers reported it, with detectors of at
+          least 2 different families. 2 peers running the same detector
+          can be wrong in the same way.
+        """
+        from modules.p2p_trust.trust.detector_info_builder import (
+            get_detector_family,
+        )
+
+        incidents_of_allowed_peers = [
+            incident
+            for incident in supporting_incidents
+            if incident["author"] in allowed_peer_ids
+        ]
+        reporting_peer_ids = {
+            incident["author"] for incident in incidents_of_allowed_peers
         }
-        families = {
-            dependency_family(
-                item.get("evidence_type", ""), item.get("module", "")
+        detector_families = {
+            get_detector_family(
+                incident.get("evidence_type", ""), incident.get("module", "")
             )
-            for item in support
-            if item["author"] in pinned
+            for incident in incidents_of_allowed_peers
         }
-        qualified = bool(
-            support and (local or (len(peers) >= 2 and len(families) >= 2))
+        if not supporting_incidents:
+            return False
+        if has_local_evidence:
+            return True
+        return (
+            len(reporting_peer_ids) >= MIN_PEERS_FOR_CATCHUP_BLOCK
+            and len(detector_families)
+            >= MIN_DETECTOR_FAMILIES_FOR_CATCHUP_BLOCK
         )
-        prior = catchup.store.action(network, target)
-        owner = (
-            "p2p-catchup:"
-            + hashlib.sha256(f"{network}|{target}".encode()).hexdigest()
+
+    @staticmethod
+    def _is_block_request_active(block_request: dict) -> bool:
+        """
+        block_request is what the keeper stored the last time catch-up
+        asked for a block of a target, {} when it never did.
+        True when that block was not released and did not expire yet.
+        """
+        return (
+            block_request.get("state") == "requested"
+            and block_request.get("expires", 0) > time.time()
         )
-        if not qualified:
-            if (
-                prior.get("state") == "requested"
-                and prior.get("expires", 0) > time.time()
-            ):
-                self.db.publish(
-                    "new_blocking",
-                    json.dumps(
-                        {"ip": target, "block": False, "lease_owner": owner}
-                    ),
-                )
-                catchup.store.action(
-                    network, target, owner, time.time(), "release requested"
-                )
-            return
-        if (
-            prior.get("state") != "requested"
-            or prior.get("expires", 0) <= time.time()
-        ) and len(catchup.store.active_actions(network)) >= 32:
-            return
-        until = min(
-            time.time() + 300, max(item["last_seen"] for item in support) + 300
+
+    def _is_catchup_block_limit_reached(self, network_id: str) -> bool:
+        active_block_requests = (
+            self.catchup.incidents_keeper.get_active_protection_requests(
+                network_id
+            )
+        )
+        return len(active_block_requests) >= MAX_ACTIVE_CATCHUP_BLOCKS
+
+    def _release_catchup_block(
+        self, network_id: str, target: str, lease_owner: str
+    ) -> None:
+        """
+        Asks the blocking module to remove the block that catch-up asked
+        for. lease_owner tells the blocking module which block is ours, so
+        a block of the same IP made by the rest of slips stays.
+        """
+        self.db.publish(
+            "new_blocking",
+            json.dumps(
+                {"ip": target, "block": False, "lease_owner": lease_owner}
+            ),
+        )
+        self.catchup.incidents_keeper.store_protection_request(
+            network_id, target, lease_owner, time.time(), "release requested"
+        )
+
+    def _request_catchup_block(
+        self,
+        network_id: str,
+        target: str,
+        lease_owner: str,
+        supporting_incidents: list[dict],
+    ) -> None:
+        """
+        Asks the blocking module to block target in both directions. The
+        block ends by itself 5 minutes after the last supporting incident
+        was seen, and never later than 5 minutes from now.
+        """
+        last_incident_time = max(
+            incident["last_seen"] for incident in supporting_incidents
+        )
+        block_until = min(
+            time.time() + CATCHUP_BLOCK_SECONDS,
+            last_incident_time + CATCHUP_BLOCK_SECONDS,
         )
         self.db.publish(
             "new_blocking",
@@ -483,87 +703,114 @@ class Trust(IModule):
                     "block": True,
                     "from": True,
                     "to": True,
-                    "lease_owner": owner,
-                    "lease_until": until,
+                    "lease_owner": lease_owner,
+                    "lease_until": block_until,
                     "interface": utils.get_interface_of_ip(
                         target, self.db, self.args
                     ),
                 }
             ),
         )
-        catchup.store.action(network, target, owner, until, "requested")
+        self.catchup.incidents_keeper.store_protection_request(
+            network_id, target, lease_owner, block_until, "requested"
+        )
 
-    def _network_identity(self) -> str:
-        """Identify the current network without reusing private IPs across networks.
-
-        Returns:
-            Gateway identity, or a run-scoped fallback.
+    def _get_network_id(self) -> str:
+        """
+        Returns the id of the network we are in now,
+        "gateway:<mac of the router>". The same private IP in 2 networks
+        is 2 different hosts, so what we know about an IP is stored per
+        network id.
+        When the router is not known, an id that is only used by this run
+        of slips is returned.
         """
         interface = getattr(self.args, "interface", "")
-        state = self.db.get_network_state(interface)
+        network_state = self.db.get_network_state(interface)
         return HostProfileStore.build_network_id(
-            state if isinstance(state, dict) else {},
+            network_state if isinstance(network_state, dict) else {},
             f"{self.parent_output_dir}:{self.db.main_pid}",
         )
 
-    def _review_observation(self, raw: dict) -> dict:
-        """Resolve saved feedback without assigning old evidence to today's network.
-
-        Parameters:
-            raw: Durable evidence object.
-
-        Returns:
-            Validation snapshot with saved or historically resolved network.
+    def _build_observation_of_reviewed_evidence(self, evidence: dict) -> dict:
         """
-        record = observation_record(
-            raw, f"run:{self.parent_output_dir}:{self.db.main_pid}"
-        )
-        if (
-            record
-            and not raw.get("detection_provenance")
-            and not raw.get("peer_report")
-        ):
-            path = (
-                self.report_validation.path.parent.parent
-                / "host_profiles"
-                / "hosts.sqlite"
-            )
-            network = HostProfileStore.network_for_observation(
-                path, record["target"], record["observed_at"]
-            ).get("network_id")
-            if network and "," not in network:
-                record["network_id"] = network
-                record["target_key"] = f"{network}|{record['target']}"
-        return record
+        Turns an evidence that an analyst reviewed in the web interface
+        into an observation record of the ReportValidator.
 
-    def _drain_review_feedback(self) -> None:
-        """Apply durable web verdicts and invalidate stale network opinions."""
-        validator = getattr(self, "report_validation", None)
+        The evidence can be old, and we may be in another network today.
+        Evidence of our own detectors that doesn't say where it was seen
+        gets the network its IP was in at that time, taken from the host
+        profiles db. When that is not known the record keeps the id of
+        this run.
+
+        evidence is the evidence dict as stored in the flows sqlite db.
+        """
+        observation = build_observation_record(
+            evidence, f"run:{self.parent_output_dir}:{self.db.main_pid}"
+        )
+        if not observation:
+            return observation
+        if evidence.get("detection_provenance") or evidence.get("peer_report"):
+            return observation
+
+        network_id = self.db.get_network_of_observation(
+            observation["target"],
+            observation["observed_at"],
+        ).get("network_id")
+        # a comma means the IP was seen in more than 1 network at that time
+        if network_id and "," not in network_id:
+            observation["network_id"] = network_id
+            observation["target_key"] = f"{network_id}|{observation['target']}"
+        return observation
+
+    def _apply_web_review_feedback(self) -> None:
+        """
+        Every 5 seconds, gives the ReportValidator the reviews (verdicts
+        like false positive) that analysts saved in the web interface.
+
+        When there are new reviews, or we moved to another network, the
+        cached opinions of the network are deleted because they were
+        computed without them.
+        """
+        validator = getattr(self, "report_validator", None)
         now = time.monotonic()
+        if not isinstance(validator, ReportValidator):
+            return
         if (
-            not isinstance(validator, ReportValidator)
-            or now - getattr(self, "last_feedback_check", 0) < 5
+            now - getattr(self, "last_web_review_check", 0)
+            < SECONDS_BETWEEN_WEB_REVIEW_CHECKS
         ):
             return
-        self.last_feedback_check = now
+        self.last_web_review_check = now
         try:
-            validator.drain_reviews(self.db.sqlite.get_db_path())
-            validator.import_reviews(
-                self.db.sqlite.get_db_path(), self._review_observation
+            validator.apply_queued_web_reviews(self.db.sqlite.get_db_path())
+            validator.import_saved_web_reviews(
+                self.db.sqlite.get_db_path(),
+                self._build_observation_of_reviewed_evidence,
             )
-            revision = validator.feedback_revision()
-            network = self._network_identity()
-            if (revision, network) != getattr(
-                self, "last_feedback_context", None
+            reviews_and_network = (
+                validator.get_feedback_revision(),
+                self._get_network_id(),
+            )
+            if reviews_and_network != getattr(
+                self, "last_reviews_and_network", None
             ):
-                self.trust_db.execute("DELETE FROM opinion_cache")
-                catchup = getattr(self, "catchup", None)
-                if isinstance(catchup, Catchup):
-                    catchup.apply_reviews(validator)
-                self.last_feedback_context = (revision, network)
-            validator.prune()
+                self._forget_opinions_made_before_reviews(validator)
+                self.last_reviews_and_network = reviews_and_network
+            validator.delete_old_unreviewed_observations()
         except (sqlite3.Error, OSError) as error:
             self.print(f"P2P feedback will be retried: {error}", 0, 1)
+
+    def _forget_opinions_made_before_reviews(
+        self, validator: ReportValidator
+    ) -> None:
+        """
+        Deletes the cached network opinions, and tells catch-up about the
+        reviews so it stops sharing incidents that were reviewed as wrong.
+        """
+        self.trust_db.execute("DELETE FROM opinion_cache")
+        catchup = getattr(self, "catchup", None)
+        if isinstance(catchup, CatchupExchanger):
+            catchup.apply_reviews(validator)
 
     def _should_rebuild_pigeon_binary(self) -> bool:
         """
@@ -704,91 +951,144 @@ class Trust(IModule):
 
     def new_evidence_callback(self, msg: Dict[str, str]):
         """
-        Decides to share an evidence generated by slips to other peers or not
-        depending on whether we have info about this ip from the p2p
-        network or not
-        It is called whenever a msg arrives to the
-        report_to_peers channel,
+        Called for every evidence slips generates (a msg in the
+        report_to_peers channel).
+        Stores the evidence for catch-up and for the ReportValidator, then
+        reports the attacker to the other peers when should_share() says
+        so and the same report was not sent in the last
+        report_min_interval seconds.
         """
         try:
             evidence: Dict[str, str] = json.loads(msg["data"])
         except json.decoder.JSONDecodeError:
             return
         evidence: Evidence = dict_to_evidence(evidence)
-        catchup = getattr(self, "catchup", None)
-        if isinstance(catchup, Catchup):
-            raw = utils.to_dict(evidence)
-            state = (
-                self.db.get_network_state(getattr(self.args, "interface", ""))
-                or {}
-            )
-            try:
-                if ipaddress.ip_address(
-                    evidence.attacker.value
-                ) in ipaddress.ip_network(state.get("local_network", "")):
-                    raw["target_mac"] = normalize_mac(
-                        self.db.get_mac_addr_from_profile(
-                            f"profile_{evidence.attacker.value}"
-                        )
-                    )
-            except ValueError:
-                pass
-            try:
-                catchup.store.observe(
-                    raw,
-                    self._catchup_network_identity(),
-                    self._catchup_own_id(),
-                )
-            except (sqlite3.Error, OSError, ValueError) as error:
-                self.print(f"P2P catch-up observation deferred: {error}", 0, 1)
-        validator = getattr(self, "report_validation", None)
-        provenance = []
-        if isinstance(validator, ReportValidator):
-            record = observation_record(
-                utils.to_dict(evidence), self._network_identity()
-            )
-            if record and not record.get("peer_id"):
-                validator.observe_local(record)
-                if record["provenance"].get("module") in {
-                    item.value for item in Modules
-                }:
-                    provenance = [record["provenance"]]
+        self._store_evidence_as_catchup_incident(evidence)
+        observation, provenance = self._store_evidence_as_local_observation(
+            evidence
+        )
 
         if not self.should_share(evidence):
             return
 
-        # A cached peer opinion says nothing about whether this local
-        # detection was shared. Bound repeats without suppressing updates
-        # indefinitely or allowing the cache to grow for the whole run.
-        now = time.monotonic()
-        cache = getattr(self, "last_sent_evidence_reports", None)
-        if cache is None:
-            cache = self.last_sent_evidence_reports = {}
-        key = (
+        network_id = observation["network_id"] if observation else ""
+        report_key = (
             evidence.attacker.value,
             evidence.threat_level.value,
             evidence.evidence_type.name,
             provenance[0]["rule_version"] if provenance else "legacy",
-            (
-                record["network_id"]
-                if isinstance(validator, ReportValidator) and record
-                else ""
-            ),
+            network_id,
         )
-        if now - cache.get(key, -self.report_min_interval) < (
-            self.report_min_interval
-        ):
+        now = time.monotonic()
+        if self._was_report_sent_recently(report_key, now):
             return
-        cache.pop(key, None)
-        cache[key] = now
-        if len(cache) > self.report_cache_limit:
-            cache.pop(next(iter(cache)))
+        self._remember_sent_report(report_key, now)
+        self._report_evidence_to_peers(evidence, provenance, network_id)
+
+    def _store_evidence_as_catchup_incident(self, evidence: Evidence) -> None:
+        """
+        Stores our evidence in the catch-up db, so peers that join the
+        network later can ask for it. Does nothing when catch-up is
+        disabled.
+        When the attacker is in our local network its mac is stored too,
+        because another device can have the same IP later.
+        """
+        catchup = getattr(self, "catchup", None)
+        if not isinstance(catchup, CatchupExchanger):
+            return
+        evidence_dict = utils.to_dict(evidence)
+        attacker_ip = evidence.attacker.value
+        network_state = (
+            self.db.get_network_state(getattr(self.args, "interface", ""))
+            or {}
+        )
+        try:
+            if ipaddress.ip_address(attacker_ip) in ipaddress.ip_network(
+                network_state.get("local_network", "")
+            ):
+                evidence_dict["target_mac"] = normalize_mac(
+                    self.db.get_mac_addr_from_profile(f"profile_{attacker_ip}")
+                )
+        except ValueError:
+            # the attacker is not an IP, or the local network is unknown
+            pass
+        try:
+            catchup.incidents_keeper.store_own_evidence_as_incident(
+                evidence_dict,
+                self._get_catchup_network_id(),
+                self._get_own_peer_id(),
+            )
+        except (sqlite3.Error, OSError, ValueError) as error:
+            self.print(f"P2P catch-up observation deferred: {error}", 0, 1)
+
+    def _store_evidence_as_local_observation(
+        self, evidence: Evidence
+    ) -> tuple[dict, list[dict]]:
+        """
+        Stores our evidence in the ReportValidator, which later compares
+        it with what the peers report.
+
+        Returns (observation, provenance):
+        - observation: the record that was built for the evidence. empty
+          when there is no ReportValidator or the evidence can't be used.
+        - provenance: [info about the detector that made the evidence],
+          sent to the peers with our report. [] when the evidence was not
+          made by a slips module.
+        """
+        validator = getattr(self, "report_validator", None)
+        if not isinstance(validator, ReportValidator):
+            return {}, []
+        observation = build_observation_record(
+            utils.to_dict(evidence), self._get_network_id()
+        )
+        provenance = []
+        if observation and not observation.get("peer_id"):
+            validator.store_local_observation(observation)
+            slips_modules = {module.value for module in Modules}
+            if observation["provenance"].get("module") in slips_modules:
+                provenance = [observation["provenance"]]
+        return observation, provenance
+
+    def _was_report_sent_recently(self, report_key: tuple, now: float) -> bool:
+        """
+        True when we sent the same report (same attacker, threat level,
+        evidence type, detector version and network) to the peers less
+        than report_min_interval seconds ago.
+        now is time.monotonic().
+        """
+        sent_reports = getattr(self, "last_sent_evidence_reports", None)
+        if sent_reports is None:
+            sent_reports = self.last_sent_evidence_reports = {}
+        last_sent = sent_reports.get(report_key, -self.report_min_interval)
+        return now - last_sent < self.report_min_interval
+
+    def _remember_sent_report(self, report_key: tuple, now: float) -> None:
+        """
+        Saves when this report was sent. Only the last report_cache_limit
+        reports are remembered, the oldest one is dropped first.
+        """
+        sent_reports = self.last_sent_evidence_reports
+        # pop first so the key moves to the end of the dict (the newest)
+        sent_reports.pop(report_key, None)
+        sent_reports[report_key] = now
+        if len(sent_reports) > self.report_cache_limit:
+            sent_reports.pop(next(iter(sent_reports)))
+
+    def _report_evidence_to_peers(
+        self, evidence: Evidence, provenance: list[dict], network_id: str
+    ) -> None:
+        """
+        Sends the attacker, threat level and confidence of the evidence
+        to all peers.
+        The confidence is lowered when analysts reviewed evidence of the
+        same detector as false positives in this network.
+        """
         confidence = evidence.confidence
         if provenance:
-            confidence *= validator.detector_weight(
+            confidence *= self.report_validator.get_detector_weight(
                 provenance[0]["evidence_type"],
                 provenance[0]["rule_version"],
-                record["network_id"] + "|",
+                network_id + "|",
             )
         arguments = [
             evidence.attacker.value,
@@ -803,10 +1103,10 @@ class Trust(IModule):
         p2p_utils.send_evaluation_to_go(*arguments)
 
     def new_alert_callback(self, msg: Dict[str, str]) -> None:
-        """Broadcast one locally detected malicious host as a blame.
-
-        Parameters:
-            msg: The serialized ``new_alert`` Redis message.
+        """
+        Called for every alert of slips (a msg in the new_alert channel).
+        Sends a blame about the alerted IP to all peers, with the score
+        and confidence slips has for it.
         """
         try:
             alert = json.loads(msg["data"])
@@ -814,28 +1114,16 @@ class Trust(IModule):
             last_evidence_type = alert["last_evidence"]["evidence_type"]
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             return
-        if last_evidence_type in (
-            EvidenceType.P2P_REPORT.name,
-            EvidenceType.MALICIOUS_IP_FROM_P2P_NETWORK.name,
-        ):
-            return
-        if not p2p_utils.is_unicast_ip(ip) or ip in utils.get_own_ips(
-            ret="List", include_public=False
-        ):
+        if not self._should_blame_alerted_ip(ip, last_evidence_type):
             return
         score, confidence = p2p_utils.get_ip_info_from_slips(ip, self.db)
         if score is None or confidence is None or score <= 0:
             return
         provenance = []
-        validator = getattr(self, "report_validation", None)
+        validator = getattr(self, "report_validator", None)
         if isinstance(validator, ReportValidator):
-            rows = self.db.alert_evidence_records(str(alert.get("id", "")))
-            for raw in rows:
-                record = observation_record(raw, self._network_identity())
-                if record and not record.get("peer_id"):
-                    validator.observe_local(record)
-            score, confidence, provenance = validator.local_report(
-                f"{self._network_identity()}|{ip}"
+            score, confidence, provenance = (
+                self._get_local_opinion_of_alerted_ip(alert, ip)
             )
             if score is None or confidence is None:
                 return
@@ -850,6 +1138,46 @@ class Trust(IModule):
             arguments.append(provenance)
         p2p_utils.send_blame_to_go(*arguments)
 
+    @staticmethod
+    def _should_blame_alerted_ip(ip: str, last_evidence_type: str) -> bool:
+        """
+        We don't blame our own IPs, or IPs that can't be an attacker
+        (multicast, broadcast ...). An alert that was completed by a
+        report of the peers is not sent back to them either.
+        """
+        if last_evidence_type in (
+            EvidenceType.P2P_REPORT.name,
+            EvidenceType.MALICIOUS_IP_FROM_P2P_NETWORK.name,
+        ):
+            return False
+        if not p2p_utils.is_unicast_ip(ip):
+            return False
+        return ip not in utils.get_own_ips(ret="List", include_public=False)
+
+    def _get_local_opinion_of_alerted_ip(
+        self, alert: dict, ip: str
+    ) -> tuple[float | None, float | None, list[dict]]:
+        """
+        Stores every evidence of the alert in the ReportValidator, then
+        returns what our own detectors say about the IP as
+        (score, confidence, provenance).
+        Returns (None, None, []) when no evidence of ours can be used, for
+        example when all of it was reviewed as a false positive.
+        """
+        validator = self.report_validator
+        evidence_of_alert = self.db.get_evidence_of_alert(
+            str(alert.get("id", ""))
+        )
+        for evidence in evidence_of_alert:
+            observation = build_observation_record(
+                evidence, self._get_network_id()
+            )
+            if observation and not observation.get("peer_id"):
+                validator.store_local_observation(observation)
+        return validator.get_local_opinion_of_target(
+            f"{self._get_network_id()}|{ip}"
+        )
+
     def gopy_callback(self, msg: Dict):
         """
         this function is called whenever slips receives peers requests/updates
@@ -863,27 +1191,28 @@ class Trust(IModule):
         #     self.printer.print(f'Exception in gopy_callback: {e} ', 0, 1)
 
     def is_msg_version_compatible(self, message: dict, channel: str) -> bool:
-        """Validate Go envelopes separately from versioned Slips messages.
-
-        Parameters:
-            message: Redis message from a subscribed channel.
-            channel: Channel on which the message was received.
-
-        Returns:
-            Whether the message matches the channel's expected protocol.
+        """
+        Msgs of old pigeon binaries (the gopy channel) don't have the
+        slips version in them, so for this channel we only check that the
+        msg looks like one that pigeon sends. Msgs of all other channels get the usual version
+        check of IModule.
         """
         if message and channel == self.gopy_channel:
             try:
-                payload = json.loads(message["data"])
+                pigeon_message = json.loads(message["data"])
             except (KeyError, TypeError, ValueError):
                 return False
-            return (
-                isinstance(payload, dict)
-                and payload.get("message_type")
-                in ("peer_update", "connection_update", "go_data")
-                and isinstance(payload.get("message_contents"), dict)
-            )
+            return self._is_valid_pigeon_message(pigeon_message)
         return super().is_msg_version_compatible(message, channel)
+
+    @staticmethod
+    def _is_valid_pigeon_message(pigeon_message) -> bool:
+        return (
+            isinstance(pigeon_message, dict)
+            and pigeon_message.get("message_type")
+            in MESSAGE_TYPES_SENT_BY_PIGEON
+            and isinstance(pigeon_message.get("message_contents"), dict)
+        )
 
     # def update_callback(self, msg: Dict):
     #     try:
@@ -927,23 +1256,8 @@ class Trust(IModule):
         :param confidence: how confident the network opinion is about this opinion
         """
         attacker_ip: str = ip_info.get("ip")
-        report_after_id = ip_info.get("report_after_id")
-        peer_ids = sorted(
-            self.trust_db.get_reporter_peerids_for_ip(
-                attacker_ip, report_after_id
-            )
-        )
-        peer_labels = []
-        for peer_id in peer_ids:
-            _last_seen, peer_ip = self.trust_db.get_ip_of_peer(peer_id)
-            peer_labels.append(
-                f"{peer_id} ({peer_ip})" if peer_ip else peer_id
-            )
-        peer_source = (
-            f" Replied to this lookup, peer{'s' if len(peer_ids) != 1 else ''}: "
-            f"{', '.join(peer_labels)}."
-            if peer_ids
-            else " No peer reply was recorded for this lookup."
+        peers_that_replied: str = self._describe_peers_that_replied(
+            attacker_ip, ip_info.get("report_after_id")
         )
         profileid = ip_info.get("profileid")
         saddr = profileid.split("_")[-1]
@@ -955,12 +1269,12 @@ class Trust(IModule):
         if "src" in ip_info.get("ip_state"):
             description = (
                 f"Connection from blacklisted IP {attacker_ip} "
-                f"to {saddr} Source: Slips P2P network.{peer_source}"
+                f"to {saddr} Source: Slips P2P network.{peers_that_replied}"
             )
         else:
             description = (
                 f"Connection to blacklisted IP {attacker_ip} "
-                f"from {saddr} Source: Slips P2P network.{peer_source}"
+                f"from {saddr} Source: Slips P2P network.{peers_that_replied}"
             )
 
         evidence = Evidence(
@@ -979,6 +1293,30 @@ class Trust(IModule):
             timestamp=str(ip_info.get("stime")),
         )
         self.db.set_evidence(evidence)
+
+    def _describe_peers_that_replied(
+        self, ip: str, report_after_id: int | None
+    ) -> str:
+        """
+        Returns the sentence of the evidence description that says which
+        peers answered our question about this ip, with the IP of each
+        peer when we know it.
+        Only reports stored after report_after_id are used, these are the
+        answers to this question and not older reports.
+        """
+        peer_ids = sorted(
+            self.trust_db.get_reporter_peerids_for_ip(ip, report_after_id)
+        )
+        if not peer_ids:
+            return " No peer reply was recorded for this lookup."
+        peers = []
+        for peer_id in peer_ids:
+            _last_seen, peer_ip = self.trust_db.get_ip_of_peer(peer_id)
+            peers.append(f"{peer_id} ({peer_ip})" if peer_ip else peer_id)
+        return (
+            f" Replied to this lookup, peer{'s' if len(peer_ids) != 1 else ''}: "
+            f"{', '.join(peers)}."
+        )
 
     def handle_data_request(self, message_data: str) -> None:
         """
@@ -1132,14 +1470,12 @@ class Trust(IModule):
         """
         pass
 
-    def _pigeon_supports_flag(self, flag: str) -> bool:
-        """Check whether the installed Pigeon binary accepts a CLI flag.
-
-        Parameters:
-            flag: Command-line flag to look for in Pigeon's help output.
-
-        Returns:
-            True when the binary advertises the flag, otherwise False.
+    def _does_pigeon_support_flag(self, flag: str) -> bool:
+        """
+        The pigeon binary on disk can be older than this slips and not
+        know some of the flags we pass to it. This looks for the given
+        flag (e.g. "-slips-version") in the output of "p2p4slips -help".
+        Returns False too when the binary can't be run.
         """
         try:
             result = subprocess.run(
@@ -1154,15 +1490,14 @@ class Trust(IModule):
         return flag in f"{result.stdout}\n{result.stderr}"
 
     def _get_pigeon_command(self) -> list[str]:
-        """Build a command compatible with the installed Pigeon binary.
-
-        Returns:
-            Sanitized Pigeon command and arguments.
+        """
+        Returns the command that starts pigeon, as a list for Popen.
+        Flags that the pigeon binary on disk doesn't know are left out.
         """
         params = {
             "-port": str(self.port),
             "-host": "0.0.0.0",
-            "-rendezvous": self.rendezvous,
+            "-rendezvous": RENDEZVOUS,
             "-key-file": self.pigeon_key_file,
             "-peerstore-file": "pigeon.peerstore.json",
             "--redis-db": f"{LOCALHOST_HOSTNAME}:{self.redis_port}",
@@ -1170,7 +1505,7 @@ class Trust(IModule):
             "-redis-channel-pygo": self.pygo_channel_raw,
             "-redis-channel-gopy": self.gopy_channel_raw,
         }
-        if self._pigeon_supports_flag("-slips-version"):
+        if self._does_pigeon_support_flag("-slips-version"):
             params["-slips-version"] = self.slips_version
         else:
             self.print(
@@ -1179,22 +1514,29 @@ class Trust(IModule):
             )
 
         bootstrap_peers = self._get_bootstrap_peer_addresses()
-        if bootstrap_peers and self._pigeon_supports_flag("-bootstrap-peers"):
+        if bootstrap_peers and self._does_pigeon_support_flag(
+            "-bootstrap-peers"
+        ):
             params["-bootstrap-peers"] = ",".join(bootstrap_peers)
 
         command = [str(self.pigeon_binary)] + [
             utils.sanitize(item) for pair in params.items() for item in pair
         ]
-        if self._pigeon_supports_flag("-catchup-enabled"):
-            enabled = isinstance(getattr(self, "catchup", None), Catchup)
-            command.append(f"-catchup-enabled={str(enabled).lower()}")
+        if self._does_pigeon_support_flag("-catchup-enabled"):
+            is_catchup_enabled = isinstance(
+                getattr(self, "catchup", None), CatchupExchanger
+            )
+            command.append(
+                f"-catchup-enabled={str(is_catchup_enabled).lower()}"
+            )
         return command
 
     def _get_bootstrap_peer_addresses(self) -> list[str]:
-        """Build authenticated peer endpoints from this network's history.
-
-        Returns:
-            Recent peer multiaddresses on the monitored IPv4 subnet.
+        """
+        Returns the multiaddresses of the peers we talked to lately that
+        are in one of our local subnets, at most max_bootstrap_peers.
+        Pigeon connects to them when it starts instead of waiting to
+        discover them again.
         """
         trust_db = getattr(self, "trust_db", None)
         if trust_db is None:
@@ -1205,7 +1547,10 @@ class Trust(IModule):
         except (OSError, ValueError):
             subnets = set()
 
+        # peer id -> multiaddress
         addresses: dict[str, str] = {}
+        # first the peers whose port we know, then the peers we only know
+        # the IP of. for those we guess they listen on the same port as us
         try:
             known_addresses = trust_db.get_recent_peer_addresses(
                 self.max_bootstrap_peers
@@ -1238,14 +1583,12 @@ class Trust(IModule):
         port: int,
         subnets: set[ipaddress.IPv4Network],
     ) -> None:
-        """Add a valid peer endpoint once, if it belongs to this subnet.
-
-        Parameters:
-            addresses: Output mapping keyed by peer ID.
-            peer_id: Authenticated P2P identity.
-            address: Last observed IPv4 address.
-            port: Last observed P2P listening port.
-            subnet: Current monitored subnet, when available.
+        """
+        Adds the multiaddress of the peer to the given addresses dict
+        {peer id: multiaddress}.
+        Nothing is added when the peer is already there, the IPv4 or port
+        is not valid, the IP is our own, or the IP is not in any of the
+        given subnets (an empty subnets set accepts every IP).
         """
         if peer_id in addresses:
             return
@@ -1263,10 +1606,10 @@ class Trust(IModule):
         addresses[peer_id] = f"/ip4/{peer_ip}/tcp/{peer_port}/p2p/{peer_id}"
 
     def _get_local_subnets(self) -> set[ipaddress.IPv4Network]:
-        """Return directly connected IPv4 networks on local interfaces.
-
-        Returns:
-            IPv4 subnets for non-loopback interfaces with usable netmasks.
+        """
+        Returns the IPv4 subnets this machine is connected to, 1 for each
+        address of each interface. Loopback and link-local (169.254.x.x)
+        addresses are skipped.
         """
         subnets = set()
         for interface in netifaces.interfaces():
@@ -1345,56 +1688,22 @@ class Trust(IModule):
         local_opinion = (
             0 if local_score is None else local_score * local_confidence
         )
-        validator = getattr(self, "report_validation", None)
+        validator = getattr(self, "report_validator", None)
         if isinstance(validator, ReportValidator):
-            local_score, local_confidence, provenance = validator.local_report(
-                f"{self._network_identity()}|{key}"
+            local_opinion, network_opinion = (
+                self._get_opinions_using_report_validator(key, network_opinion)
             )
-            local_opinion = (
-                0 if local_score is None else local_score * local_confidence
-            )
-            details = getattr(self.reputation_model, "last_corroboration", {})
-            if (
-                isinstance(details, dict)
-                and details.get("target")
-                == f"{self._network_identity()}|{key}"
-                and provenance
-            ):
-                family = provenance[0].get("family")
-                units = details.get("families", {})
-                if family in units and not units[family].get("validated"):
-                    independent = [
-                        unit for name, unit in units.items() if name != family
-                    ]
-                    network_opinion = (
-                        (
-                            sum(unit["score"] for unit in independent)
-                            * sum(unit["confidence"] for unit in independent)
-                            / len(independent) ** 2
-                        )
-                        if independent
-                        else 0
-                    )
 
         prediction = (
             self.ips_weight * local_opinion
             + (1 - self.ips_weight) * network_opinion
         )
 
-        corroboration = getattr(
-            self.reputation_model, "last_corroboration", {}
-        )
-        peer_support = (
-            float(corroboration.get("support", 0))
-            if (
-                isinstance(corroboration, dict)
-                and isinstance(validator, ReportValidator)
-                and corroboration.get("target")
-                == f"{self._network_identity()}|{key}"
-            )
-            else 0
-        )
-        if prediction < self.blame_threshold and peer_support < 0.85:
+        peer_support = self._get_peer_support_of_blame(key)
+        if (
+            prediction < self.blame_threshold
+            and peer_support < MIN_PEER_SUPPORT_TO_FORWARD_BLAME
+        ):
             self.print(
                 f"Blame report about {key} from {reporter} doesn't meet "
                 f"the blame_threshold ({prediction} < "
@@ -1407,7 +1716,8 @@ class Trust(IModule):
 
         self.print(
             f"Blame report about {key} confirmed by the network "
-            f"(prediction={prediction}, independent blame support={peer_support}). Forwarding {key} to the blocking "
+            f"(prediction={prediction}, independent blame support="
+            f"{peer_support}). Forwarding {key} to the blocking "
             f"module.",
             0,
             2,
@@ -1415,6 +1725,158 @@ class Trust(IModule):
         )
         # give the report to evidenceProcess to decide whether to block or not
         self.db.publish("new_blame", json.dumps(data))
+
+    def _get_opinions_using_report_validator(
+        self, ip: str, network_opinion: float
+    ) -> tuple[float, float]:
+        """
+        Returns (local opinion, network opinion) about the ip, both are
+        score * confidence.
+
+        - the local opinion is what our own evidence in the
+          ReportValidator says, so evidence that was reviewed as a false
+          positive doesn't count. 0 when there is none.
+        - the network opinion is returned as given, except when the
+          peers used the same detector family as our own evidence and no
+          analyst confirmed an evidence of that family yet. The same
+          detector can be wrong in the same way on every peer, so then
+          only the other families count: the network opinion becomes
+          their average score * their average confidence, or 0 when
+          there are no other families.
+        """
+        target = f"{self._get_network_id()}|{ip}"
+        local_score, local_confidence, provenance = (
+            self.report_validator.get_local_opinion_of_target(target)
+        )
+        local_opinion = (
+            0 if local_score is None else local_score * local_confidence
+        )
+        # filled by the get_opinion_on_ip() call of evaluate_blame_report
+        peer_agreement = getattr(
+            self.reputation_model, "last_corroboration", {}
+        )
+        is_agreement_about_this_ip = (
+            isinstance(peer_agreement, dict)
+            and peer_agreement.get("target") == target
+        )
+        if not is_agreement_about_this_ip or not provenance:
+            return local_opinion, network_opinion
+
+        our_family = provenance[0].get("family")
+        family_opinions = peer_agreement.get("families", {})
+        if our_family not in family_opinions or family_opinions[
+            our_family
+        ].get("validated"):
+            return local_opinion, network_opinion
+
+        return local_opinion, self._get_network_opinion_without_family(
+            family_opinions, our_family
+        )
+
+    @staticmethod
+    def _get_network_opinion_without_family(
+        family_opinions: dict, family_to_skip: str
+    ) -> float:
+        """
+        Returns average score * average confidence of all the detector
+        families the peers reported except the given one, 0 when no
+        other family is left.
+        family_opinions is {family: {"score": .., "confidence": ..}}
+        """
+        opinions = [
+            opinion
+            for family, opinion in family_opinions.items()
+            if family != family_to_skip
+        ]
+        if not opinions:
+            return 0
+        return (
+            sum(opinion["score"] for opinion in opinions)
+            * sum(opinion["confidence"] for opinion in opinions)
+            / len(opinions) ** 2
+        )
+
+    def _get_peer_support_of_blame(self, ip: str) -> float:
+        """
+        Returns how much the peers back up the blame of this ip, from 0
+        to 1. It is the "support" that the last get_opinion_on_ip() call
+        computed.
+        Returns 0 when the ReportValidator is not used, or that call was
+        about another ip.
+        """
+        validator = getattr(self, "report_validator", None)
+        peer_agreement = getattr(
+            self.reputation_model, "last_corroboration", {}
+        )
+        if not isinstance(peer_agreement, dict) or not isinstance(
+            validator, ReportValidator
+        ):
+            return 0
+        if peer_agreement.get("target") != f"{self._get_network_id()}|{ip}":
+            return 0
+        return float(peer_agreement.get("support", 0))
+
+    def _rebuild_pigeon_if_too_old(self) -> bool:
+        """
+        The pigeon binary on disk can be older than this slips. This
+        rebuilds it when it doesn't know the flags we need.
+
+        Returns False when p2p can't start with this binary.
+        When only catch-up is not supported and the rebuild fails,
+        catch-up is turned off and True is returned, because the rest of
+        p2p still works.
+        """
+        if not self._does_pigeon_support_flag("-local-dial-version"):
+            if not self._build_pigeon_binary(
+                "for local-network peer dialing"
+            ) or not self._does_pigeon_support_flag("-local-dial-version"):
+                self.print(
+                    "P2P needs the updated Pigeon dial policy; update the "
+                    "p2p4slips submodule, rebuild, and restart Slips.",
+                    0,
+                    1,
+                )
+                return False
+
+        if isinstance(
+            getattr(self, "catchup", None), CatchupExchanger
+        ) and not self._does_pigeon_support_flag("-catchup-version"):
+            if not self._build_pigeon_binary(
+                "for authenticated network catch-up"
+            ):
+                self.print(
+                    "Network catch-up needs the updated Pigeon binary; "
+                    "live P2P remains available.",
+                    0,
+                    1,
+                )
+                self.catchup = None
+                self.go_director.catchup = None
+        return True
+
+    def _build_missing_pigeon_binary(self) -> bool:
+        """
+        Builds pigeon when its binary doesn't exist. That's only possible if
+        the p2p4slips submodule was downloaded, if not, this tells the user
+        how to get it.
+
+        Returns:
+            True if the binary exists now.
+        """
+        if not (Path(self.pigeon_binary_dir) / "go.mod").is_file():
+            self.print(
+                "Pigeon is missing. From the Slips checkout, run "
+                "'git submodule update --init p2p4slips' and "
+                "'go -C p2p4slips build -buildvcs=false', then restart Slips.",
+                0,
+                1,
+            )
+            return False
+
+        if not self._build_pigeon_binary("because the executable is missing"):
+            return False
+
+        return bool(shutil.which(self.pigeon_binary))
 
     def _start_pigeon(self) -> None:
         """
@@ -1431,44 +1893,11 @@ class Trust(IModule):
             return
 
         if not shutil.which(self.pigeon_binary):
-            if not (Path(self.pigeon_binary_dir) / "go.mod").is_file():
-                self.print(
-                    "Pigeon is missing. From the Slips checkout, run "
-                    "'git submodule update --init p2p4slips' and "
-                    "'go -C p2p4slips build -buildvcs=false', then restart Slips.",
-                    0,
-                    1,
-                )
-                return
-            if not self._build_pigeon_binary(
-                "because the executable is missing"
-            ) or not shutil.which(self.pigeon_binary):
+            if not self._build_missing_pigeon_binary():
                 return
 
-        if not self._pigeon_supports_flag("-local-dial-version"):
-            if not self._build_pigeon_binary(
-                "for local-network peer dialing"
-            ) or not self._pigeon_supports_flag("-local-dial-version"):
-                self.print(
-                    "P2P needs the updated Pigeon dial policy; update the p2p4slips submodule, rebuild, and restart Slips.",
-                    0,
-                    1,
-                )
-                return
-
-        if isinstance(
-            getattr(self, "catchup", None), Catchup
-        ) and not self._pigeon_supports_flag("-catchup-version"):
-            if not self._build_pigeon_binary(
-                "for authenticated network catch-up"
-            ):
-                self.print(
-                    "Network catch-up needs the updated Pigeon binary; live P2P remains available.",
-                    0,
-                    1,
-                )
-                self.catchup = None
-                self.go_director.catchup = None
+        if not self._rebuild_pigeon_if_too_old():
+            return
 
         executable = self._get_pigeon_command()
 
@@ -1527,44 +1956,17 @@ class Trust(IModule):
         self.print(f"P2P is listening on {self.host} port {self.port}.")
 
     def _record_pigeon_connections(self) -> None:
-        """Mark exact live Pigeon sockets so capture skips Slips P2P traffic."""
-        pigeon = getattr(self, "pigeon", None)
-        if pigeon is None or pigeon.poll() is not None:
-            return
-        if not isinstance(getattr(pigeon, "pid", None), int):
-            return
-        now = time.monotonic()
-        if now - getattr(self, "_last_pigeon_socket_scan", 0) < (
-            self.pigeon_socket_scan_interval
-        ):
-            return
-        self._last_pigeon_socket_scan = now
-        try:
-            connections = psutil.Process(pigeon.pid).net_connections(
-                kind="inet"
-            )
-        except (psutil.Error, OSError):
-            return
-        for connection in connections:
-            if not connection.laddr or not connection.raddr:
+        """
+        Tells the db which connections are the ones of pigeon, so slips
+        doesn't analyze its own p2p traffic.
+        """
+        for connection in self._scan_open_connections_of_pigeon():
+            endpoints = self._get_endpoints_of_connection(connection)
+            if endpoints is None:
                 continue
-            protocol = (
-                "tcp"
-                if connection.type == socket.SOCK_STREAM
-                else "udp" if connection.type == socket.SOCK_DGRAM else ""
-            )
-            if not protocol:
-                continue
-            local_ip, local_port = connection.laddr[:2]
-            remote_ip, remote_port = connection.raddr[:2]
-            try:
-                local_ip = str(ipaddress.ip_address(local_ip))
-                remote_ip = str(ipaddress.ip_address(remote_ip))
-            except ValueError:
-                continue
-            if ipaddress.ip_address(remote_ip).is_loopback:
-                continue
-            # Zeek can record either endpoint as the flow origin.
+            protocol, local_ip, local_port, remote_ip, remote_port = endpoints
+            # zeek can see either side as the source of the flow, so
+            # store the connection in both directions
             self.db.record_slips_own_connection(
                 self.db.main_pid,
                 protocol,
@@ -1582,8 +1984,61 @@ class Trust(IModule):
                 local_port,
             )
 
+    def _scan_open_connections_of_pigeon(self) -> list:
+        """
+        Returns the tcp and udp connections the pigeon process has open
+        now (psutil connections).
+        Returns [] when pigeon is not running, and when the last scan was
+        less than pigeon_socket_scan_interval seconds ago.
+        """
+        pigeon = getattr(self, "pigeon", None)
+        if pigeon is None or pigeon.poll() is not None:
+            return []
+        if not isinstance(getattr(pigeon, "pid", None), int):
+            return []
+        now = time.monotonic()
+        if now - getattr(self, "_last_pigeon_socket_scan", 0) < (
+            self.pigeon_socket_scan_interval
+        ):
+            return []
+        self._last_pigeon_socket_scan = now
+        try:
+            return psutil.Process(pigeon.pid).net_connections(kind="inet")
+        except (psutil.Error, OSError):
+            return []
+
+    @staticmethod
+    def _get_endpoints_of_connection(connection) -> tuple | None:
+        """
+        Returns (protocol, local ip, local port, remote ip, remote port)
+        of a psutil connection, protocol is "tcp" or "udp".
+        Returns None for the connections we don't record: the ones not
+        connected to anyone, of another protocol, with a bad IP, or to
+        localhost (like the connection of pigeon to redis).
+        """
+        if not connection.laddr or not connection.raddr:
+            return None
+        protocol = {socket.SOCK_STREAM: "tcp", socket.SOCK_DGRAM: "udp"}.get(
+            connection.type, ""
+        )
+        if not protocol:
+            return None
+        local_ip, local_port = connection.laddr[:2]
+        remote_ip, remote_port = connection.raddr[:2]
+        try:
+            local_ip = str(ipaddress.ip_address(local_ip))
+            remote_ip = str(ipaddress.ip_address(remote_ip))
+        except ValueError:
+            return None
+        if ipaddress.ip_address(remote_ip).is_loopback:
+            return None
+        return protocol, local_ip, local_port, remote_ip, remote_port
+
     def shutdown_gracefully(self) -> None:
-        """Stop and reap the Go peer before closing its trust database."""
+        """
+        Stops pigeon and waits for it to exit, then forgets the connected
+        peers and closes the trust db.
+        """
         self._stop_pigeon()
         self.db.clear_authenticated_p2p_connections()
         self.db.store_connected_peers([])
@@ -1622,37 +2077,45 @@ class Trust(IModule):
 
         self.pigeon = None
 
-    def _local_network_identity(self) -> tuple[tuple[str, str, str], ...]:
-        """Read the monitored interfaces' subnet and gateway identities.
-
-        Returns:
-            Stable network identities, excluding host-address and DNS changes.
+    def _get_monitored_networks(self) -> tuple[tuple[str, str, str], ...]:
+        """
+        Returns (interface, subnet, mac of the gateway) for each
+        interface slips monitors that is connected now (the one of -i, or
+        the ones of the access point mode).
+        It changes when we move to another network. It doesn't change
+        when only our own IP or the dns server changes.
         """
         interface = getattr(self.args, "interface", None)
         interfaces = [interface] if isinstance(interface, str) else []
         access_point = getattr(self.args, "access_point", None)
         if not interfaces and isinstance(access_point, str):
             interfaces = access_point.split(",")
-        identities = []
+        networks = []
         for interface in interfaces:
-            state = self.db.get_network_state(interface.strip())
-            if not isinstance(state, dict) or not state.get("connected"):
+            network_state = self.db.get_network_state(interface.strip())
+            if not isinstance(network_state, dict):
                 continue
-            identities.append(
+            if not network_state.get("connected"):
+                continue
+            networks.append(
                 (
                     interface.strip(),
-                    state.get("local_network", ""),
-                    state.get("gateway_mac", ""),
+                    network_state.get("local_network", ""),
+                    network_state.get("gateway_mac", ""),
                 )
             )
-        return tuple(sorted(identities))
+        return tuple(sorted(networks))
 
-    def _refresh_pigeon_address(self) -> None:
-        """Restart Pigeon when the monitored address or network changes.
+    def _restart_pigeon_if_network_changed(self) -> None:
+        """
+        Every local_ip_check_interval seconds, checks if our IP or the
+        network we are in changed (wifi and ethernet can change while
+        slips is running) and restarts pigeon if so.
 
-        Wi-Fi and Ethernet interfaces can change addresses while Slips is
-        running. Pigeon binds to its startup address and advertises that
-        address through mDNS, so it must be restarted to join the new network.
+        Pigeon keeps using and announcing (mDNS) the address it had when
+        it started, so it can't find the peers of the new network without
+        a restart.
+        Also starts pigeon when it is not running.
         """
         now = time.monotonic()
         if (
@@ -1670,31 +2133,36 @@ class Trust(IModule):
         except (OSError, ValueError):
             return
 
-        network_identity = self._local_network_identity()
-        previous_network = getattr(
-            self, "_pigeon_network_identity", network_identity
+        monitored_networks = self._get_monitored_networks()
+        previous_networks = getattr(
+            self, "_networks_pigeon_started_in", monitored_networks
         )
-        network_changed = network_identity != previous_network
-        self._pigeon_network_identity = network_identity
-        if (
-            current_ip == self.host
-            and not network_changed
-            and getattr(self, "pigeon", None) is not None
-        ):
+        self._networks_pigeon_started_in = monitored_networks
+        has_network_changed = (
+            current_ip != self.host or monitored_networks != previous_networks
+        )
+        is_pigeon_running = getattr(self, "pigeon", None) is not None
+        if not has_network_changed and is_pigeon_running:
             return
 
-        if current_ip != self.host or network_changed:
-            self.print(
-                f"Monitored network changed (IP {self.host} -> "
-                f"{current_ip}); restarting Pigeon to reconnect to local peers."
-            )
-            self._stop_pigeon()
-            self.db.clear_authenticated_p2p_connections()
-            self.db.store_connected_peers([])
-            self.host = current_ip
-            self.mutliaddress_printed = False
-
+        if has_network_changed:
+            self._stop_pigeon_of_previous_network(current_ip)
         self._start_pigeon()
+
+    def _stop_pigeon_of_previous_network(self, current_ip: str) -> None:
+        """
+        Stops pigeon and forgets the peers of the network we left.
+        current_ip is our IP in the new network.
+        """
+        self.print(
+            f"Monitored network changed (IP {self.host} -> "
+            f"{current_ip}); restarting Pigeon to reconnect to local peers."
+        )
+        self._stop_pigeon()
+        self.db.clear_authenticated_p2p_connections()
+        self.db.store_connected_peers([])
+        self.host = current_ip
+        self.mutliaddress_printed = False
 
     def run(self) -> None:
         """Run p2p_trust and guarantee its Go child cannot be orphaned."""
@@ -1707,7 +2175,7 @@ class Trust(IModule):
         utils.drop_root_privs_permanently()
         self._init_log_files()
         self._configure()
-        self._pigeon_network_identity = self._local_network_identity()
+        self._networks_pigeon_started_in = self._get_monitored_networks()
         self.db.clear_authenticated_p2p_connections()
         self.db.store_connected_peers([])
         self._start_pigeon()
@@ -1723,70 +2191,158 @@ class Trust(IModule):
         # self.c4 = self.db.subscribe(self.slips_update_channel)
 
     def should_stop(self) -> bool:
-        """Stop peer callbacks as soon as Slips begins shutting down.
-
-        Returns:
-            True when the shared termination event is set.
+        """
+        Unlike other modules, p2p stops as soon as slips starts shutting
+        down. It doesn't wait until the msgs left in its channels are
+        handled.
         """
         return self.termination_event.is_set()
 
-    def _sample_peer_trust(self, now: float) -> None:
-        """Save current trust once a minute, including while the UI is closed.
-
-        Parameters:
-            now: Current Unix timestamp.
+    def _store_peer_trust_samples(self, now: float) -> None:
         """
-        if now - getattr(self, "_last_trust_sample", 0) < 60:
+        Once a minute, stores the trust we have in every connected peer
+        in the trust db. This history is what the web interface shows,
+        and it is stored here so it has no holes when nobody has the web
+        interface open.
+        now is a unix timestamp.
+        """
+        if (
+            now - getattr(self, "_last_peer_trust_sample_time", 0)
+            < SECONDS_BETWEEN_PEER_TRUST_SAMPLES
+        ):
             return
-        self._last_trust_sample = now
-        network = self._network_identity()
+        self._last_peer_trust_sample_time = now
+        network_id = self._get_network_id()
         samples = []
-        seen = set()
-        validator = getattr(self, "report_validation", None)
+        sampled_peer_ids = set()
         connections = sorted(
             self.db.get_authenticated_p2p_connections(),
-            key=lambda row: str(row.get("remote_ip") or ""),
+            key=lambda connection: str(connection.get("remote_ip") or ""),
         )
         for connection in connections:
-            peer = connection.get("peer_id")
-            ip = connection.get("remote_ip")
+            peer_id = connection.get("peer_id")
+            # a peer can have many connections, 1 sample is enough
             if (
-                not peer
-                or peer in seen
-                or connection.get("connected") is False
-                or not p2p_utils.is_unicast_ip(ip)
+                peer_id in sampled_peer_ids
+                or not self._is_connection_of_online_peer(connection)
             ):
                 continue
-            seen.add(peer)
-            reliability = self.trust_db.get_reporter_reliability(peer)
-            if reliability is None:
-                continue
-            score, confidence = self.trust_db.get_reporter_reputation(ip)
-            agreement_credit = 0.0
-            if isinstance(validator, ReportValidator):
-                score, confidence, _ = validator.local_report(
-                    f"{network}|{ip}",
-                    max_age=None,
-                    decay_half_life=self.local_reputation_half_life,
-                )
-                agreement_credit = validator.peer_agreement(peer)["adjustment"]
-            score = 0.5 if score is None else score
-            confidence = 0.0 if confidence is None else confidence
-            trust = self.reputation_model.compute_peer_trust(
-                reliability,
-                score,
-                confidence,
-                agreement_credit=agreement_credit,
+            sampled_peer_ids.add(peer_id)
+            sample = self._get_trust_sample_of_peer(
+                peer_id, connection.get("remote_ip"), network_id
             )
-            samples.append((peer, ip, network, trust, reliability))
+            if sample:
+                samples.append(sample)
         self.trust_db.store_peer_trust_samples(
             samples,
             now,
             ConfigParser().detection_history_policy()["active_days"],
         )
 
+    @staticmethod
+    def _is_connection_of_online_peer(connection: dict) -> bool:
+        return (
+            bool(connection.get("peer_id"))
+            and connection.get("connected") is not False
+            and p2p_utils.is_unicast_ip(connection.get("remote_ip"))
+        )
+
+    def _get_trust_sample_of_peer(
+        self, peer_id: str, ip: str, network_id: str
+    ) -> tuple[str, str, str, float, float] | None:
+        """
+        Computes the trust we have in the peer now.
+        Returns (peer id, ip, network id, trust, reliability), or None
+        when pigeon didn't tell us the reliability of the peer yet.
+        """
+        reliability = self.trust_db.get_reporter_reliability(peer_id)
+        if reliability is None:
+            return None
+        score, confidence = self.trust_db.get_reporter_reputation(ip)
+        agreement_credit = 0.0
+        validator = getattr(self, "report_validator", None)
+        if isinstance(validator, ReportValidator):
+            # what our own detectors say about the IP of the peer
+            score, confidence, _ = validator.get_local_opinion_of_target(
+                f"{network_id}|{ip}",
+                max_age=None,
+                decay_half_life=LOCAL_REPUTATION_HALF_LIFE_SECONDS,
+            )
+            agreement_credit = (
+                validator.get_agreement_trust_adjustment_of_peer(peer_id)[
+                    "adjustment"
+                ]
+            )
+        # slips never saw this IP: not benign, not malicious, not sure
+        score = 0.5 if score is None else score
+        confidence = 0.0 if confidence is None else confidence
+        trust = self.reputation_model.compute_peer_trust(
+            reliability,
+            score,
+            confidence,
+            agreement_credit=agreement_credit,
+        )
+        return peer_id, ip, network_id, trust, reliability
+
+    def _run_catchup_step(self) -> None:
+        """
+        Does a small part of the catch-up work, called in every loop of
+        main(). Copies evidence slips already had to the catch-up db (at
+        most once a second), then exchanges the next msgs with the peers.
+        Does nothing when catch-up is disabled.
+        """
+        catchup = getattr(self, "catchup", None)
+        if not isinstance(catchup, CatchupExchanger):
+            return
+        try:
+            if (
+                time.monotonic() - getattr(self, "last_catchup_import_time", 0)
+                >= SECONDS_BETWEEN_CATCHUP_IMPORTS
+            ):
+                catchup.import_own_past_observations(self.report_validator)
+                self.last_catchup_import_time = time.monotonic()
+            catchup.run_one_transfer_step()
+        except (sqlite3.Error, OSError, ValueError) as error:
+            self.print(f"P2P catch-up deferred: {error}", 0, 1)
+
+    def _keep_open_p2p_connections_in_db(self, now: float) -> None:
+        """
+        Pigeon only tells us when a connection to a peer opens or closes,
+        and the connections stored in redis expire. So every
+        p2p_connection_heartbeat_interval seconds we give the open ones
+        active_p2p_connection_ttl more seconds.
+        """
+        if now - getattr(
+            self, "last_p2p_connection_heartbeat_time", 0
+        ) < getattr(self, "p2p_connection_heartbeat_interval", 60):
+            return
+        self.db.refresh_authenticated_p2p_connections(
+            getattr(self, "active_p2p_connection_ttl", 300)
+        )
+        self.last_p2p_connection_heartbeat_time = now
+
+    def _compact_old_reports(self, now: float) -> None:
+        """
+        Every report_compaction_interval seconds, sums up a batch of old
+        peer reports so the reports table of the trust db doesn't grow
+        forever. When the db is locked we just try again next time.
+        """
+        if now - getattr(self, "last_report_compaction_time", now) < getattr(
+            self, "report_compaction_interval", 5
+        ):
+            return
+        try:
+            self.trust_db.compact_reports(
+                getattr(self, "report_compaction_batch_size", 1000)
+            )
+        except sqlite3.OperationalError as error:
+            if "locked" not in str(error).lower():
+                raise
+            self.print(f"Deferring P2P report compaction: {error}", 0, 1)
+        self.last_report_compaction_time = now
+
     def main(self):
-        self._drain_review_feedback()
+        self._apply_web_review_feedback()
         if self.create_p2p_logfile:
             # rotates p2p.log file every 1 day
             now = time.time()
@@ -1814,24 +2370,12 @@ class Trust(IModule):
                     1,
                 )
 
-        self._refresh_pigeon_address()
+        self._restart_pigeon_if_network_changed()
         self._record_pigeon_connections()
-        catchup = getattr(self, "catchup", None)
-        if isinstance(catchup, Catchup):
-            try:
-                if (
-                    time.monotonic()
-                    - getattr(self, "last_catchup_bootstrap", 0)
-                    >= 1
-                ):
-                    catchup.bootstrap(self.report_validation)
-                    self.last_catchup_bootstrap = time.monotonic()
-                catchup.tick()
-            except (sqlite3.Error, OSError, ValueError) as error:
-                self.print(f"P2P catch-up deferred: {error}", 0, 1)
+        self._run_catchup_step()
 
         if self.pigeon is None:
-            self.termination_event.wait(0.05)
+            self.termination_event.wait(MAIN_LOOP_SLEEP_SECONDS)
             return
 
         ret_code = self.pigeon.poll()
@@ -1855,30 +2399,11 @@ class Trust(IModule):
 
         now = time.time()
         try:
-            self._sample_peer_trust(now)
+            self._store_peer_trust_samples(now)
         except sqlite3.OperationalError as error:
             self.print(f"Deferring P2P trust sampling: {error}", 0, 1)
-        if now - getattr(
-            self, "last_p2p_connection_heartbeat_time", 0
-        ) >= getattr(self, "p2p_connection_heartbeat_interval", 60):
-            self.db.refresh_authenticated_p2p_connections(
-                getattr(self, "active_p2p_connection_ttl", 300)
-            )
-            self.last_p2p_connection_heartbeat_time = now
+        self._keep_open_p2p_connections_in_db(now)
+        self._compact_old_reports(now)
 
-        if now - getattr(self, "last_report_compaction_time", now) >= getattr(
-            self, "report_compaction_interval", 5
-        ):
-            try:
-                self.trust_db.compact_reports(
-                    getattr(self, "report_compaction_batch_size", 1000)
-                )
-            except sqlite3.OperationalError as error:
-                if "locked" not in str(error).lower():
-                    raise
-                self.print(f"Deferring P2P report compaction: {error}", 0, 1)
-            self.last_report_compaction_time = now
-
-        # Channel reads are nonblocking. Yield between polls so an idle
-        # P2P module does not consume a CPU core.
-        self.termination_event.wait(0.05)
+        # get_msg() doesn't block, so sleep a bit between the loops
+        self.termination_event.wait(MAIN_LOOP_SLEEP_SECONDS)

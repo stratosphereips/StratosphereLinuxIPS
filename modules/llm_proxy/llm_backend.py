@@ -79,6 +79,8 @@ class LLMBackend:
                     connect=self.config.timeout,
                     read=self.config.timeout,
                 ),
+                # a local llama.cpp server that is down won't come up on
+                # a retry, so we report it right away
                 retries=False if self.config.provider == "llama_cpp" else None,
             )
         except urllib3.exceptions.NewConnectionError as exc:

@@ -516,42 +516,52 @@ class RegexGeneratorStorage:
         return 10000
 
     def _read_max_store_size_mb(self) -> int:
-        """Read the generated regex database size limit.
+        """
+        Reads max_store_size_mb from slips.yaml.
 
         Returns:
-            Configured MiB cap, or zero when unlimited.
+            the size limit in MiB, 0 means no limit.
         """
-        value = self._read_int_config("regex_generator_max_store_size_mb")
-        if value is not None:
-            return max(0, value)
-        return ConfigParser().regex_generator_max_store_size_mb()
+        size_limit_mb = self._read_int_config(
+            "get_regex_generator_max_store_size_mb"
+        )
+        if size_limit_mb is not None:
+            return max(0, size_limit_mb)
+        return ConfigParser().get_regex_generator_max_store_size_mb()
 
-    def generated_store_size_bytes(self) -> int:
-        """Measure the generated regex database and its SQLite journal files.
-
+    def get_generated_store_size_bytes(self) -> int:
+        """
         Returns:
-            Physical bytes in the database, WAL, and shared-memory files.
+            the size of the generated regexes db on disk, including the extra
+            -wal and -shm files sqlite creates next to it.
         """
-        db_path = Path(self.generated_db.db_path)
-        total = 0
-        for path in (db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
+        db_path = str(self.generated_db.db_path)
+        total_bytes = 0
+        for suffix in ("", "-wal", "-shm"):
             try:
-                total += path.stat().st_size
+                total_bytes += Path(f"{db_path}{suffix}").stat().st_size
             except OSError:
+                # that file doesn't exist right now
                 pass
-        return total
+        return total_bytes
 
-    def at_capacity(self) -> bool:
-        """Check whether another generated regex could exceed the store cap.
+    def is_store_full(self) -> bool:
+        """
+        The store counts as full a bit before the limit, so the next write
+        doesn't go over it.
 
         Returns:
-            True when generation should pause to preserve the size limit.
+            True if no more regexes should be stored.
         """
         if self.max_store_size_mb <= 0:
             return False
-        limit = self.max_store_size_mb * 1024 * 1024
-        reserve = min(8 * 1024 * 1024, limit // 20)
-        return self.generated_store_size_bytes() + reserve >= limit
+        limit_bytes = self.max_store_size_mb * 1024 * 1024
+        # 8 MiB, or 5% of the limit for small limits
+        bytes_kept_free = min(8 * 1024 * 1024, limit_bytes // 20)
+        return (
+            self.get_generated_store_size_bytes() + bytes_kept_free
+            >= limit_bytes
+        )
 
     def _read_enable_local_whitelist(self) -> bool:
         value = self._read_bool_config("enable_local_whitelist")
@@ -823,13 +833,15 @@ class RegexGeneratorStorage:
         return regex_hash in self.rejected_regex_filter
 
     def store_generated_regex(self, record: dict) -> bool:
-        """Store one generated regex if its SQLite store has room.
+        """
+        Stores one generated regex, if the store has room for it.
 
         Parameters:
-            record: Validated regex and generation metadata.
+            record: the regex and how it was generated.
 
         Returns:
-            Whether the record was eligible for persistence.
+            False if it wasn't stored, because the store is full or
+            rejected regexes aren't kept.
         """
         regex_hash = record["regex_hash"]
         status = record.get("status", "")
@@ -839,7 +851,7 @@ class RegexGeneratorStorage:
             if not self.store_rejected_regexes:
                 return False
 
-        if self.at_capacity():
+        if self.is_store_full():
             return False
 
         self.generated_db.insert_generated_regex(record)

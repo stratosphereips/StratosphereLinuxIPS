@@ -319,7 +319,9 @@ def resolve_t_cell_db_path(run_output_dir: Path, metadata: dict) -> Path:
     return candidates[-1]
 
 
-def sanitize_module_relative_path(raw_path: str, default_filename: str) -> Path:
+def sanitize_module_relative_path(
+    raw_path: str, default_filename: str
+) -> Path:
     """
     Normalize a configured module-local file path.
 
@@ -494,7 +496,11 @@ def parse_log_line(raw_line: str) -> dict | None:
         return None
 
     parts = [part.strip() for part in line.split(" | ")]
-    record = {"raw": line, "wall": parts[0], "ts": parse_alerts_timestamp(parts[0])}
+    record = {
+        "raw": line,
+        "wall": parts[0],
+        "ts": parse_alerts_timestamp(parts[0]),
+    }
     extras = []
     for part in parts[1:]:
         if "=" in part:
@@ -586,7 +592,7 @@ def summarize_matched_regexes(matches: list[dict], limit: int = 2) -> str:
     )
 
 
-def categorize_observation(observation: dict, transition_map: dict[int, list[dict]]) -> str:
+def categorize_observation(observation: dict) -> str:
     signal = observation.get("evidence_signal")
     if signal != "PAMP":
         matches = observation.get("matched_regexes") or []
@@ -638,7 +644,9 @@ def normalize_costim_weights(weights: Any) -> dict[str, float]:
     return {key: value / total for key, value in sanitized.items()}
 
 
-def normalize_priming_profiles(profiles: Any) -> dict[str, dict[str, float | int]]:
+def normalize_priming_profiles(
+    profiles: Any,
+) -> dict[str, dict[str, float | int]]:
     raw_profiles = profiles if isinstance(profiles, dict) else {}
     normalized: dict[str, dict[str, float | int]] = {}
     for signal_name, defaults in DEFAULT_PRIMING_PROFILES.items():
@@ -687,7 +695,9 @@ def normalize_priming_profiles(profiles: Any) -> dict[str, dict[str, float | int
 
 
 def effective_priming_profile(config: dict, signal_name: str) -> dict:
-    priming_profiles = normalize_priming_profiles(config.get("priming_profiles"))
+    priming_profiles = normalize_priming_profiles(
+        config.get("priming_profiles")
+    )
     normalized_signal = str(signal_name or "PAMP").strip().upper()
     if normalized_signal not in priming_profiles:
         normalized_signal = "PAMP"
@@ -696,7 +706,9 @@ def effective_priming_profile(config: dict, signal_name: str) -> dict:
         "signal": normalized_signal,
         "label": f"{normalized_signal.lower()}-primed",
         "strength": float(profile["strength"]),
-        "base_co_stimulation_threshold": float(config["co_stimulation_threshold"]),
+        "base_co_stimulation_threshold": float(
+            config["co_stimulation_threshold"]
+        ),
         "base_effector_threshold": float(config["effector_threshold"]),
         "base_memory_threshold": float(config["memory_threshold"]),
         "base_state_wait_timeout_seconds": float(
@@ -705,13 +717,19 @@ def effective_priming_profile(config: dict, signal_name: str) -> dict:
         "base_effector_min_related_count": int(
             config["effector_min_related_count"]
         ),
-        "base_memory_min_related_count": int(config["memory_min_related_count"]),
+        "base_memory_min_related_count": int(
+            config["memory_min_related_count"]
+        ),
         "co_stimulation_threshold_offset": float(
             profile["co_stimulation_threshold_offset"]
         ),
-        "effector_threshold_offset": float(profile["effector_threshold_offset"]),
+        "effector_threshold_offset": float(
+            profile["effector_threshold_offset"]
+        ),
         "memory_threshold_offset": float(profile["memory_threshold_offset"]),
-        "state_wait_timeout_factor": float(profile["state_wait_timeout_factor"]),
+        "state_wait_timeout_factor": float(
+            profile["state_wait_timeout_factor"]
+        ),
         "effector_min_related_count_offset": int(
             profile["effector_min_related_count_offset"]
         ),
@@ -886,7 +904,10 @@ def build_timelines(
         if item.get("observed_at") is not None
     ]
     transition_items = [
-        {"ts": item["created_at"], "to_state": state_label(item.get("to_state"))}
+        {
+            "ts": item["created_at"],
+            "to_state": state_label(item.get("to_state")),
+        }
         for item in transitions
         if item.get("created_at") is not None
     ]
@@ -911,7 +932,8 @@ def build_timelines(
         "transitions": bucket_items(
             transition_items,
             {
-                "recognized": lambda item: item["to_state"] == "1 - antigen-recognized",
+                "recognized": lambda item: item["to_state"]
+                == "1 - antigen-recognized",
                 "anergic": lambda item: item["to_state"] == "2 - anergic",
                 "activated": lambda item: item["to_state"] == "3 - activated",
                 "effector": lambda item: item["to_state"] == "4 - effector",
@@ -921,7 +943,8 @@ def build_timelines(
         "trace": bucket_items(
             trace_items,
             {
-                "co-stimulation": lambda item: item["stage"] == "co_stimulation",
+                "co-stimulation": lambda item: item["stage"]
+                == "co_stimulation",
                 "context": lambda item: item["stage"] == "context",
             },
         ),
@@ -986,7 +1009,9 @@ def describe_current_evidence(current_evidence: dict | None) -> str:
     signal = current_evidence.get("signal") or "unknown"
     confidence = format_float(current_evidence.get("confidence"))
     threat_level = current_evidence.get("threat_level") or "unknown"
-    threat_level_value = format_float(current_evidence.get("threat_level_value"))
+    threat_level_value = format_float(
+        current_evidence.get("threat_level_value")
+    )
     danger = format_float(current_evidence.get("danger_contribution"))
     observation_id = current_evidence.get("observation_id")
     observation_part = (
@@ -1028,7 +1053,9 @@ def describe_trace_contributor(prefix: str, contributor: dict) -> str:
     )
 
 
-def summarize_lines(lines: list[str], fallback: str = "n/a", limit: int = 2) -> str:
+def summarize_lines(
+    lines: list[str], fallback: str = "n/a", limit: int = 2
+) -> str:
     cleaned = [str(line).strip() for line in lines if str(line).strip()]
     if not cleaned:
         return fallback
@@ -1040,7 +1067,10 @@ def summarize_lines(lines: list[str], fallback: str = "n/a", limit: int = 2) -> 
 
 def generic_threshold_result(scores: dict) -> tuple[str, list[str]]:
     if not isinstance(scores, dict):
-        return ("n/a", ["No threshold snapshot was stored for this transition."])
+        return (
+            "n/a",
+            ["No threshold snapshot was stored for this transition."],
+        )
 
     if "value" in scores and "threshold" in scores:
         value = scores.get("value")
@@ -1059,7 +1089,9 @@ def generic_threshold_result(scores: dict) -> tuple[str, list[str]]:
     result_lines = []
     summary_bits = []
     if "effector_score" in scores and "effector_threshold" in scores:
-        passed = float(scores["effector_score"]) >= float(scores["effector_threshold"])
+        passed = float(scores["effector_score"]) >= float(
+            scores["effector_threshold"]
+        )
         summary_bits.append(
             "effector "
             + ("passed" if passed else "failed")
@@ -1069,7 +1101,9 @@ def generic_threshold_result(scores: dict) -> tuple[str, list[str]]:
         )
         result_lines.append(summary_bits[-1])
     if "memory_score" in scores and "memory_threshold" in scores:
-        passed = float(scores["memory_score"]) >= float(scores["memory_threshold"])
+        passed = float(scores["memory_score"]) >= float(
+            scores["memory_threshold"]
+        )
         summary_bits.append(
             "memory "
             + ("passed" if passed else "failed")
@@ -1079,7 +1113,10 @@ def generic_threshold_result(scores: dict) -> tuple[str, list[str]]:
         )
         result_lines.append(summary_bits[-1])
     if not summary_bits:
-        return ("n/a", ["No threshold keys were stored in this score snapshot."])
+        return (
+            "n/a",
+            ["No threshold keys were stored in this score snapshot."],
+        )
     return (" | ".join(summary_bits), result_lines)
 
 
@@ -1141,16 +1178,24 @@ def build_trace_considered_evidence(entry: dict) -> tuple[str, list[str]]:
 
     components = formula.get("components") or {}
     if stage == "co_stimulation":
-        related = (components.get("related_pamps") or {}).get("contributors") or []
+        related = (components.get("related_pamps") or {}).get(
+            "contributors"
+        ) or []
         danger = components.get("danger") or {}
         pamp_contributors = danger.get("pamp_contributors") or []
         damp_contributors = danger.get("damp_contributors") or []
         for contributor in related:
-            lines.append(describe_trace_contributor("related_pamp", contributor))
+            lines.append(
+                describe_trace_contributor("related_pamp", contributor)
+            )
         for contributor in pamp_contributors:
-            lines.append(describe_trace_contributor("danger_pamp", contributor))
+            lines.append(
+                describe_trace_contributor("danger_pamp", contributor)
+            )
         for contributor in damp_contributors:
-            lines.append(describe_trace_contributor("danger_damp", contributor))
+            lines.append(
+                describe_trace_contributor("danger_damp", contributor)
+            )
     elif stage == "context":
         recent_related = (components.get("recent_related") or {}).get(
             "contributors"
@@ -1158,19 +1203,38 @@ def build_trace_considered_evidence(entry: dict) -> tuple[str, list[str]]:
         recent_pressure = components.get("recent_pressure") or {}
         previous_pressure = components.get("previous_pressure") or {}
         for contributor in recent_related:
-            lines.append(describe_trace_contributor("recent_related", contributor))
+            lines.append(
+                describe_trace_contributor("recent_related", contributor)
+            )
         for contributor in recent_pressure.get("pamp_contributors") or []:
-            lines.append(describe_trace_contributor("recent_pressure_pamp", contributor))
+            lines.append(
+                describe_trace_contributor("recent_pressure_pamp", contributor)
+            )
         for contributor in recent_pressure.get("damp_contributors") or []:
-            lines.append(describe_trace_contributor("recent_pressure_damp", contributor))
+            lines.append(
+                describe_trace_contributor("recent_pressure_damp", contributor)
+            )
         for contributor in previous_pressure.get("pamp_contributors") or []:
-            lines.append(describe_trace_contributor("previous_pressure_pamp", contributor))
+            lines.append(
+                describe_trace_contributor(
+                    "previous_pressure_pamp", contributor
+                )
+            )
         for contributor in previous_pressure.get("damp_contributors") or []:
-            lines.append(describe_trace_contributor("previous_pressure_damp", contributor))
+            lines.append(
+                describe_trace_contributor(
+                    "previous_pressure_damp", contributor
+                )
+            )
 
     if not lines:
-        lines.append("No contributor evidence snapshot was stored for this event.")
-    return (summarize_lines(lines, fallback="no stored evidence inputs"), lines)
+        lines.append(
+            "No contributor evidence snapshot was stored for this event."
+        )
+    return (
+        summarize_lines(lines, fallback="no stored evidence inputs"),
+        lines,
+    )
 
 
 def build_trace_computation_lines(entry: dict) -> tuple[str, list[str]]:
@@ -1300,23 +1364,32 @@ def build_trace_computation_lines(entry: dict) -> tuple[str, list[str]]:
     return ("n/a", ["No computation formatter for this trace stage."])
 
 
-def build_transition_computation_lines(transition: dict) -> tuple[str, list[str]]:
+def build_transition_computation_lines(
+    transition: dict,
+) -> tuple[str, list[str]]:
     scores = transition.get("scores") or {}
     if not scores:
-        return ("no score snapshot", ["This transition stored no score payload."])
-    lines = [f"{key}={format_float(value)}" for key, value in sorted(scores.items())]
+        return (
+            "no score snapshot",
+            ["This transition stored no score payload."],
+        )
+    lines = [
+        f"{key}={format_float(value)}" for key, value in sorted(scores.items())
+    ]
     return (summarize_lines(lines, fallback="score snapshot"), lines)
 
 
 def build_transition_event(
     transition: dict, observations_by_id: dict[int, dict]
 ) -> dict:
-    observation = observations_by_id.get(int(transition.get("observation_id") or 0), {})
+    observation = observations_by_id.get(
+        int(transition.get("observation_id") or 0), {}
+    )
     threshold_summary, threshold_lines = generic_threshold_result(
         transition.get("scores") or {}
     )
-    computation_summary, computation_lines = build_transition_computation_lines(
-        transition
+    computation_summary, computation_lines = (
+        build_transition_computation_lines(transition)
     )
     evidence_lines = [describe_observation_row(observation)]
     return {
@@ -1342,14 +1415,20 @@ def build_transition_event(
 
 def build_trace_event(entry: dict) -> dict:
     threshold_summary, threshold_lines = build_trace_threshold_result(entry)
-    considered_summary, considered_lines = build_trace_considered_evidence(entry)
-    computation_summary, computation_lines = build_trace_computation_lines(entry)
+    considered_summary, considered_lines = build_trace_considered_evidence(
+        entry
+    )
+    computation_summary, computation_lines = build_trace_computation_lines(
+        entry
+    )
     current_evidence = entry.get("current_evidence") or {}
     evidence_id = current_evidence.get("evidence_id") or ""
     evidence_type = current_evidence.get("evidence_type") or ""
     signal = current_evidence.get("signal") or ""
     if evidence_type or signal:
-        evidence_label = f"{evidence_id} | {evidence_type} | {signal}".strip(" |")
+        evidence_label = f"{evidence_id} | {evidence_type} | {signal}".strip(
+            " |"
+        )
     else:
         evidence_label = evidence_id or "n/a"
     return {
@@ -1377,7 +1456,10 @@ def build_life_path(
 ) -> str:
     ordered = sorted(
         transitions_for_cell,
-        key=lambda item: (float(item.get("created_at") or 0.0), int(item.get("id") or 0)),
+        key=lambda item: (
+            float(item.get("created_at") or 0.0),
+            int(item.get("id") or 0),
+        ),
     )
     states = []
     for transition in ordered:
@@ -1462,7 +1544,9 @@ def build_cell_histories(
         if cell_key:
             traces_by_cell[cell_key].append(entry)
 
-    cell_keys = set(cells_by_key) | set(transitions_by_cell) | set(traces_by_cell)
+    cell_keys = (
+        set(cells_by_key) | set(transitions_by_cell) | set(traces_by_cell)
+    )
     histories = []
     for cell_key in sorted(cell_keys):
         cell = cells_by_key.get(cell_key, {})
@@ -1501,7 +1585,9 @@ def build_cell_histories(
             last_ts_candidates.append(float(cell.get("updated_at")))
         first_seen = min(first_ts_candidates) if first_ts_candidates else None
         last_seen = max(last_ts_candidates) if last_ts_candidates else None
-        priming = extract_history_priming(cell, cell_transitions, report_config)
+        priming = extract_history_priming(
+            cell, cell_transitions, report_config
+        )
 
         histories.append(
             {
@@ -1510,36 +1596,52 @@ def build_cell_histories(
                 or (
                     cell_transitions[0].get("profile_ip")
                     if cell_transitions
-                    else (cell_traces[0].get("responsible_ip") if cell_traces else "")
+                    else (
+                        cell_traces[0].get("responsible_ip")
+                        if cell_traces
+                        else ""
+                    )
                 ),
                 "regex_type": cell.get("regex_type")
                 or (
                     cell_transitions[0].get("regex_type")
                     if cell_transitions
-                    else ((cell_traces[0].get("candidate") or {}).get("regex_type", ""))
+                    else (
+                        (cell_traces[0].get("candidate") or {}).get(
+                            "regex_type", ""
+                        )
+                    )
                 ),
                 "antigen_value": cell.get("antigen_value")
                 or (
                     cell_transitions[0].get("antigen_value")
                     if cell_transitions
-                    else ((cell_traces[0].get("candidate") or {}).get("value", ""))
+                    else (
+                        (cell_traces[0].get("candidate") or {}).get(
+                            "value", ""
+                        )
+                    )
                 ),
                 "matched_value": cell.get("matched_value")
                 or (
                     cell_transitions[-1].get("matched_value")
                     if cell_transitions
-                    else ((cell_traces[-1].get("match") or {}).get("value", ""))
+                    else (
+                        (cell_traces[-1].get("match") or {}).get("value", "")
+                    )
                 ),
                 "current_state": current_state_label or "unknown",
-                "current_state_class": state_class(cell.get("state"))
-                if cell
-                else "state-unknown",
+                "current_state_class": (
+                    state_class(cell.get("state")) if cell else "state-unknown"
+                ),
                 "waiting_label": waiting_label,
                 "priming_label": priming.get("label") or "",
                 "priming_signal": priming.get("signal") or "",
                 "priming_strength": priming.get("strength"),
                 "priming_profile": priming.get("profile") or {},
-                "life_path": build_life_path(cell_transitions, current_state_label),
+                "life_path": build_life_path(
+                    cell_transitions, current_state_label
+                ),
                 "first_seen": ts_to_iso(first_seen),
                 "last_seen": ts_to_iso(last_seen),
                 "event_count": len(events),
@@ -1602,12 +1704,8 @@ def build_report_payload(
                 "co_stimulation_threshold": config.get(
                     "co_stimulation_threshold"
                 ),
-                "co_stimulation_weights": config.get(
-                    "co_stimulation_weights"
-                ),
-                "novelty_window_seconds": config.get(
-                    "novelty_window_seconds"
-                ),
+                "co_stimulation_weights": config.get("co_stimulation_weights"),
+                "novelty_window_seconds": config.get("novelty_window_seconds"),
                 "context_recent_window_seconds": config.get(
                     "context_recent_window_seconds"
                 ),
@@ -1619,9 +1717,7 @@ def build_report_payload(
                     "effector_cooldown_seconds"
                 ),
                 "memory_threshold": config.get("memory_threshold"),
-                "memory_trend_ratio_max": config.get(
-                    "memory_trend_ratio_max"
-                ),
+                "memory_trend_ratio_max": config.get("memory_trend_ratio_max"),
                 "memory_min_related_count": config.get(
                     "memory_min_related_count"
                 ),
@@ -1633,12 +1729,6 @@ def build_report_payload(
             }
         }
     )
-
-    transitions_by_observation: dict[int, list[dict]] = defaultdict(list)
-    for transition in transitions:
-        observation_id = transition.get("observation_id")
-        if observation_id is not None:
-            transitions_by_observation[int(observation_id)].append(transition)
 
     signal_counts = Counter()
     evidence_type_counts = Counter()
@@ -1665,7 +1755,7 @@ def build_report_payload(
         if target_ip:
             target_ip_counts[target_ip] += 1
 
-        category = categorize_observation(observation, transitions_by_observation)
+        category = categorize_observation(observation)
         observation_categories[category] += 1
 
         for antigen in observation["antigens"]:
@@ -1804,7 +1894,9 @@ def build_report_payload(
                 "candidate": entry.get("candidate") or {},
                 "match": entry.get("match") or {},
                 "formula": formula,
-                "score_summary": summarize_trace_formula(formula, entry.get("stage")),
+                "score_summary": summarize_trace_formula(
+                    formula, entry.get("stage")
+                ),
             }
         )
     recent_trace_rows.sort(
@@ -1812,7 +1904,9 @@ def build_report_payload(
     )
 
     log_action_counts = Counter(
-        entry.get("action", "unknown") for entry in log_data["entries"] if entry
+        entry.get("action", "unknown")
+        for entry in log_data["entries"]
+        if entry
     )
     recent_log_rows = [
         {
@@ -1870,7 +1964,9 @@ def build_report_payload(
             "memory_trend_ratio_max": config.get("memory_trend_ratio_max"),
             "memory_min_related_count": config.get("memory_min_related_count"),
             "anergy_ttl_seconds": config.get("anergy_ttl_seconds"),
-            "effector_cooldown_seconds": config.get("effector_cooldown_seconds"),
+            "effector_cooldown_seconds": config.get(
+                "effector_cooldown_seconds"
+            ),
             "state_wait_timeout_seconds": coerce_time_window_width(
                 parameters.get("time_window_width")
             ),
@@ -1900,13 +1996,18 @@ def build_report_payload(
                 "signal": signal,
                 "count": count,
             }
-            for (evidence_type, signal), count in evidence_type_counts.most_common(20)
+            for (
+                evidence_type,
+                signal,
+            ), count in evidence_type_counts.most_common(20)
         ],
         "top_responsible_ips": top_counts(responsible_ip_counts),
         "top_related_profiles": top_counts(related_profile_counts),
         "top_targets": top_counts(target_ip_counts),
         "top_antigens": top_counts(antigen_counts, limit=20),
-        "top_unmatched_pamp_antigens": top_counts(unmatched_pamp_antigens, limit=20),
+        "top_unmatched_pamp_antigens": top_counts(
+            unmatched_pamp_antigens, limit=20
+        ),
         "top_matched_regexes": top_counts(matched_regex_counts, limit=20),
         "transition_reasons": top_counts(transition_reason_counts, limit=20),
         "transition_paths": top_counts(transition_path_counts, limit=20),
@@ -1926,7 +2027,9 @@ def build_report_payload(
             "tail_text": "\n".join(log_data["tail"]),
         },
     }
-    report["timelines"] = build_timelines(observations, transitions, trace_rows)
+    report["timelines"] = build_timelines(
+        observations, transitions, trace_rows
+    )
     report["findings"] = build_findings(report)
     return report
 
@@ -1983,7 +2086,9 @@ def render_counter_cards(report: dict) -> str:
     )
 
 
-def render_simple_table(columns: list[str], rows: list[dict], empty_text: str) -> str:
+def render_simple_table(
+    columns: list[str], rows: list[dict], empty_text: str
+) -> str:
     if not rows:
         return f'<p class="empty">{escape(empty_text)}</p>'
     head = "".join(f"<th>{escape(column)}</th>" for column in columns)
@@ -2028,22 +2133,28 @@ def render_sortable_cell_table(rows: list[dict]) -> str:
     body_rows = []
     for index, row in enumerate(rows):
         score_parts = [
-            f"co={format_float(row['last_co_stimulation'])}"
-            if row["last_co_stimulation"] is not None
-            else "",
-            f"eff={format_float(row['last_effector_score'])}"
-            if row["last_effector_score"] is not None
-            else "",
-            f"mem={format_float(row['last_memory_score'])}"
-            if row["last_memory_score"] is not None
-            else "",
+            (
+                f"co={format_float(row['last_co_stimulation'])}"
+                if row["last_co_stimulation"] is not None
+                else ""
+            ),
+            (
+                f"eff={format_float(row['last_effector_score'])}"
+                if row["last_effector_score"] is not None
+                else ""
+            ),
+            (
+                f"mem={format_float(row['last_memory_score'])}"
+                if row["last_memory_score"] is not None
+                else ""
+            ),
         ]
-        score_summary = ", ".join(part for part in score_parts if part) or "n/a"
+        score_summary = (
+            ", ".join(part for part in score_parts if part) or "n/a"
+        )
         waiting_html = ""
         if row["waiting_label"]:
-            waiting_html = (
-                f"<div class='cell-substate'>{escape(row['waiting_label'])}</div>"
-            )
+            waiting_html = f"<div class='cell-substate'>{escape(row['waiting_label'])}</div>"
         cells = [
             (escape(row["wall"]), row["ts"]),
             (
@@ -2116,16 +2227,24 @@ def render_sortable_observation_table(rows: list[dict]) -> str:
         cells = [
             (escape(row["wall"]), row["ts"]),
             (escape(row["category"]), row["category"]),
-            (render_badge(row["signal"], row["signal"].lower()), row["signal"]),
             (
-                escape(f"{row['evidence_type']} · {shorten(row['evidence_id'], 16)}"),
+                render_badge(row["signal"], row["signal"].lower()),
+                row["signal"],
+            ),
+            (
+                escape(
+                    f"{row['evidence_type']} · {shorten(row['evidence_id'], 16)}"
+                ),
                 f"{row['evidence_type']} {row['evidence_id']}",
             ),
             (escape(row["responsible_ip"]), row["responsible_ip"]),
             (escape(row["related_profile"]), row["related_profile"]),
             (escape(row["target_ip"]), row["target_ip"]),
             (escape(shorten(row["antigens"], 120)), row["antigens"]),
-            (escape(shorten(row["matched_regexes"], 120)), row["matched_regexes"]),
+            (
+                escape(shorten(row["matched_regexes"], 120)),
+                row["matched_regexes"],
+            ),
         ]
         body_cells = "".join(
             f"<td data-sort-value='{escape(str(sort_value))}'>{html_value}</td>"
@@ -2169,9 +2288,13 @@ def render_sortable_transition_table(rows: list[dict]) -> str:
 
     body_rows = []
     for index, row in enumerate(rows):
-        score_summary = ", ".join(
-            f"{key}={value}" for key, value in sorted((row["scores"] or {}).items())
-        ) or "n/a"
+        score_summary = (
+            ", ".join(
+                f"{key}={value}"
+                for key, value in sorted((row["scores"] or {}).items())
+            )
+            or "n/a"
+        )
         cells = [
             (escape(row["wall"]), row["ts"]),
             (
@@ -2203,7 +2326,12 @@ def render_sortable_transition_table(rows: list[dict]) -> str:
     )
 
 
-def render_svg_timeline(title: str, timeline: dict, series_order: list[str], color_map: dict[str, str]) -> str:
+def render_svg_timeline(
+    title: str,
+    timeline: dict,
+    series_order: list[str],
+    color_map: dict[str, str],
+) -> str:
     if not timeline:
         return (
             f"<section class='panel'><h3>{escape(title)}</h3>"
@@ -2223,7 +2351,9 @@ def render_svg_timeline(title: str, timeline: dict, series_order: list[str], col
 
     max_total = 0
     for idx in range(len(labels)):
-        total = sum(series.get(name, [0] * len(labels))[idx] for name in series_order)
+        total = sum(
+            series.get(name, [0] * len(labels))[idx] for name in series_order
+        )
         max_total = max(max_total, total)
     max_total = max(max_total, 1)
     bar_width = plot_width / max(1, len(labels))
@@ -2292,7 +2422,8 @@ def render_state_machine_graph(report: dict) -> str:
     node_width = 210
     node_height = 68
     transition_counts = {
-        row["label"]: row["count"] for row in report.get("transition_paths", [])
+        row["label"]: row["count"]
+        for row in report.get("transition_paths", [])
     }
     current_state_counts = report.get("cell_states", {})
 
@@ -3316,21 +3447,13 @@ def render_cell_histories(report: dict) -> str:
 
     trace_mode = (report.get("config") or {}).get("decision_trace_mode")
     if trace_mode in (None, "", {}):
-        trace_note = (
-            "Decision trace configuration was not found in metadata, so histories rely on whatever trace rows and transitions were stored."
-        )
+        trace_note = "Decision trace configuration was not found in metadata, so histories rely on whatever trace rows and transitions were stored."
     elif str(trace_mode).lower() in {"0", "off"}:
-        trace_note = (
-            "Decision trace was off for this run, so histories can only show state transitions and any score snapshots saved with those transitions."
-        )
+        trace_note = "Decision trace was off for this run, so histories can only show state transitions and any score snapshots saved with those transitions."
     elif str(trace_mode).lower() in {"1", "transitions"}:
-        trace_note = (
-            "Decision trace was limited to transition events, so waiting reevaluations may be missing from the lifecycle view."
-        )
+        trace_note = "Decision trace was limited to transition events, so waiting reevaluations may be missing from the lifecycle view."
     else:
-        trace_note = (
-            "Decision trace was fully enabled, so histories include both state changes and intermediate decision evaluations when available."
-        )
+        trace_note = "Decision trace was fully enabled, so histories include both state changes and intermediate decision evaluations when available."
 
     history_cards = []
     for index, item in enumerate(histories):
@@ -3354,9 +3477,7 @@ def render_cell_histories(report: dict) -> str:
         table_html = render_history_event_table(item.get("events") or [])
         waiting_html = ""
         if item.get("waiting_label"):
-            waiting_html = (
-                f"<div class='cell-substate'>{escape(item['waiting_label'])}</div>"
-            )
+            waiting_html = f"<div class='cell-substate'>{escape(item['waiting_label'])}</div>"
         history_cards.append(
             f"""
             <details class="history-card" {'open' if index == 0 else ''}>
@@ -3405,9 +3526,12 @@ def render_cell_histories(report: dict) -> str:
 
 
 def render_html(report: dict) -> str:
-    findings_html = "".join(
-        f"<li>{escape(item)}</li>" for item in report.get("findings", [])
-    ) or "<li>No notable findings.</li>"
+    findings_html = (
+        "".join(
+            f"<li>{escape(item)}</li>" for item in report.get("findings", [])
+        )
+        or "<li>No notable findings.</li>"
+    )
 
     config_rows = []
     for key, value in report["config"].items():
@@ -3461,7 +3585,14 @@ def render_html(report: dict) -> str:
     cell_table = render_sortable_cell_table(report["recent_cells"])
 
     memory_table = render_simple_table(
-        ["Updated", "Responsible", "Cell", "Regex", "Matched value", "Context"],
+        [
+            "Updated",
+            "Responsible",
+            "Cell",
+            "Regex",
+            "Matched value",
+            "Context",
+        ],
         [
             {
                 "Updated": escape(row["wall"]),
@@ -3479,7 +3610,15 @@ def render_html(report: dict) -> str:
     )
 
     trace_section = render_simple_table(
-        ["When", "Stage", "Action", "Path", "Responsible", "Candidate", "Scores"],
+        [
+            "When",
+            "Stage",
+            "Action",
+            "Path",
+            "Responsible",
+            "Candidate",
+            "Scores",
+        ],
         [
             {
                 "When": escape(row["wall"]),
@@ -3508,7 +3647,10 @@ def render_html(report: dict) -> str:
         "Top responsible IPs": render_simple_table(
             ["Label", "Count"],
             [
-                {"Label": escape(row["label"]), "Count": escape(str(row["count"]))}
+                {
+                    "Label": escape(row["label"]),
+                    "Count": escape(str(row["count"])),
+                }
                 for row in report["top_responsible_ips"]
             ],
             "No responsible IP data.",
@@ -3516,7 +3658,10 @@ def render_html(report: dict) -> str:
         "Top related profiles": render_simple_table(
             ["Label", "Count"],
             [
-                {"Label": escape(row["label"]), "Count": escape(str(row["count"]))}
+                {
+                    "Label": escape(row["label"]),
+                    "Count": escape(str(row["count"])),
+                }
                 for row in report["top_related_profiles"]
             ],
             "No related profile data.",
@@ -3524,7 +3669,10 @@ def render_html(report: dict) -> str:
         "Top targets": render_simple_table(
             ["Label", "Count"],
             [
-                {"Label": escape(row["label"]), "Count": escape(str(row["count"]))}
+                {
+                    "Label": escape(row["label"]),
+                    "Count": escape(str(row["count"])),
+                }
                 for row in report["top_targets"]
             ],
             "No target data.",
@@ -3532,7 +3680,10 @@ def render_html(report: dict) -> str:
         "Top antigens": render_simple_table(
             ["Label", "Count"],
             [
-                {"Label": escape(row["label"]), "Count": escape(str(row["count"]))}
+                {
+                    "Label": escape(row["label"]),
+                    "Count": escape(str(row["count"])),
+                }
                 for row in report["top_antigens"]
             ],
             "No extracted antigens.",
@@ -3540,7 +3691,10 @@ def render_html(report: dict) -> str:
         "Top unmatched PAMP antigens": render_simple_table(
             ["Label", "Count"],
             [
-                {"Label": escape(row["label"]), "Count": escape(str(row["count"]))}
+                {
+                    "Label": escape(row["label"]),
+                    "Count": escape(str(row["count"])),
+                }
                 for row in report["top_unmatched_pamp_antigens"]
             ],
             "No unmatched PAMP antigens.",
@@ -3548,7 +3702,10 @@ def render_html(report: dict) -> str:
         "Transition reasons": render_simple_table(
             ["Label", "Count"],
             [
-                {"Label": escape(row["label"]), "Count": escape(str(row["count"]))}
+                {
+                    "Label": escape(row["label"]),
+                    "Count": escape(str(row["count"])),
+                }
                 for row in report["transition_reasons"]
             ],
             "No transition reasons available.",
@@ -3556,7 +3713,10 @@ def render_html(report: dict) -> str:
         "Log action counts": render_simple_table(
             ["Label", "Count"],
             [
-                {"Label": escape(row["label"]), "Count": escape(str(row["count"]))}
+                {
+                    "Label": escape(row["label"]),
+                    "Count": escape(str(row["count"])),
+                }
                 for row in report["log_action_counts"]
             ],
             "No module log actions available.",
@@ -4464,7 +4624,9 @@ def state_class_name(label: str) -> str:
     return mapping.get(label, "state-unknown")
 
 
-def write_report(run_output_dir: Path, output_html: Path, args: argparse.Namespace) -> Path:
+def write_report(
+    run_output_dir: Path, output_html: Path, args: argparse.Namespace
+) -> Path:
     report = build_report_payload(
         run_output_dir,
         max_observations=args.max_observations,

@@ -5,7 +5,7 @@ Slips v1.1.24
 
 [![License](https://img.shields.io/badge/license-GPLv2-blue)](./LICENSE)
 [![GitHub version](https://img.shields.io/github/v/tag/stratosphereips/StratosphereLinuxIPS?label=version)](https://github.com/stratosphereips/StratosphereLinuxIPS)
-![Python](https://img.shields.io/badge/python-3.8-blue)
+![Python](https://img.shields.io/badge/python-3.12-blue)
 ![GitHub language count](https://img.shields.io/github/languages/count/stratosphereips/StratosphereLinuxIPS)
 ![GitHub repository size](https://img.shields.io/github/repo-size/stratosphereips/StratosphereLinuxIPS)
 ![Docker Image Size (tag)](https://img.shields.io/docker/image-size/stratosphereips/slips/latest?color=blue&label=docker%20image%20size)

@@ -7,12 +7,15 @@ Current ML modules:
 - `ml_linear_model`
 - `ml_online_model`
 
-In the web interface their findings are **ML suspicious flow · Linear** and
-**ML suspicious flow · Online**. ML means Machine learning. The linear model
-trains on batches of labeled flows; the online model trains on labeled flows
-one at a time. Both support separate training and testing modes; their names
-do not mean that a detection run automatically retrains them. Configuration
-sections and stored evidence identifiers keep their existing names.
+The web interface shows their evidence with these names. ML means machine learning.
+
+| Module | Evidence type | Name in the web interface | How the model is trained |
+|---|---|---|---|
+| `ml_linear_model` | `ML_LINEAR_MALICIOUS_FLOW` | **ML Suspicious Flow · Linear** | On batches of labeled flows. |
+| `ml_online_model` | `ML_ONLINE_MALICIOUS_FLOW` | **ML Suspicious Flow · Online** | On labeled flows, one at a time. |
+
+- Both modules have a train mode and a test mode. A model is only trained in train mode. The name "online" does not mean that the model keeps training while Slips is detecting.
+- Only the name shown in the web interface is different. The config sections and the evidence types keep the names in the table.
 
 ## Labels used for training
 
@@ -44,12 +47,12 @@ the models a non-stop Slips is training.
 
 The saved files are `model.bin`, `scaler.bin` and `pca.bin`.
 
-To teach Slips which computers normally connect to a service, when they connect,
-and how long their connections last, see
-[Service anomaly detection](service_anomaly_detection.md). That module learns
-from successful connections without requiring benign labels. It skips learning
-from records explicitly labeled malicious, malware or attack. Its guide explains
-`train`, `auto` and `detect`; the ML training steps below apply to different modules.
+[Service anomaly detection](service_anomaly_detection.md) is trained differently,
+and the ML steps below do not apply to it:
+
+- It learns from successful connections, without needing benign labels.
+- It skips records labeled malicious, malware or attack.
+- Its modes are `train`, `auto` and `detect`.
 
 ## Reproducible training workflow
 

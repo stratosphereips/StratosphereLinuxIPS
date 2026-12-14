@@ -76,14 +76,18 @@ class ScanDetectionsHandler:
     # unbounded memory growth on long-running/high-volume scans
     max_uids_per_portscan = 20
 
-    def setup(self, *args, **kwargs):
-        self.use_local_p2p: bool = (
-            self.conf.use_local_p2p()
-            and self.conf.read_configuration(
-                "local_p2p", "query_on_flow", True
-            )
-            is not False
+    def _should_ask_peers_about_flows(self) -> bool:
+        """
+        Returns True if local P2P is used and local_p2p.query_on_flow isn't
+        turned off. The lite profile turns it off.
+        """
+        is_query_on_flow_on = self.conf.read_configuration(
+            "local_p2p", "query_on_flow", True
         )
+        return self.conf.use_local_p2p() and is_query_on_flow_on is not False
+
+    def setup(self, *args, **kwargs):
+        self.use_local_p2p: bool = self._should_ask_peers_about_flows()
         self.ask_ip_cache = TTLCache(
             maxsize=10_000,
             ttl=self.twid_width,

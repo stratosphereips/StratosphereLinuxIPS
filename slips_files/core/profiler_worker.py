@@ -22,6 +22,7 @@ from slips_files.common.performance_paths import get_performance_csv_path
 from slips_files.common.startup_report import format_started_line
 from slips_files.core.aid_manager import AIDManager
 from slips_files.core.helpers.flow_handler import FlowHandler
+from slips_files.core.supported_logfiles import SMB_LOG_TYPES
 from slips_files.core.helpers.localnet_handler import LocalnetHandler
 from slips_files.core.helpers.symbols_handler import SymbolHandler
 from slips_files.core.helpers.whitelist.whitelist import Whitelist
@@ -323,14 +324,7 @@ class ProfilerWorker(IModule):
             "login": flow_handler.handle_login,
             "packet_timing": flow_handler.handle_packet_timing,
             **{
-                name: flow_handler.handle_smb
-                for name in (
-                    "smb_mapping",
-                    "smb_files",
-                    "smb_cmd",
-                    "ntlm",
-                    "dce_rpc",
-                )
+                log_type: flow_handler.handle_smb for log_type in SMB_LOG_TYPES
             },
         }
         try:
@@ -540,15 +534,33 @@ class ProfilerWorker(IModule):
             "tunnel",
             "login",
             "packet_timing",
-            "smb_mapping",
-            "smb_files",
-            "smb_cmd",
-            "ntlm",
-            "dce_rpc",
+            *SMB_LOG_TYPES,
         )
         return bool(
             flow.starttime is not None and flow.type_ in supported_types
         )
+
+    @staticmethod
+    def _has_valid_ips(flow) -> bool:
+        """
+        Parameters:
+            flow: the flow to add to a profile.
+
+        Returns:
+            True if the source is an IP, and the destination is an IP too.
+            software.log and weird.log flows are allowed to have no
+            destination IP.
+        """
+        try:
+            ipaddress.ip_address(flow.saddr)
+        except (ValueError, AttributeError):
+            # e.g. a MAC or an empty saddr
+            return False
+        try:
+            ipaddress.ip_address(flow.daddr)
+        except (ValueError, AttributeError):
+            return flow.type_ in ("software", "weird")
+        return True
 
     def add_flow_to_profile(self, flow):
         """
@@ -559,16 +571,8 @@ class ProfilerWorker(IModule):
         """
         if not self._is_supported_flow_type(flow):
             return False
-
-        try:
-            ipaddress.ip_address(flow.saddr)
-        except (ValueError, AttributeError):
+        if not self._has_valid_ips(flow):
             return False
-        try:
-            ipaddress.ip_address(flow.daddr)
-        except (ValueError, AttributeError):
-            if flow.type_ not in ("software", "weird"):
-                return False
 
         flow_starttime = self.convert_starttime_to_unix_ts(flow.starttime)
         self._log_flow_latency(flow, flow_starttime)

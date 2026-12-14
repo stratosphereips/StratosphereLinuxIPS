@@ -3,19 +3,21 @@
 import json
 import os
 import re
-import sqlite3
 import time
 import uuid
 from collections import defaultdict, deque
 from datetime import datetime
 
+from modules.supported_module_names import Modules
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.output_paths import get_alerts_path_inside_output_dir
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
+from slips_files.core.database.sqlite_db.alert_summaries_db import (
+    AlertSummariesDB,
+)
 from slips_files.core.structures.alerts import dict_to_alert
 from slips_files.core.structures.evidence import dict_to_evidence
-
 
 PROMPT_VERSION = "alert-summary-v4"
 LOG_VERBOSITY_SUMMARY = 1
@@ -80,6 +82,7 @@ class AlertSummary(IModule):
         self.active_job = None
         self.pending_request = None
         self.summary_log = None
+        self.summaries_db = None
         self.operation_log = None
         self.last_logged_pending_llm_requests = None
         self.alert_history_by_profile = defaultdict(deque)
@@ -111,7 +114,7 @@ class AlertSummary(IModule):
             else ConfigParser()
         )
         self.enabled = conf.alert_summary_enabled()
-        self.explain_alerts = conf.alert_summary_explain_alerts()
+        self.should_summarize_new_alerts = conf.is_alert_explanation_enabled()
         self.allowed_backends = conf.alert_summary_allowed_backends()
         self.prompt_style = conf.alert_summary_prompt_style()
         self.llm_temperature = conf.alert_summary_llm_temperature()
@@ -163,6 +166,39 @@ class AlertSummary(IModule):
             return False
         return True
 
+    def should_stop(self) -> bool:
+        """
+        Keep summarizing the queued and in-flight alerts during shutdown.
+
+        The default should_stop() only looks at new channel messages, so it
+        would stop while an LLM reply is still pending, which with local
+        LLMs can take minutes.
+
+        The wait ends as soon as llm_proxy is gone, because then no reply can
+        arrive; shutdown_gracefully() reports the remaining alerts as
+        unsummarized.
+        """
+        if self._has_pending_work() and self._is_llm_proxy_alive():
+            return False
+        return super().should_stop()
+
+    def _has_pending_work(self) -> bool:
+        """
+        :return: True while alerts are queued or being summarized.
+        """
+        return bool(
+            self.active_job or self.pending_request or self.pending_alerts
+        )
+
+    def _is_llm_proxy_alive(self) -> bool:
+        """
+        :return: True when the shared llm_proxy module process is running.
+        """
+        llm_proxy_pid = self.db.get_pid_of(Modules.LLM_PROXY)
+        if not llm_proxy_pid:
+            return False
+        return self._is_process_alive(llm_proxy_pid)
+
     def shutdown_gracefully(self):
         """Flush unresolved work to the summary file and close log handles."""
         self.print("Shutting down.")
@@ -190,6 +226,8 @@ class AlertSummary(IModule):
         )
         if self.summary_log is not None:
             self.summary_log.close()
+        if self.summaries_db is not None:
+            self.summaries_db.close()
         if self.operation_log is not None:
             self.operation_log.close()
 
@@ -201,6 +239,12 @@ class AlertSummary(IModule):
             self._handle_pending_response()
             if self.pending_request:
                 return
+        else:
+            # with no request pending, any llm_response is meant for another
+            # module. read it anyway: the channel tracker only marks the
+            # channel as idle when get_msg() finds no message, so without
+            # this the last reply would keep should_stop() False forever.
+            self.get_msg(self.db.channels.LLM_RESPONSE)
 
         if self.active_job:
             self._advance_active_job()
@@ -226,24 +270,6 @@ class AlertSummary(IModule):
             return
 
         self._start_next_alert_job(backend)
-
-    def should_stop(self) -> bool:
-        """Drain alerts after the evidence handler finishes publishing them.
-
-        Returns:
-            True when shutdown was requested and all summary work is done.
-        """
-        if not self.termination_event.is_set():
-            return False
-        pid = self.db.get_pid_of("evidence_handler")
-        if isinstance(pid, int) and pid > 0 and self._is_process_alive(pid):
-            return False
-        if self.pending_alerts or self.active_job or self.pending_request:
-            return False
-        pending = self.db.get_pending_llm_request_count(self.name)
-        if isinstance(pending, (int, float)) and pending > 0:
-            return False
-        return super().should_stop()
 
     def _init_operation_log_file(self):
         """Create or clear the per-run alert summary operation log file."""
@@ -271,6 +297,14 @@ class AlertSummary(IModule):
             getattr(self.args, "is_slips_started_by_an_update", False),
         )
         self.summary_log = open(self.summary_log_path, "a", encoding="utf-8")
+        self.summaries_db = AlertSummariesDB(
+            self.logger,
+            os.path.join(
+                os.path.dirname(self.summary_log_path),
+                "alert_summaries.sqlite",
+            ),
+            self.ppid,
+        )
 
         conf = ConfigParser()
         utils.change_logfiles_ownership(
@@ -287,7 +321,9 @@ class AlertSummary(IModule):
         msg = self.get_msg("new_alert")
         if not msg:
             return
-        if not self.explain_alerts:
+        # the message is still read when summaries are off, so that this
+        # module doesn't look busy when slips is stopping
+        if not self.should_summarize_new_alerts:
             return
 
         try:
@@ -1543,9 +1579,6 @@ class AlertSummary(IModule):
                 return
 
             self._finalize_request(response)
-            self.channel_tracker[self.db.channels.LLM_RESPONSE][
-                "msg_received"
-            ] = False
             return
 
         if not self._is_response_timed_out():
@@ -1717,6 +1750,24 @@ class AlertSummary(IModule):
                 verbosity=LOG_VERBOSITY_SUMMARY,
             )
 
+    def _save_summary_for_web_interface(
+        self, alert_id: str, summary_line: str
+    ) -> None:
+        """
+        Saves the summary in the db that the web interface reads.
+
+        Parameters:
+            alert_id: ID of the summarized alert.
+            summary_line: the line written to the log. It starts with
+                "LLM summary: " or "LLM summary unavailable: ".
+        """
+        if self.summaries_db is None:
+            return
+        label, _, text = summary_line.partition(": ")
+        self.summaries_db.save_summary(
+            alert_id, text or summary_line, label == "LLM summary"
+        )
+
     def _write_summary_entry(self, alert, summary_text: str):
         """Append one human-readable summary line to alerts_summary.log."""
         if self.summary_log is None:
@@ -1744,31 +1795,7 @@ class AlertSummary(IModule):
         self.summary_log.write(f"{entry}\n")
         self.summary_log.flush()
         os.fsync(self.summary_log.fileno())
-        if getattr(self.summary_log, "name", None) == self.summary_log_path:
-            index_path = os.path.join(
-                os.path.dirname(self.summary_log_path),
-                "alert_summaries.sqlite",
-            )
-            try:
-                with sqlite3.connect(index_path, timeout=2) as connection:
-                    connection.execute(
-                        "CREATE TABLE IF NOT EXISTS summaries (alert_id TEXT PRIMARY KEY, "
-                        "text TEXT NOT NULL, available INTEGER NOT NULL, created_at REAL NOT NULL)"
-                    )
-                    connection.execute(
-                        "INSERT OR REPLACE INTO summaries VALUES (?,?,?,?)",
-                        (
-                            str(alert.id),
-                            summary_text.split(": ", 1)[-1],
-                            int(summary_text.startswith("LLM summary: ")),
-                            time.time(),
-                        ),
-                    )
-            except sqlite3.Error as error:
-                self._log_operation(
-                    f"Could not index alert summary {alert.id}: {error}",
-                    verbosity=LOG_VERBOSITY_SUMMARY,
-                )
+        self._save_summary_for_web_interface(str(alert.id), summary_text)
         self._log_operation(
             f"Wrote summary entry for alert_id={alert.id} "
             f"timewindow={alert.timewindow.number}",

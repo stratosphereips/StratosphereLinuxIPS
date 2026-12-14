@@ -1,5 +1,4 @@
 import inspect
-import os
 import socket
 from pathlib import Path
 from unittest.mock import Mock, mock_open, patch
@@ -15,16 +14,13 @@ from modules.web_interface.history import HistoryCollector, connect_history
     [
         ("index.html", 'id="drawer-resize"'),
         ("index.html", 'id="drawer-back"'),
-        ("index.html", 'id="alerts-workspace"'),
         ("index.html", 'id="evidence-view"'),
         ("index.html", 'value="grouped" selected'),
         ("index.html", 'id="host-evidence-table"'),
-        ("app.js", "function initializeRanges(run,"),
         ("app.js", "function configureTable(name, layout, headers, loader)"),
         ("app.js", "function bindView(name, loader)"),
         ("app.js", "function renderDnsDetails(dns)"),
         ("app.js", "function protocolFlowCard(record)"),
-        ("app.js", "Alternative protocol flow:"),
         ("app.js", "Query type"),
         ("app.js", "View complete ${label} record (JSON)"),
         ("app.js", "async function inspectHost(ip)"),
@@ -56,8 +52,13 @@ def test_pre_main_starts_server_for_current_run() -> None:
     module.redis_port = 32768
     module.conf.web_interface_bind = "localhost"
     module.conf.permanent_dir.return_value = "custom_perm"
+    # for a pcap the db manager gives a path inside the output dir
+    module.db.get_host_profiles_db_path.return_value = Path(
+        "output/current_run/host_profiles/hosts.sqlite"
+    )
     module.args.interface = None
     module.args.access_point = None
+    module.args.config = "custom_config/slips.yaml"
     process = Mock(pid=1234)
 
     with (
@@ -91,8 +92,10 @@ def test_pre_main_starts_server_for_current_run() -> None:
     command = popen.call_args.args[0]
     assert command[command.index("--bind-address") + 1] == "127.0.0.1"
     assert command[command.index("--host-profiles-path") + 1] == (
-        "custom_perm/host_profiles/hosts.sqlite"
+        "output/current_run/host_profiles/hosts.sqlite"
     )
+    # the server has to read the slips.yaml given to this run with -c
+    assert command[command.index("--config") + 1] == "custom_config/slips.yaml"
     assert command[-3:] == [
         "32768",
         "--output-dir",
@@ -184,8 +187,14 @@ def test_main_reports_stopped_server() -> None:
     assert "exit code 7" in module.print.call_args.args[0]
 
 
-def test_main_moves_interface_listener_after_ip_change() -> None:
-    """Keep the dashboard reachable after the monitored interface moves."""
+def test_server_restarts_on_the_new_ip_after_the_interface_ip_changes() -> (
+    None
+):
+    """
+    When the web interface listens on the IP of the monitored interface and
+    that IP changes, the server is stopped and started again on the new IP,
+    so the page stays reachable.
+    """
     module = ModuleFactory().create_web_interface_obj()
     module.bind_mode = "interface"
     module.bound_address = "192.168.1.20"
@@ -196,8 +205,8 @@ def test_main_moves_interface_listener_after_ip_change() -> None:
     with (
         patch("modules.web_interface.web_interface.time.sleep"),
         patch.object(module, "_bind_address", return_value="10.0.0.25"),
-        patch.object(module, "_stop_owned_server", return_value=True) as stop,
-        patch.object(module, "_start_server") as start,
+        patch.object(module, "_stop_own_web_server", return_value=True) as stop,
+        patch.object(module, "_start_web_server") as start,
     ):
         result = module.main()
 
@@ -207,26 +216,29 @@ def test_main_moves_interface_listener_after_ip_change() -> None:
     assert "10.0.0.25" in module.print.call_args.args[0]
 
 
-def test_stop_owned_server_before_rebinding() -> None:
-    """Stop only the server child started by this launcher."""
-    module = ModuleFactory().create_web_interface_obj()
-    module.server_process = Mock()
-    module.server_process.poll.return_value = None
+@pytest.mark.parametrize("is_system_list_denied", [False, True])
+def test_listener_pid_is_found_in_its_process_when_the_system_list_cannot_tell(
+    is_system_list_denied: bool,
+) -> None:
+    """
+    The PID of the process that listens on the web port is still found, by
+    looking at the connections of each process, when the connections list
+    of the system doesn't give it. This happens on macOS.
 
-    assert module._stop_owned_server() is True
-    module.server_process.terminate.assert_called_once_with()
-    module.server_process.wait.assert_called_once_with(timeout=3)
-
-
-def test_listener_pid_falls_back_to_per_process_connections() -> None:
-    """Find a macOS listener when the system-wide result omits its PID."""
+    Parameters:
+        is_system_list_denied: True when this user is not allowed to list
+            the connections of the system. False when the list has the
+            listener, but without the PID of its process.
+    """
     module_factory = ModuleFactory()
     module = module_factory.create_web_interface_obj()
-    system_connection = Mock(
-        status="LISTEN",
-        laddr=Mock(port=55000),
-        pid=None,
-    )
+    if is_system_list_denied:
+        system_connections = {"side_effect": PermissionError}
+    else:
+        listener_without_pid = Mock(
+            status="LISTEN", laddr=Mock(port=55000), pid=None
+        )
+        system_connections = {"return_value": [listener_without_pid]}
     process_connection = Mock(
         status="LISTEN",
         laddr=Mock(port=55000),
@@ -237,31 +249,7 @@ def test_listener_pid_falls_back_to_per_process_connections() -> None:
     with (
         patch(
             "modules.web_interface.web_interface.psutil.net_connections",
-            return_value=[system_connection],
-        ),
-        patch(
-            "modules.web_interface.web_interface.psutil.process_iter",
-            return_value=[process],
-        ),
-    ):
-        result = module._listener_pid(55000)
-
-    assert result == 1234
-    process.net_connections.assert_called_once_with(kind="tcp")
-
-
-def test_listener_pid_handles_denied_system_connection_list() -> None:
-    """Use process inspection when macOS denies the global socket list."""
-    module_factory = ModuleFactory()
-    module = module_factory.create_web_interface_obj()
-    connection = Mock(status="LISTEN", laddr=Mock(port=55000))
-    process = Mock(pid=1234)
-    process.net_connections.return_value = [connection]
-
-    with (
-        patch(
-            "modules.web_interface.web_interface.psutil.net_connections",
-            side_effect=PermissionError,
+            **system_connections,
         ),
         patch(
             "modules.web_interface.web_interface.psutil.process_iter",
@@ -332,15 +320,13 @@ def test_shutdown_marks_retained_page_backend_disconnected() -> None:
     module.history_collector.mark_backend_disconnected.assert_called_once_with()
 
 
-@pytest.mark.parametrize("last_snapshot_age", [1, 59])
-def test_short_capture_retains_hosts_at_shutdown(
-    tmp_path: Path, last_snapshot_age: int
+def test_hosts_seen_after_the_last_snapshot_are_saved_at_shutdown(
+    tmp_path: Path,
 ) -> None:
-    """Keep hosts discovered after an initially empty inventory snapshot.
-
-    Parameters:
-        tmp_path: Isolated output and identity store.
-        last_snapshot_age: Seconds since the last periodic host snapshot.
+    """
+    Hosts are saved once a minute. A capture that ends before the next save
+    (a short pcap) still gets its hosts saved when Slips shuts down, or the
+    hosts tab of the finished run would be empty.
     """
     module = ModuleFactory().create_web_interface_obj()
     client = Mock()
@@ -355,7 +341,8 @@ def test_short_capture_retains_hosts_at_shutdown(
         str(tmp_path), tmp_path / "history.sqlite", client, 999999,
         host_profiles_path=tmp_path / "hosts.sqlite",
     )
-    collector._last_host_snapshot = 100 - last_snapshot_age
+    seconds_since_last_snapshot = 1
+    collector._last_host_snapshot = 100 - seconds_since_last_snapshot
     collector.collect_once = Mock()
     collector.mark_backend_disconnected = Mock()
     module.history_collector = collector

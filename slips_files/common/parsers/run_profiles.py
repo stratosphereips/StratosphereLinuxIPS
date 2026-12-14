@@ -5,9 +5,11 @@ from modules.supported_module_names import Modules
 LITE = "lite"
 ML_LITE = "ml-lite"
 LIGHT_PROFILES = (LITE, ML_LITE)
+# live captures start with this many profiler workers and evidence workers
 LITE_LIVE_WORKERS_PER_STAGE = 1
 
-LIVE_MODULES = {
+# the only detection modules the lite profile runs on a live interface
+LITE_LIVE_CAPTURE_MODULES = {
     Modules.ARP,
     Modules.BRUTE_FORCE_DETECTOR,
     Modules.FLOW_ALERTS,
@@ -15,7 +17,8 @@ LIVE_MODULES = {
     Modules.P2P_TRUST,
     Modules.WEB_INTERFACE,
 }
-PCAP_MODULES = (LIVE_MODULES - {Modules.P2P_TRUST}) | {
+# a pcap has no peers to talk to, and can afford the heavier detectors
+LITE_PCAP_MODULES = (LITE_LIVE_CAPTURE_MODULES - {Modules.P2P_TRUST}) | {
     Modules.BEACON_DETECTOR,
     Modules.CONN_ANALYZER,
     Modules.HTTP_ANALYZER,
@@ -25,10 +28,11 @@ PCAP_MODULES = (LIVE_MODULES - {Modules.P2P_TRUST}) | {
 ML_AD_MODULES = {
     Modules.ML_LINEAR_MODEL,
     Modules.ML_ONLINE_MODEL,
-    Modules.ANOMALY_DETECTION_HTTPS,
-    Modules.ANOMALY_DETECTION_SERVICES,
+    Modules.HTTPS_ANOMALY_DETECTOR,
+    Modules.SERVICE_ANOMALY_DETECTOR,
 }
-CORE_MODULES = {
+# slips can't run without these, so a profile never disables them
+ALWAYS_ENABLED_MODULES = {
     Modules.MAIN,
     Modules.INPUT,
     Modules.PROFILER,
@@ -39,74 +43,107 @@ CORE_MODULES = {
 
 
 def get_run_profile() -> tuple[str | None, bool]:
-    """Read the profile and interface before applying configuration.
+    """
+    Reads the profile from the command line. This is needed before the full
+    argument parsing, because the profile changes the config.
 
     Returns:
-        Selected profile and whether it uses the lightweight live settings.
+        The profile name or None, and True if it's used on a live interface.
     """
     from slips_files.common.parsers.arg_parser import create_run_profile_parser
 
-    profile_arguments, _ = create_run_profile_parser().parse_known_args()
-    return (
-        profile_arguments.profile,
-        profile_arguments.profile in LIGHT_PROFILES
-        and bool(profile_arguments.interface),
+    args, _ = create_run_profile_parser().parse_known_args()
+    is_lite_live_capture = args.profile in LIGHT_PROFILES and bool(
+        args.interface
     )
+    return args.profile, is_lite_live_capture
 
 
 def apply_lite_profile(
-    configuration: dict, live: bool, profile: str = LITE
+    config: dict, is_live_capture: bool, profile: str = LITE
 ) -> dict:
-    """Select lightweight detectors while preserving user detector settings.
+    """
+    Puts the lite settings on top of the user's config. Settings the profile
+    doesn't touch are kept. The user's file isn't modified.
 
     Parameters:
-        configuration: Settings read from the user's configuration file.
-        live: Whether Slips captures from a live interface.
-        profile: Lite, or ML Lite to include ML and anomaly detectors.
+        config: what was read from the user's config file.
+        is_live_capture: True for a live interface, False for a pcap.
+        profile: lite, or ml-lite to include ML and anomaly detectors.
 
     Returns:
-        Effective settings for this run, leaving the input unchanged.
+        The config to use for this run.
     """
-    enabled_modules = LIVE_MODULES if live else PCAP_MODULES
-    if profile == ML_LITE:
-        enabled_modules = enabled_modules | ML_AD_MODULES
-    disabled_modules = set(
-        (configuration.get("modules") or {}).get("disable") or []
-    )
-    disabled_modules.update(
-        supported_module.value
-        for supported_module in Modules
-        if supported_module not in enabled_modules | CORE_MODULES
-    )
+    overrides = _build_lite_settings(config, is_live_capture, profile)
+    return config | {
+        section: {**(config.get(section) or {}), **values}
+        for section, values in overrides.items()
+    }
 
-    p2p_settings = configuration.get("local_p2p") or {}
-    beacon_settings = configuration.get(Modules.BEACON_DETECTOR.value) or {}
-    legacy_beacon_settings = configuration.get("beaconing") or {}
-    packet_timing_settings = beacon_settings.get(
-        "packet_timing", legacy_beacon_settings.get("packet_timing")
+
+def _find_modules_to_disable(
+    config: dict, is_live_capture: bool, profile: str
+) -> list[str]:
+    """
+    Returns the modules the user disabled, plus the ones lite doesn't run.
+
+    Parameters:
+        config: what was read from the user's config file.
+        is_live_capture: True for a live interface, False for a pcap.
+        profile: lite, or ml-lite to include ML and anomaly detectors.
+    """
+    lite_modules = (
+        LITE_LIVE_CAPTURE_MODULES if is_live_capture else LITE_PCAP_MODULES
     )
-    profile_overrides = {
-        "modules": {"disable": sorted(disabled_modules)},
+    if profile == ML_LITE:
+        lite_modules = lite_modules | ML_AD_MODULES
+    disabled = set((config.get("modules") or {}).get("disable") or [])
+    disabled.update(
+        module.value
+        for module in Modules
+        if module not in lite_modules | ALWAYS_ENABLED_MODULES
+    )
+    return sorted(disabled)
+
+
+def _build_lite_settings(
+    config: dict, is_live_capture: bool, profile: str
+) -> dict:
+    """
+    Builds the settings the lite profile forces, grouped by config section.
+
+    Parameters:
+        config: what was read from the user's config file.
+        is_live_capture: True for a live interface, False for a pcap.
+        profile: lite, or ml-lite to include ML and anomaly detectors.
+    """
+    disabled_modules = _find_modules_to_disable(
+        config, is_live_capture, profile
+    )
+    local_p2p = config.get("local_p2p") or {}
+    beacon_settings = config.get(Modules.BEACON_DETECTOR.value) or {}
+    settings = {
+        "modules": {"disable": disabled_modules},
         "update": {"auto_update_slips": False},
         "web_interface": {"enabled": False},
         "global_p2p": {"use_global_p2p": False},
         "local_p2p": {
-            "use_p2p": live
+            "use_p2p": is_live_capture
             and Modules.P2P_TRUST.value not in disabled_modules,
             "query_on_flow": False,
             "catch_up": {
-                **(p2p_settings.get("catch_up") or {}),
+                **(local_p2p.get("catch_up") or {}),
                 "enabled": False,
             },
             "report_agreement": {
-                **(p2p_settings.get("report_agreement") or {}),
+                **(local_p2p.get("report_agreement") or {}),
                 "enabled": False,
             },
         },
         Modules.BEACON_DETECTOR.value: {
             "model_file": "",
             "packet_timing": {
-                **(packet_timing_settings or {}),
+                **(beacon_settings.get("packet_timing") or {}),
                 "enabled": False,
             },
         },
@@ -118,24 +155,18 @@ def apply_lite_profile(
             Modules.ALERT_SUMMARY,
             Modules.REGEX_GENERATOR,
         ):
-            profile_overrides[excluded_module.value] = {"enabled": False}
+            settings[excluded_module.value] = {"enabled": False}
         for ml_module in (Modules.ML_LINEAR_MODEL, Modules.ML_ONLINE_MODEL):
-            profile_overrides[ml_module.value] = {
+            settings[ml_module.value] = {
                 "create_performance_metrics_log_files": False
             }
-    if live:
-        profile_overrides["flow_retention"] = {
+    if is_live_capture:
+        # keep much less flow history, to save disk space
+        settings["flow_retention"] = {
             "enabled": True,
             "ordinary_hours": 1,
             "size_min_age_minutes": 15,
             "linked_days": 3,
             "max_size_mb": 128,
         }
-
-    return configuration | {
-        section_name: {
-            **(configuration.get(section_name) or {}),
-            **section_overrides,
-        }
-        for section_name, section_overrides in profile_overrides.items()
-    }
+    return settings

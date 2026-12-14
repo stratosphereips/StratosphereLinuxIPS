@@ -3,7 +3,7 @@
 The `RegexGenerator` module continuously generates one pseudo-random regex at a
 time for later Zeek-side matching.
 
-It uses the shared `LLM` module over the Redis channels `llm_request` and
+It uses the shared `llm_proxy` module over the Redis channels `llm_request` and
 `llm_response`, validates the generated regex against a benign corpus, and
 stores accepted regexes in a local SQLite database that other modules can read
 through `DBManager`.
@@ -53,10 +53,10 @@ whitelists:
 Configuration reference:
 
 - `enabled`: enables or disables the module.
-- `create_log_file`: creates `output/regex_generator.log` with detailed module
-  progress messages. This file rotates on the same global
-  `parameters.rotation` / `parameters.rotation_period` schedule used by the
-  current Slips run.
+- `create_log_file`: creates `<run_output_dir>/regex_generator/regex_generator.log`
+  with detailed module progress messages. This file rotates on the same global
+  `parameters.rotation` / `parameters.default_rotation_interval` schedule used
+  by the current Slips run.
 - `generation_interval_seconds`: delay between completed generation cycles.
   Set `0` to start the next cycle immediately after the previous one finishes.
 - `allowed_backends`: preferred LLM backend aliases for this module.
@@ -86,11 +86,15 @@ Configuration reference:
   `<permanent_dir>/databases/regex_store`. If set, it takes precedence over
   `store_dir` and lets the generator reuse the same DBs across many Slips
   restarts.
-- `max_store_size_mb`: size limit for `generated_regexes.sqlite`, including its
-  SQLite journal files. The default is 2048 MiB. When the store reaches the
-  limit, generation pauses, logs the pause in the standard Slips log and regex
-  generator detail log (if enabled), and keeps existing patterns available. Set `0`
-  for no limit. The separate benign corpus database is not part of this cap.
+  - It is only used when Slips runs non-stop (network interface, stdin, CYST,
+    or a growing Zeek directory).
+  - When Slips analyses a finished file, such as a pcap, it is ignored and
+    `store_dir` is used instead.
+- `max_store_size_mb`: the biggest `generated_regexes.sqlite` may get, in MiB.
+  - Default: 2048. `0` means no limit.
+  - When it is full, no new regexes are generated and the old ones are kept.
+  - The pause is written to the Slips log.
+  - The benign corpus database doesn't count.
 - `store_rejected_regexes`: stores rejected regexes in SQLite for audit/debug
   purposes. Default `false` so discarded candidates do not fill the disk.
 - `max_stored_rejected_regexes`: retention cap for rejected rows when
@@ -129,7 +133,7 @@ V1 keeps only one LLM request in flight at a time.
 If `create_log_file` is enabled, the module writes detailed cycle logs to:
 
 ```text
-output/regex_generator.log
+<run_output_dir>/regex_generator/regex_generator.log
 ```
 
 That file includes:
@@ -141,14 +145,15 @@ That file includes:
 - accepted regexes
 - rejected regexes and rejection reasons
 
-Accepted regexes are stored in the configured persistent store by default:
+When Slips runs non-stop, accepted regexes are stored in the configured
+persistent store by default:
 
 ```text
 <permanent_dir>/databases/regex_store/generated_regexes.sqlite
 ```
 
-If `persistent_store_dir` is empty, the fallback location is
-`<run_output_dir>/regex_generator/generated_regexes.sqlite`.
+If `persistent_store_dir` is empty, or Slips is analysing a finished file, the
+fallback location is `<run_output_dir>/regex_generator/generated_regexes.sqlite`.
 
 Rejected regexes are tracked in memory during the current run to prevent cheap
 repeats, but they are not stored on disk unless `store_rejected_regexes` is
@@ -160,8 +165,8 @@ Request payload:
 
 ```json
 {
-  "request_id": "RegexGenerator-...",
-  "requester": "RegexGenerator",
+  "request_id": "regex_generator-...",
+  "requester": "regex_generator",
   "backend": "local_qwen",
   "messages": [...],
   "temperature": 1.2,
@@ -189,7 +194,7 @@ Static validation rejects:
 - unbounded prefix/suffix patterns like `.*...*`
 - obviously broad patterns like `.*` or `.+`
 - nested wildcard structures that risk catastrophic backtracking
-- invalid Python/Zeek-compatible syntax
+- invalid Python regex syntax (Zeek compatibility is not checked)
 
 After static validation, the module first checks for exact duplicate regexes
 locally with a bloom filter and exact SQLite lookup, then scans the benign
@@ -307,8 +312,9 @@ Redis storage note:
 - The number of domains read is configured with
   `whitelists.tranco_top_benign_limit`.
 
-It builds one in-memory bloom filter per benign type and one additional bloom
-filter for generated regex hashes. These filters speed up exact membership
+It builds one in-memory bloom filter per benign type and two additional bloom
+filters for regex hashes: one for stored regexes and one for regexes rejected
+during the current run. These filters speed up exact membership
 checks, but they do not replace the benign corpus scan. Acceptance still
 requires computing the benign match-strength score against the benign corpus
 and rejecting the regex only if some benign string reaches or exceeds
@@ -328,6 +334,11 @@ self.db.get_generated_regexes_count(regex_type="dns_domain")
 These helpers read accepted regexes by default.
 
 ## Offline coverage report
+
+- `scripts/regex_coverage_report.py` is no longer part of this repository. The
+  `scripts/` directory was removed from git in commit `dd328c7ae`.
+- The rest of this section only applies if you have your own copy of the script,
+  for example one taken from the git history. It may not match the current code.
 
 To estimate how much the accepted regexes cover several reference
 populations, run the offline report script by hand against a completed Slips

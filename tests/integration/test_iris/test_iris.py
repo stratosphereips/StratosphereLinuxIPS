@@ -120,10 +120,8 @@ def wait_for_file(file_path, timeout_seconds):
 
 def get_default_interface() -> str | None:
     """
-    Get an IPv4 network interface without Linux-specific route files.
-
-    Returns:
-        Default-route interface, another IPv4 interface, or None.
+    Returns the interface of the default route. if there is none, returns
+    any interface that has an IPv4, or None. works on linux and macos.
     """
     default_gateway = (
         netifaces.gateways().get("default", {}).get(netifaces.AF_INET)
@@ -141,10 +139,10 @@ def get_default_interface() -> str | None:
 
 
 def get_iris_binary_path() -> str:
-    """Return the Iris executable appropriate for the current platform.
-
-    Returns:
-        Repository-relative path to the Iris executable.
+    """
+    Returns the path of the iris binary to run, relative to the repo.
+    macos can't run the linux binary in modules/iris, so there we use the
+    one built in output/bin.
     """
     if sys.platform == "darwin":
         native_binary = Path("output/bin/iris")

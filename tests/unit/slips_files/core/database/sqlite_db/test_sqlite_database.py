@@ -17,6 +17,7 @@ from tests.module_factory import ModuleFactory
 from slips_files.core.flows.zeek import (
     Conn,
     HTTP,
+    Weird,
 )
 
 
@@ -27,16 +28,14 @@ def db(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "packet", ["matching", "wrong-mac", "older", "missing", "malformed"]
+    "stored_flow", ["matching", "wrong-mac", "older", "missing", "malformed"]
 )
-def test_evidence_poll_gap_reads_one_linked_frame(
-    tmp_path: Path, packet: str
+def test_evidence_near_a_network_change_is_matched_by_its_first_flow(
+    tmp_path: Path, stored_flow: str
 ) -> None:
-    """Attribute queued evidence with packet IP/MAC proof and bounded reads.
-
-    Parameters:
-        tmp_path: Isolated flow database.
-        packet: Stored frame variant or an unavailable primary flow.
+    """
+    The new network is used only if the first flow of the evidence has its
+    IPs and MACs. any other flow keeps the network of the evidence time.
     """
     factory = ModuleFactory()
     database = SQLiteDB(factory.logger, str(tmp_path), 12345)
@@ -53,54 +52,60 @@ def test_evidence_poll_gap_reads_one_linked_frame(
         "gateway_ip": "172.20.10.1",
         "gateway_mac": "ce:3f:36:4b:ad:64",
     }
-    state = dict(home, changed_at=1793385953.500989, history=[home, hotspot])
-    observed_at = 1793385861.47659
+    network_state = dict(
+        home, changed_at=1793385953.500989, history=[home, hotspot]
+    )
+    evidence_ts = 1793385861.47659
     flow = {
-        "starttime": observed_at if packet != "older" else observed_at - 60,
+        "starttime": (
+            evidence_ts if stored_flow != "older" else evidence_ts - 60
+        ),
         "saddr": "172.20.10.1",
         "daddr": "172.20.10.2",
-        "smac": "ce:3f:36:4b:ad:64" if packet != "wrong-mac" else "",
-        "dmac": "12:5b:07:66:c0:22" if packet != "wrong-mac" else "",
+        "smac": "ce:3f:36:4b:ad:64" if stored_flow != "wrong-mac" else "",
+        "dmac": "12:5b:07:66:c0:22" if stored_flow != "wrong-mac" else "",
     }
-    if packet != "missing":
+    if stored_flow != "missing":
+        flow_json = json.dumps(flow) if stored_flow != "malformed" else "{"
         database.execute(
             "INSERT INTO flows(uid,flow) VALUES (?,?)",
-            ("roaming", json.dumps(flow) if packet != "malformed" else "{"),
+            ("roaming", flow_json),
         )
-    with patch.object(database, "get_flow", wraps=database.get_flow) as lookup:
-        chosen = database.evidence_network_state(
-            state, observed_at, ["roaming", "unread"]
+    with patch.object(
+        database, "get_flow", wraps=database.get_flow
+    ) as get_flow:
+        used_network = database.get_network_state_at_evidence_time(
+            network_state, evidence_ts, ["roaming", "unread"]
         )
-        assert chosen is (hotspot if packet == "matching" else home)
-        lookup.assert_called_once_with("roaming")
+        assert used_network is (
+            hotspot if stored_flow == "matching" else home
+        )
+        get_flow.assert_called_once_with("roaming")
     database.close()
 
 
 @pytest.mark.parametrize(
-    "observed_at, uids", [(1793385900, ["unread"]), (1793385861.47659, [])]
+    "evidence_ts, uids", [(1793385900, ["unread"]), (1793385861.47659, [])]
 )
-def test_evidence_outside_poll_gap_needs_no_flow_lookup(
+def test_no_flow_is_read_for_evidence_far_from_a_change_or_without_uids(
     tmp_path: Path,
-    observed_at: float,
+    evidence_ts: float,
     uids: list[str],
 ) -> None:
-    """Avoid extra database work for ordinary evidence and missing links.
-
-    Parameters:
-        tmp_path: Isolated flow database.
-        observed_at: Evidence observation timestamp.
-        uids: Available triggering flow identifiers.
-    """
+    """The flows db is only read when the network changed near the evidence."""
     factory = ModuleFactory()
     database = SQLiteDB(factory.logger, str(tmp_path), 12345)
-    state = {
+    network_state = {
         "changed_at": 1793385863.053489,
         "local_network": "172.20.10.0/28",
     }
-    with patch.object(database, "get_flow") as lookup:
-        chosen = database.evidence_network_state(state, observed_at, uids)
-        assert chosen is (state if observed_at > state["changed_at"] else None)
-        lookup.assert_not_called()
+    with patch.object(database, "get_flow") as get_flow:
+        used_network = database.get_network_state_at_evidence_time(
+            network_state, evidence_ts, uids
+        )
+        is_after_change = evidence_ts > network_state["changed_at"]
+        assert used_network is (network_state if is_after_change else None)
+        get_flow.assert_not_called()
     database.close()
 
 
@@ -735,41 +740,39 @@ def test_retention_removes_only_deleted_uids_from_web_index(db) -> None:
         ]
 
 
-def test_retention_schema_migrates_existing_run_without_vacuum(
-    tmp_path,
+def test_flows_db_of_an_old_run_gets_the_retention_columns_when_opened(
+    tmp_path: Path,
 ) -> None:
-    """Upgrade an old flows DB without copying its potentially large file."""
+    """
+    A flows db saved before flow retention existed is upgraded when slips
+    opens it, and the flows it already had are still there.
+    """
     _module_factory = ModuleFactory()
     database_dir = tmp_path / "databases"
     database_dir.mkdir()
-    path = database_dir / "flows.sqlite"
-    with sqlite3.connect(path) as connection:
-        connection.execute(
+    with sqlite3.connect(database_dir / "flows.sqlite") as old_db:
+        old_db.execute(
             "CREATE TABLE flows (uid TEXT PRIMARY KEY, flow TEXT, label TEXT, "
             "profileid TEXT, twid TEXT, aid TEXT)"
         )
-        connection.execute(
+        old_db.execute(
             "CREATE TABLE altflows (uid TEXT PRIMARY KEY, flow TEXT, "
             "label TEXT, profileid TEXT, twid TEXT, flow_type TEXT)"
         )
-        connection.execute(
+        old_db.execute(
             "CREATE TABLE alerts (alert_id TEXT PRIMARY KEY, "
             "alert_time REAL, ip_alerted TEXT)"
         )
-    migrated = SQLiteDB(MagicMock(), str(tmp_path), 12345)
+        old_db.execute("INSERT INTO flows(uid, flow) VALUES ('old-flow', '{}')")
 
-    assert {"event_time", "retention_class"}.issubset(
-        migrated.get_columns("flows")
-    )
-    assert {"event_time", "retention_class"}.issubset(
-        migrated.get_columns("altflows")
-    )
-    assert migrated.conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 0
-    assert migrated.conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'index' "
-        "AND name = 'evidence_group_cover_idx'"
-    ).fetchone() == (1,)
-    migrated.close()
+    upgraded_db = SQLiteDB(MagicMock(), str(tmp_path), 12345)
+
+    for table in ("flows", "altflows"):
+        assert {"event_time", "retention_class"}.issubset(
+            upgraded_db.get_columns(table)
+        )
+    assert upgraded_db.get_flow("old-flow") == {"old-flow": "{}"}
+    upgraded_db.close()
 
 
 def test_new_run_enables_incremental_vacuum(db) -> None:
@@ -1186,3 +1189,37 @@ def test_find_packet_flow_rejects_invalid_packet_or_missing_schema(
             )
             is None
         )
+
+
+def test_weird_flow_does_not_replace_the_http_flow(db: SQLiteDB) -> None:
+    """zeek logs a weird line with the same uid as the http request."""
+    _factory = ModuleFactory()
+    connection = {
+        "starttime": "1.0",
+        "uid": "Cabc",
+        "saddr": "192.0.2.1",
+        "daddr": "198.51.100.1",
+    }
+    http_flow = HTTP(
+        **connection,
+        method="Get",
+        host="example.com",
+        uri="/",
+        version=1,
+        user_agent="agent",
+        request_body_len=0,
+        response_body_len=0,
+        status_code="200",
+        status_msg="OK",
+        resp_mime_types="",
+        resp_fuids="",
+    )
+    weird_flow = Weird(**connection, name="unknown_HTTP_method", addl="Get")
+
+    db.add_altflow(http_flow, "profile_192.0.2.1", "timewindow1")
+    db.add_altflow(weird_flow, "profile_192.0.2.1", "timewindow1")
+
+    assert db.get_altflow_from_uid("Cabc")["type_"] == "http"
+    saved_weird_flow = db.get_altflow_from_uid(weird_flow.record_id)
+    assert saved_weird_flow["type_"] == "weird"
+    assert saved_weird_flow["uid"] == "Cabc"

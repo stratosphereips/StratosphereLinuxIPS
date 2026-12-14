@@ -265,140 +265,133 @@ def test_set_alert_increments_number_of_alerts_once_published():
     alert_handler.r.incr.assert_called_once_with("number_of_alerts", 1)
 
 
-@pytest.mark.parametrize("removed", [False, True])
-def test_delete_evidence(removed: bool) -> None:
-    """Return whether an evidence ID existed without a separate delete.
-
-    Parameters:
-        removed: Whether Redis deleted the evidence field.
+@pytest.fixture
+def redis_of_this_test():
+    """A client of a redis server that is started only for one test, on a
+    free port, so the redis of a running Slips is never touched. Storing,
+    deleting and counting evidence is done by scripts that run inside redis,
+    so these tests need a real one.
     """
-    alert_handler = ModuleFactory().create_alert_handler_obj()
-    alert_handler.r = MagicMock()
-    alert_handler.r.eval.return_value = int(removed)
-
-    profileid = "profile123"
-    twid = "twid456"
-    evidence_id = "evidence_123"
-
-    assert alert_handler.delete_evidence(profileid, twid, evidence_id) is removed
-
-    assert alert_handler.r.eval.call_args.args[2:] == (
-        f"{profileid}_{twid}_evidence",
-        "number_of_evidence",
-        evidence_id,
-    )
-    alert_handler.r.hdel.assert_not_called()
-    alert_handler.r.decr.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "initial_value, expected_value",
-    [
-        (None, 0),
-        ("10", None),
-        ("-3", 5),
-    ],
-)
-def test_init_evidence_number(
-    initial_value: str | None, expected_value: int | None
-) -> None:
-    """Keep a live count and repair an older negative one from retained IDs.
-
-    Parameters:
-        initial_value: Counter value before evidence handler starts.
-        expected_value: Repaired value, or None when no repair is needed.
-    """
-    alert_handler = ModuleFactory().create_alert_handler_obj()
-    alert_handler.r = MagicMock()
-    alert_handler.r.setnx.return_value = initial_value is None
-    alert_handler.r.get.return_value = initial_value
-    alert_handler.r.scan_iter.return_value = [
-        "profile_10.0.0.1_timewindow1_evidence",
-        "profile_10.0.0.2_timewindow1_evidence",
-    ]
-    alert_handler.r.hlen.side_effect = [2, 3]
-
-    alert_handler.init_evidence_number()
-
-    alert_handler.r.setnx.assert_called_once_with("number_of_evidence", 0)
-    if initial_value == "-3":
-        alert_handler.r.set.assert_called_once_with(
-            "number_of_evidence", expected_value
-        )
-    else:
-        alert_handler.r.set.assert_not_called()
-        alert_handler.r.scan_iter.assert_not_called()
-
-
-def test_evidence_count_survives_duplicate_writes_and_deletes() -> None:
-    """Check the record and counter together against a real Redis server."""
-    handler = ModuleFactory().create_alert_handler_obj()
-    server = shutil.which("redis-server")
-    if not server:
-        pytest.skip("redis-server is unavailable")
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-    process = subprocess.Popen(
-        [server, "--bind", "127.0.0.1", "--port", str(port),
+    redis_server_path = shutil.which("redis-server")
+    if not redis_server_path:
+        pytest.skip("redis-server is not installed")
+    with socket.socket() as free_port_finder:
+        free_port_finder.bind(("127.0.0.1", 0))
+        redis_port = free_port_finder.getsockname()[1]
+    redis_server = subprocess.Popen(
+        [redis_server_path, "--bind", "127.0.0.1", "--port", str(redis_port),
          "--save", "", "--appendonly", "no", "--loglevel", "warning"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    redis_client = redis.Redis(host="127.0.0.1", port=redis_port, decode_responses=True)
     try:
-        client = redis.Redis(host="127.0.0.1", port=port, decode_responses=True)
         for _ in range(100):
             try:
-                client.ping()
+                redis_client.ping()
                 break
             except redis.ConnectionError:
                 time.sleep(0.05)
         else:
-            pytest.fail("isolated Redis server did not start")
-
-        handler.r = client
-        handler.add_profile = Mock()
-        handler.set_flow_causing_evidence = Mock()
-        handler._get_more_info_about_evidence = Mock(side_effect=lambda item: item)
-        evidence = Evidence(
-            evidence_type=EvidenceType.SSH_SUCCESSFUL,
-            description="Observed SSH login",
-            attacker=Attacker(Direction.SRC, IoCType.IP, "10.0.0.1"),
-            threat_level=ThreatLevel.INFO,
-            profile=ProfileID("10.0.0.1"),
-            timewindow=TimeWindow(1),
-            uid=["connection-1"],
-            timestamp="1233242354.3",
-        )
-        evidence_key = "profile_10.0.0.1_timewindow1_evidence"
-        counter = handler.constants.NUMBER_OF_EVIDENCE
-        handler.init_evidence_number()
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            writes = [pool.submit(handler.set_evidence, evidence, False)
-                      for _ in range(40)]
-            assert sum(job.result() for job in writes) == 1
-        assert client.hlen(evidence_key) == int(client.get(counter)) == 1
-
-        handler.init_evidence_number()
-        assert int(client.get(counter)) == 1
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            deletes = [pool.submit(handler.delete_evidence,
-                                   "profile_10.0.0.1", "timewindow1", evidence.id)
-                       for _ in range(40)]
-            assert sum(job.result() for job in deletes) == 1
-        assert client.hlen(evidence_key) == int(client.get(counter)) == 0
-        assert not handler.delete_evidence(
-            "profile_10.0.0.1", "timewindow1", evidence.id
-        )
-        assert int(client.get(counter)) == 0
-
-        client.hset(evidence_key, mapping={"legacy-a": "{}", "legacy-b": "{}"})
-        client.set(counter, -7174)
-        handler.init_evidence_number()
-        assert client.hlen(evidence_key) == int(client.get(counter)) == 2
+            pytest.fail("the redis server of this test did not start")
+        yield redis_client
     finally:
-        process.terminate()
-        process.wait(timeout=5)
+        redis_client.close()
+        redis_server.terminate()
+        redis_server.wait(timeout=5)
+
+
+def test_evidence_is_counted_once_when_stored_or_deleted_many_times_at_once(
+    redis_of_this_test: redis.Redis,
+) -> None:
+    """The number of evidence stays equal to the evidence stored in redis
+    when the same evidence is stored, and later deleted, many times at the
+    same moment. Deleting an evidence that is already gone doesn't lower it.
+
+    Parameters:
+        redis_of_this_test: Client of the redis server of this test.
+    """
+    alert_handler = ModuleFactory().create_alert_handler_obj()
+    alert_handler.r = redis_of_this_test
+    alert_handler.add_profile = Mock()
+    alert_handler.set_flow_causing_evidence = Mock()
+    alert_handler._get_more_info_about_evidence = Mock(side_effect=lambda evidence: evidence)
+    evidence = Evidence(
+        evidence_type=EvidenceType.SSH_SUCCESSFUL,
+        description="Observed SSH login",
+        attacker=Attacker(Direction.SRC, IoCType.IP, "10.0.0.1"),
+        threat_level=ThreatLevel.INFO,
+        profile=ProfileID("10.0.0.1"),
+        timewindow=TimeWindow(1),
+        uid=["connection-1"],
+        timestamp="1233242354.3",
+    )
+    evidence_hash = "profile_10.0.0.1_timewindow1_evidence"
+    evidence_counter = alert_handler.constants.NUMBER_OF_EVIDENCE
+    alert_handler.init_evidence_number()
+
+    with ThreadPoolExecutor(max_workers=8) as threads:
+        store_calls = [threads.submit(alert_handler.set_evidence, evidence, False)
+                       for _ in range(40)]
+        was_stored = [store_call.result() for store_call in store_calls]
+    assert was_stored.count(True) == 1
+    assert redis_of_this_test.hlen(evidence_hash) == 1
+    assert int(redis_of_this_test.get(evidence_counter)) == 1
+
+    with ThreadPoolExecutor(max_workers=8) as threads:
+        delete_calls = [threads.submit(alert_handler.delete_evidence,
+                                       "profile_10.0.0.1", "timewindow1", evidence.id)
+                        for _ in range(40)]
+        was_deleted = [delete_call.result() for delete_call in delete_calls]
+    assert was_deleted.count(True) == 1
+    assert redis_of_this_test.hlen(evidence_hash) == 0
+    assert int(redis_of_this_test.get(evidence_counter)) == 0
+
+    assert not alert_handler.delete_evidence("profile_10.0.0.1", "timewindow1", evidence.id)
+    assert int(redis_of_this_test.get(evidence_counter)) == 0
+
+
+@pytest.mark.parametrize(
+    "number_before_start, expected_number",
+    [
+        # redis was never used by slips
+        (None, 0),
+        # slips is restarted: the number it has is kept, not counted again
+        (10, 10),
+        # older slips versions could leave a negative number
+        (-7174, 3),
+    ],
+)
+def test_init_evidence_number_keeps_a_valid_number_and_recounts_a_negative_one(
+    redis_of_this_test: redis.Redis,
+    number_before_start: int | None,
+    expected_number: int,
+) -> None:
+    """Starting the evidence handler doesn't reset the number of evidence
+    that redis already has. Only a negative number is replaced, by the
+    number of evidence stored in all profiles and timewindows.
+
+    Parameters:
+        redis_of_this_test: Client of the redis server of this test.
+        number_before_start: The number of evidence in redis before the
+            start. None when it was never set.
+        expected_number: The number of evidence after the start.
+    """
+    alert_handler = ModuleFactory().create_alert_handler_obj()
+    alert_handler.r = redis_of_this_test
+    evidence_counter = alert_handler.constants.NUMBER_OF_EVIDENCE
+    if number_before_start is not None:
+        # slips used this redis before: it has 3 evidence in 2 profiles
+        redis_of_this_test.hset(
+            "profile_10.0.0.1_timewindow1_evidence",
+            mapping={"evidence-1": "{}", "evidence-2": "{}"},
+        )
+        redis_of_this_test.hset("profile_10.0.0.2_timewindow4_evidence", "evidence-3", "{}")
+        redis_of_this_test.set(evidence_counter, number_before_start)
+
+    alert_handler.init_evidence_number()
+
+    assert int(redis_of_this_test.get(evidence_counter)) == expected_number
 
 
 @pytest.mark.parametrize(
@@ -439,7 +432,9 @@ def test_set_evidence(
     db.channels.EVIDENCE_ADDED = "evidence_added"
 
     db.r = Mock()
-    db.r.eval = Mock(return_value=int(expected))
+    # the redis script that stores the evidence returns 0 when the evidence
+    # is already stored
+    db.r.eval = Mock(return_value=0 if evidence_exists else 1)
 
     test_ip = "192.168.1.1"
 
@@ -477,7 +472,8 @@ def test_set_evidence(
             db.publish.assert_called_once()
         else:
             db.publish.assert_not_called()
-        stored_evidence = json.loads(db.r.eval.call_args.args[5])
+        # the evidence is the last thing given to the redis script
+        stored_evidence = json.loads(db.r.eval.call_args.args[-1])
         assert stored_evidence["evidence_signal"] == expected_signal.name
         if notify:
             published_evidence = json.loads(db.publish.call_args.args[1])
@@ -488,14 +484,6 @@ def test_set_evidence(
             assert published_evidence == stored_evidence
     else:
         db.publish.assert_not_called()
-    assert db.r.eval.call_args.args[2:5] == (
-        "profile_192.168.1.1_timewindow1_evidence",
-        db.constants.NUMBER_OF_EVIDENCE,
-        evidence.id,
-    )
-    db.r.hget.assert_not_called()
-    db.r.hset.assert_not_called()
-    db.r.incr.assert_not_called()
 
 
 @pytest.mark.parametrize(

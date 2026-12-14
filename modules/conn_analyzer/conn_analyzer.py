@@ -12,14 +12,17 @@ from threading import Lock
 from typing import Tuple, List, Dict, Any
 import validators
 
+from modules.conn_analyzer.device_ip_change_tracker import (
+    DeviceIPChangeTracker,
+)
 from modules.conn_analyzer.set_evidence import SetEvidenceHelper
 from modules.flow_alerts.utils import (
     SPECIAL_IPV4,
-    different_localnet_context,
+    check_if_src_or_dstip_outside_localnet,
     is_interface_timeout_reached as has_interface_timeout_reached,
     should_check_different_localnet,
     should_ignore_dns_or_dhcpv6_flow,
-    network_state_for_flow,
+    get_network_state_for_flow,
     is_official_dns_server,
 )
 from slips_files.common.abstracts.iasync_module import IAsyncModule
@@ -35,6 +38,15 @@ from slips_files.core.structures.evidence import is_icmp_protocol
 NOT_ESTAB = "Not Established"
 ESTAB = "Established"
 
+IPV4_BROADCAST_TO_ALL = ipaddress.IPv4Address("255.255.255.255")
+SECONDS_TO_CACHE_INTERFACE_NETWORKS = 5
+# the ports apps pick on the fly, as defined by IANA
+FIRST_DYNAMIC_PORT = 49152
+LAST_PORT = 65535
+MAX_WORKING_DNS_SERVERS = 200
+# how long a dns reply keeps its server trusted as a working one
+SECONDS_TO_TRUST_DNS_SERVER = 24 * 60 * 60
+
 
 class ConnAnalyzer(IAsyncModule):
     name = "conn_analyzer"
@@ -43,9 +55,6 @@ class ConnAnalyzer(IAsyncModule):
         "exfiltration, connections without DNS resolution, etc."
     )
     authors = ["Kamila Babayeva", "Sebastian Garcia", "Alya Gomaa"]
-    DEVICE_IP_BASELINE_LIMIT = 4096
-    DEVICE_IP_SEEN_LIMIT = 8192
-    DEVICE_NETWORK_LIMIT = 64
 
     def init(self):
         self.whitelist = Whitelist(self.logger, self.db, self.bloom_filters)
@@ -72,13 +81,9 @@ class ConnAnalyzer(IAsyncModule):
         self.ssl_recognized_flows: Dict[Tuple[str, str], List[float]] = {}
         self.ts_of_last_ssl_recognized_flows_cleanup = time.time()
         self.ssl_recognized_flows_lock = Lock()
-        self.device_ip_baselines: OrderedDict[tuple, tuple[float, str]] = (
-            OrderedDict()
-        )
-        self.device_ip_seen: OrderedDict[tuple, None] = OrderedDict()
-        self.device_network_boundaries: OrderedDict[tuple, float] = (
-            OrderedDict()
-        )
+        self.device_ip_change_tracker = DeviceIPChangeTracker(self.db)
+        # {interface: (when it was read, network state, {cidr: network})}
+        self.networks_of_each_interface: Dict[str, tuple] = {}
         self.working_dns_servers: OrderedDict[tuple[str, str], float] = (
             OrderedDict()
         )
@@ -108,15 +113,17 @@ class ConnAnalyzer(IAsyncModule):
         await asyncio.gather(*self.tasks, return_exceptions=True)
 
     def check_long_connection(self, twid: str, flow: Any) -> bool | None:
-        """Check non-ICMP unicast connections against the duration threshold.
+        """
+        alerts on connections that lasted longer than the threshold.
+        icmp, broadcast and multicast traffic is never reported.
 
         Parameters:
-            twid: Detection time window.
-            flow: Connection with its duration and packet endpoints.
+            twid: the timewindow of the flow.
+            flow: the connection to check.
 
         Returns:
-            True for a long unicast flow, False below the threshold, or None
-            for ICMP, group traffic or an unavailable duration.
+            True if evidence was set, False if the flow is below the
+            threshold, None if the flow isn't checked.
         """
         if is_icmp_protocol(getattr(flow, "proto", None)):
             return None
@@ -125,7 +132,6 @@ class ConnAnalyzer(IAsyncModule):
         except TypeError:
             return
 
-        # If duration is above threshold, we should set an evidence
         if flow.dur > self.long_connection_threshold:
             if self.is_broadcast_or_multicast_flow(flow):
                 return None
@@ -231,15 +237,17 @@ class ConnAnalyzer(IAsyncModule):
     def check_unknown_port(
         self, profileid: str, twid: str, flow: Any
     ) -> bool | None:
-        """Detect unknown destination services without repeating failed scan probes.
+        """
+        alerts on connections to ports we know no service for.
+        port scanners are still checked for the connections that worked.
 
         Parameters:
-            profileid: Source host profile identifier.
-            twid: Time window containing the connection.
-            flow: Parsed connection with its interpreted connection state.
+            profileid: profile of the source IP.
+            twid: the timewindow of the flow.
+            flow: the connection, with its interpreted_state set.
 
         Returns:
-            True when evidence is generated; False or None for excluded flows.
+            True if evidence was set, False or None otherwise.
         """
         if not is_tcp_initiator_known(
             flow.proto, getattr(flow, "history", None)
@@ -258,7 +266,7 @@ class ConnAnalyzer(IAsyncModule):
 
         is_established = getattr(flow, "interpreted_state", "") == ESTAB
         if not is_established and self.db.is_a_port_scanner(flow.saddr, twid):
-            # Failed probes are covered by scan evidence; successful services are not.
+            # the port scan evidence already covers the failed probes
             return False
 
         proto = str(flow.proto or "").lower()
@@ -287,14 +295,102 @@ class ConnAnalyzer(IAsyncModule):
             self.set_evidence.unknown_port(twid, flow)
             return True
 
-    def is_broadcast_or_multicast_flow(self, flow: Any) -> bool:
-        """Identify group traffic using its destination MAC and capture subnet.
-
+    @staticmethod
+    def _parse_flow_ips(
+        flow: Any,
+    ) -> List[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+        """
         Parameters:
-            flow: Connection with addresses, optional MACs, time and interface.
+            flow: the flow with a source and destination address.
 
         Returns:
-            True for multicast IPs, group destination MACs or IPv4 broadcasts.
+            the 2 addresses as ip objects, skipping what isn't an IP.
+        """
+        ip_objs = []
+        for ip in (flow.saddr, flow.daddr):
+            try:
+                ip_objs.append(ipaddress.ip_address(ip))
+            except ValueError:
+                continue
+        return ip_objs
+
+    def _get_networks_of_interface(
+        self, interface: str
+    ) -> Tuple[float, dict | None, Dict[str, Any]]:
+        """
+        reads the local networks of the interface, and keeps them for a few
+        seconds so we don't ask the db for every flow.
+
+        Parameters:
+            interface: the interface the flow was captured on.
+
+        Returns:
+            (when it was read, the network state or None when there is no
+            history, {cidr: parsed network}).
+        """
+        now = time.monotonic()
+        cached = self.networks_of_each_interface.get(interface)
+        if cached and now - cached[0] < SECONDS_TO_CACHE_INTERFACE_NETWORKS:
+            return cached
+
+        network_state = self.db.get_network_state(interface)
+        if isinstance(network_state, dict):
+            cidrs = [
+                state_snapshot.get("local_network", "")
+                for state_snapshot in [
+                    *network_state.get("history", []),
+                    network_state,
+                ]
+            ]
+        else:
+            network_state = None
+            cidrs = [self.db.get_local_network(interface)]
+
+        networks = {}
+        for cidr in cidrs:
+            try:
+                networks[cidr] = ipaddress.ip_network(cidr, strict=False)
+            except (TypeError, ValueError):
+                continue
+
+        cached = (now, network_state, networks)
+        self.networks_of_each_interface[interface] = cached
+        return cached
+
+    def _get_parsed_local_network_for_flow(
+        self, flow: Any, interface: str
+    ) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+        """
+        Parameters:
+            flow: the flow, its start time selects the network.
+            interface: the interface the flow was captured on.
+
+        Returns:
+            the local network used when the flow was captured, or None.
+        """
+        _, network_state, networks = self._get_networks_of_interface(interface)
+        if not isinstance(network_state, dict):
+            return next(iter(networks.values()), None)
+
+        state_at_capture = get_network_state_for_flow(
+            self.db, flow, network_state
+        )
+        if not state_at_capture:
+            return None
+        return networks.get(state_at_capture.get("local_network", ""))
+
+    def is_broadcast_or_multicast_flow(self, flow: Any) -> bool:
+        """
+        tells if the flow was sent to a group of devices, not to one.
+        the subnet is needed because not every IP ending in .255 is a
+        broadcast address.
+
+        Parameters:
+            flow: the flow with addresses, MACs, start time and interface.
+
+        Returns:
+            True for multicast IPs, group destination MACs and IPv4
+            broadcasts.
         """
         if classify_mac(getattr(flow, "dmac", None)) in {
             "broadcast",
@@ -302,80 +398,104 @@ class ConnAnalyzer(IAsyncModule):
         }:
             return True
 
-        addresses = []
-        for value in (flow.saddr, flow.daddr):
-            try:
-                address = ipaddress.ip_address(value)
-            except ValueError:
-                continue
-            if address.is_multicast:
-                return True
-            if isinstance(address, ipaddress.IPv4Address):
-                if address == ipaddress.IPv4Address("255.255.255.255"):
-                    return True
-                addresses.append(address)
+        ip_objs = self._parse_flow_ips(flow)
+        if any(
+            ip_obj.is_multicast or ip_obj == IPV4_BROADCAST_TO_ALL
+            for ip_obj in ip_objs
+        ):
+            return True
 
-        if not addresses:
-            return False
+        ipv4_objs = [
+            ip_obj
+            for ip_obj in ip_objs
+            if isinstance(ip_obj, ipaddress.IPv4Address)
+        ]
         interface = str(getattr(flow, "interface", "") or "")
-        if not interface:
+        if not ipv4_objs or not interface:
             return False
-        now = time.monotonic()
-        network_cache = getattr(self, "_broadcast_network_cache", {})
-        cached = network_cache.get(interface)
-        if not cached or now - cached[0] >= 5:
-            state = self.db.get_network_state(interface)
-            if isinstance(state, dict):
-                cidrs = [
-                    item.get("local_network", "")
-                    for item in [*state.get("history", []), state]
-                ]
-            else:
-                state = None
-                cidrs = [self.db.get_local_network(interface)]
-            networks = {}
-            for cidr in cidrs:
-                try:
-                    networks[cidr] = ipaddress.ip_network(cidr, strict=False)
-                except (TypeError, ValueError):
-                    continue
-            cached = (now, state, networks)
-            network_cache[interface] = cached
-            self._broadcast_network_cache = network_cache
-        if isinstance(cached[1], dict):
-            active = network_state_for_flow(self.db, flow, cached[1])
-            local_network = (
-                cached[2].get(active.get("local_network", ""))
-                if active
-                else None
-            )
-        else:
-            local_network = next(iter(cached[2].values()), None)
-        if isinstance(local_network, ipaddress.IPv4Network):
-            if local_network.prefixlen < 31 and any(
-                address == local_network.broadcast_address
-                for address in addresses
-            ):
-                return True
-        return False
 
-    def is_local_apple_peer_flow(self, flow: Any) -> bool:
-        """Recognize direct high-port UDP traffic between local Apple devices.
+        local_network = self._get_parsed_local_network_for_flow(
+            flow, interface
+        )
+        if not isinstance(local_network, ipaddress.IPv4Network):
+            return False
+        # /31 and /32 have no broadcast address
+        return local_network.prefixlen < 31 and any(
+            ip_obj == local_network.broadcast_address for ip_obj in ipv4_objs
+        )
 
+    @staticmethod
+    def _is_udp_to_dynamic_port(flow: Any) -> bool:
+        """
         Parameters:
-            flow: Connection with IPs, ports, MACs, and capture interface.
-
-        Returns:
-            True only when both direct MACs identify Apple devices on the
-            monitored local network.
+            flow: the flow's protocol and destination port are checked.
         """
         if str(flow.proto).lower() != "udp":
             return False
         try:
-            port = int(flow.dport)
+            dport = int(flow.dport)
         except (TypeError, ValueError):
             return False
-        if not 49152 <= port <= 65535:
+        return FIRST_DYNAMIC_PORT <= dport <= LAST_PORT
+
+    def _is_direct_local_flow_from_this_computer(
+        self, flow: Any, dst_mac: str
+    ) -> bool:
+        """
+        direct means both IPs are in our local network and the packets don't
+        go through the router.
+
+        Parameters:
+            flow: the flow with addresses, start time and interface.
+            dst_mac: lowercase destination MAC of the flow.
+        """
+        network_state = get_network_state_for_flow(self.db, flow)
+        if not network_state or flow.saddr != network_state.get("host_ip"):
+            return False
+        try:
+            local_network = ipaddress.ip_network(
+                network_state["local_network"], strict=False
+            )
+            if (
+                ipaddress.ip_address(flow.saddr) not in local_network
+                or ipaddress.ip_address(flow.daddr) not in local_network
+            ):
+                return False
+        except (KeyError, ValueError):
+            return False
+        router_mac = str(network_state.get("gateway_mac") or "").lower()
+        return dst_mac != router_mac
+
+    @staticmethod
+    def _are_apple_macs(*macs: str) -> bool:
+        """
+        Parameters:
+            macs: the MAC addresses to look up.
+
+        Returns:
+            True if the vendor of every MAC is Apple.
+        """
+        try:
+            vendors = [
+                utils.get_mac_vendor_from_mac_addr(mac) or "" for mac in macs
+            ]
+        except OSError:
+            return False
+        return all("apple" in vendor.lower() for vendor in vendors)
+
+    def is_local_apple_peer_flow(self, flow: Any) -> bool:
+        """
+        apple devices talk to each other directly on random high udp ports,
+        we don't want an unknown port evidence for that.
+
+        Parameters:
+            flow: the flow with IPs, ports, MACs and interface.
+
+        Returns:
+            True if this computer sent it directly to another apple device
+            on the local network, and it's an apple device too.
+        """
+        if not self._is_udp_to_dynamic_port(flow):
             return False
 
         src_mac = str(getattr(flow, "smac", "") or "").lower()
@@ -383,29 +503,9 @@ class ConnAnalyzer(IAsyncModule):
         if not src_mac or not dst_mac or src_mac == dst_mac:
             return False
 
-        state = network_state_for_flow(self.db, flow)
-        if not state or flow.saddr != state.get("host_ip"):
+        if not self._is_direct_local_flow_from_this_computer(flow, dst_mac):
             return False
-        try:
-            network = ipaddress.ip_network(
-                state["local_network"], strict=False
-            )
-            if (
-                ipaddress.ip_address(flow.saddr) not in network
-                or ipaddress.ip_address(flow.daddr) not in network
-            ):
-                return False
-        except (KeyError, ValueError):
-            return False
-        if dst_mac == str(state.get("gateway_mac") or "").lower():
-            return False
-
-        try:
-            src_vendor = utils.get_mac_vendor_from_mac_addr(src_mac) or ""
-            dst_vendor = utils.get_mac_vendor_from_mac_addr(dst_mac) or ""
-        except OSError:
-            return False
-        return "apple" in src_vendor.lower() and "apple" in dst_vendor.lower()
+        return self._are_apple_macs(src_mac, dst_mac)
 
     def is_telnet(self, flow) -> bool:
         try:
@@ -550,11 +650,13 @@ class ConnAnalyzer(IAsyncModule):
         return bytes_sent
 
     def detect_data_upload_in_twid(self, profileid: str, twid: str) -> None:
-        """Check upload totals using only flows from the closed analysis period.
+        """
+        alerts if too many bytes were uploaded to one IP in this timewindow.
+        only the flows of the closed timewindow are counted.
 
         Parameters:
-            profileid: Source host profile.
-            twid: Closed period whose uploaded bytes are counted.
+            profileid: profile of the source IP.
+            twid: the timewindow that just closed.
         """
         all_flows: Dict[str, dict] = self.db.get_all_flows_in_profileid_twid(
             profileid, twid
@@ -623,224 +725,106 @@ class ConnAnalyzer(IAsyncModule):
         # its ok to change ips from a link local ip to another private ip
         return ip in SPECIAL_IPV4 or ipaddress.ip_address(ip).is_link_local
 
-    @staticmethod
-    def _device_network_identity(
-        state: dict[str, Any],
-    ) -> tuple[str, tuple[str, ...]] | None:
-        """Identify an interface network using its router and IPv4 subnets.
-
+    def _is_device_ip_change_candidate(self, flow: Any) -> bool:
+        """
         Parameters:
-            state: Interface settings captured with the flow.
+            flow: the flow's type, source MAC and source IP are checked.
 
         Returns:
-            Router and subnet identity, or None without usable settings.
-        """
-        router = str(
-            state.get("gateway_mac") or state.get("gateway_ip") or ""
-        ).lower()
-        cidrs = [state.get("local_network", "")]
-        cidrs.extend(
-            item.get("network", "")
-            for item in state.get("addresses", [])
-            if isinstance(item, dict)
-        )
-        networks = set()
-        for cidr in cidrs:
-            try:
-                network = ipaddress.ip_network(cidr, strict=False)
-            except (TypeError, ValueError):
-                continue
-            if (
-                isinstance(network, ipaddress.IPv4Network)
-                and network.prefixlen >= 8
-            ):
-                networks.add(str(network))
-        return (
-            (router, tuple(sorted(networks))) if router and networks else None
-        )
-
-    def _live_device_ip_change(self, flow: Any) -> tuple[bool, str]:
-        """Compare IPv4 ownership only within the flow's live network visit.
-
-        Parameters:
-            flow: Private IPv4 source and its Ethernet address.
-
-        Returns:
-            Whether live context handled the flow and the conflicting prior IP.
-        """
-        settings = self.db.get_network_state(flow.interface)
-        if not isinstance(settings, dict):
-            return False, ""
-        state = network_state_for_flow(self.db, flow, settings)
-        if not state:
-            return False, ""
-        if state.get("connected") is False:
-            return True, ""
-        identity = self._device_network_identity(state)
-        if not identity:
-            return False, ""
-        address = ipaddress.ip_address(flow.saddr)
-        networks = [ipaddress.ip_network(cidr) for cidr in identity[1]]
-        if not any(
-            address in network
-            and (
-                network.prefixlen >= 31
-                or address
-                not in {network.network_address, network.broadcast_address}
-            )
-            for network in networks
-        ):
-            return False, ""
-        if flow.smac.lower() == str(
-            state.get("gateway_mac") or ""
-        ).lower() or flow.saddr == state.get("gateway_ip"):
-            return True, ""
-        try:
-            stamp = float(flow.starttime)
-        except (AttributeError, TypeError, ValueError):
-            return False, ""
-        if not math.isfinite(stamp):
-            return False, ""
-        boundary = 0.0
-        history = settings.get("history", [])
-        for previous in history[-10:] if isinstance(history, list) else []:
-            if not isinstance(previous, dict):
-                continue
-            try:
-                changed = float(previous.get("changed_at", 0))
-            except (TypeError, ValueError):
-                continue
-            if (
-                math.isfinite(changed)
-                and changed <= stamp
-                and (
-                    previous.get("connected") is False
-                    or self._device_network_identity(previous) != identity
-                )
-            ):
-                boundary = max(boundary, changed)
-        network_key = (flow.interface, *identity)
-        saved_boundary = self.device_network_boundaries.get(network_key, 0.0)
-        if saved_boundary <= stamp:
-            boundary = max(boundary, saved_boundary)
-        if boundary >= saved_boundary:
-            self.device_network_boundaries[network_key] = boundary
-            self.device_network_boundaries.move_to_end(network_key)
-            if len(self.device_network_boundaries) > self.DEVICE_NETWORK_LIMIT:
-                self.device_network_boundaries.popitem(last=False)
-        key = (*network_key, boundary, flow.smac.lower())
-        baseline = self.device_ip_baselines.get(key)
-        if baseline:
-            self.device_ip_baselines.move_to_end(key)
-        if baseline and stamp < baseline[0]:
-            self.device_ip_baselines[key] = (stamp, flow.saddr)
-            self.device_ip_baselines.move_to_end(key)
-            return True, ""
-        seen_key = (*key, flow.saddr)
-        if seen_key in self.device_ip_seen:
-            self.device_ip_seen.move_to_end(seen_key)
-            return True, ""
-        self.device_ip_seen[seen_key] = None
-        if len(self.device_ip_seen) > self.DEVICE_IP_SEEN_LIMIT:
-            self.device_ip_seen.popitem(last=False)
-        previous_ip = baseline[1] if baseline else ""
-        if not previous_ip:
-            self.device_ip_baselines[key] = (stamp, flow.saddr)
-        self.device_ip_baselines.move_to_end(key)
-        if len(self.device_ip_baselines) > self.DEVICE_IP_BASELINE_LIMIT:
-            self.device_ip_baselines.popitem(last=False)
-        assigned = {
-            item.get("ip")
-            for item in state.get("addresses", [])
-            if isinstance(item, dict)
-        }
-        if (
-            flow.smac.lower() == str(state.get("mac") or "").lower()
-            and {previous_ip, flow.saddr} <= assigned
-        ):
-            return True, ""
-        return True, previous_ip if previous_ip != flow.saddr else ""
-
-    def check_device_changing_ips(self, twid: str, flow: Any) -> None:
-        """Check whether a new private source uses another private host's MAC.
-
-        Parameters:
-            twid: Detection time window.
-            flow: Connection containing source IP and Ethernet addresses.
+            True for conn flows with a real device MAC and a private IPv4
+            source that isn't expected to change.
         """
         if "conn" not in flow.type_:
-            return
+            return False
 
         if classify_mac(flow.smac) not in {
             "locally_administered",
             "universally_administered",
         }:
-            return
+            return False
 
         saddr_obj = ipaddress.ip_address(flow.saddr)
         if not (
             validators.ipv4(flow.saddr) and utils.is_private_ip(saddr_obj)
         ):
-            return
+            return False
 
-        if self._is_it_ok_for_ip_to_change(flow.saddr):
+        return not self._is_it_ok_for_ip_to_change(flow.saddr)
+
+    def _is_flow_from_gateway(self, flow: Any) -> bool:
+        """
+        Parameters:
+            flow: the flow's source MAC and IP are compared with the router
+                that was used when it was captured.
+        """
+        network_state = get_network_state_for_flow(self.db, flow)
+        if network_state:
+            gateway_mac = network_state.get("gateway_mac")
+            gateway_ip = network_state.get("gateway_ip")
+        else:
+            gateway_mac = self.db.get_gateway_mac(flow.interface)
+            gateway_ip = self.db.get_gateway_ip(flow.interface)
+
+        return (
+            flow.smac.lower() == str(gateway_mac or "").lower()
+            or flow.saddr == gateway_ip
+        )
+
+    def _get_known_private_ipv4_of_mac(self, mac: str) -> str:
+        """
+        the db may also have the ipv6 addresses of this MAC. a device can
+        have several of them, so only ipv4 is compared.
+
+        Parameters:
+            mac: the source MAC of the flow.
+
+        Returns:
+            the first private ipv4 stored for the MAC, or an empty string.
+        """
+        stored_ips = self.db.get_ip_of_mac(mac)
+        if not stored_ips:
+            return ""
+
+        for ip in json.loads(stored_ips):
+            if (
+                validators.ipv4(ip)
+                and utils.is_private_ip(ip)
+                and not self._is_it_ok_for_ip_to_change(ip)
+            ):
+                return ip
+        return ""
+
+    def check_device_changing_ips(self, twid: str, flow: Any) -> None:
+        """
+        alerts when a private source IP uses the MAC of another private IP.
+        on an interface, only IPs of the same network visit are compared.
+
+        Parameters:
+            twid: the timewindow of the flow.
+            flow: the connection with its source IP and MAC.
+        """
+        if not self._is_device_ip_change_candidate(flow):
             return
 
         if self.input_type == InputType.INTERFACE:
-            handled, old_ip = self._live_device_ip_change(flow)
+            tracker = self.device_ip_change_tracker
+            handled, old_ip = tracker.find_previous_ip_on_this_network(flow)
             if handled:
                 if old_ip:
                     self.set_evidence.device_changing_ips(twid, flow, old_ip)
                 return
 
+        # only check the first time we see this source IP
         if self.db.was_ip_seen_in_connlog_before(flow.saddr):
             return
         self.db.mark_srcip_as_seen_in_connlog(flow.saddr)
 
-        state = network_state_for_flow(self.db, flow)
-        gateway_mac = (
-            state.get("gateway_mac")
-            if state
-            else self.db.get_gateway_mac(flow.interface)
-        )
-        gateway_ip = (
-            state.get("gateway_ip")
-            if state
-            else self.db.get_gateway_ip(flow.interface)
-        )
-        if (
-            flow.smac.lower() == str(gateway_mac or "").lower()
-            or flow.saddr == gateway_ip
-        ):
+        if self._is_flow_from_gateway(flow):
             return
 
-        if old_ip_list := self.db.get_ip_of_mac(flow.smac):
-            # old_ip is a list that may contain the ipv6 of this MAC
-            # this ipv6 may be of the same device that
-            # has the given saddr and MAC
-            # so this would be fp. so, make sure we're checking the ipv4 only
-            for ip in json.loads(old_ip_list):
-                if (
-                    validators.ipv4(ip)
-                    and utils.is_private_ip(ip)
-                    and not self._is_it_ok_for_ip_to_change(ip)
-                ):
-                    # found an ipv4 associated previously with the flow's smac
-                    # is it the same as the flow's srcip?
-                    old_ip = ip
-                    break
-            else:
-                # all the IPs associated with the given macs are ipv6,
-                # 1 computer might have several ipv6,
-                # AND/OR a combination of ipv6 and 4
-                # so this detection will only work if both the
-                # old ip and the given saddr are ipv4 private ips
-                return
-
-            if old_ip != flow.saddr:
-                # we found this smac associated with an
-                # ip other than this saddr
-                self.set_evidence.device_changing_ips(twid, flow, old_ip)
+        old_ip = self._get_known_private_ipv4_of_mac(flow.smac)
+        if old_ip and old_ip != flow.saddr:
+            self.set_evidence.device_changing_ips(twid, flow, old_ip)
 
     def check_data_upload(self, profileid, twid, flow):
         """
@@ -887,13 +871,15 @@ class ConnAnalyzer(IAsyncModule):
         return True
 
     def remember_working_dns_server(self, flow: Any) -> bool:
-        """Remember a DNS responder without storing per-query state.
+        """
+        remembers the server of every dns query that got an answer, so we
+        don't report connections to it as connections without dns.
 
         Parameters:
-            flow: Parsed DNS transaction with an observed response code.
+            flow: a dns.log flow with a response code.
 
         Returns:
-            Whether the transaction establishes a working resolver.
+            True if the server was saved.
         """
         if (
             flow.type_ != "dns"
@@ -904,43 +890,51 @@ class ConnAnalyzer(IAsyncModule):
             return False
         try:
             server = ipaddress.ip_address(flow.daddr)
-            timestamp = float(flow.starttime)
+            reply_time = float(flow.starttime)
             if (
                 server.is_multicast
                 or server.is_unspecified
-                or not math.isfinite(timestamp)
-                or timestamp < 0
+                or not math.isfinite(reply_time)
+                or reply_time < 0
             ):
                 return False
         except (ValueError, TypeError):
             return False
-        key = (flow.interface, str(server))
-        self.working_dns_servers[key] = max(
-            timestamp, self.working_dns_servers.get(key, timestamp)
+        interface_and_server = (flow.interface, str(server))
+        self.working_dns_servers[interface_and_server] = max(
+            reply_time,
+            self.working_dns_servers.get(interface_and_server, reply_time),
         )
-        self.working_dns_servers.move_to_end(key)
-        while len(self.working_dns_servers) > 4096:
+        self.working_dns_servers.move_to_end(interface_and_server)
+        while len(self.working_dns_servers) > MAX_WORKING_DNS_SERVERS:
             self.working_dns_servers.popitem(last=False)
         return True
 
     def is_working_dns_connection(self, flow: Any) -> bool:
-        """Recognize resolver service traffic even without Zeek's DNS label.
+        """
+        zeek doesn't label every connection to a dns server as dns, so we
+        also check the servers we know.
 
         Parameters:
-            flow: Connection being checked for a missing DNS lookup.
+            flow: the connection being checked for a missing dns lookup.
 
         Returns:
-            Whether it uses a configured or recently observed resolver on port 53.
+            True if it goes to port 53 of a configured server, or of one that
+            answered a query within a day of this flow.
         """
         if str(flow.dport) != "53" or flow.proto.lower() not in {"tcp", "udp"}:
             return False
-        key = (flow.interface, flow.daddr)
-        seen = self.working_dns_servers.get(key)
-        if seen is not None:
+        interface_and_server = (flow.interface, flow.daddr)
+        last_reply_time = self.working_dns_servers.get(interface_and_server)
+        if last_reply_time is not None:
             try:
-                timestamp = float(flow.starttime)
-                if math.isfinite(timestamp) and abs(timestamp - seen) <= 86400:
-                    self.working_dns_servers.move_to_end(key)
+                flow_time = float(flow.starttime)
+                if (
+                    math.isfinite(flow_time)
+                    and abs(flow_time - last_reply_time)
+                    <= SECONDS_TO_TRUST_DNS_SERVER
+                ):
+                    self.working_dns_servers.move_to_end(interface_and_server)
                     return True
             except (ValueError, TypeError):
                 pass
@@ -1171,7 +1165,7 @@ class ConnAnalyzer(IAsyncModule):
                 # (fb, twitter, microsoft, etc.)
                 if self.whitelist.org_analyzer.is_ip_in_org(ip, org):
                     return True
-            return False
+        return False
 
     def should_check_diff_localnet(self, flow: Any) -> bool:
         """
@@ -1182,11 +1176,14 @@ class ConnAnalyzer(IAsyncModule):
         return should_check_different_localnet(flow, skip_dns_flows=True)
 
     def check_different_localnet_usage(self, twid: str, flow: Any) -> None:
-        """Report each host's role when private addresses use another subnet.
+        """
+        alerts when a connection uses a private IP that doesn't belong to our
+        local network, e.g. we are on 192.168.1.0/24 and see 10.0.0.1.
+        both IPs are checked at once, so each host gets one evidence.
 
         Parameters:
-            twid: Detection time window.
-            flow: Connection whose source and destination are checked together.
+            twid: the timewindow of the flow.
+            flow: the connection to check.
         """
         if not is_tcp_initiator_known(
             flow.proto, getattr(flow, "history", None)
@@ -1195,16 +1192,29 @@ class ConnAnalyzer(IAsyncModule):
         if not self.should_check_diff_localnet(flow):
             return
 
-        local_network, outside = different_localnet_context(self.db, flow)
-        if not outside:
+        local_network, sides_outside = check_if_src_or_dstip_outside_localnet(
+            self.db, flow
+        )
+        if not sides_outside:
             return
 
         self.set_evidence.different_localnet_usage(
             twid,
             flow,
-            ip_outside_localnet=outside,
+            ip_outside_localnet=sides_outside,
             local_network=local_network,
         )
+
+    @staticmethod
+    def _is_mdns_flow(flow: Any) -> bool:
+        """
+        Parameters:
+            flow: the flow's protocol and ports are checked.
+        """
+        return str(flow.proto).lower() == "udp" and "5353" in {
+            str(flow.sport),
+            str(flow.dport),
+        }
 
     def check_connection_to_local_ip(self, twid, flow):
         """
@@ -1223,12 +1233,8 @@ class ConnAnalyzer(IAsyncModule):
         if self.is_broadcast_or_multicast_flow(flow):
             return
 
-        # mDNS can be sent to a unicast address as well as to its multicast
-        # group. Neither form is an individual private-IP connection alert.
-        if str(flow.proto).lower() == "udp" and "5353" in {
-            str(flow.sport),
-            str(flow.dport),
-        }:
+        # mDNS is also sent straight to one device, not only to its group
+        if self._is_mdns_flow(flow):
             return
 
         def is_dhcp_conn(flow):

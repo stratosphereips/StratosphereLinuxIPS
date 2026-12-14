@@ -162,7 +162,7 @@ def test_notice_confirmation_emits_zeek_evidence_and_confirms_future_alerts():
 
 
 def test_notice_without_zeek_uid_keeps_a_retrievable_record() -> None:
-    """Assign a stable link to notices lacking a Zeek connection UID."""
+    """a notice with no zeek uid gets one, so its evidence can link to it."""
     brute_force_detector = ModuleFactory().create_brute_force_detector_obj()
     notice = make_notice_flow()
     notice.uid = ""
@@ -176,28 +176,37 @@ def test_notice_without_zeek_uid_keeps_a_retrievable_record() -> None:
 
 
 @pytest.mark.parametrize(
-    "auth_success", ["", None, "-", "unknown", True, "T", "true"]
+    "auth_success, auth_attempts",
+    [
+        ("", 0),
+        (None, None),
+        ("-", ""),
+        ("unknown", 30),
+        (True, 1),
+        ("T", 30),
+        ("true", 30),
+    ],
 )
-@pytest.mark.parametrize("auth_attempts", [0, 1, 30, None, ""])
 def test_successful_and_unknown_sessions_do_not_count_as_password_guesses(
     auth_success: object,
     auth_attempts: object,
 ) -> None:
-    """Ignore login outcomes without failure evidence regardless of attempt count.
+    """only sessions that zeek marked as failed count, whatever the number of
+    attempts says.
 
     Parameters:
-        auth_success: Successful or unknown Zeek authentication result.
-        auth_attempts: Reported attempts, which alone do not prove failures.
+        auth_success: successful or unknown zeek login result.
+        auth_attempts: attempts zeek reported for the session.
     """
     brute_force_detector = ModuleFactory().create_brute_force_detector_obj()
     brute_force_detector.db.get_port_info.return_value = "SSH"
 
-    for attempt in range(20):
+    for session_number in range(20):
         brute_force_detector._handle_ssh(
             PROFILEID,
             TWID,
             make_ssh_flow(
-                uid=f"uid-{attempt}",
+                uid=f"uid-{session_number}",
                 auth_success=auth_success,
                 auth_attempts=auth_attempts,
             ),
@@ -208,16 +217,17 @@ def test_successful_and_unknown_sessions_do_not_count_as_password_guesses(
 
 
 def test_maintenance_ssh_json_without_auth_result_does_not_trigger() -> None:
-    """Replay encrypted administrative sessions with the observed missing result."""
-    factory = ModuleFactory()
-    module = factory.create_brute_force_detector_obj()
-    parser = ZeekJSON(factory.logger)
-    for index in range(40):
-        raw = {
-            "ts": 1793701998.695367 + index,
-            "uid": f"maintenance-{index}",
+    """real maintenance ssh sessions have no login result in zeek, so they
+    must not be reported."""
+    module_factory = ModuleFactory()
+    brute_force_detector = module_factory.create_brute_force_detector_obj()
+    parser = ZeekJSON(module_factory.logger)
+    for session_number in range(40):
+        ssh_log_line = {
+            "ts": 1793701998.695367 + session_number,
+            "uid": f"maintenance-{session_number}",
             "id.orig_h": SRCIP,
-            "id.orig_p": 64788 + index,
+            "id.orig_p": 64788 + session_number,
             "id.resp_h": DSTIP,
             "id.resp_p": 902,
             "version": 2,
@@ -231,37 +241,34 @@ def test_maintenance_ssh_json_without_auth_result_does_not_trigger() -> None:
             "host_key_alg": "ssh-ed25519",
         }
         flow, error = parser.process_line(
-            {"type": "ssh.log", "interface": "en0", "data": raw}
+            {"type": "ssh.log", "interface": "en0", "data": ssh_log_line}
         )
         assert not error
-        module._handle_ssh(PROFILEID, TWID, flow)
-    module.db.set_evidence.assert_not_called()
-    assert not module.campaigns
+        brute_force_detector._handle_ssh(PROFILEID, TWID, flow)
+    brute_force_detector.db.set_evidence.assert_not_called()
+    assert not brute_force_detector.campaigns
 
 
 @pytest.mark.parametrize("auth_success", [False, "F", "false"])
-def test_explicit_failures_still_count_and_emit(auth_success: object) -> None:
-    """Retain detection when repeated sessions explicitly failed authentication.
+def test_explicit_failures_still_set_evidence(auth_success: object) -> None:
+    """sessions that zeek marked as failed are still reported.
 
     Parameters:
-        auth_success: Supported representation of an observed failure.
+        auth_success: one of the ways zeek writes a failed login.
     """
-    module = ModuleFactory().create_brute_force_detector_obj()
-    for index in range(3):
-        module._handle_ssh(
+    brute_force_detector = ModuleFactory().create_brute_force_detector_obj()
+    for session_number in range(3):
+        brute_force_detector._handle_ssh(
             PROFILEID,
             TWID,
             make_ssh_flow(
-                uid=f"failed-{index}",
+                uid=f"failed-{session_number}",
                 auth_success=auth_success,
                 auth_attempts=3,
             ),
         )
-    evidence = module.db.set_evidence.call_args.args[0]
-    assert (
-        "Authentication attempts in failed sessions: 9."
-        in evidence.description
-    )
+    evidence = brute_force_detector.db.set_evidence.call_args.args[0]
+    assert "Failed authentication attempts: 9." in evidence.description
     assert set(evidence.uid) == {"failed-0", "failed-1", "failed-2"}
 
 
@@ -269,67 +276,71 @@ def test_explicit_failures_still_count_and_emit(auth_success: object) -> None:
 def test_explicit_failure_without_attempt_count_counts_one_session(
     auth_attempts: object,
 ) -> None:
-    """Count an observed failed login once when its attempt count is unavailable.
+    """a failed session with no usable attempt count counts as one attempt.
 
     Parameters:
-        auth_attempts: Missing or unusable counter accompanying explicit failure.
+        auth_attempts: missing or unusable attempt count.
     """
-    module = ModuleFactory().create_brute_force_detector_obj()
-    for index in range(module.ssh_attempt_threshold):
-        module._handle_ssh(
+    brute_force_detector = ModuleFactory().create_brute_force_detector_obj()
+    for session_number in range(brute_force_detector.ssh_attempt_threshold):
+        brute_force_detector._handle_ssh(
             PROFILEID,
             TWID,
             make_ssh_flow(
-                uid=f"failed-{index}",
+                uid=f"failed-{session_number}",
                 auth_success=False,
                 auth_attempts=auth_attempts,
             ),
         )
-    assert module.db.set_evidence.call_count == 1
-    assert len(module.db.set_evidence.call_args.args[0].uid) == 9
+    assert brute_force_detector.db.set_evidence.call_count == 1
+    assert len(brute_force_detector.db.set_evidence.call_args.args[0].uid) == 9
 
 
-def test_normal_sessions_do_not_pad_or_clear_real_failed_login_campaign() -> (
-    None
-):
-    """Keep real failures detectable while ignoring successful and unknown traffic."""
-    module = ModuleFactory().create_brute_force_detector_obj()
-    for index in range(8):
-        module._handle_ssh(
-            PROFILEID, TWID, make_ssh_flow(uid=f"failed-{index}")
+def test_normal_sessions_do_not_add_to_or_reset_failed_logins() -> None:
+    """successful and unknown sessions between failures change nothing."""
+    brute_force_detector = ModuleFactory().create_brute_force_detector_obj()
+    for session_number in range(8):
+        brute_force_detector._handle_ssh(
+            PROFILEID, TWID, make_ssh_flow(uid=f"failed-{session_number}")
         )
-    for index in range(40):
-        module._handle_ssh(
+    for session_number in range(40):
+        brute_force_detector._handle_ssh(
             PROFILEID,
             TWID,
             make_ssh_flow(
-                uid=f"normal-{index}",
-                auth_success="" if index % 2 else True,
+                uid=f"normal-{session_number}",
+                auth_success="" if session_number % 2 else True,
                 auth_attempts=30,
             ),
         )
-    module.db.set_evidence.assert_not_called()
-    module._handle_ssh(PROFILEID, TWID, make_ssh_flow(uid="failed-8"))
-    evidence = module.db.set_evidence.call_args.args[0]
-    assert set(evidence.uid) == {f"failed-{index}" for index in range(9)}
+    brute_force_detector.db.set_evidence.assert_not_called()
+    brute_force_detector._handle_ssh(
+        PROFILEID, TWID, make_ssh_flow(uid="failed-8")
+    )
+    evidence = brute_force_detector.db.set_evidence.call_args.args[0]
+    assert set(evidence.uid) == {
+        f"failed-{session_number}" for session_number in range(9)
+    }
 
 
-def test_zeek_failure_notice_remains_actionable_with_unknown_session_results() -> (
-    None
-):
-    """Keep independent Zeek password-guessing notices after ignoring unknown sessions."""
-    module = ModuleFactory().create_brute_force_detector_obj()
-    for index in range(30):
-        module._handle_ssh(
+def test_zeek_notice_still_sets_evidence_after_unknown_sessions() -> None:
+    """zeek's password guessing notice is reported even when the sessions
+    themselves had no login result."""
+    brute_force_detector = ModuleFactory().create_brute_force_detector_obj()
+    for session_number in range(30):
+        brute_force_detector._handle_ssh(
             PROFILEID,
             TWID,
             make_ssh_flow(
-                uid=f"unknown-{index}",
+                uid=f"unknown-{session_number}",
                 auth_success="",
                 auth_attempts=0,
             ),
         )
-    module.db.set_evidence.assert_not_called()
-    module._handle_notice(PROFILEID, TWID, make_notice_flow())
-    assert module.db.set_evidence.call_count == 1
-    assert module.db.set_evidence.call_args.args[0].confidence == 1.0
+    brute_force_detector.db.set_evidence.assert_not_called()
+    brute_force_detector._handle_notice(PROFILEID, TWID, make_notice_flow())
+    assert brute_force_detector.db.set_evidence.call_count == 1
+    assert (
+        brute_force_detector.db.set_evidence.call_args.args[0].confidence
+        == 1.0
+    )

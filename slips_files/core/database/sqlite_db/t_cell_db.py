@@ -147,6 +147,17 @@ class TCellSQLiteDB(_BaseTCellSQLiteDB):
             "CREATE INDEX IF NOT EXISTS idx_tcell_memories_regex_hash "
             "ON memories (regex_hash)"
         )
+        self._reset_cells_made_anergic_by_unmatched_antigens()
+
+    def _reset_cells_made_anergic_by_unmatched_antigens(self) -> None:
+        """
+        Moves back to mature the cells that became anergic only because no
+        regex matched them.
+
+        Older versions did that, and a stored cell would stay anergic until
+        its timer ends. Cells that became anergic for any other reason are
+        left as they are, and so is the transitions history.
+        """
         self.execute(
             "UPDATE cells SET state = 0, state_name = '0 - mature', "
             "anergic_until = NULL WHERE state = 2 AND EXISTS ("

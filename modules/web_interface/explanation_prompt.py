@@ -99,7 +99,7 @@ def explain_https_anomaly_group(
     """
     if not records or any(
         record.get("evidence_type") != "ANOMALOUS_FLOW"
-        or record.get("source_module") != Modules.ANOMALY_DETECTION_HTTPS.value
+        or record.get("source_module") != Modules.HTTPS_ANOMALY_DETECTOR.value
         for record in records
     ):
         return None

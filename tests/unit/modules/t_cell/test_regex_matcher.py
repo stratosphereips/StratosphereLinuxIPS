@@ -30,8 +30,8 @@ def test_slow_pattern_does_not_prevent_later_matches(
         value: Evidence value that triggers the slow search.
     """
     t_cell = ModuleFactory().create_t_cell_obj()
-    report_timeout = Mock()
-    t_cell.regex_matcher = RegexMatcher(report_timeout)
+    warn_about_slow_pattern = Mock()
+    t_cell.regex_matcher = RegexMatcher(warn_about_slow_pattern)
     t_cell.db.get_generated_regexes.return_value = [
         {"regex": pattern, "regex_hash": "slow", "created_at": 1},
         {"regex": r".+", "regex_hash": "matching", "created_at": 2},
@@ -43,10 +43,10 @@ def test_slow_pattern_does_not_prevent_later_matches(
     )
     assert time.monotonic() - start < 1
     assert match.regex_hash == "matching"
-    report_timeout.assert_called_once()
+    warn_about_slow_pattern.assert_called_once()
 
     # Later evidence bypasses the slow pattern, without another warning.
     t_cell._find_best_regex_match(
         AntigenCandidate(regex_type="uri", value=value)
     )
-    report_timeout.assert_called_once()
+    warn_about_slow_pattern.assert_called_once()

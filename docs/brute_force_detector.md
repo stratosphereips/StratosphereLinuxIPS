@@ -1,6 +1,9 @@
 # Brute force detector Module
 
-The `brute_force_detector` module detects repeated failed SSH authentication using Zeek SSH metadata and password-guessing notices. Client software banners add context after failure evidence has been observed.
+The `brute_force_detector` module detects repeated failed SSH logins:
+
+- It uses Zeek's SSH records and Zeek's password guessing notices.
+- The SSH client's software name only adds confidence after failed logins were seen.
 
 This module is loaded automatically by Slips like the rest of the modules in `modules/`, unless it is explicitly disabled in `config/slips.yaml`.
 
@@ -35,13 +38,19 @@ It uses the following inputs:
 
 For each SSH flow, the module first checks the Zeek SSH authentication outcome:
 
-- If `auth_success` is `true` or `T`, the flow is ignored. JSON boolean `true` is also supported.
-- If `auth_success` is absent, empty or otherwise unknown, the flow is ignored even when `auth_attempts` is positive. Repeated unknown sessions do not establish password guessing.
-- Only `auth_success=false` or `F`, including JSON boolean `false`, contributes to the counter. Positive `auth_attempts` values are added; an explicitly failed session without a usable count contributes one failed session.
+| `auth_success` in `ssh.log` | What the module does |
+| --- | --- |
+| `true` or `T` | Ignores the session. |
+| Missing, empty or unknown | Ignores the session, even if `auth_attempts` is above 0. |
+| `false` or `F` | Adds `auth_attempts` to the counter. Adds 1 if there is no usable number. |
 
-[Zeek defines an unset authentication result as unknown](https://docs.zeek.org/en/v8.1.0/scripts/base/protocols/ssh/main.zeek.html#type-SSH::Info). Its observed attempts are not necessarily failures. Encrypted SSH sessions, including successful public-key administration, can have an unknown result and zero observed attempts. Neither session frequency nor an OpenSSH or automation-library banner turns those records into failed logins.
-
-Unknown sessions remain available as SSH flows. Captures without failure outcomes require a separate Zeek `SSH::Password_Guessing` notice to produce this finding. Successful sessions do not erase earlier observed failures from a genuine guessing campaign.
+- JSON `true` and `false` work the same as the text values.
+- [Zeek leaves the result unset when it does not know it](https://docs.zeek.org/en/v8.1.0/scripts/base/protocols/ssh/main.zeek.html#type-SSH::Info), so those attempts may not be failures.
+- For example, a normal login with a public key can show an unknown result and zero attempts.
+- Many sessions, or an OpenSSH or automation software name, do not turn unknown sessions into failed logins.
+- Unknown sessions are still kept as SSH flows.
+- If a capture has no failed results, only a Zeek `SSH::Password_Guessing` notice can create this evidence.
+- A later successful login does not erase the failures counted before it.
 
 ### Threshold and Reporting
 
@@ -83,7 +92,7 @@ The module emits `PASSWORD_GUESSING` evidence with:
 Example description:
 
 ```text
-SSH password guessing from 147.32.80.40 to 147.32.80.37 on SSH 902/tcp. Authentication attempts in failed sessions: 24. Client banner: libssh libssh2_1.11.0 from software.log. Confidence: 0.89. by Slips
+SSH password guessing from 147.32.80.40 to 147.32.80.37 on SSH 902/tcp. Failed authentication attempts: 24. Client banner: libssh libssh2_1.11.0 from software.log. Confidence: 0.89. by Slips
 ```
 
 ## Zeek Confirmation
@@ -94,7 +103,10 @@ If Zeek raises `SSH::Password_Guessing` in `notice.log`, the module:
 - stores the notice as confirmation for later `brute_force_detector` evidence
 - uses the confirmed connection count from the Zeek notice to increase confidence
 
-Without a Zeek notice, the module still detects repeated explicitly failed logins in `ssh.log`. `software.log` alone cannot create a campaign.
+Without a Zeek notice:
+
+- The module still detects repeated failed logins in `ssh.log`.
+- `software.log` alone never creates this evidence.
 
 ## Configuration
 
@@ -106,8 +118,6 @@ brute_force_detector:
 ```
 
 This value is read from `config/slips.yaml`.
-
-Restart Slips to load changed detector code. Existing saved evidence is not recalculated automatically; an old finding based on unknown sessions can be reviewed as a false positive without whitelisting the hosts or disabling SSH attack detection.
 
 ## Relationship With Flow Alerts
 

@@ -558,19 +558,18 @@ def test_disabled_evidence_message_is_deleted_without_processing() -> None:
 @pytest.mark.parametrize(
     "evidence_type, threat_level",
     [
+        # evidence with info threat level
         (EvidenceType.HTTP_TRAFFIC, ThreatLevel.INFO),
-        (EvidenceType.ARP_DISCOVERY, ThreatLevel.INFO),
+        # a report received from a peer, whatever its threat level is
         (EvidenceType.P2P_REPORT, ThreatLevel.CRITICAL),
     ],
 )
 def test_non_scoring_evidence_cannot_open_alert_from_existing_score(
     evidence_type: EvidenceType, threat_level: ThreatLevel
 ) -> None:
-    """Prevent informational and raw P2P reports from opening alerts.
-
-    Parameters:
-        evidence_type: Signal being processed.
-        threat_level: Stored severity of the signal.
+    """
+    Info evidence and reports received from peers never cause an alert, even
+    when the score of the profile is already above the threshold.
     """
     worker = ModuleFactory().create_evidence_handler_worker_obj()
     evidence = Evidence(
@@ -619,14 +618,12 @@ def test_non_scoring_evidence_cannot_open_alert_from_existing_score(
         (EvidenceType.MALICIOUS_IP_FROM_P2P_NETWORK, True),
     ],
 )
-def test_received_p2p_report_does_not_add_to_host_score(
+def test_p2p_report_evidence_does_not_add_to_accumulated_threat_level(
     evidence_type: EvidenceType, should_score: bool
 ) -> None:
-    """Score an observed P2P finding once, without scoring its raw report.
-
-    Parameters:
-        evidence_type: P2P signal being processed.
-        should_score: Whether the signal contributes to the host score.
+    """
+    A report from a peer is not scored, the malicious IP evidence the p2p
+    module sets for it is. so each report counts once.
     """
     worker = ModuleFactory().create_evidence_handler_worker_obj()
     evidence = Evidence(

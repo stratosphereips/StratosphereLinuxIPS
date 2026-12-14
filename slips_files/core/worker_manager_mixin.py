@@ -40,7 +40,7 @@ class WorkerManagerMixin:
         self.active_profiler_workers = 0
         self.num_of_initial_profiler_workers = (
             LITE_LIVE_WORKERS_PER_STAGE
-            if self.conf.lite_live is True
+            if self.conf.is_lite_live_capture is True
             else NUM_INITIAL_PROFILER_WORKERS
         )
         # max parallel profiler workers to start when high throughput is

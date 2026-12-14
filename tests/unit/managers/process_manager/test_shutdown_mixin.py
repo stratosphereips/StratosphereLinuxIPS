@@ -71,7 +71,8 @@ def test_shutdown_notification_cannot_hang_on_an_abandoned_lock() -> None:
         child.join(5)
         assert child.exitcode == 0
         before = time.monotonic()
-        assert not manager._set_stop_event_within_deadline(event, before + 0.05)
+        manager.shutdown_deadline = before + 0.05
+        assert not manager._set_stop_event_within_deadline(event)
         assert time.monotonic() - before < 1
         manager.main.print.assert_called_with(
             "Could not deliver the stop signal before the shutdown deadline; "
@@ -82,7 +83,7 @@ def test_shutdown_notification_cannot_hang_on_an_abandoned_lock() -> None:
             child.kill()
             child.join(5)
         event._cond.release()
-        for thread, _ in getattr(manager, "_stop_event_setter_threads", {}).values():
+        for thread, _ in manager._stop_event_setter_threads.values():
             thread.join(2)
             assert not thread.is_alive()
         child.close()
@@ -101,8 +102,9 @@ def test_shutdown_notification_reports_failure_and_reuses_one_thread(failed: boo
     event = Mock()
     if failed:
         event.set.side_effect = RuntimeError("damaged event")
+    manager.shutdown_deadline = time.monotonic() + 1
     for _ in range(2):
-        assert manager._set_stop_event_within_deadline(event, time.monotonic() + 1) is (not failed)
+        assert manager._set_stop_event_within_deadline(event) is (not failed)
     assert len(manager._stop_event_setter_threads) == 1
     event.set.assert_called_once_with()
 
@@ -167,55 +169,22 @@ def test_warn_about_pending_modules(
         mock_print.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "blocking_enabled, exporting_alerts_disabled, "
-    "expected_kill_first, expected_kill_last",
-    [  # Testcase1: blocking enabled, exporting_alerts enabled
-        (True, False, [1, 2, 9], [3, 8, 4, 5, 6, 7]),
-        # Testcase2: blocking disabled, exporting_alerts enabled
-        (False, False, [1, 2, 4, 9], [3, 8, 5, 6, 7]),
-        # Testcase3: blocking enabled, exporting_alerts disabled
-        (True, True, [1, 2, 5, 9], [3, 8, 4, 6, 7]),
-        # Testcase4: blocking disabled, exporting_alerts disabled
-        (False, True, [1, 2, 4, 5, 9], [3, 8, 6, 7]),
-    ],
-)
-def test_get_hitlist_in_order(
-    blocking_enabled,
-    exporting_alerts_disabled,
-    expected_kill_first,
-    expected_kill_last,
-):
+def test_get_hitlist_in_order_follows_the_late_stop_stages():
+    """Late modules are listed in stage order, the rest stop first."""
     process_manager = ModuleFactory().create_process_manager_obj()
-    process_manager.children = [
-        Mock(pid=1, name="Process1"),
-        Mock(pid=2, name="Process2"),
-        Mock(pid=3, name="evidence_handler"),
-        Mock(pid=4, name="blocking"),
-        Mock(pid=5, name="exporting_alerts"),
-        Mock(pid=6, name="alert_summary"),
-        Mock(pid=7, name="llm_proxy"),
-        Mock(pid=8, name="t_cell"),
-        Mock(pid=9, name="regex_generator"),
-    ]
-
-    process_manager.main.db.get_pid_of = lambda x: {
-        "evidence_handler": 3,
-        "blocking": 4,
-        "exporting_alerts": 5,
-        "alert_summary": 6,
-        Modules.LLM_PROXY: 7,
+    process_manager.main.db.get_pid_of.side_effect = {
+        Modules.EVIDENCE_HANDLER: 3,
         Modules.T_CELL: 8,
-    }.get(x)
-    process_manager.main.args.blocking = blocking_enabled
-    process_manager.main.db.get_disabled_modules = lambda: (
-        ["exporting_alerts"] if exporting_alerts_disabled else []
-    )
+        Modules.EXPORTING_ALERTS: 5,
+        Modules.ALERT_SUMMARY: 6,
+        Modules.LLM_PROXY: 7,
+    }.get
+    process_manager.children = [Mock(pid=pid) for pid in range(1, 10)]
 
     to_kill_first, to_kill_last = process_manager.get_hitlist_in_order()
 
-    assert [p.pid for p in to_kill_first] == expected_kill_first
-    assert [p.pid for p in to_kill_last] == expected_kill_last
+    assert [p.pid for p in to_kill_first] == [1, 2, 4, 9]
+    assert [p.pid for p in to_kill_last] == [3, 8, 5, 6, 7]
 
 
 @pytest.mark.parametrize(
@@ -313,70 +282,30 @@ def test_failed_input_starts_shutdown_before_the_process_exits() -> None:
     manager.is_stop_msg_received.assert_not_called()
 
 
-@pytest.mark.parametrize("notification_blocked", [False, True])
-def test_late_sigterm_shortens_existing_week_long_drain(
-    notification_blocked: bool,
-) -> None:
-    """Stop a real pending worker after SIGTERM arrives inside a long drain.
+def test_stop_signal_shortens_a_long_shutdown_wait() -> None:
+    """A CTRL-C in the middle of a long wait cuts it to the grace period."""
+    manager = ModuleFactory().create_process_manager_obj()
+    # a fixed clock keeps float rounding out of the comparisons below
+    now = 1000.0
+    week_from_now = now + 604800
+    manager.shutdown_deadline = week_from_now
+    manager.shutdown_signal_received = False
+    with patch(
+        "managers.process_manager.shutdown_mixin.time.monotonic",
+        return_value=now,
+    ):
+        manager._get_seconds_left_to_shutdown()
+        assert manager.shutdown_deadline == week_from_now
 
-    Parameters:
-        notification_blocked: Hold the stop event's lock to block notification.
-    """
-    _manager = ModuleFactory().create_process_manager_obj()
-    script = """
-import json, multiprocessing, os, signal, threading, time
-from unittest.mock import Mock
-from tests.module_factory import ModuleFactory
-from slips_files.common.slips_utils import utils
-manager = ModuleFactory().create_process_manager_obj()
-manager.main.pid = os.getpid()
-manager.main.conf.wait_for_modules_to_finish.return_value = 10080
-manager.shutdown_cause = "natural"
-manager.INTERRUPT_SHUTDOWN_GRACE_SECONDS = 0.2
-manager._track_children_and_descendants = Mock()
-manager.kill_all_children = Mock()
-child = multiprocessing.get_context("spawn").Process(target=time.sleep, args=(60,))
-child.start()
-manager.get_hitlist_in_order = Mock(return_value=([child], []))
-manager.install_shutdown_signal_handlers()
-locked = NOTIFICATION_BLOCKED
-if locked:
-    manager.termination_event._cond.acquire()
-def request_stop():
-    time.sleep(0.1)
-    os.kill(os.getpid(), signal.SIGTERM)
-sender = threading.Thread(target=request_stop, daemon=True)
-utils.start_thread(sender, manager.main.db)
-started = time.monotonic()
-try:
-    reason = manager._stop_modules_within_deadline(started + 604800, 604800, print)
-    elapsed = time.monotonic() - started
-    assert elapsed < 2, elapsed
-    assert manager.shutdown_signal_received
-    assert manager._get_shutdown_deadline(started + 604800) < started + 1
-    if not locked:
-        assert "0.2 seconds" in reason, reason
-    else:
-        assert manager.force_shutdown_requested
-        manager.kill_all_children.assert_called_once_with(force=True)
-    print(json.dumps({"elapsed":elapsed,"reason":reason}))
-finally:
-    if locked:
-        manager.termination_event._cond.release()
-    sender.join(2)
-    child.kill()
-    child.join(5)
-    child.close()
-    manager._close_queues_owned_by_main()
-""".replace("NOTIFICATION_BLOCKED", repr(notification_blocked))
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+        manager.shutdown_signal_received = True
+        assert (
+            manager._get_seconds_left_to_shutdown()
+            == manager.INTERRUPT_SHUTDOWN_GRACE_SECONDS
+        )
+        shortened = manager.shutdown_deadline
+        # asking again must not push the deadline back
+        manager._get_seconds_left_to_shutdown()
+        assert manager.shutdown_deadline == shortened
 
 
 def test_interrupt_wait_uses_remaining_global_deadline() -> None:
@@ -386,11 +315,12 @@ def test_interrupt_wait_uses_remaining_global_deadline() -> None:
     for child in children:
         child.is_alive.return_value = True
 
+    process_manager.shutdown_deadline = 100.1
     with patch(
         "managers.process_manager.shutdown_mixin.time.monotonic",
         return_value=100.0,
     ):
-        process_manager.wait_for_processes_to_finish(children, 100.1)
+        process_manager.wait_for_processes_to_finish(children)
 
     children[0].join.assert_called_once_with(pytest.approx(0.1))
     children[1].join.assert_called_once_with(pytest.approx(0.1))
@@ -902,12 +832,14 @@ def test_did_a_core_module_fail_for_file_input(
 def test_finished_profiler_can_exit_before_input(
     input_done: bool, profiler_done: bool, profiler_exitcode: int
 ) -> None:
-    """Allow a successful file drain while input is waking up to finish.
+    """
+    A profiler that exits before input is only a failure if it didn't
+    exit with 0 after both input and profiler said they're done.
 
     Parameters:
-        input_done: Input has queued all flows and stop markers.
-        profiler_done: Profiler has signalled that its workers drained.
-        profiler_exitcode: Clean exit, exception, or killed profiler.
+        input_done: input sent all flows to the profiler.
+        profiler_done: profiler processed all the flows it got.
+        profiler_exitcode: clean exit, crash, or killed profiler.
     """
     manager = ModuleFactory().create_process_manager_obj()
     manager.main.db.is_running_non_stop.return_value = False
@@ -1155,34 +1087,6 @@ def test_final_process_cleanup_cannot_be_interrupted_by_ctrl_c() -> None:
     assert signal.getsignal(signal.SIGINT) == previous
 
 
-def test_shutdown_interactive_signals_evidence_handler_after_other_modules_stop():
-    """Delay the evidence-handler shutdown signal until earlier modules stop."""
-    process_manager = ModuleFactory().create_process_manager_obj()
-    first_process = Mock()
-    last_process = Mock()
-
-    with (
-        patch.object(
-            process_manager,
-            "wait_for_processes_to_finish",
-            side_effect=[[], []],
-        ) as mock_wait,
-        patch.object(
-            process_manager.evidence_handler_termination_event, "set"
-        ) as mock_set,
-    ):
-        result = process_manager.shutdown_interactive(
-            [first_process], [last_process]
-        )
-
-    assert result == (None, None)
-    assert mock_wait.call_args_list == [
-        call([first_process], None),
-        call([last_process], None),
-    ]
-    mock_set.assert_called_once_with()
-
-
 def test_shutdown_interactive_does_not_signal_evidence_handler_while_modules_are_pending():
     """Keep the evidence handler running while earlier modules are pending."""
     process_manager = ModuleFactory().create_process_manager_obj()
@@ -1207,9 +1111,68 @@ def test_shutdown_interactive_does_not_signal_evidence_handler_while_modules_are
         )
 
     assert result == ([pending_process], [last_process])
-    mock_wait.assert_called_once_with([pending_process], None)
+    mock_wait.assert_called_once_with([pending_process])
     mock_warn.assert_called_once_with([pending_process, last_process])
     mock_set.assert_not_called()
+
+
+def test_shutdown_interactive_stops_late_modules_one_stage_at_a_time():
+    """Each stage gets its stop signal only after the one before it exited."""
+    process_manager = ModuleFactory().create_process_manager_obj()
+    pids = {
+        Modules.EVIDENCE_HANDLER: 3,
+        Modules.T_CELL: 4,
+        Modules.ALERT_SUMMARY: 6,
+        Modules.LLM_PROXY: 7,
+    }
+    process_manager.main.db.get_pid_of.side_effect = pids.get
+    processes = {pid: Mock(pid=pid) for pid in pids.values()}
+    events = []
+    process_manager._set_stop_event_within_deadline = lambda event: (
+        events.append(("signal", process_manager.late_stop_events.index(event)))
+        or True
+    )
+    process_manager.wait_for_processes_to_finish = lambda stage: (
+        events.append(("wait", [p.pid for p in stage])) or []
+    )
+
+    result = process_manager.shutdown_interactive(
+        [], list(processes.values())
+    )
+
+    assert result == (None, None)
+    assert events == [
+        ("wait", []),
+        ("signal", 0),
+        ("wait", [3]),
+        ("signal", 1),
+        ("wait", [4]),
+        ("signal", 2),
+        ("wait", [6]),
+        ("signal", 3),
+        ("wait", [7]),
+    ]
+
+
+def test_shutdown_interactive_does_not_signal_later_stages_while_one_runs():
+    """Keep the LLM modules running while the evidence handler can still
+    generate alerts."""
+    process_manager = ModuleFactory().create_process_manager_obj()
+    pids = {Modules.EVIDENCE_HANDLER: 3, Modules.ALERT_SUMMARY: 6}
+    process_manager.main.db.get_pid_of.side_effect = pids.get
+    evidence_handler = Mock(pid=3)
+    alert_summary = Mock(pid=6)
+    process_manager.wait_for_processes_to_finish = Mock(
+        side_effect=[[], [evidence_handler]]
+    )
+    process_manager.warn_about_pending_modules = Mock()
+
+    result = process_manager.shutdown_interactive(
+        [], [evidence_handler, alert_summary]
+    )
+
+    assert result == ([], [evidence_handler, alert_summary])
+    assert not any(e.is_set() for e in process_manager.late_stop_events[1:])
 
 
 @pytest.mark.parametrize(

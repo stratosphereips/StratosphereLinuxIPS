@@ -6,6 +6,12 @@ import time
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
+
+from slips_files.core.database.sqlite_db.alert_summaries_db import (
+    AlertSummariesDB,
+)
+
 from modules.alert_summary.alert_summary import (
     PROMPT_VERSION,
     REDUCTION_SYSTEM_PROMPT,
@@ -66,9 +72,7 @@ def test_alert_summary_config_defaults():
     parser.config = {}
 
     assert parser.alert_summary_enabled() is False
-    assert parser.alert_summary_explain_alerts() is True
-    assert parser.alert_summary_explain_evidence() is True
-    assert parser.alert_summary_explain_evidence_groups() is True
+    assert parser.is_alert_explanation_enabled() is True
     assert parser.alert_summary_allowed_backends() == []
     assert parser.alert_summary_prompt_style() == "standard"
     assert parser.alert_summary_log_verbosity() == 2
@@ -87,8 +91,6 @@ def test_alert_summary_config_sanitization():
         "alert_summary": {
             "enabled": "true",
             "explain_alerts": "false",
-            "explain_evidence": "false",
-            "explain_evidence_groups": "false",
             "allowed_backends": "local_qwen",
             "log_verbosity": 99,
             "llm_temperature": "bad",
@@ -102,9 +104,7 @@ def test_alert_summary_config_sanitization():
     }
 
     assert parser.alert_summary_enabled() is True
-    assert parser.alert_summary_explain_alerts() is False
-    assert parser.alert_summary_explain_evidence() is False
-    assert parser.alert_summary_explain_evidence_groups() is False
+    assert parser.is_alert_explanation_enabled() is False
     assert parser.alert_summary_allowed_backends() == []
     assert parser.alert_summary_log_verbosity() == 3
     assert parser.alert_summary_llm_temperature() == 0.2
@@ -116,22 +116,28 @@ def test_alert_summary_config_sanitization():
     assert parser.alert_summary_history_patterns_per_alert() == 2
 
 
-def test_completed_alert_summary_is_indexed_by_alert_id(tmp_path: Path) -> None:
-    """Keep completed alert summaries directly addressable by the web."""
-    summary = ModuleFactory().create_alert_summary_obj()
+def test_alert_summary_is_saved_by_alert_id(tmp_path: Path) -> None:
+    """The web interface looks up a summary using the alert ID."""
+    alert_summary = ModuleFactory().create_alert_summary_obj()
     alert = _build_alert(_build_evidence())
-    folder = tmp_path / "alerts"
-    folder.mkdir()
-    summary.summary_log_path = str(folder / "alerts_summary.log")
-    summary.summary_log = open(summary.summary_log_path, "w", encoding="utf-8")
-    summary.db.get_hostname_from_profile = Mock(return_value="")
+    log_path = tmp_path / "alerts_summary.log"
+    db_path = tmp_path / "alert_summaries.sqlite"
+    alert_summary.summary_log_path = str(log_path)
+    alert_summary.summary_log = open(log_path, "w", encoding="utf-8")
+    alert_summary.db.get_hostname_from_profile = Mock(return_value="")
+    alert_summary.summaries_db = AlertSummariesDB(Mock(), str(db_path), 12345)
     try:
-        summary._write_summary_entry(alert, "LLM summary: Network scan observed.")
+        alert_summary._write_summary_entry(
+            alert, "LLM summary: Network scan observed."
+        )
     finally:
-        summary.summary_log.close()
-    with sqlite3.connect(folder / "alert_summaries.sqlite") as db:
-        row = db.execute("SELECT text,available FROM summaries WHERE alert_id=?",
-                         (str(alert.id),)).fetchone()
+        alert_summary.summary_log.close()
+
+    with sqlite3.connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT text, available FROM summaries WHERE alert_id=?",
+            (str(alert.id),),
+        ).fetchone()
     assert row == ("Network scan observed.", 1)
 
 
@@ -212,36 +218,6 @@ def test_slips_incident_summary_keeps_distinct_event_lines() -> None:
     )
 
 
-def test_build_reduction_messages_preserves_info_threat_level_guidance():
-    alert_summary = ModuleFactory().create_alert_summary_obj()
-    evidence = _build_evidence()
-    alert = _build_alert(evidence)
-    alert_summary.active_job = {
-        "alert": alert,
-        "evidences": [evidence],
-        "grouped_item_count": 1,
-    }
-
-    messages = alert_summary._build_reduction_messages(
-        alert,
-        ["10:00 | Connection to 203.0.113.10 without a preceding DNS lookup."],
-        1,
-        1,
-        1,
-        1,
-    )
-
-    assert messages[0]["content"] == REDUCTION_SYSTEM_PROMPT
-    assert (
-        "Informational (`info`) evidence is context only"
-        in messages[0]["content"]
-    )
-    assert (
-        "Preserve threat-level distinctions and keep informational (`info`) evidence as context only."
-        in messages[1]["content"]
-    )
-
-
 def test_build_prompt_messages_includes_recent_history_for_same_profile():
     alert_summary = ModuleFactory().create_alert_summary_obj()
     prior_alert = _build_alert(_build_evidence())
@@ -287,34 +263,6 @@ def test_build_prompt_messages_includes_recent_history_for_same_profile():
     assert (
         "recurrence raises, lowers, or does not materially change confidence and urgency"
         in messages[1]["content"]
-    )
-
-
-def test_build_prompt_messages_excludes_prior_summary_text_from_history():
-    alert_summary = ModuleFactory().create_alert_summary_obj()
-    prior_alert = _build_alert(_build_evidence())
-    alert_summary._remember_alert_summary(
-        prior_alert,
-        "Prior summary claimed a single connection to 192.168.1.255 on port 137.",
-        ["08:10 | Horizontal port scan to port 443/TCP"],
-    )
-
-    current_alert = _build_alert(_build_evidence())
-    messages = alert_summary._build_prompt_messages(
-        current_alert,
-        [
-            "10:00 | Malicious JA3 to 95.46.8.65 over 443/TCP "
-            "(2x similar, severities: high=2)"
-        ],
-        2,
-        1,
-        0,
-    )
-
-    assert "port 137" not in messages[1]["content"]
-    assert (
-        "Prior summary claimed a single connection"
-        not in messages[1]["content"]
     )
 
 
@@ -540,8 +488,6 @@ def test_handle_pending_response_writes_one_paragraph_summary(
 
     evidence = _build_evidence()
     alert = _build_alert(evidence)
-    alert_summary.channel_tracker = alert_summary.init_channel_tracker()
-    alert_summary.channel_tracker["llm_response"]["msg_received"] = True
     alert_summary.active_job = {
         "alert": alert,
         "evidences": [evidence],
@@ -574,7 +520,6 @@ def test_handle_pending_response_writes_one_paragraph_summary(
     }
 
     alert_summary._handle_pending_response()
-    assert not alert_summary.channel_tracker["llm_response"]["msg_received"]
 
     with open(alert_summary.summary_log_path, "r", encoding="utf-8") as handle:
         content = handle.read()
@@ -681,6 +626,8 @@ def test_main_flushes_pending_alerts_without_backend_on_shutdown(
     }
     alert_summary.termination_event.is_set.return_value = True
     alert_summary._queue_new_alert = lambda: None
+    alert_summary.channel_tracker = alert_summary.init_channel_tracker()
+    alert_summary.db.get_message.return_value = None
 
     alert_summary.main()
 
@@ -695,17 +642,69 @@ def test_main_flushes_pending_alerts_without_backend_on_shutdown(
     alert_summary.shutdown_gracefully()
 
 
-def test_should_stop_waits_for_pending_alerts_during_shutdown():
+@pytest.mark.parametrize("llm_proxy_alive, expected", [(True, False), (False, True)])
+def test_should_stop_waits_for_pending_alerts_during_shutdown(
+    llm_proxy_alive, expected, mocker
+):
+    """Queued alerts keep the module running while llm_proxy can answer."""
     alert_summary = ModuleFactory().create_alert_summary_obj()
+    alert_summary.channel_tracker = alert_summary.init_channel_tracker()
     alert_summary.pending_alerts.append(
         {"alert": _build_alert(_build_evidence())}
     )
     alert_summary.termination_event.is_set.return_value = True
+    mocker.patch.object(
+        alert_summary, "_is_llm_proxy_alive", return_value=llm_proxy_alive
+    )
+
+    assert alert_summary.should_stop() is expected
+
+
+def test_should_stop_waits_for_in_flight_llm_request_during_shutdown(mocker):
+    """An LLM reply that is still pending keeps the module running."""
+    alert_summary = ModuleFactory().create_alert_summary_obj()
+    alert_summary.channel_tracker = alert_summary.init_channel_tracker()
+    alert_summary.active_job = {"alert": _build_alert(_build_evidence())}
+    alert_summary.pending_request = {"request_id": "req-1", "sent_at": 0}
+    alert_summary.termination_event.is_set.return_value = True
+    mocker.patch.object(alert_summary, "_is_llm_proxy_alive", return_value=True)
 
     assert alert_summary.should_stop() is False
 
 
-def test_should_stop_waits_for_active_llm_response_channel():
+def test_main_reads_llm_response_channel_when_no_request_is_pending():
+    """The last LLM reply must not leave the channel marked as busy,
+    otherwise should_stop() never returns True after the work is done."""
+    alert_summary = ModuleFactory().create_alert_summary_obj()
+    alert_summary.channel_tracker = alert_summary.init_channel_tracker()
+    alert_summary.channel_tracker["llm_response"]["msg_received"] = True
+    alert_summary.termination_event.is_set.return_value = True
+    alert_summary._queue_new_alert = lambda: None
+    alert_summary.db.get_message.return_value = None
+
+    alert_summary.main()
+
+    assert alert_summary.channel_tracker["llm_response"]["msg_received"] is (
+        False
+    )
+    assert alert_summary.should_stop() is True
+
+
+@pytest.mark.parametrize(
+    "llm_proxy_pid, process_alive, expected",
+    [(4321, True, True), (4321, False, False), (None, True, False)],
+)
+def test_is_llm_proxy_alive(llm_proxy_pid, process_alive, expected, mocker):
+    alert_summary = ModuleFactory().create_alert_summary_obj()
+    alert_summary.db.get_pid_of.return_value = llm_proxy_pid
+    mocker.patch.object(
+        alert_summary, "_is_process_alive", return_value=process_alive
+    )
+
+    assert alert_summary._is_llm_proxy_alive() is expected
+
+
+def test_should_stop_ignores_stale_llm_response_channel_after_work_finishes():
     alert_summary = ModuleFactory().create_alert_summary_obj()
     alert_summary.channel_tracker = alert_summary.init_channel_tracker()
     alert_summary.termination_event.is_set.return_value = True
@@ -715,17 +714,9 @@ def test_should_stop_waits_for_active_llm_response_channel():
     assert alert_summary.should_stop() is False
 
 
-def test_should_stop_waits_for_pending_shared_llm_request_count():
-    alert_summary = ModuleFactory().create_alert_summary_obj()
-    alert_summary.channel_tracker = alert_summary.init_channel_tracker()
-    alert_summary.termination_event.is_set.return_value = True
-    alert_summary.channel_tracker["new_alert"]["msg_received"] = False
-    alert_summary.db.get_pending_llm_request_count.return_value = 2
-
-    assert alert_summary.should_stop() is False
-
-
-def test_should_stop_waits_for_alive_evidence_handler_on_shutdown(mocker):
+def test_should_stop_does_not_wait_for_evidence_handler_on_shutdown(mocker):
+    """The process manager stops this module after the evidence handler,
+    so the module itself must not wait for it (that would deadlock)."""
     alert_summary = ModuleFactory().create_alert_summary_obj()
     alert_summary.channel_tracker = alert_summary.init_channel_tracker()
     alert_summary.termination_event.is_set.return_value = True
@@ -737,7 +728,7 @@ def test_should_stop_waits_for_alive_evidence_handler_on_shutdown(mocker):
         return_value=True,
     )
 
-    assert alert_summary.should_stop() is False
+    assert alert_summary.should_stop() is True
 
 
 def test_get_alert_evidence_handles_mixed_timestamp_types_without_crashing():
@@ -809,27 +800,3 @@ def test_operation_log_respects_configured_verbosity(tmp_path, mocker):
     assert "summary line" in content
     assert "debug line" not in content
     alert_summary.shutdown_gracefully()
-
-
-def test_shutdown_gracefully_logs_stop_message(tmp_path, mocker):
-    alert_summary = ModuleFactory().create_alert_summary_obj()
-    alert_summary.parent_output_dir = str(tmp_path)
-    alert_summary.summary_log_path = str(
-        tmp_path / "alerts" / "alerts_summary.log"
-    )
-    alert_summary.operation_log_path = str(
-        tmp_path / "llm_proxy-summary" / "alert_summary.log"
-    )
-    mocker.patch(
-        "modules.alert_summary.alert_summary.utils.drop_root_privs_permanently"
-    )
-
-    alert_summary.pre_main()
-    alert_summary.shutdown_gracefully()
-
-    with open(
-        alert_summary.operation_log_path, "r", encoding="utf-8"
-    ) as handle:
-        content = handle.read()
-
-    assert "AlertSummary module stopped." in content

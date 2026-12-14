@@ -470,7 +470,7 @@ class Daemon:
                 ):
                     return {
                         "stopped": False,
-                        "error": "The PID file does not identify a Slips daemon from this Slips folder.",
+                        "error": "The PID file does not identify a Slips daemon from this Slips directory.",
                     }
                 stopped = stop_instances([instance], slips_script) == 0
                 if stopped and self.read_pidfile() == instance.pid:

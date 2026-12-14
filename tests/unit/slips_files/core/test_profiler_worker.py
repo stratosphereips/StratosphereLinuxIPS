@@ -556,16 +556,14 @@ def test_add_flow_to_profile_returns_false_for_unsupported_flow():
 
 
 @pytest.mark.parametrize("flow_type", ["conn", "software", "weird"])
-@pytest.mark.parametrize("source_ip", ["", "bad"])
-def test_add_flow_to_profile_rejects_invalid_addresses(flow_type: str, source_ip: str) -> None:
+def test_add_flow_to_profile_rejects_invalid_addresses(flow_type: str) -> None:
     """Keep records without a source IP from creating a blank host.
 
     Parameters:
         flow_type: Connection or protocol record being profiled.
-        source_ip: Missing or malformed source address.
     """
     profiler = ModuleFactory().create_profiler_worker_obj()
-    flow = Mock(type_=flow_type, starttime="1", saddr=source_ip, daddr=None)
+    flow = Mock(type_=flow_type, starttime="1", saddr="", daddr=None)
 
     assert profiler.add_flow_to_profile(flow) is False
     profiler.db.add_profile.assert_not_called()

@@ -450,7 +450,7 @@ def test_stop_daemon_uses_verified_instance_shutdown(is_daemon: bool) -> None:
     """Only stop a process if it really is the daemon from the PID file.
 
     Parameters:
-        is_daemon: Whether the PID really belongs to a daemon from this Slips folder.
+        is_daemon: Whether the PID really belongs to a daemon from this Slips directory.
     """
     daemon = ModuleFactory().create_daemon_object()
     daemon.pid = 12345

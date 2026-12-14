@@ -55,6 +55,7 @@ class FlowAlerts(IAsyncModule):
             "new_software",
             "new_tunnel",
             "new_login",
+            "tw_closed",
         )
         for channel in channels:
             channel_obj = self.db.subscribe(channel)
@@ -76,6 +77,7 @@ class FlowAlerts(IAsyncModule):
             "new_tunnel": [self.tunnel],
             "new_ssl": [self.ssl],
             "new_login": [self.login],
+            "tw_closed": [self.dns],
         }
 
     async def main(self):

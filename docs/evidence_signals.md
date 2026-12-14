@@ -29,6 +29,10 @@ EvidenceSignals:
   default_signal: PAMP
   overrides:
     ANOMALOUS_FLOW: DAMP
+    ANOMALOUS_FLOW_NEW_SERVICE: DAMP
+    ANOMALOUS_FLOW_UNKNOWN_CLIENT: DAMP
+    ANOMALOUS_FLOW_UNUSUAL_HOUR: DAMP
+    ANOMALOUS_FLOW_UNUSUAL_LENGTH: DAMP
     MALICIOUS_FLOW: DAMP
     UNSOLICITED_ARP: DAMP
     CONNECTION_TO_MULTIPLE_PORTS: DAMP
@@ -54,7 +58,8 @@ Rules:
 - `overrides` keys are evidence type names from `EvidenceType`.
 - Invalid values fall back to `PAMP`.
 - The default shipped mapping marks the following evidence types as `DAMP`:
-  `ANOMALOUS_FLOW`, `MALICIOUS_FLOW`, `UNSOLICITED_ARP`,
+  `ANOMALOUS_FLOW`, `ANOMALOUS_FLOW_NEW_SERVICE`, `ANOMALOUS_FLOW_UNKNOWN_CLIENT`, `ANOMALOUS_FLOW_UNUSUAL_HOUR`, `ANOMALOUS_FLOW_UNUSUAL_LENGTH`,
+  `MALICIOUS_FLOW`, `UNSOLICITED_ARP`,
   `CONNECTION_TO_MULTIPLE_PORTS`, `CONNECTION_TO_PRIVATE_IP`,
   `CONNECTION_WITHOUT_DNS`, `DNS_WITHOUT_CONNECTION`,
   `HIGH_ENTROPY_DNS_ANSWER`, `LONG_CONNECTION`,
@@ -78,7 +83,11 @@ The table below lists the evidence types currently emitted by Slips modules and 
 
 | Module | Evidence type | Default signal |
 | --- | --- | --- |
-| `anomaly_detection_https` | `ANOMALOUS_FLOW` | `DAMP` |
+| `https_anomaly_detector` | `ANOMALOUS_FLOW` | `DAMP` |
+| `service_anomaly_detector` | `ANOMALOUS_FLOW_NEW_SERVICE` | `DAMP` |
+| `service_anomaly_detector` | `ANOMALOUS_FLOW_UNKNOWN_CLIENT` | `DAMP` |
+| `service_anomaly_detector` | `ANOMALOUS_FLOW_UNUSUAL_HOUR` | `DAMP` |
+| `service_anomaly_detector` | `ANOMALOUS_FLOW_UNUSUAL_LENGTH` | `DAMP` |
 | `arp` | `ARP_SCAN` | `PAMP` |
 | `arp` | `ARP_OUTSIDE_LOCALNET` | `PAMP` |
 | `arp` | `UNSOLICITED_ARP` | `DAMP` |
@@ -98,7 +107,7 @@ The table below lists the evidence types currently emitted by Slips modules and 
 | `flowalerts` | `GRE_TUNNEL` | `PAMP` |
 | `flowalerts` | `HIGH_ENTROPY_DNS_ANSWER` | `DAMP` |
 | `flowalerts` | `HORIZONTAL_PORT_SCAN` | `PAMP` |
-| `flowalerts` | `TLS_PROVIDER_IMPERSONATION` (legacy alias: `INCOMPATIBLE_CN`) | `PAMP` |
+| `flowalerts` | `TLS_PROVIDER_IMPERSONATION` (old name: `INCOMPATIBLE_CN`) | `PAMP` |
 | `flowalerts` | `INVALID_DNS_RESOLUTION` | `PAMP` |
 | `flowalerts` | `LONG_CONNECTION` | `DAMP` |
 | `flowalerts` | `MALICIOUS_JA3` | `PAMP` |
@@ -150,7 +159,9 @@ The table below lists the evidence types currently emitted by Slips modules and 
 | `threat_intelligence.urlhaus` | `MALICIOUS_DOWNLOADED_FILE` | `PAMP` |
 | `threat_intelligence.urlhaus` | `THREAT_INTELLIGENCE_MALICIOUS_URL` | `PAMP` |
 
-`ANOMALOUS_FLOW` is emitted by `anomaly_detection_https` and is marked as
+The `service_anomaly_detector` types are also `DAMP` by default.
+
+`ANOMALOUS_FLOW` is emitted by `https_anomaly_detector` and is marked as
 `DAMP` by default in the central signal configuration. The additional shipped
 DAMP overrides in
 `config/slips.yaml` are `UNSOLICITED_ARP`,
@@ -162,8 +173,9 @@ DAMP overrides in
 `HTTP_TRAFFIC`, `MULTIPLE_USER_AGENT`, `NON_HTTP_PORT_80_CONNECTION`,
 and `SSH_SUCCESSFUL`.
 
-### SMB behavior findings
+### SMB behavior evidence
 
-All `SMB_*` types from [SMB behavior detection](smb_detection.md) default to `PAMP`.
-Their severity and confidence are independent: informational volume findings do
-not claim malicious intent; stronger correlated behaviors have higher severity.
+- All `SMB_*` types from [SMB behavior detection](smb_detection.md) are `PAMP` by default.
+- Severity and confidence are set separately.
+- Info evidence about traffic volume does not mean the traffic is malicious.
+- Behaviors that are seen together get a higher severity.

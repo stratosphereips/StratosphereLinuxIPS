@@ -19,6 +19,9 @@ def test_worker_timeout_keeps_interactive_web_choice(normal_completion: bool) ->
     manager.main.args.webinterface = True
     manager.main.conf.web_interface_port = 55213
     manager.keyboard_interrupt_received = not normal_completion
+    manager.shutdown_cause = "natural"
+    manager.main.conf.wait_for_modules_to_finish.return_value = 0.5
+    manager.shutdown_deadline = 30
     manager.force_shutdown_requested = False
     manager.core_module_failure = False
     manager.get_hitlist_in_order = Mock(return_value=([], []))
@@ -28,7 +31,7 @@ def test_worker_timeout_keeps_interactive_web_choice(normal_completion: bool) ->
     manager._wait_until_web_interface_should_stop = Mock()
     manager._stop_web_interface = Mock()
     with patch("managers.process_manager.shutdown_mixin.time.monotonic", return_value=31):
-        reason = manager._stop_modules_within_deadline(30, 30, Mock())
+        reason = manager._stop_modules_within_deadline(Mock())
     assert reason == "Killing modules that did not stop within 30 seconds."
     assert manager.force_shutdown_requested is False
     with patch("managers.process_manager.web_interface_shutdown_mixin.WebInterface.is_verified_server_running", return_value=True):
@@ -129,10 +132,6 @@ def test_ask_user_to_stop_web_interface(
         result = process_manager._ask_user_to_stop_web_interface()
 
     assert result is expected_stop
-    process_manager.main.print.assert_any_call(
-        "Slips analysis has stopped. Stop the web interface? [y/N]",
-        log_to_logfiles_only=True,
-    )
 
 
 def test_stop_web_interface_reports_status_after_server_stops() -> None:

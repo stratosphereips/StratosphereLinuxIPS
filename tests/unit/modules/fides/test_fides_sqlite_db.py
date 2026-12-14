@@ -99,7 +99,9 @@ def test_get_peer_trust_data(db):
             ServiceHistoryRecord(satisfaction=0.5, weight=0.9, timestamp=20.15)
         ],
         recommendation_history=[
-            RecommendationHistoryRecord(satisfaction=0.8, weight=1.0, timestamp=1234.55)
+            RecommendationHistoryRecord(
+                satisfaction=0.8, weight=1.0, timestamp=1234.55
+            )
         ],
     )
 
@@ -157,7 +159,9 @@ def test_store_peer_trust_data_overwrites_existing_history(db):
             integrity_belief=0.5,
             initial_reputation_provided_by_count=2,
             service_history=[
-                ServiceHistoryRecord(satisfaction=0.5, weight=0.9, timestamp=20.15)
+                ServiceHistoryRecord(
+                    satisfaction=0.5, weight=0.9, timestamp=20.15
+                )
             ],
             recommendation_history=[],
         )
@@ -236,13 +240,7 @@ def test_get_peers_by_minimal_recommendation_trust(db):
 def test_get_peers_by_minimal_service_trust(
     db: FidesSQLiteDB, threshold: float, expected_ids: list[str]
 ) -> None:
-    """Return stored peers whose service trust meets the threshold.
-
-    Parameters:
-        db: In-memory Fides database.
-        threshold: Lowest accepted service trust.
-        expected_ids: Peer IDs expected in the result.
-    """
+    """Only peers with service trust >= the threshold are returned."""
     peers = [
         PeerTrustData(
             info=PeerInfo(id=peer_id, organisations=["org"], ip=ip),
@@ -264,34 +262,37 @@ def test_get_peers_by_minimal_service_trust(
     for peer in peers:
         db.store_peer_trust_data(peer)
 
-    matches = db.get_peers_by_minimal_service_trust(threshold)
+    trusted_peers = db.get_peers_by_minimal_service_trust(threshold)
 
-    assert [peer.id for peer in matches] == expected_ids
-    assert all(peer.organisations == ["org"] for peer in matches)
+    assert [peer.id for peer in trusted_peers] == expected_ids
+    assert all(peer.organisations == ["org"] for peer in trusted_peers)
 
 
-@pytest.mark.parametrize("live_peers", [True, False])
-def test_slips_trust_db_service_trust_lookup(live_peers: bool) -> None:
-    """Read service trust from live peers or durable storage.
-
-    Parameters:
-        live_peers: Whether the live peer list is populated.
-    """
+def test_trusted_peers_come_from_connected_peers_when_any() -> None:
+    """With connected peers, sqlite is not asked for trusted peers."""
     sqlite_db = MagicMock()
     trust_db = SlipsTrustDatabase(MagicMock(), MagicMock(), sqlite_db)
     peer = PeerInfo(id="peer1", organisations=[], ip="10.0.0.1")
-    trust_db.get_connected_peers = MagicMock(return_value=[peer] if live_peers else [])
-    if live_peers:
-        trust_db.get_peer_trust_data = MagicMock(
-            return_value=MagicMock(service_trust=0.8)
-        )
-        assert trust_db.get_peers_with_geq_service_trust(0.8) == [peer]
-        assert trust_db.get_peers_with_geq_service_trust(0.9) == []
-        sqlite_db.get_peers_by_minimal_service_trust.assert_not_called()
-    else:
-        sqlite_db.get_peers_by_minimal_service_trust.return_value = [peer]
-        assert trust_db.get_peers_with_geq_service_trust(0.8) == [peer]
-        sqlite_db.get_peers_by_minimal_service_trust.assert_called_once_with(0.8)
+    trust_db.get_connected_peers = MagicMock(return_value=[peer])
+    trust_db.get_peer_trust_data = MagicMock(
+        return_value=MagicMock(service_trust=0.8)
+    )
+
+    assert trust_db.get_peers_with_geq_service_trust(0.8) == [peer]
+    assert trust_db.get_peers_with_geq_service_trust(0.9) == []
+    sqlite_db.get_peers_by_minimal_service_trust.assert_not_called()
+
+
+def test_trusted_peers_come_from_sqlite_when_no_peer_is_connected() -> None:
+    """Without connected peers, the peers stored in sqlite are used."""
+    sqlite_db = MagicMock()
+    trust_db = SlipsTrustDatabase(MagicMock(), MagicMock(), sqlite_db)
+    peer = PeerInfo(id="peer1", organisations=[], ip="10.0.0.1")
+    trust_db.get_connected_peers = MagicMock(return_value=[])
+    sqlite_db.get_peers_by_minimal_service_trust.return_value = [peer]
+
+    assert trust_db.get_peers_with_geq_service_trust(0.8) == [peer]
+    sqlite_db.get_peers_by_minimal_service_trust.assert_called_once_with(0.8)
 
 
 def test_get_nonexistent_peer_trust_data(db):
@@ -348,7 +349,9 @@ def test_store_connected_peers_list(db):
     db.store_connected_peers_list(peers)
 
     # Verify the PeerInfo table
-    peer_results = db._FidesSQLiteDB__execute_query("SELECT peerID, ip FROM PeerInfo")
+    peer_results = db._FidesSQLiteDB__execute_query(
+        "SELECT peerID, ip FROM PeerInfo"
+    )
     assert len(peer_results) == 2
     assert peer_results[0] == ("peer1", "192.168.1.1")
     assert peer_results[1] == ("peer2", "192.168.1.2")
@@ -358,7 +361,9 @@ def test_store_connected_peers_list(db):
         "SELECT organisationID FROM PeerOrganisation WHERE peerID = ?",
         ["peer1"],
     )
-    assert len(org_results_peer1) == 2  # peer1 should be connected to 2 organisations
+    assert (
+        len(org_results_peer1) == 2
+    )  # peer1 should be connected to 2 organisations
     assert org_results_peer1[0][0] == "org1"
     assert org_results_peer1[1][0] == "org2"
 
@@ -366,7 +371,9 @@ def test_store_connected_peers_list(db):
         "SELECT organisationID FROM PeerOrganisation WHERE peerID = ?",
         ["peer2"],
     )
-    assert len(org_results_peer2) == 1  # peer2 should be connected to 1 organisation
+    assert (
+        len(org_results_peer2) == 1
+    )  # peer2 should be connected to 1 organisation
     assert org_results_peer2[0][0] == "org3"
 
 
@@ -429,7 +436,9 @@ def test_get_peer_organisations(db):
 
 def test_private_save_rejects_invalid_table_name(db):
     with pytest.raises(ValueError, match="Invalid Fides table name"):
-        db._FidesSQLiteDB__save("PeerInfo; DROP TABLE PeerInfo;", {"peerID": "peer"})
+        db._FidesSQLiteDB__save(
+            "PeerInfo; DROP TABLE PeerInfo;", {"peerID": "peer"}
+        )
 
 
 def test_private_save_rejects_invalid_column_name(db):

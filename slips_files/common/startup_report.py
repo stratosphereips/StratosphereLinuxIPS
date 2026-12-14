@@ -13,9 +13,9 @@ from slips_files.common.style import (
 )
 
 # these are sized off the longest real value slips currently prints,
-# e.g. the module name "anomaly_detection_https" (24 chars), so real
+# e.g. the module name "service_anomaly_detector" (24 chars), so real
 # lines never overflow their column and lose alignment
-KIND_COLUMN_WIDTH = 26  # "[anomaly_detection_https]"
+KIND_COLUMN_WIDTH = 26  # "[service_anomaly_detector]"
 PROGRESS_COLUMN_WIDTH = 9  # "[NNN/NNN]"
 
 

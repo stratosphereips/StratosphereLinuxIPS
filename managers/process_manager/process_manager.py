@@ -87,9 +87,11 @@ class ProcessManager(
         # to make sure we only warn the user once about
         # the pending modules
         self.warning_printed_once = False
-        # this one has its own termination event because we want it to
-        # shutdown at the very end of all other slips modules.
+        # the evidence handler and the modules reading its output stop after
+        # everything else, one stage at a time (see LATE_STOP_STAGES)
         self.evidence_handler_termination_event = Event()
+        self.late_stop_events = [self.evidence_handler_termination_event]
+        self.late_stop_events += [Event() for _ in self.LATE_STOP_STAGES[1:]]
         self.stopped_modules: List[str] = []
 
         # modules whose process exited but whose "stopped" message isn't
@@ -147,6 +149,12 @@ class ProcessManager(
         self.web_interface_shutdown = False
         self.keyboard_interrupt_received = False
         self.force_shutdown_requested = False
+        # value at which the shutdown stops waiting for the
+        # modules and kills them. there's no deadline until the shutdown
+        # starts. see _get_seconds_left_to_shutdown()
+        self.shutdown_deadline = float("inf")
+        # event id -> (thread setting that event, errors it raised)
+        self._stop_event_setter_threads = {}
         # total number of detection modules plus core processes (main,
         # evidence handler, profiler, input) slips is starting, used to
         # show live "x/total" progress as each one announces itself.

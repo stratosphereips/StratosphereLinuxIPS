@@ -81,7 +81,7 @@ SMB:
 
 - The SMB module still keeps what it needs to link scans to file transfers, logins, share paths and file operations.
 - Confirming a host scan drops its list of probes. Confirming a share sweep drops its list of shares. Nothing else is deleted.
-- A confirmed SMB scan is still used by the suspicious transfer and spreading checks.
+- A confirmed SMB scan is still used by the suspicious upload and spreading checks.
 - The confidence in the SMB settings is the start value of `SMB_SCAN` and `SMB_SHARE_SWEEP`. It doesn't change for the other SMB detections.
 
 ## Performance

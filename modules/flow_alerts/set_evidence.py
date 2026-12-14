@@ -3,7 +3,7 @@
 import json
 from typing import Any, List
 from uuid import uuid4
-from modules.flow_alerts.utils import different_localnet_findings
+from modules.flow_alerts.utils import build_different_localnet_evidence
 from slips_files.common.slips_utils import utils
 from slips_files.core.flows.zeek import SMTP
 from slips_files.core.structures.evidence import (
@@ -215,30 +215,34 @@ class SetEvidenceHelper:
         ip_outside_localnet: str,
         local_network: str | None = None,
     ) -> None:
-        """Save high source and informational destination subnet findings.
+        """
+        sets one evidence for the source and one for the destination.
 
         Parameters:
-            twid: Detection time window.
-            flow: Connection with distinct source and destination hosts.
-            ip_outside_localnet: Outside direction: srcip, dstip, or both.
-            local_network: Subnet used by the check, or the current subnet.
+            twid: the timewindow of the flow.
+            flow: the connection that caused the detection.
+            ip_outside_localnet: "srcip", "dstip" or "both".
+            local_network: the subnet that was checked. the current one is
+                used if not given.
         """
         if local_network is None:
             local_network = self.db.get_local_network(flow.interface)
-        for evidence in different_localnet_findings(
+        for evidence in build_different_localnet_evidence(
             twid, flow, ip_outside_localnet, local_network
         ):
             self.db.set_evidence(evidence)
 
-    def tls_provider_impersonation(
+    def set_tls_provider_impersonation_evidence(
         self, twid: str, flow: Any, org: str
     ) -> None:
-        """Record the server's suspected false provider claim as high threat.
+        """
+        the server is the attacker here, it's the one that sent a certificate
+        naming a company it doesn't seem to belong to.
 
         Parameters:
-            twid: Detection time window.
-            flow: TLS connection identifying its client and server.
-            org: Provider named in the certificate subject.
+            twid: the timewindow of the flow.
+            flow: the TLS flow with the client and the server.
+            org: the company named in the certificate subject.
         """
         confidence: float = 0.9
         description: str = (
@@ -246,8 +250,7 @@ class SetEvidenceHelper:
             f"({flow.daddr}) presented a certificate claiming to belong to "
             f"{org.capitalize()}, but its server name and IP do not match "
             f"Slips' known {org.capitalize()} domains or networks. "
-            f"Client {flow.saddr} connected to this server. "
-            "Provider lists can be incomplete; this is a suspected false identity."
+            f"Client {flow.saddr} connected to this server."
         )
 
         twid_number: int = int(twid.replace("timewindow", ""))
@@ -292,7 +295,7 @@ class SetEvidenceHelper:
         confidence = round(confidence, 2)  # for readability
         description = (
             f"{flow.saddr} received NXDOMAIN for {nxdomains} distinct DNS names. "
-            "Possible DGA or domain scanning; DNS filtering can also cause this."
+            "Possible DGA or domain scanning."
         )
 
         evidence: Evidence = Evidence(

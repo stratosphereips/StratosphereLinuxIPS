@@ -11,36 +11,32 @@ import os
 
 
 @pytest.mark.parametrize(
-    "destination,is_group",
+    "destination,proto,is_long_connection_unsupported",
     [
-        ("255.255.255.255", True),
-        ("224.0.0.251", True),
-        ("ff02::1", True),
-        ("192.168.1.255", False),
-        ("192.168.1.136", False),
+        ("255.255.255.255", "udp", True),
+        ("224.0.0.251", "udp", True),
+        ("ff02::1", "udp", True),
+        ("192.168.1.136", "icmp", True),
+        ("192.168.1.136", "icmp6", True),
+        # only 255.255.255.255 is treated as broadcast
+        ("192.168.1.255", "udp", False),
+        ("192.168.1.136", "tcp", False),
     ],
 )
-@pytest.mark.parametrize("mixed", [False, True])
-@pytest.mark.parametrize("proto", ["udp", "tcp", "icmp", "icmp6"])
-def test_peer_unsupported_long_connections_do_not_become_evidence(
+@pytest.mark.parametrize("has_another_detection", [False, True])
+def test_long_connections_to_icmp_or_group_ips_do_not_become_evidence(
     destination: str,
-    is_group: bool,
-    mixed: bool,
     proto: str,
+    is_long_connection_unsupported: bool,
+    has_another_detection: bool,
 ) -> None:
-    """Reject peer duration false positives while retaining unrelated findings.
-
-    Parameters:
-        destination: Explicit destination supplied by the reporting peer.
-        is_group: Whether the endpoint is a known non-unicast address.
-        mixed: Whether the report also contains another detector's finding.
-        proto: Reported transport.
     """
-    factory = ModuleFactory()
-    director = factory.create_go_director_obj()
+    A report with nothing but such a long connection is dropped. If the
+    peer sent another detection with it, only that one becomes evidence.
+    """
+    director = ModuleFactory().create_go_director_obj()
     director.set_evidence_p2p_report = Mock()
-    is_group = is_group or proto.lower() in {"icmp", "icmp6", "icmpv6"}
-    duration = {
+    long_connection = {
         "evidence_type": "LONG_CONNECTION",
         "module": Modules.CONN_ANALYZER.value,
         "rule_version": "old-detector",
@@ -51,46 +47,53 @@ def test_peer_unsupported_long_connections_do_not_become_evidence(
         "dst_port": 65006,
         "proto": proto,
     }
-    provenance = [duration]
-    if mixed:
+    provenance = [long_connection]
+    if has_another_detection:
         provenance.append(
             dict(
-                duration, evidence_type="UNKNOWN_PORT", dst_ip="192.168.1.136", proto="tcp"
+                long_connection,
+                evidence_type="UNKNOWN_PORT",
+                dst_ip="192.168.1.136",
+                proto="tcp",
             )
         )
-    result = director.process_evaluation_score_confidence(
+
+    is_report_stored = director.process_evaluation_score_confidence(
         "peer-248",
         1649445643,
         "ip",
         "192.168.1.135",
         {"score": 0.2, "confidence": 0.02, "provenance": provenance},
     )
-    assert result is (not is_group or mixed)
-    if is_group and not mixed:
+
+    is_report_dropped = (
+        is_long_connection_unsupported and not has_another_detection
+    )
+    assert is_report_stored is not is_report_dropped
+    if is_report_dropped:
         director.trustdb.insert_new_go_report.assert_not_called()
         director.db.add_profile.assert_not_called()
         director.set_evidence_p2p_report.assert_not_called()
-    else:
-        director.trustdb.insert_new_go_report.assert_called_once()
-        received = [
-            call.args[6][0]["evidence_type"]
-            for call in director.set_evidence_p2p_report.call_args_list
-        ]
-        assert received == ([] if is_group else ["LONG_CONNECTION"]) + (
-            ["UNKNOWN_PORT"] if mixed else []
-        )
+        return
+
+    director.trustdb.insert_new_go_report.assert_called_once()
+    evidence_types = [
+        call.args[6][0]["evidence_type"]
+        for call in director.set_evidence_p2p_report.call_args_list
+    ]
+    expected_evidence_types = []
+    if not is_long_connection_unsupported:
+        expected_evidence_types.append("LONG_CONNECTION")
+    if has_another_detection:
+        expected_evidence_types.append("UNKNOWN_PORT")
+    assert evidence_types == expected_evidence_types
 
 
 @pytest.mark.parametrize("debug, log_only", [(0, True), (2, False)])
 def test_peer_messages_stay_in_logs_unless_they_are_errors(
     debug: int, log_only: bool
 ) -> None:
-    """Route routine peer reports away from the main terminal.
-
-    Parameters:
-        debug: Printer severity of the peer message.
-        log_only: Whether the message should stay in log files.
-    """
+    """Normal msgs about peers are too many to print them in the cli."""
     director = ModuleFactory().create_go_director_obj()
     director.printer.print = Mock()
 
@@ -105,7 +108,7 @@ def test_peer_messages_stay_in_logs_unless_they_are_errors(
 
 
 def test_peer_update_does_not_replace_remote_ip_with_loopback() -> None:
-    """Keep a known peer endpoint when Pigeon reports its own loopback."""
+    """The pigeon sometimes sends 127.0.0.1 as the ip of a peer."""
     director = ModuleFactory().create_go_director_obj()
     director.db.get_peer_trust_data.return_value = json.dumps(
         {"ip": "192.168.1.249"}
@@ -121,14 +124,13 @@ def test_peer_update_does_not_replace_remote_ip_with_loopback() -> None:
     assert stored["ip"] == "192.168.1.249"
 
 
-@pytest.mark.parametrize("observed", [False, True])
-def test_reliability_update_distinguishes_zero_from_unobserved(
-    observed: bool,
+@pytest.mark.parametrize("is_reliability_measured", [False, True])
+def test_reliability_of_zero_is_only_stored_when_it_was_measured(
+    is_reliability_measured: bool,
 ) -> None:
-    """Preserve prior reliability until Pigeon has measured an interaction.
-
-    Parameters:
-        observed: Whether zero is a measured failure or an initial default.
+    """
+    The pigeon sends 0 for a peer it didn't measure yet, we keep the
+    reliability we already have in that case.
     """
     director = ModuleFactory().create_go_director_obj()
     director.db.get_peer_trust_data.return_value = json.dumps(
@@ -136,14 +138,19 @@ def test_reliability_update_distinguishes_zero_from_unobserved(
     )
     director.db.get_connected_peers.return_value = []
 
-    director.process_go_update({
-        "peerid": "peer-1", "ip": "192.168.1.170", "connected": False,
-        "reliability": 0, "reliability_observed": observed,
-    })
+    director.process_go_update(
+        {
+            "peerid": "peer-1",
+            "ip": "192.168.1.170",
+            "connected": False,
+            "reliability": 0,
+            "reliability_observed": is_reliability_measured,
+        }
+    )
 
     stored = json.loads(director.db.store_peer_trust_data.call_args.args[1])
-    assert stored["reliability"] == (0 if observed else 0.9)
-    if observed:
+    assert stored["reliability"] == (0 if is_reliability_measured else 0.9)
+    if is_reliability_measured:
         director.trustdb.insert_go_reliability.assert_called_once()
     else:
         director.trustdb.insert_go_reliability.assert_not_called()
@@ -370,11 +377,7 @@ def test_process_message_report_does_not_forward_plain_reports():
 def test_process_message_report_rejects_peer_self_report(
     message_type: str,
 ) -> None:
-    """Reject a report about the sending peer before storage or blocking.
-
-    Parameters:
-        message_type: Regular reputation report or blame message.
-    """
+    """A peer can't report or blame its own ip, the msg is dropped."""
     go_director = ModuleFactory().create_go_director_obj()
     go_director.trustdb.get_ip_of_peer.return_value = (
         1649445643,
@@ -399,7 +402,7 @@ def test_process_message_report_rejects_peer_self_report(
 
 
 def test_respond_to_request_does_not_report_own_ip() -> None:
-    """Do not answer a peer query with this Slips node's own reputation."""
+    """We never tell a peer what slips thinks of our own ip."""
     go_director = ModuleFactory().create_go_director_obj()
     with patch(
         "modules.p2p_trust.utils.go_director.utils.get_own_ips",
@@ -442,14 +445,16 @@ def test_process_message_report_override_p2p_uses_report_func_not_blame_evaluato
 
 
 def test_received_message_marks_peer_recently_active() -> None:
-    """Save recent activity without discarding known peer metadata."""
+    """The ip and reliability we know of the peer are not lost."""
     go_director = ModuleFactory().create_go_director_obj()
     go_director.db.get_peer_trust_data.return_value = json.dumps(
         {"ip": "192.0.2.10", "reliability": 0.8}
     )
 
-    with patch("modules.p2p_trust.utils.go_director.time.time", return_value=1234):
-        go_director._record_peer_activity("peer-a")
+    with patch(
+        "modules.p2p_trust.utils.go_director.time.time", return_value=1234
+    ):
+        go_director._mark_peer_as_active("peer-a")
 
     stored = json.loads(go_director.db.store_peer_trust_data.call_args.args[1])
     assert stored == {
@@ -686,10 +691,15 @@ def test_process_message_request_valid_request():
     ],
 )
 def test_process_message_request_invalid_request(data, expected_print_args):
-    """Test handling of invalid requests (regardless of override_p2p)."""
+    """An invalid request is never answered."""
     go_director = ModuleFactory().create_go_director_obj()
 
-    go_director.process_message_request("test_reporter", 1649445643, data)
+    with patch.object(
+        go_director, "respond_to_message_request"
+    ) as mock_respond:
+        go_director.process_message_request("test_reporter", 1649445643, data)
+
+    mock_respond.assert_not_called()
     go_director.print.assert_called_once_with(*expected_print_args)
 
 
@@ -710,69 +720,43 @@ def test_process_message_request_override_p2p():
 
 
 @pytest.mark.parametrize(
-    "reporter, report_time, key_type, " "key, evaluation, expected_error",
+    "evaluation, expected_error",
     [
-        (  # testcase1:Score value is out of bounds
-            "test_reporter",
-            1649445643,
-            "ip",
-            "192.168.1.1",
+        (
             {"score": 1.5, "confidence": 0.8},
             "Score value is out of bounds",
         ),
-        (  # testcase2:Confidence value is out of bounds
-            "test_reporter",
-            1649445643,
-            "ip",
-            "192.168.1.1",
+        (
             {"score": 0.5, "confidence": 1.2},
             "Confidence value is out of bounds",
         ),
-        (  # testcase3:Score or confidence are missing
-            "test_reporter",
-            1649445643,
-            "ip",
-            "192.168.1.1",
-            {"score": 0.5},
-            "Score or confidence are missing",
-        ),
-        (  # testcase4:Score or confidence have wrong data type
-            "test_reporter",
-            1649445643,
-            "ip",
-            "192.168.1.1",
+        ({"score": 0.5}, "Score or confidence are missing"),
+        (
             {"score": "invalid", "confidence": 0.8},
             "Score or confidence have wrong data type",
         ),
         (
-            "test_reporter",
-            1649445643,
-            "ip",
-            "192.168.1.1",
             {"score": -0.2, "confidence": 0.8},
             "Score value is out of bounds",
         ),
         (
-            "test_reporter",
-            1649445643,
-            "ip",
-            "192.168.1.1",
             {"score": float("nan"), "confidence": 0.8},
             "Score value is out of bounds",
         ),
         (
-            "test_reporter",
-            1649445643,
-            "ip",
-            "192.168.1.1",
             {"score": 0.8, "confidence": float("inf")},
             "Confidence value is out of bounds",
+        ),
+        (
+            {"score": 10**400, "confidence": 0.8},
+            "Score or confidence have wrong data type",
         ),
     ],
 )
 def test_process_evaluation_score_confidence_invalid(
-    reporter, report_time, key_type, key, evaluation, expected_error
+    evaluation, expected_error
 ):
+    """A report with a bad score or confidence is not stored anywhere."""
     go_director = ModuleFactory().create_go_director_obj()
 
     with patch.object(go_director, "print") as mock_print, patch.object(
@@ -785,7 +769,7 @@ def test_process_evaluation_score_confidence_invalid(
         go_director, "set_evidence_p2p_report"
     ) as mock_set_evidence:
         go_director.process_evaluation_score_confidence(
-            reporter, report_time, key_type, key, evaluation
+            "test_reporter", 1649445643, "ip", "192.168.1.1", evaluation
         )
 
         mock_print.assert_called_with(expected_error, 0, 2)
@@ -889,12 +873,8 @@ def test_process_go_update_publishes_live_peer_state(
     expected_peers: list[str],
 ) -> None:
     """
-    Ensure Pigeon activation changes update the Redis state used by the web.
-
-    Parameters:
-        connected: Connectivity reported by Pigeon.
-        existing_peers: Connected peers already present in Redis.
-        expected_peers: Connected peers expected after processing.
+    A peer that connects or leaves is added to or removed from the
+    connected peers in redis, the web interface shows them.
     """
     go_director = ModuleFactory().create_go_director_obj()
     go_director.db.get_connected_peers.return_value = existing_peers
@@ -980,7 +960,7 @@ def test_respond_to_message_request_without_info():
 
 
 def test_connection_update_is_validated_and_recorded() -> None:
-    """Accept one authenticated exact-tuple lifecycle update from Pigeon."""
+    """A new connection to a peer is stored with the address of the peer."""
     go_director = ModuleFactory().create_go_director_obj()
     connection = {
         "peer_id": "peer-a",
@@ -1019,7 +999,7 @@ def test_connection_update_is_validated_and_recorded() -> None:
 
 
 def test_connection_update_removes_connection_on_disconnect() -> None:
-    """Drop a connection from the live registry once Go reports it closed."""
+    """A connection that the pigeon reports as closed is removed."""
     go_director = ModuleFactory().create_go_director_obj()
     connection = {
         "peer_id": "peer-a",
@@ -1061,7 +1041,7 @@ def test_connection_update_removes_connection_on_disconnect() -> None:
 def test_connection_update_rejects_incomplete_data(
     connection: dict,
 ) -> None:
-    """Reject lifecycle records missing required tuple fields."""
+    """An update with missing fields raises instead of being stored."""
     go_director = ModuleFactory().create_go_director_obj()
 
     with pytest.raises(ValueError):

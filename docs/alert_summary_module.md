@@ -3,9 +3,9 @@
 The `AlertSummary` module creates one analyst-facing summary paragraph for every Slips alert.
 
 It listens for generated alerts, gathers the evidence that caused each alert, queries the shared `LLM` module, and writes one summary line per alert to `output/alerts/alerts_summary.log`.
-New summaries are also indexed by alert ID in
-`output/alerts/alert_summaries.sqlite`, so the web can load an older alert
-without scanning the whole log.
+
+Each summary is also saved in `output/alerts/alert_summaries.sqlite`, so the
+web interface can find the summary of an old alert quickly.
 
 ## What it does
 
@@ -49,8 +49,6 @@ Example section in `config/slips.yaml`:
 alert_summary:
   enabled: false
   explain_alerts: true
-  explain_evidence: true
-  explain_evidence_groups: true
   log_verbosity: 2
   allowed_backends: []
   explanation_backend: local_qwen
@@ -62,36 +60,27 @@ alert_summary:
 Configuration reference:
 
 - `enabled`: enables or disables the module.
-- `explain_alerts`: generate summaries automatically for new alerts. Set to
-  `false` to leave automatic alert summaries off while keeping web explanations.
-- `explain_evidence` and `explain_evidence_groups`: allow analyst-triggered
-  explanations in the Evidence tab. These never generate on page load. Group
-  explanations compare up to 20 newest and 20 oldest matching records, group
-  repeated behavior, and state the sample size.
-  The shared `llm_proxy` module must also be enabled with a ready backend.
-  Repeated Different Localnet service sweeps use a direct explanation from
-  observed facts so the page never shows copied incident-template text.
-  HTTPS Anomalous Flow groups use the detector's recorded baseline reasons,
-  such as unusual transfer size or a newly seen server. Other model-generated
-  explanations reject replies that name a detector absent from the selection.
-  Unknown Port groups report the number of selected findings, destination IPs,
-  and distinct ports from the evidence records. Groups of up to 100 records
-  are counted in full; larger groups use a bounded newest-and-oldest sample.
-  An individual Unknown Port finding uses its own source, destination, and
-  port. Individual evidence prompts use singular language and omit group
-  patterns and sampled-record counts.
-  Returning to an explained evidence or group restores its saved text without
-  starting another model request. A new explanation is generated only on click.
+- `explain_alerts`: summarize every new alert automatically.
+- When `enabled` is `true`, you can ask for an explanation of one evidence or
+  a group of evidence in the web interface.
+- Explanations also need the `llm_proxy` module enabled with a ready backend.
+- A group of up to 100 evidence is read in full. From a larger group, only the
+  20 newest and 20 oldest are read.
+- Some selections are explained without asking the LLM:
+  - Different Localnet service sweeps
+  - HTTPS Anomalous Flow groups
+  - Unknown Port groups, and one Unknown Port evidence
+- An LLM answer that names an evidence type you didn't select is not shown.
 - `log_verbosity`: controls how much operational detail is written to
   `<output-dir>/llm-summary/alert_summary.log`. Use `0` for an empty file,
   `1` for startup, shutdown, and failures, `2` for per-alert queueing and
   request flow, and `3` for prompt-budget and reduction-layer details.
 - `allowed_backends`: preferred runtime-ready LLM backend aliases for this
   module. If empty, the module falls back to the shared LLM default backend.
-- `explanation_backend`: optional backend alias for on-click evidence and group
-  explanations. If unavailable or empty, the first ready `allowed_backends`
-  alias is used. A general-purpose model can explain patterns better than a
-  small model trained for alert summaries.
+- `explanation_backend`: the LLM used to explain evidence in the web interface.
+  - If it's empty or not ready, `allowed_backends` is used.
+  - A general-purpose model explains better than a small model trained for
+    alert summaries.
 - `llm_temperature`: low-temperature setting used to keep summaries stable and
   analyst-oriented.
 - `llm_max_tokens`: output budget for the final analyst paragraph.

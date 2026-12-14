@@ -261,7 +261,7 @@ class ModuleLoadingMixin:
         )
         worker_count = (
             2 * LITE_LIVE_WORKERS_PER_STAGE
-            if self.main.conf.lite_live is True
+            if self.main.conf.is_lite_live_capture is True
             else NUM_INITIAL_PROFILER_WORKERS
             + DEFAULT_EVIDENCE_HANDLER_WORKERS
         )
@@ -290,7 +290,7 @@ class ModuleLoadingMixin:
                 self.main.logger,
                 self.main.args.output,
                 self.main.redis_port,
-                self.termination_event,
+                self.get_termination_event_of(short_name),
                 self.main.args,
                 self.main.conf,
                 self.main.pid,

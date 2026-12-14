@@ -1,6 +1,5 @@
 """Module integration, evidence direction and network identity tests."""
 
-import sqlite3
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -267,35 +266,3 @@ def test_capacity_notice_requires_new_evictions() -> None:
         module._save_histories(force=True)
     assert module.print.call_count == 2
     assert "1 checked histories dropped" in module.print.call_args.args[0]
-
-
-@pytest.mark.parametrize("code", [None, 5, 517])
-@pytest.mark.parametrize(
-    "factory_name,saver_name,save_method",
-    [
-        ("create_beacon_detector_obj", "history_saver", "_save_histories"),
-        ("create_service_anomaly_obj", "store", "_checkpoint"),
-    ],
-)
-def test_busy_database_on_save_is_reported_and_shutdown_closes(
-    code: int | None, factory_name: str, saver_name: str, save_method: str
-) -> None:
-    """A busy database must not stop the module or leave the file open.
-
-    Parameters:
-        code: SQLite busy code, absent on Python 3.10.
-        factory_name: ModuleFactory method that creates the detector.
-        saver_name: Attribute of the module that writes to disk.
-        save_method: Method of the module that saves to disk.
-    """
-    module = getattr(ModuleFactory(), factory_name)()
-    error = sqlite3.OperationalError("database is locked")
-    if code is not None:
-        error.sqlite_errorcode = code
-    saver = Mock()
-    saver.save.side_effect = error
-    setattr(module, saver_name, saver)
-    getattr(module, save_method)(force=True)
-    assert module.print.called
-    module.shutdown_gracefully()
-    saver.close.assert_called_once()

@@ -44,9 +44,12 @@ class IWhitelistAnalyzer(ABC):
         Returns:
             The evidence types whose rules apply to this evidence.
         """
-        same_detection = ("TLS_PROVIDER_IMPERSONATION", "INCOMPATIBLE_CN")
-        if evidence_type in same_detection:
-            return same_detection
+        tls_impersonation_names = (
+            "TLS_PROVIDER_IMPERSONATION",
+            "INCOMPATIBLE_CN",
+        )
+        if evidence_type in tls_impersonation_names:
+            return tls_impersonation_names
         return (evidence_type,)
 
     def pickup_newly_added_whitelist_rules(
