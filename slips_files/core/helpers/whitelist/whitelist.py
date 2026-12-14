@@ -27,6 +27,7 @@ from slips_files.core.helpers.whitelist.whitelist_parser import WhitelistParser
 from slips_files.core.output import Output
 from slips_files.core.structures.evidence import (
     Evidence,
+    EvidenceType,
     Direction,
     Attacker,
     Victim,
@@ -339,48 +340,80 @@ class Whitelist:
         if not entity:
             return False
 
-        what_to_ignore = "alerts"
-        is_src = entity.direction in (Direction.SRC, Direction.SRC.name)
-        is_ip_entity = entity.ioc_type in (IoCType.IP, IoCType.IP.name)
-        port = evidence.src_port if is_src else evidence.dst_port
+        return self.is_whitelisted_evidence_endpoint(
+            entity,
+            evidence.evidence_type,
+            src_port=evidence.src_port,
+            dst_port=evidence.dst_port,
+            uses_icmp=is_icmp_protocol(getattr(evidence, "proto", None)),
+        )
 
-        for ip in self.extract_ips_from_entity(entity):
-            # the ports of the evidence belong to the entity's own IP,
+    def is_whitelisted_evidence_endpoint(
+        self,
+        endpoint: Attacker | Victim,
+        evidence_type: EvidenceType,
+        *,
+        src_port: int | str | None = None,
+        dst_port: int | str | None = None,
+        uses_icmp: bool = False,
+        use_refreshed_rules: bool = False,
+    ) -> bool:
+        """Check evidence rules before a detector includes an endpoint.
+
+        Parameters:
+            endpoint: Source or destination, with any observed names.
+            evidence_type: Detection type the endpoint would contribute to.
+            src_port: Observed source port, if known.
+            dst_port: Observed destination port, if known.
+            uses_icmp: Whether the transport uses ICMP type and code.
+            use_refreshed_rules: Use periodically refreshed rule filters for
+                frequent checks before aggregation.
+
+        Returns:
+            Whether an evidence or alert whitelist rule matches the endpoint.
+        """
+        what_to_ignore = "alerts"
+        is_src = endpoint.direction in (Direction.SRC, Direction.SRC.name)
+        is_ip_entity = endpoint.ioc_type in (IoCType.IP, IoCType.IP.name)
+        port = src_port if is_src else dst_port
+
+        for ip in self.extract_ips_from_entity(endpoint):
+            # The ports belong to the endpoint's own IP,
             # not to the IPs its domain resolves to
-            is_entity_ip = is_ip_entity and ip == entity.value
+            is_endpoint_ip = is_ip_entity and ip == endpoint.value
             # needed by rules like 1.2.3.4->*:902. icmp has no ports
             destination = (
-                {"dst_port": evidence.dst_port}
-                if is_src
-                and is_entity_ip
-                and not is_icmp_protocol(getattr(evidence, "proto", None))
+                {"dst_port": dst_port}
+                if is_src and is_endpoint_ip and not uses_icmp
                 else {}
             )
             if self.ip_analyzer.is_whitelisted(
                 ip,
-                entity.direction,
+                endpoint.direction,
                 what_to_ignore,
-                port if is_entity_ip else None,
-                evidence.evidence_type.name,
+                port if is_endpoint_ip else None,
+                evidence_type.name,
+                use_refreshed_rules=use_refreshed_rules,
                 **destination,
             ):
                 return True
 
-        for domain in self.extract_domains_from_entity(entity):
+        for domain in self.extract_domains_from_entity(endpoint):
             if self.domain_analyzer.is_whitelisted(
                 domain,
-                entity.direction,
+                endpoint.direction,
                 what_to_ignore,
-                evidence.evidence_type.name,
+                evidence_type.name,
+                use_refreshed_rules=use_refreshed_rules,
             ):
                 return True
 
         if self.mac_analyzer.profile_has_whitelisted_mac(
-            entity.value, entity.direction, what_to_ignore
+            endpoint.value, endpoint.direction, what_to_ignore
         ):
             return True
 
-        if self.org_analyzer.is_whitelisted_entity(entity):
+        if self.org_analyzer.is_whitelisted_entity(endpoint):
             return True
 
         return False
