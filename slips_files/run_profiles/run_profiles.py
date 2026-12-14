@@ -11,6 +11,7 @@ LITE = LiteProfile.name
 ML_LITE = MLLiteProfile.name
 # to add a profile, create its file in this directory and add it here
 RUN_PROFILES = {LITE: LiteProfile(), ML_LITE: MLLiteProfile()}
+
 LITE_PROFILES = (LITE, ML_LITE)
 # slips can't run without these, so a profile never disables them
 ALWAYS_ENABLED_MODULES = {
