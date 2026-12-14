@@ -53,7 +53,8 @@ class ShutdownMixin:
         (Modules.ALERT_SUMMARY,),
         (Modules.LLM_PROXY,),
     )
-
+    # how long to wait for slips to cleanup if the user interrupted an
+    # already running shutdown.
     INTERRUPT_SHUTDOWN_GRACE_SECONDS = 30
 
     def _close_queues_owned_by_main(self) -> None:
@@ -80,11 +81,10 @@ class ShutdownMixin:
         for process in self.children:
             process.join(1)
 
-    def _set_stop_event_within_deadline(
-        self, event: object, deadline: float
-    ) -> bool:
+    def _set_stop_event_within_deadline(self, event: object) -> bool:
         """
-        Set a stop event to tell workers to stop, giving up at the deadline.
+        Set a stop event to tell workers to stop, giving up at the
+        shutdown deadline.
 
         event.set() can block forever when a worker died while holding the
         event's lock, so it runs in a helper thread that main only waits
@@ -93,15 +93,11 @@ class ShutdownMixin:
 
         Parameters:
             event: Stop event of the modules or of the evidence handler.
-            deadline: Monotonic time at which the shutdown wait ends.
 
         Returns:
             True when the event was set before the deadline.
         """
-        # event id -> (thread setting that event, errors it raised)
-        setter_threads = getattr(self, "_stop_event_setter_threads", None)
-        if setter_threads is None:
-            setter_threads = self._stop_event_setter_threads = {}
+        setter_threads = self._stop_event_setter_threads
         event_id = id(event)
         if event_id not in setter_threads:
             errors = []
@@ -121,15 +117,9 @@ class ShutdownMixin:
             setter_threads[event_id] = (thread, errors)
             utils.start_thread(thread, self.main.db)
         thread, errors = setter_threads[event_id]
-        while thread.is_alive():
-            seconds_left = (
-                self._get_deadline_after_stop_signal(deadline)
-                - time.monotonic()
-            )
-            if seconds_left <= 0:
-                break
-            # wake up often so a new CTRL-C can shorten the wait
-            thread.join(min(0.25, seconds_left))
+        while thread.is_alive() and self._get_seconds_left_to_shutdown() > 0:
+            thread.join(self._next_wait_slice())
+
         if thread.is_alive() or errors:
             self.main.print(
                 "Could not deliver the stop signal before the shutdown deadline; "
@@ -344,16 +334,14 @@ class ShutdownMixin:
         return self.termination_event
 
     def wait_for_processes_to_finish(
-        self,
-        processes_to_wait_for: List[Process],
-        deadline: Optional[float] = None,
+        self, processes_to_wait_for: List[Process]
     ) -> List[Process]:
         """
-        Wait briefly for processes to exit.
+        Wait briefly for processes to exit, never past the shutdown
+        deadline.
 
         Parameters:
             processes_to_wait_for: Processes to wait for.
-            deadline: Monotonic deadline for an interrupt-driven shutdown.
 
         Returns:
             Processes that remained alive after waiting.
@@ -362,12 +350,7 @@ class ShutdownMixin:
         # go through all processes to kill and see which
         # of them still need time
         for process in processes_to_wait_for:
-            seconds_to_wait = (
-                3
-                if deadline is None
-                else max(0, min(0.25, deadline - time.monotonic()))
-            )
-            process.join(seconds_to_wait)
+            process.join(self._next_wait_slice())
 
             if process.is_alive():
                 # reached timeout
@@ -620,7 +603,6 @@ class ShutdownMixin:
         self,
         to_kill_first: List[Process],
         to_kill_last: List[Process],
-        deadline: Optional[float] = None,
     ) -> Tuple[Optional[List[Process]], Optional[List[Process]]]:
         """
         Shut down children in interactive mode.
@@ -628,42 +610,28 @@ class ShutdownMixin:
         Parameters:
             to_kill_first: Processes to stop before the final group.
             to_kill_last: Processes that should stop after the first group.
-            deadline: Monotonic deadline for an interrupt-driven shutdown.
 
         Returns:
             Remaining first-group and last-group processes, or None values
             when all processes have stopped.
         """
-        # wait for the processes to be killed first as long as they want
-        # maximum time to wait is timeout_seconds
-        alive_processes = self.wait_for_processes_to_finish(
-            to_kill_first, deadline
-        )
+        alive_processes = self.wait_for_processes_to_finish(to_kill_first)
         if alive_processes:
             # the 2 lists combined are all the children that are still alive
             self.warn_about_pending_modules(alive_processes + to_kill_last)
             return alive_processes, to_kill_last
 
-        stop_event_deadline = (
-            deadline
-            if deadline is not None
-            else time.monotonic() + self.INTERRUPT_SHUTDOWN_GRACE_SECONDS
-        )
         # each stage only gets its stop signal once the one before it exited
         waiting_processes = to_kill_last
         for stop_event, stage_pids in self._get_late_stop_stages():
-            if not self._set_stop_event_within_deadline(
-                stop_event, stop_event_deadline
-            ):
+            if not self._set_stop_event_within_deadline(stop_event):
                 return [], waiting_processes
 
             stage = [p for p in waiting_processes if p.pid in stage_pids]
             waiting_processes = [
                 p for p in waiting_processes if p.pid not in stage_pids
             ]
-            alive_processes = self.wait_for_processes_to_finish(
-                stage, deadline
-            )
+            alive_processes = self.wait_for_processes_to_finish(stage)
             if alive_processes:
                 still_running = alive_processes + waiting_processes
                 self.warn_about_pending_modules(still_running)
@@ -917,8 +885,11 @@ class ShutdownMixin:
         """
         Returns how long to wait for the modules to stop.
         The wait_for_modules_to_finish value from slips.yaml is only used
-        when the input finished normally. When the user stops Slips or the
-        input crashed, we wait at most INTERRUPT_SHUTDOWN_GRACE_SECONDS.
+        when the input finished normally.
+
+        When the user stops Slips or the input crashed, we wait at most
+        INTERRUPT_SHUTDOWN_GRACE_SECONDS. so we shorten the shutdown time
+        for slips to stop faster.
 
         Returns:
             Seconds to wait for the modules to stop.
@@ -932,37 +903,32 @@ class ShutdownMixin:
             )
         return configured_wait_seconds
 
-    def _get_deadline_after_stop_signal(
-        self, original_deadline: float
-    ) -> float:
+    def _get_seconds_left_to_shutdown(self) -> float:
         """
-        Shortens a long shutdown wait if the user stops Slips in the middle
-        of it. The short deadline is set once, the first time we see the
-        signal, so checking it again and again does not push it back.
-
-        Parameters:
-            original_deadline: time.monotonic() value where the wait would
-                normally end.
-
-        Returns:
-            The deadline to use: the original one, or the shorter one set
-            by the stop signal.
+        Returns how many seconds are left before we stop waiting for the
+        modules and kill them.
+        If the user stops Slips (CTRL-C, SIGTERM, ..) in the middle of a
+        long shutdown, the wait is cut to INTERRUPT_SHUTDOWN_GRACE_SECONDS.
         """
-        if not self.shutdown_signal_received:
-            return original_deadline
-        stop_signal_deadline = getattr(self, "_stop_signal_deadline", None)
-        if stop_signal_deadline is None:
-            stop_signal_deadline = (
-                time.monotonic() + self.INTERRUPT_SHUTDOWN_GRACE_SECONDS
+        now = time.monotonic()
+        if self.shutdown_signal_received:
+            # min() never pushes the deadline back, so calling this again
+            # and again keeps the deadline set by the first call
+            self.shutdown_deadline = min(
+                self.shutdown_deadline,
+                now + self.INTERRUPT_SHUTDOWN_GRACE_SECONDS,
             )
-            self._stop_signal_deadline = stop_signal_deadline
-        return min(original_deadline, stop_signal_deadline)
+        return self.shutdown_deadline - now
+
+    def _next_wait_slice(self) -> float:
+        """
+        Returns how long a single join() should wait.
+        We wait in short slices so a new CTRL-C can shorten the wait.
+        """
+        return max(0, min(0.25, self._get_seconds_left_to_shutdown()))
 
     def _wait_for_modules_to_stop(
-        self,
-        to_kill_first: List[Process],
-        to_kill_last: List[Process],
-        deadline: float,
+        self, to_kill_first: List[Process], to_kill_last: List[Process]
     ) -> None:
         """
         Keep waiting for the modules to stop until the deadline passes.
@@ -970,29 +936,20 @@ class ShutdownMixin:
         Parameters:
             to_kill_first: Processes to stop before the final group.
             to_kill_last: Processes that should stop after the first group.
-            deadline: Monotonic time at which the shutdown wait ends.
         """
-        while time.monotonic() < self._get_deadline_after_stop_signal(
-            deadline
-        ):
+        while self._get_seconds_left_to_shutdown() > 0:
             self._track_children_and_descendants()
             to_kill_first, to_kill_last = self.shutdown_interactive(
-                to_kill_first,
-                to_kill_last,
-                self._get_deadline_after_stop_signal(deadline),
+                to_kill_first, to_kill_last
             )
             if not to_kill_first and not to_kill_last:
                 break
 
-    def _stop_modules_within_deadline(
-        self, deadline: float, timeout: float, print: Callable
-    ) -> str:
+    def _stop_modules_within_deadline(self, print: Callable) -> str:
         """
         Tell the modules to stop and wait for them until the deadline.
 
         Parameters:
-            deadline: Monotonic time at which the shutdown wait ends.
-            timeout: Seconds the modules were given to stop.
             print: Print function for the current Slips mode.
 
         Returns:
@@ -1002,7 +959,7 @@ class ShutdownMixin:
         shutdown_reason = ""
         to_kill_first, to_kill_last = self.get_hitlist_in_order()
         stop_event_was_set = self._set_stop_event_within_deadline(
-            self.termination_event, deadline
+            self.termination_event
         )
         try:
             if self.core_module_failure or not stop_event_was_set:
@@ -1015,9 +972,7 @@ class ShutdownMixin:
                 )
                 self.force_shutdown_requested = True
             else:
-                self._wait_for_modules_to_stop(
-                    to_kill_first, to_kill_last, deadline
-                )
+                self._wait_for_modules_to_stop(to_kill_first, to_kill_last)
         except KeyboardInterrupt:
             # either the user wants to kill the remaining modules
             # (pressed ctrl +c again)
@@ -1029,16 +984,14 @@ class ShutdownMixin:
             )
             self.shutdown_signal_received = True
             self.force_shutdown_requested = True
-        deadline = self._get_deadline_after_stop_signal(deadline)
-        if self.shutdown_signal_received:
-            timeout = min(timeout, self.INTERRUPT_SHUTDOWN_GRACE_SECONDS)
-        if time.monotonic() >= deadline:
+
+        if self._get_seconds_left_to_shutdown() <= 0:
             # getting here means we're killing them bc of the timeout
             # not getting here means we're killing them bc of double
             # ctr+c OR they terminated successfully
             shutdown_reason = (
                 f"Killing modules that did not stop within "
-                f"{timeout:g} seconds."
+                f"{self._get_module_shutdown_timeout():g} seconds."
             )
             print(shutdown_reason)
         return shutdown_reason
@@ -1131,14 +1084,13 @@ class ShutdownMixin:
             self.children: List[BaseProcess] = (
                 multiprocessing.active_children()
             )
-            method_start_time = time.monotonic()
             timeout = self._get_module_shutdown_timeout()
+            self.shutdown_deadline = time.monotonic() + timeout
             if self._is_shutdown_cut_short():
                 print(
                     f"Waiting up to {timeout:g} seconds for modules to stop. "
                     "Press CTRL-C to force an immediate stop."
                 )
-            deadline = method_start_time + timeout
 
             if not self.is_slips_live_updating_event.is_set():
                 # close all tws
@@ -1150,9 +1102,7 @@ class ShutdownMixin:
                 log_to_logfiles_only=True,
             )
 
-            shutdown_reason = self._stop_modules_within_deadline(
-                deadline, timeout, print
-            )
+            shutdown_reason = self._stop_modules_within_deadline(print)
             graceful_shutdown = not shutdown_reason
 
             self.kill_all_children(force=not graceful_shutdown)

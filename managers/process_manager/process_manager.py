@@ -149,6 +149,12 @@ class ProcessManager(
         self.web_interface_shutdown = False
         self.keyboard_interrupt_received = False
         self.force_shutdown_requested = False
+        # value at which the shutdown stops waiting for the
+        # modules and kills them. there's no deadline until the shutdown
+        # starts. see _get_seconds_left_to_shutdown()
+        self.shutdown_deadline = float("inf")
+        # event id -> (thread setting that event, errors it raised)
+        self._stop_event_setter_threads = {}
         # total number of detection modules plus core processes (main,
         # evidence handler, profiler, input) slips is starting, used to
         # show live "x/total" progress as each one announces itself.
