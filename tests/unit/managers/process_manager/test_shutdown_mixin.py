@@ -71,7 +71,8 @@ def test_shutdown_notification_cannot_hang_on_an_abandoned_lock() -> None:
         child.join(5)
         assert child.exitcode == 0
         before = time.monotonic()
-        assert not manager._set_stop_event_within_deadline(event, before + 0.05)
+        manager.shutdown_deadline = before + 0.05
+        assert not manager._set_stop_event_within_deadline(event)
         assert time.monotonic() - before < 1
         manager.main.print.assert_called_with(
             "Could not deliver the stop signal before the shutdown deadline; "
@@ -82,7 +83,7 @@ def test_shutdown_notification_cannot_hang_on_an_abandoned_lock() -> None:
             child.kill()
             child.join(5)
         event._cond.release()
-        for thread, _ in getattr(manager, "_stop_event_setter_threads", {}).values():
+        for thread, _ in manager._stop_event_setter_threads.values():
             thread.join(2)
             assert not thread.is_alive()
         child.close()
@@ -101,8 +102,9 @@ def test_shutdown_notification_reports_failure_and_reuses_one_thread(failed: boo
     event = Mock()
     if failed:
         event.set.side_effect = RuntimeError("damaged event")
+    manager.shutdown_deadline = time.monotonic() + 1
     for _ in range(2):
-        assert manager._set_stop_event_within_deadline(event, time.monotonic() + 1) is (not failed)
+        assert manager._set_stop_event_within_deadline(event) is (not failed)
     assert len(manager._stop_event_setter_threads) == 1
     event.set.assert_called_once_with()
 
@@ -246,8 +248,64 @@ def test_interrupt_caps_module_shutdown_wait(
     process_manager = ModuleFactory().create_process_manager_obj()
     process_manager.main.conf.wait_for_modules_to_finish.return_value = 10080
     process_manager.shutdown_signal_received = interrupted
+    process_manager.shutdown_cause = "natural"
 
     assert process_manager._get_module_shutdown_timeout() == expected_seconds
+
+
+@pytest.mark.parametrize(
+    "cause", ["control", "input_failure", "core_failure", "live_update", ""]
+)
+def test_abnormal_shutdown_cannot_wait_the_configured_week(cause: str) -> None:
+    """Use the short grace period for failed capture and unattended stop requests.
+
+    Parameters:
+        cause: Reason that input did not complete normally.
+    """
+    manager = ModuleFactory().create_process_manager_obj()
+    manager.main.conf.wait_for_modules_to_finish.return_value = 10080
+    manager.shutdown_cause = cause
+    assert manager._get_module_shutdown_timeout() == 30
+
+
+def test_failed_input_starts_shutdown_before_the_process_exits() -> None:
+    """A crashed decoder must not wait for its still-draining input process."""
+    manager = ModuleFactory().create_process_manager_obj()
+    manager.all_children_started = True
+    manager.is_slips_live_updating_event.clear()
+    manager.is_input_failed_event.set()
+    manager._did_a_core_module_fail = Mock(return_value=False)
+    manager.is_stop_msg_received = Mock(return_value=False)
+    assert manager.should_stop_slips() is True
+    assert manager.shutdown_cause == "input_failure"
+    assert manager.core_module_failure is False
+    manager.is_stop_msg_received.assert_not_called()
+
+
+def test_stop_signal_shortens_a_long_shutdown_wait() -> None:
+    """A CTRL-C in the middle of a long wait cuts it to the grace period."""
+    manager = ModuleFactory().create_process_manager_obj()
+    # a fixed clock keeps float rounding out of the comparisons below
+    now = 1000.0
+    week_from_now = now + 604800
+    manager.shutdown_deadline = week_from_now
+    manager.shutdown_signal_received = False
+    with patch(
+        "managers.process_manager.shutdown_mixin.time.monotonic",
+        return_value=now,
+    ):
+        manager._get_seconds_left_to_shutdown()
+        assert manager.shutdown_deadline == week_from_now
+
+        manager.shutdown_signal_received = True
+        assert (
+            manager._get_seconds_left_to_shutdown()
+            == manager.INTERRUPT_SHUTDOWN_GRACE_SECONDS
+        )
+        shortened = manager.shutdown_deadline
+        # asking again must not push the deadline back
+        manager._get_seconds_left_to_shutdown()
+        assert manager.shutdown_deadline == shortened
 
 
 def test_interrupt_wait_uses_remaining_global_deadline() -> None:
@@ -257,11 +315,12 @@ def test_interrupt_wait_uses_remaining_global_deadline() -> None:
     for child in children:
         child.is_alive.return_value = True
 
+    process_manager.shutdown_deadline = 100.1
     with patch(
         "managers.process_manager.shutdown_mixin.time.monotonic",
         return_value=100.0,
     ):
-        process_manager.wait_for_processes_to_finish(children, 100.1)
+        process_manager.wait_for_processes_to_finish(children)
 
     children[0].join.assert_called_once_with(pytest.approx(0.1))
     children[1].join.assert_called_once_with(pytest.approx(0.1))
@@ -1052,7 +1111,7 @@ def test_shutdown_interactive_does_not_signal_evidence_handler_while_modules_are
         )
 
     assert result == ([pending_process], [last_process])
-    mock_wait.assert_called_once_with([pending_process], None)
+    mock_wait.assert_called_once_with([pending_process])
     mock_warn.assert_called_once_with([pending_process, last_process])
     mock_set.assert_not_called()
 
@@ -1069,11 +1128,11 @@ def test_shutdown_interactive_stops_late_modules_one_stage_at_a_time():
     process_manager.main.db.get_pid_of.side_effect = pids.get
     processes = {pid: Mock(pid=pid) for pid in pids.values()}
     events = []
-    process_manager._set_stop_event_within_deadline = lambda event, _: (
+    process_manager._set_stop_event_within_deadline = lambda event: (
         events.append(("signal", process_manager.late_stop_events.index(event)))
         or True
     )
-    process_manager.wait_for_processes_to_finish = lambda stage, _: (
+    process_manager.wait_for_processes_to_finish = lambda stage: (
         events.append(("wait", [p.pid for p in stage])) or []
     )
 
