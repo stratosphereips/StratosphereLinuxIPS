@@ -4,7 +4,7 @@ from modules.supported_module_names import Modules
 
 LITE = "lite"
 ML_LITE = "ml-lite"
-LIGHT_PROFILES = (LITE, ML_LITE)
+LITE_PROFILES = (LITE, ML_LITE)
 # live captures start with this many profiler workers and evidence workers
 LITE_LIVE_WORKERS_PER_STAGE = 1
 
@@ -25,12 +25,21 @@ LITE_PCAP_MODULES = (LITE_LIVE_CAPTURE_MODULES - {Modules.P2P_TRUST}) | {
     Modules.LEAK_DETECTOR,
     Modules.SMB_ANALYZER,
 }
-ML_AD_MODULES = {
+# the extra modules that ml-lite runs on top of the lite ones
+ML_AND_ANOMALY_DETECTION_MODULES = {
     Modules.ML_LINEAR_MODEL,
     Modules.ML_ONLINE_MODEL,
     Modules.HTTPS_ANOMALY_DETECTOR,
     Modules.SERVICE_ANOMALY_DETECTOR,
 }
+# ml-lite also sets "enabled: false" in their own config sections, because
+# other parts of slips read that flag directly instead of the disabled list
+ML_LITE_FORCED_OFF_MODULES = (
+    Modules.T_CELL,
+    Modules.LLM_PROXY,
+    Modules.ALERT_SUMMARY,
+    Modules.REGEX_GENERATOR,
+)
 # slips can't run without these, so a profile never disables them
 ALWAYS_ENABLED_MODULES = {
     Modules.MAIN,
@@ -53,14 +62,14 @@ def get_run_profile() -> tuple[str | None, bool]:
     from slips_files.common.parsers.arg_parser import create_run_profile_parser
 
     args, _ = create_run_profile_parser().parse_known_args()
-    is_lite_live_capture = args.profile in LIGHT_PROFILES and bool(
+    is_lite_live_capture = args.profile in LITE_PROFILES and bool(
         args.interface
     )
     return args.profile, is_lite_live_capture
 
 
 def apply_lite_profile(
-    config: dict, is_live_capture: bool, profile: str = LITE
+    config: dict, is_live_capture: bool, profile_name: str = LITE
 ) -> dict:
     """
     Puts the lite settings on top of the user's config. Settings the profile
@@ -69,12 +78,13 @@ def apply_lite_profile(
     Parameters:
         config: what was read from the user's config file.
         is_live_capture: True for a live interface, False for a pcap.
-        profile: lite, or ml-lite to include ML and anomaly detectors.
+        profile_name: lite, or ml-lite to also run the ML and anomaly
+            detection modules.
 
     Returns:
         The config to use for this run.
     """
-    overrides = _build_lite_settings(config, is_live_capture, profile)
+    overrides = _build_lite_settings(config, is_live_capture, profile_name)
     return config | {
         section: {**(config.get(section) or {}), **values}
         for section, values in overrides.items()
@@ -82,7 +92,7 @@ def apply_lite_profile(
 
 
 def _find_modules_to_disable(
-    config: dict, is_live_capture: bool, profile: str
+    config: dict, is_live_capture: bool, profile_name: str
 ) -> list[str]:
     """
     Returns the modules the user disabled, plus the ones lite doesn't run.
@@ -90,13 +100,14 @@ def _find_modules_to_disable(
     Parameters:
         config: what was read from the user's config file.
         is_live_capture: True for a live interface, False for a pcap.
-        profile: lite, or ml-lite to include ML and anomaly detectors.
+        profile_name: lite, or ml-lite to also run the ML and anomaly
+            detection modules.
     """
     lite_modules = (
         LITE_LIVE_CAPTURE_MODULES if is_live_capture else LITE_PCAP_MODULES
     )
-    if profile == ML_LITE:
-        lite_modules = lite_modules | ML_AD_MODULES
+    if profile_name == ML_LITE:
+        lite_modules = lite_modules | ML_AND_ANOMALY_DETECTION_MODULES
     disabled = set((config.get("modules") or {}).get("disable") or [])
     disabled.update(
         module.value
@@ -107,7 +118,7 @@ def _find_modules_to_disable(
 
 
 def _build_lite_settings(
-    config: dict, is_live_capture: bool, profile: str
+    config: dict, is_live_capture: bool, profile_name: str
 ) -> dict:
     """
     Builds the settings the lite profile forces, grouped by config section.
@@ -115,10 +126,11 @@ def _build_lite_settings(
     Parameters:
         config: what was read from the user's config file.
         is_live_capture: True for a live interface, False for a pcap.
-        profile: lite, or ml-lite to include ML and anomaly detectors.
+        profile_name: lite, or ml-lite to also run the ML and anomaly
+            detection modules.
     """
     disabled_modules = _find_modules_to_disable(
-        config, is_live_capture, profile
+        config, is_live_capture, profile_name
     )
     local_p2p = config.get("local_p2p") or {}
     beacon_settings = config.get(Modules.BEACON_DETECTOR.value) or {}
@@ -148,18 +160,8 @@ def _build_lite_settings(
             },
         },
     }
-    if profile == ML_LITE:
-        for excluded_module in (
-            Modules.T_CELL,
-            Modules.LLM_PROXY,
-            Modules.ALERT_SUMMARY,
-            Modules.REGEX_GENERATOR,
-        ):
-            settings[excluded_module.value] = {"enabled": False}
-        for ml_module in (Modules.ML_LINEAR_MODEL, Modules.ML_ONLINE_MODEL):
-            settings[ml_module.value] = {
-                "create_performance_metrics_log_files": False
-            }
+    if profile_name == ML_LITE:
+        settings.update(_build_ml_lite_settings())
     if is_live_capture:
         # keep much less flow history, to save disk space
         settings["flow_retention"] = {
@@ -168,5 +170,22 @@ def _build_lite_settings(
             "size_min_age_minutes": 15,
             "linked_days": 3,
             "max_size_mb": 128,
+        }
+    return settings
+
+
+def _build_ml_lite_settings() -> dict:
+    """
+    Builds the extra settings ml-lite forces, grouped by config section.
+    It keeps the heavy modules off and stops the ML modules from writing
+    their performance metrics to disk.
+    """
+    settings = {
+        module.value: {"enabled": False}
+        for module in ML_LITE_FORCED_OFF_MODULES
+    }
+    for ml_module in (Modules.ML_LINEAR_MODEL, Modules.ML_ONLINE_MODEL):
+        settings[ml_module.value] = {
+            "create_performance_metrics_log_files": False
         }
     return settings

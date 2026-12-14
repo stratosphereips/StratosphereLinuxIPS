@@ -8,28 +8,32 @@ import argparse
 import textwrap
 
 from slips_files.common.parsers.run_profiles import (
-    LIGHT_PROFILES,
+    LITE_PROFILES,
 )
 
 
-def add_run_profile_argument(argument_parser: argparse.ArgumentParser) -> None:
-    """Register the lightweight profile choices on a Slips parser.
+def add_run_profile_argument(parser: argparse.ArgumentParser) -> None:
+    """
+    Adds the --profile flag to the given command line parser.
 
     Parameters:
-        argument_parser: Startup or early configuration parser.
+        parser: the parser of slips.py, or the small parser that reads the
+            profile before the config is loaded.
     """
-    argument_parser.add_argument(
+    parser.add_argument(
         "--profile",
-        choices=LIGHT_PROFILES,
-        help="Use lite detection or ml-lite with ML and anomaly detectors.",
+        choices=LITE_PROFILES,
+        help="Runs a less resource-intensive version of Slips. ml-lite also "
+        "runs the ML and anomaly detection modules.",
     )
 
 
 def create_run_profile_parser() -> argparse.ArgumentParser:
-    """Read a profile and interface before loading configuration.
-
-    Returns:
-        Parser that leaves unrelated Slips options untouched.
+    """
+    Creates a small parser that only knows --profile and the input flags.
+    The config parser uses it to read the profile before the full argument
+    parsing, because the profile changes the config. Any other flag is
+    ignored.
     """
     profile_parser = argparse.ArgumentParser(
         add_help=False, allow_abbrev=False
@@ -554,7 +558,7 @@ class ArgumentParser(argparse.ArgumentParser):
             pass
         args = self.parse_args()
         is_only_printing_info = getattr(args, "help", False) or args.version
-        if args.profile in LIGHT_PROFILES and not is_only_printing_info:
+        if args.profile in LITE_PROFILES and not is_only_printing_info:
             self._check_lite_profile_flags(args)
         return args
 

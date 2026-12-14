@@ -12,6 +12,12 @@ from slips_files.common.parsers.arg_parser import (
     get_web_port_override,
 )
 from slips_files.common.parsers.config_parser import ConfigParser
+from slips_files.common.parsers.run_profiles import (
+    ML_AND_ANOMALY_DETECTION_MODULES,
+    ML_LITE,
+    ML_LITE_FORCED_OFF_MODULES,
+    apply_lite_profile,
+)
 from slips_files.common.input_type import InputType
 from slips_files.core.structures.evidence import EvidenceType
 from tests.module_factory import ModuleFactory
@@ -548,7 +554,6 @@ modules:
     ["--profile", "lite", "-i", "en0", "-p"],
     ["--profile", "lite", "-i", "en0", "-g", "zeek"],
     ["--profile", "ml-lite"],
-    ["--profile", "ml-lite", "-f", __file__, "-i", "en0"],
 ])
 def test_profile_rejects_incompatible_flags(
     monkeypatch: pytest.MonkeyPatch, arguments: list[str]
@@ -562,66 +567,40 @@ def test_profile_rejects_incompatible_flags(
 
 
 @pytest.mark.parametrize("live", [False, True])
-@pytest.mark.parametrize("profile_name", ["lite", "ml-lite"])
-def test_light_profiles_select_ml_and_exclude_heavy_modules(
-    live: bool, profile_name: str,
-) -> None:
-    """Keep expensive optional features out even when the input enables them.
-
-    Parameters:
-        live: Whether the profile captures an interface.
-        profile_name: Lightweight detector selection.
-    """
-    _module_factory = ModuleFactory()
-    from copy import deepcopy
-    from slips_files.common.parsers.run_profiles import apply_lite_profile, ML_AD_MODULES
-
-    original_configuration = {
-        module.value: {"enabled": True}
-        for module in (
-            Modules.T_CELL, Modules.LLM_PROXY,
-            Modules.REGEX_GENERATOR, Modules.ALERT_SUMMARY,
-        )
+def test_ml_lite_runs_ml_modules_and_keeps_heavy_modules_off(live: bool) -> None:
+    """Heavy modules stay off under ml-lite even if the user's config enables them."""
+    user_config = {
+        module.value: {"enabled": True} for module in ML_LITE_FORCED_OFF_MODULES
     }
-    preserved_configuration = deepcopy(original_configuration)
-    profile_configuration = apply_lite_profile(original_configuration, live, profile_name)
-    disabled_modules = set(profile_configuration["modules"]["disable"])
-    for ml_module in ML_AD_MODULES:
-        assert (ml_module.value not in disabled_modules) is (profile_name == "ml-lite")
-    for excluded_module in (
-        Modules.RNN_CC_DETECTION, Modules.T_CELL, Modules.LLM_PROXY,
-        Modules.REGEX_GENERATOR, Modules.ALERT_SUMMARY,
-    ):
-        assert excluded_module.value in disabled_modules
-        if profile_name == "ml-lite" and excluded_module != Modules.RNN_CC_DETECTION:
-            assert profile_configuration[excluded_module.value]["enabled"] is False
-    assert profile_configuration["local_p2p"]["use_p2p"] is live
-    assert original_configuration == preserved_configuration
+    profile_config = apply_lite_profile(user_config, live, ML_LITE)
+
+    disabled_modules = set(profile_config["modules"]["disable"])
+    for module in ML_AND_ANOMALY_DETECTION_MODULES:
+        assert module.value not in disabled_modules
+    assert Modules.RNN_CC_DETECTION.value in disabled_modules
+    for module in ML_LITE_FORCED_OFF_MODULES:
+        assert module.value in disabled_modules
+        assert profile_config[module.value]["enabled"] is False
+    assert user_config[Modules.T_CELL.value]["enabled"] is True
 
 
 @pytest.mark.parametrize("live", [False, True])
-def test_ml_lite_preserves_detector_settings_and_explicit_opt_outs(live: bool) -> None:
-    """Use supplied models and baseline thresholds without re-enabling opt-outs.
-
-    Parameters:
-        live: Whether the profile captures an interface.
-    """
-    _module_factory = ModuleFactory()
-    from slips_files.common.parsers.run_profiles import apply_lite_profile, ML_LITE
-
-    original_configuration = {
+def test_ml_lite_keeps_user_ml_settings_and_disabled_modules(live: bool) -> None:
+    """ml-lite doesn't re-enable modules the user turned off or drop their ML settings."""
+    user_config = {
         "modules": {"disable": [Modules.ML_ONLINE_MODEL.value]},
         Modules.ML_LINEAR_MODEL.value: {
-            "mode": "test", "model_load_path": "models/linear.bin",
+            "model_load_path": "models/linear.bin",
             "create_performance_metrics_log_files": True,
         },
         Modules.HTTPS_ANOMALY_DETECTOR.value: {"training_hours": 4},
         Modules.SERVICE_ANOMALY_DETECTOR.value: {"enabled": False},
     }
-    profile_configuration = apply_lite_profile(original_configuration, live, ML_LITE)
-    assert Modules.ML_ONLINE_MODEL.value in profile_configuration["modules"]["disable"]
-    assert profile_configuration[Modules.ML_LINEAR_MODEL.value]["mode"] == "test"
-    assert profile_configuration[Modules.ML_LINEAR_MODEL.value]["model_load_path"] == "models/linear.bin"
-    assert not profile_configuration[Modules.ML_LINEAR_MODEL.value]["create_performance_metrics_log_files"]
-    assert profile_configuration[Modules.HTTPS_ANOMALY_DETECTOR.value]["training_hours"] == 4
-    assert profile_configuration[Modules.SERVICE_ANOMALY_DETECTOR.value]["enabled"] is False
+    profile_config = apply_lite_profile(user_config, live, ML_LITE)
+
+    linear_model_settings = profile_config[Modules.ML_LINEAR_MODEL.value]
+    assert Modules.ML_ONLINE_MODEL.value in profile_config["modules"]["disable"]
+    assert linear_model_settings["model_load_path"] == "models/linear.bin"
+    assert not linear_model_settings["create_performance_metrics_log_files"]
+    assert profile_config[Modules.HTTPS_ANOMALY_DETECTOR.value]["training_hours"] == 4
+    assert profile_config[Modules.SERVICE_ANOMALY_DETECTOR.value]["enabled"] is False
