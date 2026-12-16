@@ -845,8 +845,60 @@ class ProfileHandler:
             or ip == self.get_gateway_ip(interface)
         )
 
+    def _store_uid_of_flow_linking_mac_to_ip(
+        self, mac_addr: str, ip: str, flow_uid: str
+    ) -> None:
+        """
+        Remembers which flow made us link the given MAC to the given IP.
+        Evidence about that MAC changing owners (like the MITM ARP one)
+        needs it to show the flow of the first owner too. It expires
+        together with the MAC entry it describes.
+
+        Parameters:
+            mac_addr: the MAC that was linked.
+            ip: the IP the MAC was linked to.
+            flow_uid: uid of the flow where we saw them together.
+        """
+        if not flow_uid:
+            return
+        mac_and_ip = f"{mac_addr}_{ip}"
+        self.r.hset(
+            self.constants.UIDS_OF_FLOWS_LINKING_MACS_TO_IPS,
+            mac_and_ip,
+            flow_uid,
+        )
+        self.r.hexpire(
+            self.constants.UIDS_OF_FLOWS_LINKING_MACS_TO_IPS,
+            self.default_ttl,
+            mac_and_ip,
+            nx=True,
+        )
+
+    def get_uid_of_flow_linking_mac_to_ip(
+        self, mac_addr: str, ip: str
+    ) -> Optional[str]:
+        """
+        Gets the uid of the flow that made us link the given MAC to the
+        given IP.
+
+        Parameters:
+            mac_addr: the MAC that was linked.
+            ip: the IP the MAC was linked to.
+
+        Returns:
+            The uid, or None if it was not stored or has expired.
+        """
+        return self.r.hget(
+            self.constants.UIDS_OF_FLOWS_LINKING_MACS_TO_IPS,
+            f"{mac_addr}_{ip}",
+        )
+
     def add_mac_addr_to_profile(
-        self, profileid: str, mac_addr: str, interface: str
+        self,
+        profileid: str,
+        mac_addr: str,
+        interface: str,
+        flow_uid: str = "",
     ):
         """
         Used to associate the given profile with the given MAC addr.
@@ -857,6 +909,8 @@ class ProfileHandler:
         this functions is called for all macs found in
         dhcp.log, conn.log, arp.log etc.
         PS: it doesn't deal with the MAC vendor
+        :param flow_uid: uid of the flow where the MAC was seen with this
+        profile. stored only when the MAC is newly linked to the IP.
         """
         incoming_ip: str = profileid.split("_")[1]
 
@@ -877,6 +931,9 @@ class ProfileHandler:
             self.r.hset(self.constants.MAC, mac_addr, ip)
             self.r.hexpire(
                 self.constants.MAC, self.default_ttl, mac_addr, nx=True
+            )
+            self._store_uid_of_flow_linking_mac_to_ip(
+                mac_addr, incoming_ip, flow_uid
             )
 
             # now that it's decided that this mac belongs to this profileid
@@ -941,6 +998,9 @@ class ProfileHandler:
             self.r.hset(self.constants.MAC, mac_addr, cached_ips)
             self.r.hexpire(
                 self.constants.MAC, self.default_ttl, mac_addr, nx=True
+            )
+            self._store_uid_of_flow_linking_mac_to_ip(
+                mac_addr, incoming_ip, flow_uid
             )
             self.update_mac_of_profile(profileid, mac_addr)
             self.update_mac_of_profile(profile_of_found_ip, mac_addr)

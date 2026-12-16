@@ -602,6 +602,15 @@ class ARP(IModule):
             f"{saddr}, was seen before for {previous_owner}."
         )
 
+        # the flow where the new owner claims this MAC, and the flow
+        # where the previous owner used it
+        uids_of_supporting_flows: list[str] = [flow.uid]
+        uid_of_previous_owner_flow: str | None = (
+            self.db.get_uid_of_flow_linking_mac_to_ip(flow.smac, original_ip)
+        )
+        if uid_of_previous_owner_flow:
+            uids_of_supporting_flows.append(uid_of_previous_owner_flow)
+
         evidence: Evidence = Evidence(
             evidence_type=EvidenceType.MITM_ARP_ATTACK,
             attacker=attacker,
@@ -610,7 +619,7 @@ class ARP(IModule):
             description=description,
             profile=ProfileID(ip=attackers_ip),
             timewindow=TimeWindow(number=int(twid.replace("timewindow", ""))),
-            uid=[flow.uid],
+            uid=uids_of_supporting_flows,
             timestamp=flow.starttime,
             victim=victim,
         )

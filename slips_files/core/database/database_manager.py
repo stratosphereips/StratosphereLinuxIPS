@@ -664,6 +664,9 @@ class DBManager:
     def get_ip_of_mac(self, *args, **kwargs):
         return self.rdb.get_ip_of_mac(*args, **kwargs)
 
+    def get_uid_of_flow_linking_mac_to_ip(self, *args, **kwargs):
+        return self.rdb.get_uid_of_flow_linking_mac_to_ip(*args, **kwargs)
+
     def get_modified_tw(self, *args, **kwargs):
         return self.rdb.get_modified_tw(*args, **kwargs)
 

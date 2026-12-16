@@ -203,8 +203,51 @@ def test_detect_mitm_arp_attack(
     arp.db.get_gateway_ip.return_value = "192.168.1.254"
     arp.db.get_gateway_mac.return_value = gateway_mac
 
+    arp.db.get_uid_of_flow_linking_mac_to_ip.return_value = None
+
     result = arp.detect_mitm_arp_attack(twid, flow)
     assert result is expected_result
+
+
+@pytest.mark.parametrize(
+    "uid_of_previous_owner_flow, expected_uids",
+    [
+        # we still remember the flow of the device that had the mac before
+        ("CPreviousOwner", {"123", "CPreviousOwner"}),
+        # that flow was never stored, or it has expired
+        (None, {"123"}),
+    ],
+)
+def test_detect_mitm_arp_attack_reports_the_flows_of_both_devices(
+    uid_of_previous_owner_flow, expected_uids
+):
+    arp = ModuleFactory().create_arp_obj()
+    arp.set_evidence = Mock()
+    flow = ARP(
+        starttime="1726238443.1344972",
+        uid="123",
+        saddr="192.168.1.3",
+        daddr="1.1.1.1",
+        smac="44:11:44:11:44:11",
+        dmac="",
+        src_hw="",
+        dst_hw="",
+        operation="",
+    )
+    arp.db.get_ip_of_mac.return_value = json.dumps(["192.168.1.1"])
+    arp.db.get_gateway_ip.return_value = "192.168.1.254"
+    arp.db.get_gateway_mac.return_value = "aa:bb:cc:dd:ee:ff"
+    arp.db.get_uid_of_flow_linking_mac_to_ip.return_value = (
+        uid_of_previous_owner_flow
+    )
+
+    arp.detect_mitm_arp_attack(twid, flow)
+
+    arp.db.get_uid_of_flow_linking_mac_to_ip.assert_called_once_with(
+        "44:11:44:11:44:11", "192.168.1.1"
+    )
+    evidence = arp.set_evidence.call_args[0][0]
+    assert set(evidence.uid) == expected_uids
 
 
 @pytest.mark.parametrize(

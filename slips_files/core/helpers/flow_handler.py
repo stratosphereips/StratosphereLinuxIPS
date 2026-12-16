@@ -39,7 +39,10 @@ class FlowHandler:
         self.db.add_tuple(self.profileid, self.twid, symbol, role, self.flow)
         self.db.add_ips(self.profileid, self.twid, self.flow, role)
         self.db.add_mac_addr_to_profile(
-            self.profileid, self.flow.smac, self.flow.interface
+            self.profileid,
+            self.flow.smac,
+            self.flow.interface,
+            flow_uid=self.flow.uid,
         )
 
         if self.running_non_stop:
@@ -130,8 +133,15 @@ class FlowHandler:
             self.flow.saddr,
         )
 
+        if self.flow.uids:
+            uid_of_dhcp_flow = self.flow.uids[0]
+        else:
+            uid_of_dhcp_flow = ""
         self.db.add_mac_addr_to_profile(
-            self.profileid, self.flow.smac, self.flow.interface
+            self.profileid,
+            self.flow.smac,
+            self.flow.interface,
+            flow_uid=uid_of_dhcp_flow,
         )
 
         if self.flow.server_addr:
@@ -186,7 +196,10 @@ class FlowHandler:
         to_send = json.dumps(to_send)
         self.db.publish("new_arp", to_send)
         self.db.add_mac_addr_to_profile(
-            self.profileid, self.flow.smac, self.flow.interface
+            self.profileid,
+            self.flow.smac,
+            self.flow.interface,
+            flow_uid=self.flow.uid,
         )
         self.db.publish_new_mac(self.flow.dmac, self.flow.daddr)
         self.db.publish_new_mac(self.flow.smac, self.flow.saddr)

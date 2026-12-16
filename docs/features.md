@@ -925,6 +925,10 @@ is also for IP B (ARP cache attack)
 ARP only carries IPv4 addresses, so only the IPv4 seen before for the MAC is compared.
 IPv6 addresses of the same MAC (for example the link-local `fe80::` ones) are skipped.
 
+The evidence lists two flows: the one where the new IP claims the MAC, and the older one where the
+previous IP was first seen using it. The older flow is only listed while Slips still remembers it
+(the same time it remembers which IP the MAC belongs to).
+
 
 ### CESNET sharing Module
 

@@ -793,6 +793,29 @@ def test_add_mac_addr_to_profile_with_a_new_ipv4(db: DBManager) -> None:
     assert db.get_mac_addr_from_profile(PROFILEID) == MAC_ADDR
 
 
+def test_add_mac_addr_to_profile_remembers_the_flow_of_the_first_owner(
+    db: DBManager,
+) -> None:
+    other = "profile_192.168.1.11"
+    db.add_mac_addr_to_profile(PROFILEID, MAC_ADDR, "eth0", flow_uid="CFirst")
+    # the same ip again, and another ipv4 claiming the mac, change nothing
+    db.add_mac_addr_to_profile(PROFILEID, MAC_ADDR, "eth0", flow_uid="CAgain")
+    db.add_mac_addr_to_profile(other, MAC_ADDR, "eth0", flow_uid="COther")
+
+    assert (
+        db.get_uid_of_flow_linking_mac_to_ip(MAC_ADDR, "192.168.1.10")
+        == "CFirst"
+    )
+    assert db.get_uid_of_flow_linking_mac_to_ip(MAC_ADDR, "192.168.1.11") is None
+    assert (
+        db.r.httl(
+            db.constants.UIDS_OF_FLOWS_LINKING_MACS_TO_IPS,
+            f"{MAC_ADDR}_192.168.1.10",
+        )[0]
+        > 0
+    )
+
+
 def test_add_mac_addr_to_profile_with_the_same_ip_again(
     db: DBManager,
 ) -> None:
