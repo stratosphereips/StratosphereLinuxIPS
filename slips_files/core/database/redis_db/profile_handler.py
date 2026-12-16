@@ -23,6 +23,10 @@ from slips_files.common.slips_utils import utils
 from slips_files.common.mac import classify_mac
 from slips_files.core.structures.flow_attributes import Role
 
+# fake MACs and IPs are free to send, so the uids we remember for them
+# are capped. 10k entries are ~1.5MB of redis RAM at worst
+MAX_UIDS_OF_FLOWS_LINKING_MACS_TO_IPS = 10_000
+
 
 class ProfileHandler:
     """
@@ -851,8 +855,10 @@ class ProfileHandler:
         """
         Remembers which flow made us link the given MAC to the given IP.
         Evidence about that MAC changing owners (like the MITM ARP one)
-        needs it to show the flow of the first owner too. It expires
-        together with the MAC entry it describes.
+        needs it to show the flow of the first owner too. Each uid has
+        a TTL, and nothing new is stored once
+        MAX_UIDS_OF_FLOWS_LINKING_MACS_TO_IPS uids are remembered, so a
+        device faking MACs or IPs can't fill redis with them.
 
         Parameters:
             mac_addr: the MAC that was linked.
@@ -860,6 +866,11 @@ class ProfileHandler:
             flow_uid: uid of the flow where we saw them together.
         """
         if not flow_uid:
+            return
+        number_of_stored_uids: int = self.r.hlen(
+            self.constants.UIDS_OF_FLOWS_LINKING_MACS_TO_IPS
+        )
+        if number_of_stored_uids >= MAX_UIDS_OF_FLOWS_LINKING_MACS_TO_IPS:
             return
         mac_and_ip = f"{mac_addr}_{ip}"
         self.r.hset(
