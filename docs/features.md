@@ -922,6 +922,9 @@ threat level 'info', so we don't consider it malicious, we simply notify you abo
 Slips detects when a MAC with IP A, is trying to tell others that now that MAC
 is also for IP B (ARP cache attack)
 
+ARP only carries IPv4 addresses, so only the IPv4 seen before for the MAC is compared.
+IPv6 addresses of the same MAC (for example the link-local `fe80::` ones) are skipped.
+
 
 ### CESNET sharing Module
 

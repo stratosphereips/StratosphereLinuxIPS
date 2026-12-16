@@ -491,7 +491,36 @@ class ARP(IModule):
             self.set_evidence(evidence)
             return True
 
-    def detect_mitm_arp_attack(self, twid: str, flow):
+    def _get_ipv4_previously_seen_for_mac(self, mac: str) -> str | None:
+        """
+        Gets the IPv4 that we saw the given MAC using before.
+
+        ARP only carries IPv4 addresses, and a device normally has IPv6
+        addresses (like the link-local fe80::) on the same MAC next to
+        its IPv4. Comparing those IPv6s with the IPv4 of an ARP packet
+        reports every dual-stack device as an attacker, so we skip them.
+
+        Parameters:
+            mac: the MAC to look up.
+
+        Returns:
+            The IPv4 stored for this MAC, or None if we never saw one.
+        """
+        ips_seen_for_mac: str | None = self.db.get_ip_of_mac(mac)
+        if not ips_seen_for_mac:
+            return None
+
+        # the db returns a serialized list of IPv4 and IPv6 addresses
+        for ip in json.loads(ips_seen_for_mac):
+            ip = ip.replace("profile_", "")
+            try:
+                ipaddress.IPv4Address(ip)
+            except ValueError:
+                continue
+            return ip
+        return None
+
+    def detect_mitm_arp_attack(self, twid: str, flow) -> bool | None:
         """
         Detects when a MAC with IP A, is trying to tell others that
         now that MAC is also for IP B (arp cache attack)
@@ -514,83 +543,80 @@ class ARP(IModule):
         #  first and we stored it in the db?
         #  the original IP of this src mac is now the IP of the attacker?
 
-        # get the original IP of the src mac from the database
-        original_ip: str = self.db.get_ip_of_mac(flow.smac)
+        original_ip: str | None = self._get_ipv4_previously_seen_for_mac(
+            flow.smac
+        )
         if original_ip is None:
             return
 
-        # original_IP is a serialized list
-        original_ip: str = json.loads(original_ip)[0]
-        original_ip = original_ip.replace("profile_", "")
-
-        # is this saddr trying to tell everyone that this
+        # is this saddr trying to tell everyone that
         # it owns this flow.smac even though we know this
-        # src_mac is associated
-        # with another IP (original_IP)?
-        if flow.saddr != original_ip:
-            # From our db we know that:
-            # original_IP has flow.smac
-            # now saddr has flow.smac and saddr isn't the same as original_IP
-            # so this is either a MITM arp attack or the IP
-            # address of this flow.smac has simply changed
-            # todo how to find out which one is it??
+        # src_mac is associated with another IP (original_ip)?
+        if flow.saddr == original_ip:
+            return
 
-            confidence: float = 0.2  # low confidence for now
-            threat_level: ThreatLevel = ThreatLevel.CRITICAL
+        # From our db we know that:
+        # original_ip has flow.smac
+        # now saddr has flow.smac and saddr isn't the same as original_ip
+        # so this is either a MITM arp attack or the IP
+        # address of this flow.smac has simply changed
+        # todo how to find out which one is it??
 
-            attackers_ip = original_ip
-            victims_ip = flow.saddr
+        confidence: float = 0.2  # low confidence for now
+        threat_level: ThreatLevel = ThreatLevel.CRITICAL
 
-            gateway_ip = self.db.get_gateway_ip(flow.interface)
-            gateway_mac = self.db.get_gateway_mac(flow.interface)
+        attackers_ip = original_ip
+        victims_ip = flow.saddr
 
-            if flow.smac == gateway_mac:
-                src_mac = f"of the gateway {flow.smac}"
-            else:
-                src_mac = flow.smac
+        gateway_ip = self.db.get_gateway_ip(flow.interface)
+        gateway_mac = self.db.get_gateway_mac(flow.interface)
 
-            original_ip = f"IP {original_ip}"
-            if original_ip == gateway_ip:
-                original_ip = f"the gateway IP {original_ip}"
+        if flow.smac == gateway_mac:
+            src_mac = f"of the gateway {flow.smac}"
+        else:
+            src_mac = flow.smac
 
-            attacker: Attacker = Attacker(
-                direction=Direction.SRC,
-                ioc_type=IoCType.IP,
-                value=attackers_ip,
-            )
+        if original_ip == gateway_ip:
+            previous_owner = f"the gateway IP {original_ip}"
+        else:
+            previous_owner = f"IP {original_ip}"
 
-            victim = Victim(
-                direction=Direction.DST,  #  TODO not really dst
-                ioc_type=IoCType.IP,
-                value=victims_ip,
-            )
-            if flow.saddr == gateway_ip:
-                saddr = f"The gateway {flow.saddr}"
-            else:
-                saddr = flow.saddr
-            description = (
-                f"{attackers_ip} performing a MITM ARP attack. "
-                f"The MAC {src_mac}, now belonging to "
-                f"{saddr}, was seen before for {original_ip}."
-            )
+        attacker: Attacker = Attacker(
+            direction=Direction.SRC,
+            ioc_type=IoCType.IP,
+            value=attackers_ip,
+        )
 
-            evidence: Evidence = Evidence(
-                evidence_type=EvidenceType.MITM_ARP_ATTACK,
-                attacker=attacker,
-                threat_level=threat_level,
-                confidence=confidence,
-                description=description,
-                profile=ProfileID(ip=attackers_ip),
-                timewindow=TimeWindow(
-                    number=int(twid.replace("timewindow", ""))
-                ),
-                uid=[flow.uid],
-                timestamp=flow.starttime,
-                victim=victim,
-            )
+        victim = Victim(
+            direction=Direction.DST,  #  TODO not really dst
+            ioc_type=IoCType.IP,
+            value=victims_ip,
+        )
+        if flow.saddr == gateway_ip:
+            saddr = f"The gateway {flow.saddr}"
+        else:
+            saddr = flow.saddr
+        description = (
+            f"{attackers_ip} performing a MITM ARP attack. "
+            f"The MAC {src_mac}, now belonging to "
+            f"{saddr}, was seen before for {previous_owner}."
+        )
 
-            self.set_evidence(evidence)
-            return True
+        evidence: Evidence = Evidence(
+            evidence_type=EvidenceType.MITM_ARP_ATTACK,
+            attacker=attacker,
+            threat_level=threat_level,
+            confidence=confidence,
+            description=description,
+            profile=ProfileID(ip=attackers_ip),
+            timewindow=TimeWindow(number=int(twid.replace("timewindow", ""))),
+            uid=[flow.uid],
+            timestamp=flow.starttime,
+            victim=victim,
+        )
+
+        self.set_evidence(evidence)
+        return True
 
     def check_if_gratutitous_arp(self, flow):
         """
