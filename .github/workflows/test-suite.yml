@@ -21,7 +21,9 @@
 # this file runs either
 #  build-docker-image -> dockerfile-image-tests
 # or
-# dependency-image-tests -> prebuilt-docker-image-tests
+# pull-dependency-image -> dependency-image-tests
+# or
+# prebuilt-docker-image-tests (image artifact given by the caller)
 
 
 name: test-suite
@@ -167,18 +169,53 @@ jobs:
           artifact_name: ${{ steps.image.outputs.artifact_name }}
           image_tag: ${{ steps.image.outputs.image_tag }}
 
+  pull-dependency-image:
+    # Pull stratosphereips/slips_dependencies once and pass it to the test jobs
+    # as an artifact. Letting every matrix job pull it from Docker Hub gets the
+    # runners rate limited (see #2265).
+    name: Pull dependency image
+    if: ${{ !inputs.build_dockerfile && inputs.docker_image_artifact_name == '' && inputs.docker_image_tag == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      artifact_name: ${{ steps.image.outputs.artifact_name }}
+      image_tag: ${{ steps.image.outputs.image_tag }}
+    steps:
+      - name: Pull and export the dependency image
+        id: image
+        env:
+          TEST_SUITE_NAME: ${{ inputs.test_suite_name }}
+        run: |
+          image_tag="stratosphereips/slips_dependencies:latest"
+          for attempt in 1 2 3 4 5; do
+            docker pull "$image_tag" && break
+            if [ "$attempt" = "5" ]; then
+              echo "Could not pull $image_tag" >&2
+              exit 1
+            fi
+            sleep $((attempt * 30))
+          done
+          docker save -o docker-image.tar "$image_tag"
+          echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=${TEST_SUITE_NAME}-dependency-image-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the dependency image
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.image.outputs.artifact_name }}
+          path: docker-image.tar
+          retention-days: 1
+
   dependency-image-tests:
-    # runs slips tests inside a pre-built slips dependency docker image at stratosphereips/slips_dependencies
+    # runs slips tests inside the pre-built slips dependency docker image at
+    # stratosphereips/slips_dependencies, pulled once by pull-dependency-image
     name: "${{ matrix.display_name && format('{0} / {1}', inputs.test_suite_name, matrix.display_name) || format('{0} (dependency image)', inputs.test_suite_name) }}"
     if: ${{ !inputs.build_dockerfile && inputs.docker_image_artifact_name == '' && inputs.docker_image_tag == '' }}
-    needs: list-tests
+    needs:
+      - list-tests
+      - pull-dependency-image
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.timeout_minutes }}
-
-    container:
-      image: stratosphereips/slips_dependencies
-      # TensorFlow + multiprocessing + pytest -n can hit /dev/shm limits.
-      options: --shm-size=2g
 
     env:
       TF_CPP_MIN_LOG_LEVEL: 3
@@ -190,15 +227,6 @@ jobs:
         include: ${{ fromJson(needs.list-tests.outputs.test_files) }}
 
     steps:
-      - name: Install git-lfs
-        run: |
-          # zeek and redis are preinstalled, and the image's copies of
-          # their repo keys are outdated
-          grep -rlE "security:/zeek|packages.redis.io" /etc/apt/sources.list.d/ | xargs -r rm -f
-          apt-get update
-          apt-get install -y --no-install-recommends git-lfs
-          git lfs install
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref }}
@@ -206,16 +234,27 @@ jobs:
           lfs: true
           submodules: recursive
 
+      - name: Download Docker Image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.pull-dependency-image.outputs.artifact_name }}
+
+      - name: Load Docker Image
+        run: |
+          docker load --input docker-image.tar
+          rm -f docker-image.tar
+
       - name: Run ${{ inputs.test_suite_name }} for ${{ matrix.test_file }}
         uses: ./.github/workflows/reusable/run-test-file
         with:
-          execution_mode: runner
+          execution_mode: dependency_image
           test_file: ${{ matrix.test_file }}
           test_path_prefix: ${{ inputs.test_path_prefix }}
           pytest_workers: ${{ inputs.pytest_workers }}
           output_path: ${{ inputs.output_path }}
           artifact_name: ${{ inputs.artifact_name_prefix && format('{0}{1}', inputs.artifact_name_prefix, strategy.job-index) || '' }}
           artifact_name_suffix: ${{ inputs.artifact_name_suffix }}
+          image_tag: ${{ needs.pull-dependency-image.outputs.image_tag }}
           install_pr_requirements: ${{ needs.list-tests.outputs.requirements_changed }}
 
 
