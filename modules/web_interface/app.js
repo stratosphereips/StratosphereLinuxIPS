@@ -999,13 +999,9 @@ const slipsScore = (record) => {
   }
   const ratio = threshold > 0 ? score / threshold : 0;
   const tone = ratio >= 1 ? "reached" : ratio >= 0.75 ? "near" : "below";
-  const formatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
-  const element = text(
-    "span",
-    `${formatter.format(score)} / ${formatter.format(threshold)}`,
-    `slips-score ${tone}`,
-  );
-  element.title = `${record.alert_score_mode || "Slips"} · ${String(record.alert_score_basis || "detector accumulator").replace(/current host time window/gi, "current host score")}`;
+  const element = text("span", score.toFixed(2), `slips-score ${tone}`);
+  const thresholdText = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(threshold);
+  element.title = `${record.alert_score_mode || "Slips"} · ${String(record.alert_score_basis || "detector accumulator").replace(/current host time window/gi, "current host score")} · alert at ${thresholdText}`;
   return element;
 };
 
@@ -3447,7 +3443,7 @@ function renderAlertDetailPane(record) {
     container.append(text("p", firstEvidence.description, "alerts-detail-summary"));
   }
   container.append(investigationStats([
-    ["Score / threshold", slipsScore(record), "danger"],
+    ["Score", slipsScore(record), "danger"],
     ["Network", buildNetworkLabel(record)],
     ["Evidence", compact(record.evidence_count)],
   ]));
@@ -3890,9 +3886,13 @@ function renderEvidenceGroupControls() {
  */
 function renderEvidenceTable(payload) {
   const mode = byId("evidence-view").value;
-  configureTable("evidence", mode, [
+  const threshold = (payload.items || []).map((row) => Number(row.alert_threshold))
+    .find((value) => Number.isFinite(value) && value > 0);
+  const scoreHeading = threshold
+    ? `Score (alert at ${new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(threshold)})` : "Score";
+  configureTable("evidence", `${mode}|${scoreHeading}`, [
     ["Latest", "time"], ["Host", "host"], ["Type · module", "type"],
-    ["Threat", "threat"], ["Score", "score"],
+    ["Threat", "threat"], [scoreHeading, "score"],
     [mode === "individual" ? "Flows" : "Records", mode === "individual" ? "flows" : "evidence"],
     ["Alerts", "alert"],
   ], loadEvidence);

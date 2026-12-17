@@ -604,7 +604,8 @@ The menu on the left has six sections. A section with more than one page shows i
 ### Severity, scores and times
 
 - Severity is shown with one chip everywhere: **Critical**, **High**, **Medium**, **Low** or **Info**. The chip has four bars, and the number of filled bars gives the level, so it can be read without colors.
-- Scores have two decimals, like **0.04**. The bar next to a host score is full at the alert threshold, and turns orange once the host reaches it.
+- Scores have two decimals, like **0.04**. The alert threshold is written once in the column heading, like **Score (alert at 5)**, and in the hover text of each score.
+- The bar next to a host score is full at the alert threshold, and turns orange once the host reaches it.
 - Times from today show the clock, like **06:12:51**. Older times show the day and the minute, like **26 Oct 19:28**. Hover a time to see the full date.
 - Evidence types are written as words, like **Connection without DNS**, not as names like `CONNECTION_WITHOUT_DNS`.
 

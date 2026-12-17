@@ -2326,14 +2326,14 @@ def test_primary_tables_render_real_slips_score_column(tab: str) -> None:
         section = app_source.split(
             "function renderAlertDetailPane(record)", 1
         )[1].split("async function selectAlertDetailPane", 1)[0]
-        assert '"Score / threshold", slipsScore(record)' in section
+        assert '"Score", slipsScore(record)' in section
         assert '"Network", buildNetworkLabel(record)' in section
         assert 'id="alerts-detail-pane"' in index_source
     elif tab == "evidence":
         section = app_source.split("function renderEvidenceTable(payload)", 1)[
             1
         ].split("function formatEvidenceTime(timestamp)", 1)[0]
-        assert '["Score", "score"]' in section
+        assert '[scoreHeading, "score"]' in section
         assert "(row) => slipsScore(row)" in section
         assert 'id="evidence-right"' in index_source
         assert (

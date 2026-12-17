@@ -3087,8 +3087,8 @@ def test_host_header_shows_every_address_of_the_device(theme: str) -> None:
         assert "Example device manufacturer" in heading.inner_text()
         assert "b8:7b:d4:97:ce:be" in heading.inner_text()
         assert heading.locator(".mac-badge").text_content() == "U"
-        assert page.locator("#host-current-score strong").inner_text() == "0 / 5"
-        assert page.locator("#host-peak-score strong").inner_text() == "3.36 / 5"
+        assert page.locator("#host-current-score strong").inner_text() == "0.00"
+        assert page.locator("#host-peak-score strong").inner_text() == "3.36"
         for width in (900, 1334, 1920):
             page.set_viewport_size({"width": width, "height": 1100})
             geometry = page.evaluate("""addresses => {
@@ -3804,7 +3804,7 @@ def test_first_host_opened_from_list_uses_range_of_list_and_starts_without_filte
         assert page.locator("#host-evidence-search").input_value() == ""
         assert page.locator("#host-range").input_value() == "all"
         assert page.evaluate("state.host.evidence_count") == 1
-        assert page.locator("#host-peak-score strong").inner_text() == "0.49 / 5"
+        assert page.locator("#host-peak-score strong").inner_text() == "0.49"
         notice = page.locator("#host-activity-filter-notice")
         assert not notice.is_visible()
         page.locator("#host-evidence-threat").evaluate("node => { node.value='high_or_more'; node.dispatchEvent(new Event('change')); }")
