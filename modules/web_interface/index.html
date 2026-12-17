@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Slips</title>
   <link rel="icon" href="/slips-logo.png?v=4" type="image/png" sizes="512x512">
-  <link rel="stylesheet" href="/style.css?v=20261123-immune">
+  <link rel="stylesheet" href="/style.css?v=20261217-redesign">
 </head>
 <body class="overview-active">
   <div id="error-banner" class="error-banner" role="alert" hidden></div>
@@ -56,7 +56,7 @@
 
   <main>
     <section id="regex-generator" class="panel immune-panel" aria-labelledby="regex-title">
-      <div class="section-heading"><div><p class="eyebrow">IMMUNE MODULE</p><h2 id="regex-title">Regex Generator</h2></div><button class="secondary refresh-list" data-target="regex-generator">Refresh</button></div>
+      <div class="section-heading"><div><p class="eyebrow">Immune module</p><h2 id="regex-title">Regex Generator</h2></div><button class="secondary refresh-list" data-target="regex-generator">Refresh</button></div>
       <p id="regex-status" class="muted">Loading generated pattern store…</p>
       <div id="regex-summary" class="summary-grid"></div>
       <article class="surface"><h3>Accepted patterns by type</h3><div id="regex-types" class="immune-type-list"></div></article>
@@ -64,7 +64,7 @@
     </section>
 
     <section id="t-cell" class="panel immune-panel" aria-labelledby="t-cell-title">
-      <div class="section-heading"><div><p class="eyebrow">IMMUNE MODULE</p><h2 id="t-cell-title">T Cell</h2></div><button class="secondary refresh-list" data-target="t-cell">Refresh</button></div>
+      <div class="section-heading"><div><p class="eyebrow">Immune module</p><h2 id="t-cell-title">T Cell</h2></div><button class="secondary refresh-list" data-target="t-cell">Refresh</button></div>
       <p id="t-cell-status" class="muted">Loading cell state…</p>
       <div id="t-cell-summary" class="summary-grid"></div>
       <article class="surface t-cell-guide"><h3>What is happening now</h3><p id="t-cell-now">Loading recent decisions…</p><h4>Reasons in the latest 100 state changes</h4><div id="t-cell-reasons" class="immune-type-list"></div></article>
@@ -93,8 +93,8 @@
     <section id="overview" class="panel active" aria-labelledby="overview-title">
       <h2 id="overview-title" class="visually-hidden">Overview</h2>
       <div class="overview-top">
-        <article id="overview-status" class="surface overview-status"><div class="overview-card-head"><span class="eyebrow">STATUS</span><div class="overview-status-actions"><button id="overview-alerts-link" class="overview-link" type="button" hidden>Open alerts →</button></div></div><h3 id="overview-status-title">Loading status…</h3><p id="overview-status-description" class="muted"></p><div id="overview-alert-hosts" class="overview-alert-hosts"></div></article>
-        <article id="overview-system" class="surface overview-system"><span id="overview-system-label" class="eyebrow">SYSTEM</span><div id="overview-system-items" class="overview-system-items"></div></article>
+        <article id="overview-status" class="surface overview-status"><div class="overview-card-head"><span class="eyebrow">Status</span><div class="overview-status-actions"><button id="overview-alerts-link" class="overview-link" type="button" hidden>Open alerts →</button></div></div><h3 id="overview-status-title">Loading status…</h3><p id="overview-status-description" class="muted"></p><div id="overview-alert-hosts" class="overview-alert-hosts"></div></article>
+        <article id="overview-system" class="surface overview-system"><span id="overview-system-label" class="eyebrow">System</span><div id="overview-system-items" class="overview-system-items"></div></article>
       </div>
       <div id="summary-cards" class="summary-grid overview-summary"></div>
       <div class="overview-bottom">
@@ -110,13 +110,13 @@
     </section>
 
     <section id="logs" class="panel" aria-labelledby="logs-title">
-      <div class="section-heading"><div><p class="eyebrow">RUNTIME</p><h2 id="logs-title">Logs</h2></div><button class="secondary refresh-list" data-target="logs">Refresh</button></div>
+      <div class="section-heading"><div><p class="eyebrow">Runtime</p><h2 id="logs-title">Logs</h2></div><button class="secondary refresh-list" data-target="logs">Refresh</button></div>
       <div class="toolbar"><label class="network-filter">Log history <select id="logs-history-source" aria-label="Log history source"><option value="current">This run</option><option value="history">All retained runs</option></select></label><span id="logs-count" class="result-count"></span><span id="logs-scope-note" class="muted"></span></div>
       <div class="surface table-surface"><div class="table-wrap"><table id="logs-table"><thead><tr><th data-sort="event_time">Time</th><th data-sort="level">Level</th><th data-sort="source">Source</th><th data-sort="module">Module</th><th data-sort="message">Message</th></tr></thead><tbody></tbody></table></div></div>
     </section>
 
     <section id="threat-intelligence" class="panel" aria-labelledby="ti-title">
-      <div class="section-heading"><div><p class="eyebrow">INTELLIGENCE SOURCES</p><h2 id="ti-title">Threat Intelligence</h2></div><button class="secondary refresh-list" data-target="threat-intelligence">Refresh</button></div>
+      <div class="section-heading"><div><p class="eyebrow">Intelligence sources</p><h2 id="ti-title">Threat Intelligence</h2></div><button class="secondary refresh-list" data-target="threat-intelligence">Refresh</button></div>
       <p id="ti-scope" class="muted">Status of the TI cache connected to this web server. Refresh reads cached status; it does not download feeds.</p>
       <div id="ti-summary" class="summary-grid ti-summary"></div>
       <div class="toolbar"><input id="ti-search" type="search" placeholder="Search sources, types, tags…" aria-label="Search TI sources"><label>Show <select id="ti-status"><option value="">All sources</option><option value="error">Update failed</option><option value="overdue">Check overdue</option><option value="ready">Ready</option><option value="pending">Not loaded yet</option><option value="unrecorded">Older status</option></select></label><span id="ti-count" class="result-count"></span></div>
@@ -213,7 +213,7 @@
     </section>
 
     <section id="firewall" class="panel" aria-labelledby="firewall-title">
-      <div class="section-heading"><div><p class="eyebrow">ENFORCEMENT</p><h2 id="firewall-title">Firewall blocks</h2><p>Confirmed active blocks, final probation windows, and durable rule transitions.</p></div><button class="secondary refresh-list" data-target="firewall">Refresh</button></div>
+      <div class="section-heading"><div><p class="eyebrow">Enforcement</p><h2 id="firewall-title">Firewall blocks</h2><p>Confirmed active blocks, final probation windows, and durable rule transitions.</p></div><button class="secondary refresh-list" data-target="firewall">Refresh</button></div>
       <article id="firewall-disabled" class="surface empty-state" hidden><p>Firewall not enabled in this run.</p></article>
       <div id="firewall-stats">
         <article class="surface">
@@ -229,7 +229,7 @@
     </section>
 
     <section id="arp-poisoning" class="panel" aria-labelledby="arp-poisoning-title">
-      <div class="section-heading"><div><p class="eyebrow">LOCAL ISOLATION</p><h2 id="arp-poisoning-title">ARP poisoning</h2><p id="arp-poisoning-status">Loading ARP detector and isolation state…</p></div><button class="secondary refresh-list" data-target="arp-poisoning">Refresh</button></div>
+      <div class="section-heading"><div><p class="eyebrow">Local isolation</p><h2 id="arp-poisoning-title">ARP poisoning</h2><p id="arp-poisoning-status">Loading ARP detector and isolation state…</p></div><button class="secondary refresh-list" data-target="arp-poisoning">Refresh</button></div>
       <article id="arp-poisoning-disabled" class="surface empty-state" hidden><p>ARP poisoning not enabled in this run.</p></article>
       <div id="arp-poisoning-stats">
         <div id="arp-poisoning-summary" class="summary-grid"></div>
@@ -349,7 +349,7 @@
     </section>
 
     <section id="whitelists" class="panel" aria-labelledby="whitelists-title">
-      <div class="section-heading"><div><p class="eyebrow">SUPPRESSION RULES</p><h2 id="whitelists-title">Whitelists used in this run</h2><p id="whitelists-status">Loading parsed runtime rules and online benign-domain settings…</p></div><button class="secondary refresh-list" data-target="whitelists">Refresh</button></div>
+      <div class="section-heading"><div><p class="eyebrow">Suppression rules</p><h2 id="whitelists-title">Whitelists used in this run</h2><p id="whitelists-status">Loading parsed runtime rules and online benign-domain settings…</p></div><button class="secondary refresh-list" data-target="whitelists">Refresh</button></div>
       <div id="whitelists-summary" class="summary-grid"></div>
       <div class="split-grid">
         <article class="surface"><h3>Local rules</h3><div id="whitelists-local-source" class="metadata-grid"></div></article>
@@ -433,7 +433,7 @@
     <div class="drawer-head">
       <div class="drawer-heading">
         <button id="drawer-back" class="drawer-back" type="button" hidden>← Back</button>
-        <p id="drawer-kind" class="eyebrow">DETAIL</p>
+        <p id="drawer-kind" class="eyebrow">Detail</p>
         <h2 id="drawer-title">Record</h2>
       </div>
       <button id="drawer-close" class="icon-button" type="button" aria-label="Close investigation and return to the table">×</button>

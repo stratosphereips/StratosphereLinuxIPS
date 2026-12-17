@@ -167,55 +167,78 @@ def _password_hint() -> str:
 
 def login_page_html(error: Optional[str], post_path: str = "/login") -> str:
     """one minimal, self-contained login form shared by both dashboards"""
-    error_html = f'<p style="color:var(--danger)">{error}</p>' if error else ""
+    error_html = (
+        f'<p class="login-error" role="alert">{error}</p>' if error else ""
+    )
     return f"""<!doctype html>
-<html><head><title>Slips - login</title>
+<html lang="en"><head><title>Slips - sign in</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="/slips-logo.png?v=4" type="image/png" sizes="512x512">
 <style>
 :root {{
-  color-scheme: dark;
-  --bg: #091017;
-  --surface: #101a23;
-  --line: #263a49;
-  --text: #e6edf3;
-  --muted: #8da2b2;
-  --accent: #43c7b5;
-  --danger: #ef6b73;
+  color-scheme: light dark;
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --line: #e1e4e9;
+  --text: #14171c;
+  --muted: #555d6b;
+  --accent: #1f55d0;
+  --on-accent: #ffffff;
+  --danger: #8e1b2e;
+}}
+@media (prefers-color-scheme: dark) {{
+  :root {{
+    --bg: #0d1015;
+    --surface: #151920;
+    --line: #29303a;
+    --text: #e6e9ee;
+    --muted: #a2aab7;
+    --accent: #86a8ff;
+    --on-accent: #0d1015;
+    --danger: #ff8c9c;
+  }}
 }}
 * {{ box-sizing: border-box; }}
-body {{ font-family: Inter, ui-sans-serif, system-ui, -apple-system,
-        BlinkMacSystemFont, "Segoe UI", sans-serif; display:flex;
-        justify-content:center; align-items:center; height:100vh; margin:0;
+body {{ font: 14px/1.45 "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system,
+        BlinkMacSystemFont, "Segoe UI", sans-serif; display:grid;
+        place-items:center; min-height:100vh; margin:0; padding:24px 16px;
         background:var(--bg); color:var(--text); }}
-form {{ background:var(--surface); border:1px solid var(--line);
-        padding:2rem; border-radius:10px; min-width:280px; }}
-.login-brand {{ display:flex; flex-direction:column; align-items:center;
-        gap:.6rem; margin-bottom:1.3rem; }}
-.login-logo {{ width:64px; height:64px; object-fit:contain; }}
-h2 {{ margin:0; font-size:.95rem; font-weight:850; letter-spacing:.14em;
-      text-transform:uppercase; text-align:center; }}
-.password-hint {{ margin-top:.35rem; color:var(--muted); font-size:.72rem;
-      text-align:center; overflow-wrap:anywhere; }}
-input {{ width:100%; padding:.6rem; margin:.5rem 0; box-sizing:border-box;
-         border:1px solid var(--line); border-radius:7px;
-         background:var(--bg); color:var(--text); }}
-input::placeholder {{ color:var(--muted); }}
-button {{ width:100%; padding:.6rem; margin-top:.4rem; border:1px solid var(--accent);
-          border-radius:7px; background:var(--accent); color:#04211c;
-          font-weight:650; cursor:pointer; }}
+form {{ display:flex; flex-direction:column; gap:20px; width:100%;
+        max-width:400px; padding:36px 32px; border:1px solid var(--line);
+        border-radius:16px; background:var(--surface); }}
+.login-brand {{ display:flex; align-items:center; gap:12px; }}
+.login-logo {{ width:40px; height:40px; object-fit:contain; }}
+.login-name {{ font-size:20px; font-weight:600; }}
+h1 {{ margin:0; font-size:18px; font-weight:600; }}
+.password-hint {{ margin:4px 0 0; color:var(--muted); overflow-wrap:anywhere; }}
+.login-error {{ margin:0; color:var(--danger); }}
+label {{ display:flex; flex-direction:column; gap:6px; font-size:13px;
+         font-weight:500; }}
+input {{ min-height:44px; width:100%; padding:0 12px; border:1px solid var(--line);
+         border-radius:8px; background:var(--surface); color:var(--text);
+         font:inherit; }}
+input:focus-visible, button:focus-visible {{ outline:2px solid var(--accent);
+         outline-offset:2px; }}
+button {{ min-height:44px; width:100%; border:1px solid var(--accent);
+          border-radius:8px; background:var(--accent); color:var(--on-accent);
+          font:inherit; font-weight:600; cursor:pointer; }}
 button:hover {{ opacity:.9; }}
 </style></head>
 <body>
 <form method="post" action="{post_path}">
 <div class="login-brand">
-<img class="login-logo" src="/slips-logo.png?v=4" alt="Slips">
-<h2>Slips</h2>
+<img class="login-logo" src="/slips-logo.png?v=4" alt="">
+<span class="login-name">Slips</span>
+</div>
+<div>
+<h1>Sign in</h1>
 <p class="password-hint">{escape(_password_hint())}</p>
 </div>
 {error_html}
-<input type="password" name="password" placeholder="Redis Database Password"
+<label>Password
+<input type="password" name="password" autocomplete="current-password"
  autofocus required>
-<button type="submit">Log in</button>
+</label>
+<button type="submit">Sign in</button>
 </form>
 </body></html>"""
