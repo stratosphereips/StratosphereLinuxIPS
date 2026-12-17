@@ -2193,7 +2193,7 @@ def test_idle_connection_does_not_block_page_requests() -> None:
                 assert b"Slips" in page
                 assert b'class="brand-logo"' in page
                 assert b'src="/slips-logo.png?v=4"' in page
-                assert b'<p class="brand-name">SLIPS</p>' in page
+                assert b'<span class="brand-name">Slips</span>' in page
             with urlopen(
                 f"http://127.0.0.1:{port}/slips-logo.png?v=4", timeout=10
             ) as response:

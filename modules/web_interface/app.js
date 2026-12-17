@@ -512,7 +512,7 @@ function setTheme(theme, persist = false) {
   document.documentElement.dataset.theme = selected;
   const toggle = byId("theme-toggle");
   toggle.querySelector(".theme-icon").textContent = selected === "light" ? "☾" : "☀";
-  toggle.querySelector(".theme-label").textContent = selected === "light" ? "Dark" : "Light";
+  toggle.querySelector(".theme-label").textContent = selected === "light" ? "Dark theme" : "Light theme";
   toggle.setAttribute("aria-label", `Switch to ${selected === "light" ? "dark" : "light"} theme`);
   if (persist) {
     try {
@@ -1427,7 +1427,7 @@ function applyRunIdentity(identity) {
     state.overviewEvidenceLoading = false;
     state.overviewAlertGroups = null;
     state.overviewAlertQuery = "";
-    state.titleAlertCount = null;updatePageTitle();
+    state.titleAlertCount = null;updatePageTitle();setSectionCount("detections", "");
     state.metadata = null;
     state.p2pGraph = { payload: null, groups: [], selected: null, message: null, signature: "", detailSignature: "", zoom: 1 };
     byId("p2p-report-graph").replaceChildren();
@@ -2048,6 +2048,7 @@ function acceptTitleAlertCount(count, scope, request) {
   state.titleAlertApplied = request;
   state.titleAlertCount = count;
   updatePageTitle();
+  setSectionCount("detections", `${compact(count)} ${count === 1 ? "alert" : "alerts"}`);
 }
 
 /** Update the interface, network name and slips version shown in the page header.
@@ -2330,7 +2331,9 @@ function renderOverviewSystem(data) {
     action: "Logs", open: () => switchTab("logs"),
   });
   byId("overview-system-label").textContent = warnings.length
-    ? `SYSTEM NEEDS ATTENTION · ${warnings.length}` : "SYSTEM";
+    ? `System needs attention · ${warnings.length}` : "System";
+  setSectionCount("system", warnings.length
+    ? `${warnings.length} ${warnings.length === 1 ? "issue" : "issues"}` : "", "warn");
   byId("overview-system").classList.toggle("needs-attention", warnings.length > 0);
   if (!warnings.length) {
     const running = (data.modules || []).filter((module) => module.running).length;
@@ -11113,8 +11116,73 @@ function scheduleBackendStatusPoll() {
   state.statusTimer = window.setTimeout(pollBackendStatus, document.hidden ? 60000 : 5000);
 }
 
+const SECTION_TITLES = {
+  overview: "Overview", detections: "Detections", hosts: "Hosts",
+  peers: "Peers", rules: "Rules", system: "System",
+};
+/** The page each section opened last, so going back to a section returns to it. */
+const lastTabOfSection = {};
+
+/**
+ * Give the section of the given page: Detections holds Alerts and Evidence,
+ * Rules holds Whitelists, Firewall and ARP isolation, and so on.
+ * @param {string} tabName The data-tab name of a page.
+ * @returns {string} The data-section name of the section that holds it.
+ */
+function findSectionOfTab(tabName) {
+  return document.querySelector(`.tab[data-tab="${tabName}"]`)?.dataset.section || "overview";
+}
+
+/**
+ * Show the menu and the page bar of the section that holds the open page.
+ * The page bar lists only the pages of that section and is hidden when the
+ * section has a single page.
+ * @param {string} tabName The data-tab name of the open page.
+ */
+function showSectionOfTab(tabName) {
+  const section = findSectionOfTab(tabName);
+  lastTabOfSection[section] = tabName;
+  document.body.dataset.section = section;
+  byId("section-title").textContent = SECTION_TITLES[section] || "Slips";
+  document.querySelectorAll(".section-link[data-section]").forEach((link) => {
+    const isOpen = link.dataset.section === section;
+    link.classList.toggle("active", isOpen);
+    if (isOpen) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+  const pagesOfSection = [...document.querySelectorAll(".tabs .tab")]
+    .filter((tab) => {
+      tab.hidden = tab.dataset.section !== section;
+      return !tab.hidden;
+    });
+  document.querySelector(".tabs").hidden = pagesOfSection.length < 2;
+}
+
+/**
+ * Open a section of the menu, on the page it showed last, else on its first page.
+ * @param {string} section The data-section name.
+ */
+function openSection(section) {
+  const firstTab = document.querySelector(`.tab[data-section="${section}"]`)?.dataset.tab;
+  switchTab(lastTabOfSection[section] || firstTab || "overview");
+}
+
+/**
+ * Write a short count next to a section of the menu, like "3 alerts".
+ * @param {string} section The data-section name.
+ * @param {string} label The text to show, empty to show nothing.
+ * @param {string} tone "warn" to color it as a problem, else empty.
+ */
+function setSectionCount(section, label, tone = "") {
+  const count = byId(`section-count-${section}`);
+  if (!count) return;
+  count.textContent = label;
+  count.classList.toggle("warn", tone === "warn");
+}
+
 function switchTab(name) {
   document.querySelectorAll(".filter-popup:popover-open").forEach((popup) => popup.hidePopover());
+  showSectionOfTab(name);
   if (name === "alerts" && state.activeTab !== "alerts") resetAlertPaneWidths();
   closeEvidenceDetail(false, true);
   state.activeTab = name;
@@ -11225,6 +11293,9 @@ document.addEventListener("pointerup", (event) => {
 
 document.querySelectorAll(".tab").forEach((tab) =>
   tab.addEventListener("click", () => switchTab(tab.dataset.tab)));
+document.querySelectorAll(".section-link[data-section]").forEach((link) =>
+  link.addEventListener("click", () => openSection(link.dataset.section)));
+showSectionOfTab(state.activeTab || "overview");
 document.querySelectorAll(".refresh-list").forEach((button) =>
   button.addEventListener("click", () => tabLoader(button.dataset.target)().catch(() => {})));
 byId("refresh-overview").addEventListener("click", () => loadOverview().catch(() => {}));

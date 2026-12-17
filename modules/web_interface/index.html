@@ -8,20 +8,36 @@
   <link rel="stylesheet" href="/style.css?v=20261217-redesign">
 </head>
 <body class="overview-active">
-  <div id="error-banner" class="error-banner" role="alert" hidden></div>
-  <header class="topbar">
-    <div class="brand">
-      <img class="brand-logo" src="/slips-logo.png?v=4" alt="" aria-hidden="true">
-      <div class="brand-copy">
-        <p class="brand-name">SLIPS</p>
-        <div class="run-heading"><h1 id="run-name">Current run</h1><span id="run-device" class="run-device">Identifying…</span><span id="request-status" class="request-status" role="status" aria-live="polite" aria-atomic="true" hidden><span class="request-spinner" aria-hidden="true"></span><span id="request-status-label">Loading…</span></span></div>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <img class="brand-logo" src="/slips-logo.png?v=4" alt="" aria-hidden="true">
+        <span class="brand-name">Slips</span>
+      </div>
+      <div class="run-card">
+        <div class="run-heading"><strong id="run-name">Current run</strong><span id="run-device" class="run-device">Identifying…</span></div>
         <p id="run-meta" class="muted">Connecting to run data…</p>
         <p id="run-network" class="run-addresses muted" hidden></p>
         <p id="run-addresses" class="run-addresses muted" hidden></p>
+        <span id="request-status" class="request-status" role="status" aria-live="polite" aria-atomic="true" hidden><span class="request-spinner" aria-hidden="true"></span><span id="request-status-label">Loading…</span></span>
       </div>
-    </div>
+      <nav class="section-nav" aria-label="Sections">
+        <button class="section-link active" type="button" data-section="overview" aria-current="page"><svg class="section-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg><span>Overview</span><span id="section-count-overview" class="section-count"></span></button>
+        <button class="section-link" type="button" data-section="detections"><svg class="section-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2.5 20h19z"></path><path d="M12 10v4"></path><path d="M12 17h.01"></path></svg><span>Detections</span><span id="section-count-detections" class="section-count"></span></button>
+        <button class="section-link" type="button" data-section="hosts"><svg class="section-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"></rect><path d="M8 20h8M12 16v4"></path></svg><span>Hosts</span><span id="section-count-hosts" class="section-count"></span></button>
+        <button class="section-link" type="button" data-section="peers"><svg class="section-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.5"></circle><circle cx="5" cy="18" r="2.5"></circle><circle cx="19" cy="18" r="2.5"></circle><path d="M10.8 7.2 6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"></path></svg><span>Peers</span><span id="section-count-peers" class="section-count"></span></button>
+        <button class="section-link" type="button" data-section="rules"><svg class="section-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"></path></svg><span>Rules</span><span id="section-count-rules" class="section-count"></span></button>
+        <button class="section-link" type="button" data-section="system"><svg class="section-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"></path><circle cx="16" cy="6" r="2"></circle><circle cx="10" cy="12" r="2"></circle><circle cx="18" cy="18" r="2"></circle></svg><span>System</span><span id="section-count-system" class="section-count"></span></button>
+      </nav>
+      <div class="sidebar-footer">
+        <button id="theme-toggle" class="theme-toggle section-link" type="button" aria-label="Switch to dark theme"><span class="theme-icon" aria-hidden="true">☾</span><span class="theme-label">Dark theme</span></button>
+      </div>
+    </aside>
+    <div class="workspace">
+  <div id="error-banner" class="error-banner" role="alert" hidden></div>
+  <header class="topbar">
+    <h1 id="section-title">Overview</h1>
     <div class="topbar-actions">
-      <button id="theme-toggle" class="theme-toggle secondary" type="button" aria-label="Switch to dark theme"><span class="theme-icon" aria-hidden="true">☾</span><span class="theme-label">Dark</span></button>
       <label id="history-source-label" class="history-source-control" hidden><span class="visually-hidden">Detection history</span><select id="history-source" aria-label="Detection history source"><option value="">History · Active</option></select></label>
       <div class="run-state">
         <div class="run-state-pill"><span id="state-dot" class="state-dot"></span><strong id="run-state">Connecting</strong></div>
@@ -30,22 +46,22 @@
     </div>
   </header>
 
-  <nav class="tabs" aria-label="Interface sections">
-    <button class="tab active" data-tab="overview">Overview</button>
-    <button class="tab" data-tab="alerts">Alerts</button>
-    <button class="tab" data-tab="evidence">Evidence</button>
-    <button class="tab" data-tab="hosts">Hosts</button>
-    <button class="tab" data-tab="firewall">Firewall</button>
-    <button class="tab" data-tab="arp-poisoning">ARP poisoning</button>
-    <button class="tab" data-tab="p2p">P2P</button>
-    <button class="tab" data-tab="p2p-graph">P2P Graph</button>
-    <button class="tab" data-tab="regex-generator">Regex Generator</button>
-    <button class="tab" data-tab="t-cell">T Cell</button>
-    <button class="tab" data-tab="logs">Logs</button>
-    <button class="tab" data-tab="configuration">Configuration</button>
-    <button class="tab" data-tab="threat-intelligence">Threat Intelligence</button>
-    <button class="tab" data-tab="whitelists">Whitelists</button>
-    <button class="tab" data-tab="metadata">Metadata</button>
+  <nav class="tabs" aria-label="Pages of this section" hidden>
+    <button class="tab active" data-tab="overview" data-section="overview">Overview</button>
+    <button class="tab" data-tab="alerts" data-section="detections">Alerts</button>
+    <button class="tab" data-tab="evidence" data-section="detections">Evidence</button>
+    <button class="tab" data-tab="hosts" data-section="hosts">Hosts</button>
+    <button class="tab" data-tab="p2p" data-section="peers">Peers</button>
+    <button class="tab" data-tab="p2p-graph" data-section="peers">Report graph</button>
+    <button class="tab" data-tab="whitelists" data-section="rules">Whitelists</button>
+    <button class="tab" data-tab="firewall" data-section="rules">Firewall</button>
+    <button class="tab" data-tab="arp-poisoning" data-section="rules">ARP isolation</button>
+    <button class="tab" data-tab="metadata" data-section="system">Modules and run</button>
+    <button class="tab" data-tab="logs" data-section="system">Logs</button>
+    <button class="tab" data-tab="configuration" data-section="system">Configuration</button>
+    <button class="tab" data-tab="threat-intelligence" data-section="system">Threat intelligence</button>
+    <button class="tab" data-tab="t-cell" data-section="system">T cell</button>
+    <button class="tab" data-tab="regex-generator" data-section="system">Regex generator</button>
   </nav>
 
   <div id="network-scope-controls" class="filter-popup-fields network-scope-controls" hidden>
@@ -427,6 +443,8 @@
       <div id="evidence-detail-content"></div>
     </section>
   </main>
+    </div>
+  </div>
 
   <aside id="drawer" class="drawer" aria-hidden="true">
     <div id="drawer-resize" class="drawer-resize" role="separator" aria-label="Resize investigation panel" aria-orientation="vertical" tabindex="0"></div>
@@ -442,6 +460,6 @@
   </aside>
   <div id="drawer-backdrop" class="backdrop"></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=20261129-tcell-help"></script>
+  <script src="/app.js?v=20261217-redesign"></script>
 </body>
 </html>
