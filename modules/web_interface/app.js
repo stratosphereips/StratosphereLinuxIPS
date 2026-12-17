@@ -125,11 +125,11 @@ const state = {
 const byId = (id) => document.getElementById(id);
 const MACHINE_LEARNING_EVIDENCE = {
   ML_LINEAR_MALICIOUS_FLOW: {
-    name: "ML suspicious flow · Linear",
+    name: "ML suspicious flow (linear)",
     explanation: "Machine learning (ML) flagged this flow using the linear model, which trains on batches of labeled flows.",
   },
   ML_ONLINE_MALICIOUS_FLOW: {
-    name: "ML suspicious flow · Online",
+    name: "ML suspicious flow (online)",
     explanation: "Machine learning (ML) flagged this flow using the online model, which trains on labeled flows one at a time.",
   },
 };
@@ -565,8 +565,26 @@ const formatTime = (value) => {
     const seconds = String(elapsed % 60).padStart(2, "0");
     return `T+${hours}:${minutes}:${seconds}`;
   }
-  return new Date(amount * 1000).toLocaleString();
+  return formatClockOrDay(amount);
 };
+const clockFormat = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+const dayAndMinuteFormat = new Intl.DateTimeFormat(undefined, {
+  day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+/**
+ * Write a date the one way the whole interface uses: the clock for today,
+ * like 06:12:51, and the day with the minute for older dates, like 26 Oct 19:28.
+ * @param {number} seconds Unix seconds.
+ * @returns {string} The short time.
+ */
+function formatClockOrDay(seconds) {
+  const date = new Date(seconds * 1000);
+  if (!Number.isFinite(date.getTime())) return "—";
+  return date.toDateString() === new Date().toDateString()
+    ? clockFormat.format(date) : dayAndMinuteFormat.format(date).replace(",", "");
+}
 /** Convert a timestamp to unix seconds.
  * Small numbers are returned as they are, they can be durations and not dates.
  * @param {number|string|Date|null} value Unix seconds, milliseconds or an ISO date.
@@ -1361,7 +1379,7 @@ function renderConnectionState(connected, savedView = false) {
     dot.className = "state-dot error";
     label.textContent = "Disconnected from backend";
     updated.textContent = state.lastSuccessfulRequest
-      ? `Last update ${state.lastSuccessfulRequest.toLocaleTimeString()}`
+      ? `Last update ${clockFormat.format(state.lastSuccessfulRequest)}`
       : "No connection";
     renderHeaderUptime();
     return;
@@ -1372,7 +1390,7 @@ function renderConnectionState(connected, savedView = false) {
     ? (runState === "running" ? "Analysis running" : "Analysis complete")
     : "Web connected";
   updated.textContent = state.lastSuccessfulRequest
-    ? `Updated ${state.lastSuccessfulRequest.toLocaleTimeString()}`
+    ? `Updated ${clockFormat.format(state.lastSuccessfulRequest)}`
     : "Connected";
   renderHeaderUptime();
 }
@@ -2295,7 +2313,7 @@ function renderOverviewStatus(data) {
     row.type = "button";
     row.className = "overview-alert-row";
     const level = host.threat_level || "info";
-    row.append(text("span", level, `overview-alert-severity threat-${level}`),
+    row.append(text("span", level, `status overview-alert-severity threat-${level}`),
       buildHostIdentityNode(host.ip_alerted),
       text("span", `${compact(host.alert_count)} alerts`, "overview-alert-count"),
       text("span", host.alert_score == null ? "—" : numeric(host.alert_score).toFixed(2), "overview-alert-score"),
@@ -2637,7 +2655,7 @@ function renderLogs(payload) {
   byId("logs-count").textContent = `${errors.length} shown · ${compact(payload.total)} total`;
   byId("logs-scope-note").textContent = payload.scope === "history"
     ? "All retained runs in this output directory"
-    : payload.run_started_at ? `This run started ${new Date(payload.run_started_at * 1000).toLocaleString()}`
+    : payload.run_started_at ? `This run started ${formatClockOrDay(payload.run_started_at)}`
       : "Run start unavailable; select All retained runs to browse saved logs.";
   byId("logs-scope-note").title = payload.scope === "history" ? "" : buildTimeTooltip(payload.run_started_at);
   renderTable("logs-table", errors, [
@@ -3094,9 +3112,9 @@ function countAlertEvidenceTypes(record) {
     .sort((left, right) => right.count - left.count || left.type.localeCompare(right.type));
 }
 
-/** Convert an evidence type like "ARP_SCAN" to a readable name like "ARP Scan".
+/** Convert an evidence type like "ARP_SCAN" to a readable name like "ARP scan".
  * @param {string} type Evidence type as slips saves it, or a name that is already readable.
- * @returns {string} Title Case name. Acronyms like ARP, DNS and SMB stay in capitals.
+ * @returns {string} Sentence case name. Acronyms like ARP, DNS and SMB stay in capitals.
  */
 function formatEvidenceTypeName(type) {
   const key = String(type || "").trim().replace(/\s+/g, "_").toUpperCase();
@@ -3129,11 +3147,14 @@ function formatEvidenceTypeName(type) {
     P2P_REPORT: "P2P report",
   };
   const name = MACHINE_LEARNING_EVIDENCE[key]?.name || names[key] || String(type || "Unknown Detection").replaceAll("_", " ");
+  let isFirstWord = true;
   return name.replace(/\b[a-z][a-z0-9]*\b/gi, (word) => {
     const upper = word.toUpperCase();
-    return /^(?:ARP|ARPA|ASN|C2|CN|DGA|DHCP|DNS|FTP|GPS|GRE|HTTP|HTTPS|ICMP|IP|JA3|JA3S|JA4|JARM|MAC|MIME|MITM|ML|NXDOMAINS|P2P|POST|SMB|SMTP|SSH|SSL|TCP|TI|TLS|UDP|URI|URL)$/.test(upper)
-      ? upper : word[0].toUpperCase() + word.slice(1).toLowerCase();
-  });
+    const capitalize = isFirstWord;
+    isFirstWord = false;
+    if (/^(?:ARP|ARPA|ASN|C2|CN|DGA|DHCP|DNS|FTP|GPS|GRE|HTTP|HTTPS|ICMP|IP|JA3|JA3S|JA4|JARM|MAC|MIME|MITM|ML|NXDOMAINS|P2P|POST|SMB|SMTP|SSH|SSL|TCP|TI|TLS|UDP|URI|URL)$/.test(upper)) return upper;
+    return capitalize ? word[0].toUpperCase() + word.slice(1).toLowerCase() : word.toLowerCase();
+  }).replace(/\bcontent-type\b/gi, "Content-Type");
 }
 
 /** Build the one-line text of the evidence types in an alert, like "ARP Scan (3) · Unknown Port (1)". */
@@ -3917,7 +3938,7 @@ function renderEvidenceTable(payload) {
  */
 function formatEvidenceTime(timestamp) {
   const value = numeric(timestamp);
-  return value >= 946684800 ? new Date(value * 1000).toLocaleTimeString() : formatTime(value);
+  return value >= 946684800 ? formatClockOrDay(value) : formatTime(value);
 }
 
 /** Draw what the right side of the Evidence tab shows before a group is opened. */
@@ -6313,9 +6334,7 @@ function buildP2PMessageRows(payload) {
 function formatP2PTime(value) {
   const amount = Number(value);
   if (!Number.isFinite(amount) || amount < 946684800) return formatTime(value);
-  const date = new Date(amount * 1000);
-  return date.toDateString() === new Date().toDateString()
-    ? date.toLocaleTimeString() : formatTime(value);
+  return formatClockOrDay(amount);
 }
 
 /** Draw the P2P messages table, filtered by the selected message type. */
@@ -7434,11 +7453,11 @@ function buildHostPeakScoreCell(row) {
   const hasNoEvidence = row.has_evidence === false || (row.has_evidence === undefined
     && !numeric(row.evidence_count) && !numeric(row.alert_count) && !numeric(peak));
   const label = text("span", hasNoEvidence ? "No evidence" : level,
-    `hosts-threat-level${hasNoEvidence ? " muted" : ` threat-${level}`}`);
+    `hosts-threat-level${hasNoEvidence ? " muted" : ` status threat-${level}`}`);
   const value = text("strong", peak === null ? "—" : peak.toFixed(2));
   const track = text("span", "", "hosts-score-track");
-  const fill = text("span", "", `hosts-score-fill threat-${level}`);
-  fill.style.width = `${Math.min(100, Math.max(0, numeric(peak) / Math.max(threshold * 2, 1) * 100))}%`;
+  const fill = text("span", "", `hosts-score-fill${numeric(peak) >= threshold ? " over-threshold" : ""}`);
+  fill.style.width = `${Math.min(100, Math.max(0, numeric(peak) / Math.max(threshold, 1) * 100))}%`;
   track.append(fill);
   wrapper.title = `Current score: ${row.alert_score ?? "unavailable"} · peak: ${peak ?? "unavailable"} · alert threshold: ${threshold}`;
   wrapper.append(label, value, track);

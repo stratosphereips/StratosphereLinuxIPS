@@ -2203,12 +2203,12 @@ def test_p2p_report_shows_what_the_peer_detected_in_evidence_hosts_and_p2p_tabs(
             == "Type not supplied"
         )
         for raw, expected in [
-            ("UNKNOWN_PORT", "Unknown Port"), ("Unknown port", "Unknown Port"),
-            ("unknown port", "Unknown Port"), ("ARP_SCAN", "ARP Scan"),
-            ("CONNECTION_WITHOUT_DNS", "Connection Without DNS"),
-            ("ML_ONLINE_MALICIOUS_FLOW", "ML Suspicious Flow · Online"),
-            ("TLS_PROVIDER_IMPERSONATION", "Suspected TLS Provider Impersonation"),
-            ("HTTP_BINARY_POST_WITHOUT_CONTENT_TYPE", "Binary HTTP POST Without Content-Type"),
+            ("UNKNOWN_PORT", "Unknown port"), ("Unknown port", "Unknown port"),
+            ("unknown port", "Unknown port"), ("ARP_SCAN", "ARP scan"),
+            ("CONNECTION_WITHOUT_DNS", "Connection without DNS"),
+            ("ML_ONLINE_MALICIOUS_FLOW", "ML suspicious flow (online)"),
+            ("TLS_PROVIDER_IMPERSONATION", "Suspected TLS provider impersonation"),
+            ("HTTP_BINARY_POST_WITHOUT_CONTENT_TYPE", "Binary HTTP POST without Content-Type"),
         ]:
             assert page.evaluate("value => getEvidenceTypeLabel({evidence_type:value,module:'conn_analyzer'})", raw) == expected
             assert page.evaluate("value => formatEvidenceTypeName(value)", raw) == expected
@@ -3814,7 +3814,7 @@ def test_first_host_opened_from_list_uses_range_of_list_and_starts_without_filte
         assert "High+" in notice.inner_text()
         notice.get_by_role("button", name="Clear activity filters", exact=True).click()
         page.wait_for_function("state.pages['host-evidence'].total === 1")
-        assert "Device Changing IP" in page.locator("#host-evidence-table tbody").inner_text()
+        assert "Device changing IP" in page.locator("#host-evidence-table tbody").inner_text()
         assert page.locator("#host-evidence-grouping").input_value() == "module"
         assert page.evaluate("state.pages['host-evidence'].sort") == "type"
         assert page.locator("#host-evidence-search").input_value() == ""
@@ -5735,12 +5735,12 @@ def test_evidence_severity_filter_is_kept_and_sent_in_every_grouping(
             browser.close()
 
 
-@pytest.mark.parametrize("timezone,offset,clock", [
-    ("Europe/Prague", "GMT+02:00", "09:08:09"),
-    ("America/New_York", "GMT-04:00", "03:08:09"),
+@pytest.mark.parametrize("timezone,offset,clock,label", [
+    ("Europe/Prague", "GMT+02:00", "09:08:09", "20 Oct 09:08"),
+    ("America/New_York", "GMT-04:00", "03:08:09", "20 Oct 03:08"),
 ])
 def test_hovering_a_time_shows_its_full_date_and_utc_offset(
-    timezone: str, offset: str, clock: str,
+    timezone: str, offset: str, clock: str, label: str,
 ) -> None:
     """Times are shown as a short clock, so hovering one must show the full
     date with the UTC offset of that moment in the timezone of the browser. A
@@ -5749,7 +5749,9 @@ def test_hovering_a_time_shows_its_full_date_and_utc_offset(
     Parameters:
         timezone: timezone of the browser.
         offset: the UTC offset expected in the full date.
-        clock: the short clock expected in the evidence table.
+        clock: the clock expected in the full date shown on hover.
+        label: the short time expected in the evidence table, the day and
+            the minute because the evidence is older than today.
     """
     _factory = ModuleFactory()
     playwright = pytest.importorskip("playwright.sync_api")
@@ -5809,7 +5811,7 @@ def test_hovering_a_time_shows_its_full_date_and_utc_offset(
                 iso:buildTimeElement('2026-10-20T07:08:09Z').title,milliseconds:buildTimeElement(stamp*1000).title,
                 raw:text('span','2026-10-20T07:08:09Z').title};
             }""")
-            assert result["evidence"]["label"] == clock
+            assert result["evidence"]["label"] == label
             for title in [result["evidence"]["title"], result["observed"], result["chart"], result["header"], result["iso"], result["milliseconds"], result["raw"], *[sample["title"] for sample in result["samples"]]]:
                 assert "20 October 2026" in title
                 assert clock in title and offset in title

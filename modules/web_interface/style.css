@@ -169,12 +169,28 @@ body.metadata-active main { max-width: none; padding: 0; }
   .metadata-top { grid-template-columns: 1fr; }
   #modules-table { min-width: 850px; }
 }
-.status { display: inline-flex; align-items: center; gap: .35rem; border-radius: 99px; padding: .18rem .5rem; background: var(--surface-2); font-size: .72rem; }
-.status::before { width: 6px; height: 6px; border-radius: 50%; background: currentColor; content: ""; }
-.status.ok, .threat-low { color: var(--accent); }
-.status.warn, .threat-medium { color: var(--warn); }
-.status.bad, .threat-high, .threat-critical { color: var(--danger); }
-.threat-info { color: var(--blue); }
+.status { display: inline-flex; align-items: center; gap: 6px; border-radius: 6px; padding: 2px 8px; background: var(--surface-2); color: var(--muted); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.status::before { flex: none; width: 8px; height: 8px; border-radius: 50%; background: currentColor; content: ""; }
+.status.ok { background: var(--ok-soft); color: var(--ok); }
+.status.warn { background: var(--warn-soft); color: var(--warn); }
+.status.bad { background: var(--crit-soft); color: var(--danger); }
+.threat-critical { color: var(--crit); }
+.threat-high { color: var(--high); }
+.threat-medium { color: var(--med); }
+.threat-low { color: var(--low); }
+.threat-info { color: var(--info); }
+/* One severity chip everywhere: a soft pill whose four bars carry the level, so it still reads without color. */
+.status[class*="threat-"] { --bar-on: currentColor; --bar-off: color-mix(in srgb, currentColor 25%, transparent); --bar-1: var(--bar-off); --bar-2: var(--bar-off); --bar-3: var(--bar-off); --bar-4: var(--bar-off); padding: 2px 8px 2px 6px; border-radius: 999px; text-transform: capitalize; }
+.status[class*="threat-"]::before { width: 15px; height: 10px; border-radius: 0; background:
+  linear-gradient(var(--bar-1), var(--bar-1)) 0 100% / 3px 4px no-repeat,
+  linear-gradient(var(--bar-2), var(--bar-2)) 4px 100% / 3px 6px no-repeat,
+  linear-gradient(var(--bar-3), var(--bar-3)) 8px 100% / 3px 8px no-repeat,
+  linear-gradient(var(--bar-4), var(--bar-4)) 12px 100% / 3px 10px no-repeat; }
+.status.threat-critical { --bar-1: var(--bar-on); --bar-2: var(--bar-on); --bar-3: var(--bar-on); --bar-4: var(--bar-on); background: var(--crit-soft); }
+.status.threat-high { --bar-1: var(--bar-on); --bar-2: var(--bar-on); --bar-3: var(--bar-on); background: var(--high-soft); }
+.status.threat-medium { --bar-1: var(--bar-on); --bar-2: var(--bar-on); background: var(--med-soft); }
+.status.threat-low { --bar-1: var(--bar-on); background: var(--low-soft); }
+.status.threat-info { background: var(--info-soft); }
 input, select { min-width: 135px; min-height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; outline: none; background: var(--surface); color: var(--text); }
 input[type="search"] { min-width: 280px; }
 input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
@@ -459,9 +475,10 @@ body.drawer-resizing { cursor: ew-resize; user-select: none; }
 .investigation-list { display: grid; gap: .65rem; }
 .investigation-card { display: block; width: 100%; padding: .85rem 1rem; border: 1px solid var(--line); border-left: 3px solid var(--blue); border-radius: 8px; background: var(--surface); color: var(--text); text-align: left; cursor: pointer; }
 .investigation-card:hover, .investigation-card:focus-visible { border-color: var(--accent); border-left-color: var(--accent); outline: none; background: var(--surface-2); }
-.investigation-card.threat-high, .investigation-card.threat-critical { border-left-color: var(--danger); color: var(--text); }
-.investigation-card.threat-medium { border-left-color: var(--warn); color: var(--text); }
-.investigation-card.threat-low { border-left-color: var(--accent); color: var(--text); }
+.investigation-card.threat-critical { border-left-color: var(--crit); color: var(--text); }
+.investigation-card.threat-high { border-left-color: var(--high); color: var(--text); }
+.investigation-card.threat-medium { border-left-color: var(--med); color: var(--text); }
+.investigation-card.threat-low { border-left-color: var(--low); color: var(--text); }
 .evidence-card { display: grid; gap: .2rem; }
 .evidence-quick-actions { display: flex; align-items: center; gap: .25rem; margin-top: .3rem; width: max-content; max-width: 100%; }
 .evidence-quick-actions button { padding: .15rem .4rem; min-height: 1.65rem; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--muted); font: 650 .72rem system-ui, sans-serif; white-space: nowrap; }
@@ -884,15 +901,14 @@ body.hosts-active main { max-width: none; padding: 0; }
 .mac-universally_administered { color: var(--blue); }
 .protocol-field > .mac-identity { margin-top: .24rem; }
 .hosts-scope-public { color: var(--warn); }
-.hosts-peak-cell { display: grid; grid-template-columns: 50px 43px minmax(30px, 1fr); align-items: center; gap: .45rem; }
-.hosts-peak-cell strong { text-align: right; font: 700 .7rem var(--font-mono); }
-.hosts-threat-level { font-size: .68rem; font-weight: 700; }
-.hosts-score-track { position: relative; display: block; height: 4px; border-radius: 4px; background: var(--surface-2); }
-.hosts-score-track::after { position: absolute; top: -1px; left: 50%; height: 6px; border-left: 1px solid var(--line); content: ""; }
-.hosts-score-fill { display: block; height: 100%; border-radius: inherit; background: var(--blue); }
-.hosts-score-fill.threat-critical { background: var(--danger); }
-.hosts-score-fill.threat-high { background: #ef9459; }
-.hosts-score-fill.threat-medium { background: var(--warn); }
+.hosts-peak-cell { display: grid; grid-template-columns: max-content 40px minmax(48px, 80px); align-items: center; gap: .45rem; }
+.hosts-peak-cell strong { text-align: right; font-weight: 500; }
+.hosts-threat-level { justify-self: start; }
+.hosts-threat-level.muted { color: var(--faint); font-size: 12px; }
+.hosts-score-track { position: relative; display: block; height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.hosts-score-fill { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+.hosts-score-fill.over-threshold { background: var(--high); }
+.hosts-score-fill:not([style*="width: 0%"]) { min-width: 2px; }
 #hosts-table td:nth-child(n+5) { font-variant-numeric: tabular-nums; text-align: right; }
 .hosts-list-footer { display: flex; min-height: 30px; align-items: center; justify-content: space-between; margin: 0 .65rem; padding: .25rem .55rem; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 5px 5px; color: var(--muted); font-size: .68rem; }
 .hosts-list-footer button { padding: .15rem .3rem; border: 0; background: transparent; color: var(--blue); font-size: .7rem; cursor: pointer; }
@@ -1063,7 +1079,6 @@ body.evidence-active main { max-width: none; padding: 0; }
 #evidence-table .host-label { display: inline; white-space: nowrap; }
 #evidence-table .host-label .host-name { margin-left: .3rem; }
 #evidence-table .slips-score { min-width: 0; font-size: .73rem; }
-#evidence-table .status { background: transparent; }
 #evidence-table th:nth-child(1) { width: 10%; }
 #evidence-table th:nth-child(2) { width: 31%; }
 #evidence-table th:nth-child(3) { width: 27%; }
@@ -1154,10 +1169,10 @@ body.evidence-detail-active main > .panel:not(#evidence-detail) { display: none;
 .evidence-detail-controls button:disabled { opacity: .45; cursor: default; }
 .evidence-detail-controls .evidence-detail-close { font-size: 1.15rem; line-height: 1; }
 .evidence-detail-banner { display: flex; justify-content: space-between; gap: 1rem; min-height: 106px; margin-bottom: .5rem; padding: .65rem .85rem; border: 1px solid var(--line); border-left: 3px solid var(--blue); border-radius: 7px; background: var(--surface); }
-.evidence-detail-banner.threat-medium { border-left-color: var(--warn); }
-.evidence-detail-banner.threat-high { border-left-color: #f68a48; }
-.evidence-detail-banner.threat-critical { border-left-color: var(--danger); }
-.evidence-detail-banner.threat-low { border-left-color: var(--accent); }
+.evidence-detail-banner.threat-medium { border-left-color: var(--med); }
+.evidence-detail-banner.threat-high { border-left-color: var(--high); }
+.evidence-detail-banner.threat-critical { border-left-color: var(--crit); }
+.evidence-detail-banner.threat-low { border-left-color: var(--low); }
 .evidence-detail-banner > div:first-child { min-width: 0; flex: 1; }
 .evidence-detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; color: var(--muted); font-size: .68rem; }
 .evidence-detail-meta > span + span:not(.type-chip)::before { margin-right: .35rem; color: var(--muted); content: "·"; }
@@ -1275,8 +1290,7 @@ body.overview-active main { max-width: none; }
 .overview-alert-row .host-label { flex-wrap: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .overview-alert-row .host-label code { font-size: .84rem; white-space: nowrap; }
 .overview-alert-row .host-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8rem; }
-.overview-alert-severity { font-size: .84rem; font-weight: 750; }
-.overview-alert-severity::before { display: inline-block; width: 7px; height: 7px; margin-right: .45rem; border-radius: 50%; background: currentColor; content: ""; }
+.overview-alert-severity { justify-self: start; }
 .overview-alert-count, .overview-alert-time { color: var(--muted); font: 600 .78rem var(--font-mono); text-align: right; }
 .overview-alert-score { color: var(--danger); font: 700 .82rem var(--font-mono); text-align: right; }
 .overview-system { min-height: 122px; }
@@ -1360,7 +1374,7 @@ body.overview-active main { max-width: none; }
   .overview-status h3 { font-size: 1.65rem; }
   .overview-status p { font-size: 1rem; }
   .overview-alert-row { min-height: 39px; }
-  .overview-alert-severity, .overview-alert-row .host-label code { font-size: .91rem; }
+  .overview-alert-row .host-label code { font-size: .91rem; }
   .overview-alert-row .host-name, .overview-alert-count, .overview-alert-time,
   .overview-alert-score { font-size: .86rem; }
   .overview-system-row { min-height: 30px; font-size: .92rem; }
