@@ -496,7 +496,7 @@ Enable the run-specific local interface with `-w`:
 - To use another port for one run, add `--web-port`, for example `-w --web-port 55002`.
   - It accepts ports from 1 to 65535 and is used instead of `web_interface.port`.
   - It does not turn the web interface on. You still need `-w` or `web_interface.enabled: true`.
-- Tabs: Overview, Alerts, Evidence and Hosts, with search, sorting and filters.
+- A menu of six sections: Overview, Detections (alerts and evidence), Hosts, Peers, Rules and System, with search, sorting and filters.
 - You can click from an alert to its evidence to its flows.
 - More details: [Local web interface](web_interface.md).
 - Docker on Linux: use `--net=host`. The web interface only listens on localhost, so normal port publishing can't reach it.

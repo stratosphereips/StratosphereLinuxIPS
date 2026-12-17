@@ -33,7 +33,8 @@
   - [Log rotation](#log-rotation)
 - [Live network changes](#live-network-changes)
 - [Permanent host profiles](#permanent-host-profiles)
-- [Tabs](#tabs)
+- [Sections and pages](#sections-and-pages)
+  - [Severity, scores and times](#severity-scores-and-times)
   - [Overview](#overview)
   - [Alerts](#alerts)
   - [Evidence](#evidence)
@@ -196,19 +197,23 @@ python3 slips.py --view output/pcap-case-18 --web-port 55001
 
 ### Header
 
-The header is the same on every tab.
+The menu on the left and the header at the top are the same on every page.
 
 | Part | What it shows |
 | --- | --- |
-| Run name | The name of the output directory. |
-| Computer name | The hostname of the computer that runs Slips. |
-| Line below the name | The monitored interface or input file, the saved name of the connected network, the Slips version, and a **run details** link that opens the Metadata tab. |
+| Run name | The name of the output directory, in the box at the top of the menu. |
+| Computer name | The hostname of the computer that runs Slips, next to the run name. |
+| Line below the name | The monitored interface or input file, the saved name of the connected network, the Slips version, and a **run details** link that opens **System > Modules and run**. |
 | Address line | Every IPv4 and IPv6 address that the monitored interfaces have now, including IPv6 link-local and temporary addresses. |
 | **Loading…** or **Searching…** | Shown while the page waits for data that you asked for. Checks that run in the background do not show it. |
-| **Light** / **Dark** button | Switches the theme. |
+| Menu | The six sections. See [sections and pages](#sections-and-pages). |
+| **Light theme** / **Dark theme** button | At the bottom of the menu. Switches the theme. |
+| Section title | The name of the open section, at the top left of the header. |
 | **Detection history** selector | Opens an archive of older detections. See [detection history archives](#detection-history-archives). |
 | Status | The state of the run, **Viewing saved results**, or **Disconnected from backend**. |
 | Uptime and last update | How long the run has been going, and when the page last got data. |
+
+- On a narrow window the menu moves above the page.
 
 - The network name and the addresses are checked every five seconds, on every tab. You do not need to open Overview after changing networks.
 - While the browser tab is in the background, this check runs once per minute and everything else is paused.
@@ -217,7 +222,7 @@ The header is the same on every tab.
 
 ### Light and dark theme
 
-- Use the **Light** or **Dark** button in the header to switch the theme.
+- Use the **Light theme** or **Dark theme** button at the bottom of the menu to switch the theme.
 - The choice is saved in this browser and is used again when you reopen the page, also after Slips restarts.
 - The default is the light theme.
 
@@ -226,7 +231,8 @@ The header is the same on every tab.
 - The title of the browser tab shows the number of alerts and the run name, for example `Slips (7 alerts) · pcap-case-18`.
 - The number counts the single alerts that match the filters of the Alerts tab: time range, network, interface, review, search and severity. Grouping and paging do not change it.
 - The title keeps updating while another tab of the page is open, and while the browser tab is in the background.
-- The tabs of the page show only their names, with no numbers. The numbers are shown next to the data inside each tab.
+- The menu shows the same number next to **Detections**, for example **7 alerts**.
+- The menu shows the number of system warnings next to **System**, for example **1 issue**. They are the warnings of the System card of Overview.
 
 ### Names next to IP addresses
 
@@ -579,9 +585,28 @@ The **Network observations** card of a host:
 - Records of the same IP with another MAC, or with no proof of who used it, are in the opened address history with a warning.
 - An IP that was only mentioned, for example in a DNS answer, does not count as the device being on that network.
 
-## Tabs
+## Sections and pages
 
-The page has these tabs: Overview, Alerts, Evidence, Hosts, Firewall, ARP poisoning, P2P, P2P Graph, Logs, Configuration, Threat Intelligence, Whitelists and Metadata.
+The menu on the left has six sections. A section with more than one page shows its pages in a bar under the header.
+
+| Section | Pages |
+| --- | --- |
+| Overview | Overview |
+| Detections | Alerts, Evidence |
+| Hosts | Hosts, and the page of each host |
+| Peers | Peers (the P2P page), Report graph (the P2P Graph page) |
+| Rules | Whitelists, Firewall, ARP isolation (the ARP poisoning page) |
+| System | Modules and run (the Metadata page), Logs, Configuration, Threat intelligence, T cell, Regex generator |
+
+- Opening a section again shows the page it showed last.
+- The sections below keep their old page names in their headings, for example [Metadata](#metadata) is **System > Modules and run**.
+
+### Severity, scores and times
+
+- Severity is shown with one chip everywhere: **Critical**, **High**, **Medium**, **Low** or **Info**. The chip has four bars, and the number of filled bars gives the level, so it can be read without colors.
+- Scores have two decimals, like **0.04**. The bar next to a host score is full at the alert threshold, and turns orange once the host reaches it.
+- Times from today show the clock, like **06:12:51**. Older times show the day and the minute, like **26 Oct 19:28**. Hover a time to see the full date.
+- Evidence types are written as words, like **Connection without DNS**, not as names like `CONNECTION_WITHOUT_DNS`.
 
 ### Overview
 
@@ -589,8 +614,8 @@ Overview fits these parts on one desktop screen:
 
 | Part | What it shows |
 | --- | --- |
-| STATUS card | **Alerts grouped by host**: how many alerts and hosts match, and the first four hosts. Click a host to open its page. When there are no alerts, it shows the highest current host score. |
-| SYSTEM card | Warnings: the output disk is almost full, host CPU or memory is at 90% or more, or there are errors in the logs. The CPU warning has a **Modules** link to the Metadata tab. |
+| Status card | **Alerts grouped by host**: how many alerts and hosts match, and the first four hosts. Click a host to open its page. When there are no alerts, it shows the highest current host score. |
+| System card | Warnings: the output disk is almost full, host CPU or memory is at 90% or more, or there are errors in the logs. The CPU warning has a **Modules** link to the Metadata page. |
 | Count cards | Alerts, Evidence, Hosts seen, Flows processed and Firewall blocks. |
 | Network card | The network of each monitored interface, with **Rename**. See [live network changes](#live-network-changes). |
 | **Host load** | CPU, memory and disk use. See the table below. |
@@ -598,7 +623,7 @@ Overview fits these parts on one desktop screen:
 | **Flow throughput** | Flows per second, for the same time range as the performance charts. |
 | **More run details** | The estimated attacks stopped by the firewall. |
 
-- The STATUS card and the Alerts count use the filters of the Alerts tab: time range, review state, severity and search.
+- The Status card and the Alerts count use the filters of the Alerts tab: time range, review state, severity and search.
 - The Evidence card first reads **Evidence retained · full run** and counts the whole run. Press **Load evidence counts** in the Metadata tab to count only the selected network. The card then reads **Evidence**.
 - Each chart has numbers and a unit on its Y axis.
 - Uptime is the time since this Slips run started. It stops at the end of the analysis for finished runs.
