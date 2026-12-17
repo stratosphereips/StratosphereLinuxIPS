@@ -2,9 +2,9 @@ name: "Run Test File"
 description: "Run one pytest file with Redis and upload its output artifacts"
 inputs:
   execution_mode:
-    description: "Where to run tests: runner or docker"
+    description: "Where to run tests: dependency_image (PR checkout mounted into image_tag) or docker (code baked into image_tag)"
     required: false
-    default: "runner"
+    default: "dependency_image"
   test_file:
     description: "Test file path relative to the configured pytest path prefix"
     required: true
@@ -42,68 +42,37 @@ inputs:
     required: false
     default: "false"
   install_pr_requirements:
-    description: "Install the PR's install/requirements.txt before running tests (runner execution mode only). Use when the PR changed that file, since the runner mode reuses a prebuilt dependency image that may predate the change."
+    description: "Install the PR's install/requirements.txt before running tests (dependency_image execution mode only). Use when the PR changed that file, since that mode reuses a prebuilt dependency image that may predate the change."
     required: false
     default: "false"
 
 runs:
   using: "composite"
   steps:
-    - name: Start Redis
-      if: ${{ inputs.execution_mode == 'runner' }}
-      uses: ./.github/workflows/reusable/start-redis
-
-    - name: Install PR's install/requirements.txt
-      # the prebuilt stratosphereips/slips_dependencies image only has
-      # whatever install/requirements.txt looked like when it was last
-      # built, so if this PR changed that file, install the PR's version
-      # over it instead of silently testing against the stale one. That
-      # image may also still be on an older Python than the PR's
-      # requirements need (e.g. a Python-version bump landing before the
-      # image is rebuilt on the next push to master), so make sure a
-      # matching python3.12 is available and prepend a venv built from it
-      # to PATH, instead of assuming the image's system python will do.
-      if: ${{ inputs.execution_mode == 'runner' && inputs.install_pr_requirements == 'true' }}
-      shell: bash
-      run: |
-        # python3.12 may exist without ensurepip (python3.12-venv missing)
-        if ! command -v python3.12 >/dev/null \
-          || ! python3.12 -c "import ensurepip, venv" 2>/dev/null; then
-          apt-get update
-          apt-get install -y --no-install-recommends software-properties-common
-          add-apt-repository -y ppa:deadsnakes/ppa
-          apt-get update
-          apt-get install -y --no-install-recommends python3.12 python3.12-venv python3.12-dev
-        fi
-        python3.12 -m venv /tmp/pr-requirements-venv
-        /tmp/pr-requirements-venv/bin/python3 -m pip install --upgrade pip
-        /tmp/pr-requirements-venv/bin/python3 -m pip install --no-cache-dir -r install/requirements.txt
-        echo "/tmp/pr-requirements-venv/bin" >> "$GITHUB_PATH"
-
-    - name: Install a Go toolchain matching p2p4slips's go.mod
-      # the dependency image's apt-installed go is old enough that it can't
-      # even parse a go.mod requiring a newer go/toolchain directive (fails
-      # with "invalid go version: must match format 1.23"), so p2p-related
-      # tests need a current official Go toolchain ahead of it on PATH.
-      if: ${{ inputs.execution_mode == 'runner' && contains(inputs.test_file, 'p2p') }}
-      shell: bash
-      run: |
-        GO_VERSION=1.26.8
-        curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tar.gz
-        rm -rf /tmp/go-toolchain
-        mkdir -p /tmp/go-toolchain
-        tar -C /tmp/go-toolchain -xzf /tmp/go.tar.gz
-        echo "/tmp/go-toolchain/go/bin" >> "$GITHUB_PATH"
-
-    - name: Run ${{ inputs.test_file }}
-      if: ${{ inputs.execution_mode == 'runner' }}
+    - name: Run ${{ inputs.test_file }} in the dependency image
+      # the PR checkout is mounted into the image, so this tests the PR's
+      # code with the image's preinstalled dependencies
+      if: ${{ inputs.execution_mode == 'dependency_image' }}
       shell: bash
       env:
+        IMAGE_TAG: ${{ inputs.image_tag }}
         TEST_FILE: ${{ inputs.test_file }}
         TEST_PATH_PREFIX: ${{ inputs.test_path_prefix }}
         PYTEST_WORKERS: ${{ inputs.pytest_workers }}
+        INSTALL_PR_REQUIREMENTS: ${{ inputs.install_pr_requirements }}
       run: |
-        python3 -m pytest "${TEST_PATH_PREFIX}${TEST_FILE}" -p no:warnings -vv -s -n "$PYTEST_WORKERS"
+        docker run --rm \
+          --shm-size=2g \
+          -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
+          -w "$GITHUB_WORKSPACE" \
+          -e TF_CPP_MIN_LOG_LEVEL="$TF_CPP_MIN_LOG_LEVEL" \
+          -e TF_ENABLE_ONEDNN_OPTS="$TF_ENABLE_ONEDNN_OPTS" \
+          -e TEST_FILE="$TEST_FILE" \
+          -e TEST_PATH_PREFIX="$TEST_PATH_PREFIX" \
+          -e PYTEST_WORKERS="$PYTEST_WORKERS" \
+          -e INSTALL_PR_REQUIREMENTS="$INSTALL_PR_REQUIREMENTS" \
+          "$IMAGE_TAG" \
+          bash .github/workflows/reusable/run-test-file/run_in_dependency_image.sh
 
     - name: Run ${{ inputs.test_file }} in Docker
       if: ${{ inputs.execution_mode == 'docker' }}

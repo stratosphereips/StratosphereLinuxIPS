@@ -793,6 +793,54 @@ def test_add_mac_addr_to_profile_with_a_new_ipv4(db: DBManager) -> None:
     assert db.get_mac_addr_from_profile(PROFILEID) == MAC_ADDR
 
 
+def test_add_mac_addr_to_profile_remembers_the_flow_of_the_first_owner(
+    db: DBManager,
+) -> None:
+    other = "profile_192.168.1.11"
+    db.add_mac_addr_to_profile(PROFILEID, MAC_ADDR, "eth0", flow_uid="CFirst")
+    # the same ip again, and another ipv4 claiming the mac, change nothing
+    db.add_mac_addr_to_profile(PROFILEID, MAC_ADDR, "eth0", flow_uid="CAgain")
+    db.add_mac_addr_to_profile(other, MAC_ADDR, "eth0", flow_uid="COther")
+
+    assert (
+        db.get_uid_of_flow_linking_mac_to_ip(MAC_ADDR, "192.168.1.10")
+        == "CFirst"
+    )
+    assert db.get_uid_of_flow_linking_mac_to_ip(MAC_ADDR, "192.168.1.11") is None
+    assert (
+        db.r.httl(
+            db.constants.UIDS_OF_FLOWS_LINKING_MACS_TO_IPS,
+            f"{MAC_ADDR}_192.168.1.10",
+        )[0]
+        > 0
+    )
+
+
+def test_add_mac_addr_to_profile_stops_remembering_flows_when_full(
+    db: DBManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "slips_files.core.database.redis_db.profile_handler."
+        "MAX_UIDS_OF_FLOWS_LINKING_MACS_TO_IPS",
+        1,
+    )
+    other_mac = "00:00:5e:00:53:b0"
+    other = "profile_192.168.1.11"
+
+    db.add_mac_addr_to_profile(PROFILEID, MAC_ADDR, "eth0", flow_uid="CFirst")
+    # the mac is still linked to its ip, only the flow uid is not stored
+    assert (
+        db.add_mac_addr_to_profile(other, other_mac, "eth0", flow_uid="COther")
+        is True
+    )
+
+    assert (
+        db.get_uid_of_flow_linking_mac_to_ip(MAC_ADDR, "192.168.1.10")
+        == "CFirst"
+    )
+    assert db.get_uid_of_flow_linking_mac_to_ip(other_mac, "192.168.1.11") is None
+
+
 def test_add_mac_addr_to_profile_with_the_same_ip_again(
     db: DBManager,
 ) -> None:

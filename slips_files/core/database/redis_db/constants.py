@@ -33,6 +33,7 @@ class Constants:
     PIDS = "PIDs"
     MODULES_STARTED_COUNT = "modules_started_count"
     MAC = "MAC"
+    UIDS_OF_FLOWS_LINKING_MACS_TO_IPS = "uids_of_flows_linking_macs_to_ips"
     MODIFIED_TIMEWINDOWS = "modified_timewindows"
     TW_FLOWS_COUNTER = "timewindow_flows_counter"
     ACCUMULATED_THREAT_LEVELS = "accumulated_threat_levels"

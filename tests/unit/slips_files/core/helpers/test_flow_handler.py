@@ -131,6 +131,7 @@ def test_handle_conn(flow):
         flow_handler.profileid,
         flow.smac,
         flow.interface,
+        flow_uid=flow.uid,
     )
 
     flow_handler.db.publish_new_mac.assert_has_calls(
@@ -184,7 +185,7 @@ def test_handle_arp(flow):
         "new_arp", json.dumps(expected_payload)
     )
     flow_handler.db.add_mac_addr_to_profile.assert_called_with(
-        flow_handler.profileid, flow.smac, flow.interface
+        flow_handler.profileid, flow.smac, flow.interface, flow_uid=flow.uid
     )
     flow_handler.db.publish_new_mac.assert_has_calls(
         [call(flow.dmac, flow.daddr), call(flow.smac, flow.saddr)]
@@ -251,7 +252,10 @@ def test_handle_dhcp():
 
     flow_handler.db.publish_new_mac.assert_called_with(flow.smac, flow.saddr)
     flow_handler.db.add_mac_addr_to_profile.assert_called_with(
-        flow_handler.profileid, flow.smac, flow.interface
+        flow_handler.profileid,
+        flow.smac,
+        flow.interface,
+        flow_uid=flow.uids[0],
     )
     flow_handler.db.store_dhcp_server.assert_called_with("192.168.1.2")
     flow_handler.db.mark_profile_as_dhcp.assert_called_with(

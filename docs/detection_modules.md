@@ -878,6 +878,7 @@ Slips detects when a MAC with IP A, is trying to tell others that now that MAC
 is also for IP B (ARP cache attack)
 
 
+
 ## CESNET sharing Module
 
 This module is responsible for importing and exporting alerts from and to warden server
