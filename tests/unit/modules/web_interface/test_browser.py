@@ -25,6 +25,23 @@ from modules.supported_module_names import Modules
 from slips_files.common.slips_utils import utils
 
 
+def open_page(page: Any, tab: str) -> None:
+    """Open one page of the web interface the way a person does.
+
+    Clicks the section of the page in the left menu, then the page in the
+    bar under the header when the section has more than one page.
+
+    Parameters:
+        page: Playwright page that shows the web interface.
+        tab: The data-tab name of the page, for example "evidence".
+    """
+    section = page.locator(f'.tab[data-tab="{tab}"]').get_attribute("data-section")
+    page.locator(f'.section-link[data-section="{section}"]').click()
+    page_link = page.locator(f'.tab[data-tab="{tab}"]')
+    if page_link.is_visible():
+        page_link.click()
+
+
 def test_alert_shows_includes_p2p_only_when_it_has_peer_evidence() -> None:
     """An alert gets the "Includes P2P" badge only when a peer reported
     some of its evidence."""
@@ -460,6 +477,7 @@ def test_host_evidence_grouped_by_type_counts_all_matching_evidence_and_keeps_fi
             assert bounds["textHeight"] > 25
             assert bounds["textRight"] <= bounds["cellRight"] + 1
             assert bounds["cellRight"] <= bounds["viewportRight"] + 1
+            page.keyboard.press("Escape")
             page.locator(".host-evidence-type-section").nth(1).locator("button").click()
             page.wait_for_function("() => state.hostEvidence.selectedType === 'UNKNOWN_PORT' && !state.requests.has('hostEvidence')")
             assert queries[-1].get("record_type") == ["UNKNOWN_PORT"]
@@ -471,6 +489,7 @@ def test_host_evidence_grouped_by_type_counts_all_matching_evidence_and_keeps_fi
             page.wait_for_function("() => !state.requests.has('hostEvidenceTypes') && !state.requests.has('hostEvidence')")
             assert any(query.get("record_group") == ["type"] and query.get("origin") == ["p2p"]
                        and query.get("threat") == ["high_or_more"] for query in queries)
+            page.keyboard.press("Escape")
             page.locator(".host-evidence-type-section button").first.click()
             assert not page.locator("#host-evidence-table").is_visible()
             page.locator(".host-evidence-type-section button").first.click()
@@ -836,7 +855,7 @@ def test_logs_tab_shows_file_level_and_time_of_each_line(theme: str) -> None:
                 document.querySelectorAll('.panel').forEach(panel => panel.classList.toggle('active',panel.id==='logs'));
                 renderLogs({items:records,total:records.length,scope:'history'}); clearError();
             }""", {"theme":theme,"records":records})
-            assert "SOURCE" in page.locator("#logs-table thead").inner_text()
+            assert "Source" in page.locator("#logs-table thead").inner_text()
             rows = page.locator("#logs-table tbody tr")
             assert rows.count() == 3
             normal = rows.filter(has_text="Network settings changed")
@@ -909,7 +928,7 @@ def test_threat_intelligence_feeds_can_be_searched_filtered_sorted_and_refreshed
             page.goto("http://slips.test/")
             page.wait_for_function("typeof loadThreatIntelligence === 'function'")
             page.evaluate("theme => {setTheme(theme); clearTimeout(state.timer)}", theme)
-            page.get_by_role("button", name="Threat Intelligence", exact=True).click()
+            open_page(page, "threat-intelligence")
             page.wait_for_function("state.threatIntelligence !== undefined")
             table = page.locator("#ti-sources-table")
             assert table.is_visible()
@@ -1520,7 +1539,7 @@ def test_grouping_host_evidence_by_type_keeps_evidence_tab_filters_and_loads_all
             page.locator("#evidence-record-grouping").select_option("handling")
             page.wait_for_function("state.evidenceWorkspace.recordGrouping === 'handling' && state.evidenceWorkspace.recordsLoaded && !state.requests.has('evidenceGroupPane')")
             assert page.locator(".evidence-record-group-row").count() == 2
-            assert page.locator(".evidence-record-group-row").all_inner_texts() == ["EXCLUDED · 1 LOADED", "SCORED · 49 LOADED"]
+            assert page.locator(".evidence-record-group-row").all_inner_texts() == ["Excluded · 1 loaded", "Scored · 49 loaded"]
             page.get_by_role("button", name="Load more · 50 of 97", exact=True).click()
             page.wait_for_function("state.evidenceWorkspace.records.length === 97")
             assert sum(int(row.inner_text().split(" · ")[1].split()[0])
@@ -1882,8 +1901,8 @@ def test_arp_only_flow_card_and_reverse_dns_states_are_explained(protocol: str, 
                 pane.evaluate("(pane, inspector) => pane.classList.toggle('host-flow-inspector', inspector)", inspector)
                 fields = pane.locator(".protocol-field")
                 source, destination = fields.nth(0), fields.nth(1)
-                assert source.locator(":scope > small").inner_text() == "SOURCE IP"
-                assert destination.locator(":scope > small").inner_text() == "DESTINATION IP"
+                assert source.locator(":scope > small").inner_text() == "Source IP"
+                assert destination.locator(":scope > small").inner_text() == "Destination IP"
                 assert "192.168.1.20" in source.inner_text()
                 assert "192.168.1.212" in destination.inner_text()
                 assert source.locator("button").count() == 1
@@ -1993,7 +2012,7 @@ def test_different_localnet_evidence_shows_icmp_type_and_code_not_ports(theme: s
             assert detail.locator(".flow-path").inner_text().count("Port ") == 0
             assert "ICMP type 11" in detail.locator(".flow-path").inner_text()
             assert "ICMP code 0" in detail.locator(".flow-path").inner_text()
-            assert record["threat_level"] in detail.locator(".evidence-detail-stats").inner_text()
+            assert record["threat_level"] in detail.locator(".evidence-detail-stats").inner_text().lower()
             assert page.evaluate("(record) => [...collectWhitelistSuggestions(record, [{network_flow:{flow:{proto:'icmp',saddr:'10.0.2.2',daddr:'10.0.2.15',sport:11,dport:0}}}])].map(([key]) => key)", record) == [record["profile_ip"], record["victim"]["value"]]
         assert errors == []
         browser.close()
@@ -2127,7 +2146,7 @@ def test_p2p_report_shows_what_the_peer_detected_in_evidence_hosts_and_p2p_tabs(
             .inner_text()
         )
         assert (
-            evidence_type.startswith("Unknown Port")
+            evidence_type.startswith("Unknown port")
             and "From P2P" in evidence_type
         )
         detail = page.locator("#evidence-detail-content")
@@ -2172,7 +2191,7 @@ def test_p2p_report_shows_what_the_peer_detected_in_evidence_hosts_and_p2p_tabs(
             .nth(2)
             .inner_text()
         )
-        assert host_type.startswith("Unknown Port") and "From P2P" in host_type
+        assert host_type.startswith("Unknown port") and "From P2P" in host_type
         page.evaluate("""() => {
             state.p2p={activity:[window.peerTestActivity], peers:[{peer_id:'peer-A',ip:'192.0.2.2'}]};
             renderP2PMessages(); openP2PMessage(window.peerTestActivity);
@@ -2183,7 +2202,7 @@ def test_p2p_report_shows_what_the_peer_detected_in_evidence_hosts_and_p2p_tabs(
             .nth(2)
             .inner_text()
         )
-        assert "Unknown Port" in p2p_type and "Long Connection" in p2p_type
+        assert "Unknown port" in p2p_type and "Long connection" in p2p_type
         message = page.locator("#p2p-message-detail")
         assert "Connection to unknown TCP port 8123" in message.inner_text()
         assert "Connection lasted one hour" in message.inner_text()
@@ -2259,11 +2278,11 @@ def test_p2p_report_shows_what_the_peer_detected_in_evidence_hosts_and_p2p_tabs(
             assert banner.locator(".peer-evidence-summary").evaluate("summary => summary.scrollWidth <= summary.clientWidth")
         page.set_viewport_size({"width": 1600, "height": 1100})
         for detection, expected in [
-            ({"evidence_type":"ARP_SCAN","module":"arp","description":"ARP scan"}, "ARP Scan · report about 192.168.1.163"),
-            ({"evidence_type":"UNKNOWN_PORT","module":"conn_analyzer","description":"No endpoints supplied"}, "Unknown Port · report about 192.168.1.163"),
+            ({"evidence_type":"ARP_SCAN","module":"arp","description":"ARP scan"}, "ARP scan · report about 192.168.1.163"),
+            ({"evidence_type":"UNKNOWN_PORT","module":"conn_analyzer","description":"No endpoints supplied"}, "Unknown port · report about 192.168.1.163"),
             ({"evidence_type":"UNKNOWN_PORT","src_ip":"192.168.1.170","dst_ip":"192.168.1.163","dst_port":22}, "192.168.1.170 connected to unknown port 22 on 192.168.1.163"),
-            ({"evidence_type":"UNKNOWN_PORT","dst_ip":"192.168.1.170","dst_port":55000}, "Unknown Port · report about 192.168.1.163"),
-            ({"evidence_type":"LONG_CONNECTION","src_ip":"2001:db8::1","dst_ip":"2001:db8::2","proto":"icmp","src_port":8,"dst_port":0}, "Long Connection: 2001:db8::1 → 2001:db8::2"),
+            ({"evidence_type":"UNKNOWN_PORT","dst_ip":"192.168.1.170","dst_port":55000}, "Unknown port · report about 192.168.1.163"),
+            ({"evidence_type":"LONG_CONNECTION","src_ip":"2001:db8::1","dst_ip":"2001:db8::2","proto":"icmp","src_port":8,"dst_port":0}, "Long connection: 2001:db8::1 → 2001:db8::2"),
         ]:
             variant = {**screenshot_record, "peer_report": {**screenshot_record["peer_report"], "provenance": [detection]}}
             assert page.evaluate("record => buildEvidenceDetailHeadline(record)", variant) == expected
@@ -2646,7 +2665,7 @@ def test_logs_tab_requests_older_runs_only_when_selected() -> None:
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.route("**/*", route_request)
         page.goto("http://slips.test/")
-        page.locator('[data-tab="logs"]').click()
+        open_page(page, "logs")
         page.wait_for_function("() => state.logs?.total === 1")
         assert "old error" not in page.locator("#logs-table").inner_text()
         assert "This run started" in page.locator("#logs-scope-note").inner_text()
@@ -2721,7 +2740,7 @@ def test_selecting_archive_sends_it_with_requests_and_disables_editing() -> None
         assert "2026" in label and "part 1" in label
         assert "0001" not in label
         assert "Sep" in label
-        page.locator('[data-tab="evidence"]').click()
+        open_page(page, "evidence")
         page.locator("#history-source").select_option(
             "detections-2026-09-0001.sqlite"
         )
@@ -2782,7 +2801,7 @@ def test_auto_refresh_does_not_cancel_slow_request_but_new_search_replaces_it(ta
         page.goto("http://slips.test/")
         page.evaluate("theme => setTheme(theme)", theme)
         page.clock.install()
-        page.locator(f'[data-tab="{tab}"]').click()
+        open_page(page, tab)
         page.wait_for_function("() => state.requests.has(state.activeTab)")
         page.wait_for_timeout(50)
         assert len(pending) == 1
@@ -3579,7 +3598,7 @@ def test_header_shows_all_own_ips_and_updates_them_from_status_poll(theme: str) 
                 bounds = code.bounding_box()
                 assert bounds["x"] >= 0
                 assert bounds["x"] + bounds["width"] <= width
-            assert addresses.bounding_box()["y"] + addresses.bounding_box()["height"] <= page.locator("header").bounding_box()["y"] + page.locator("header").bounding_box()["height"]
+            assert addresses.bounding_box()["y"] + addresses.bounding_box()["height"] <= page.locator(".run-card").bounding_box()["y"] + page.locator(".run-card").bounding_box()["height"]
         page.screenshot(path=f"output/header-addresses-{theme}.png")
         rotated = ipv6[:-1] + ["2001:db8:1234:abcd:aaaa:bbbb:cccc:dddd"]
         heartbeat["host_addresses"] = {"ipv4":ipv4,"ipv6":rotated}
@@ -3797,7 +3816,7 @@ def test_first_host_opened_from_list_uses_range_of_list_and_starts_without_filte
         }""", ip)
         row = page.locator("#hosts-table tbody tr").filter(has_text=ip)
         assert "0.49" in row.inner_text()
-        assert "medium" in row.inner_text()
+        assert "medium" in row.inner_text().lower()
         row.click()
         page.wait_for_function("state.host?.ip === '192.168.1.249' && state.pages['host-evidence'].total === 1")
         assert page.locator("#host-evidence-threat").input_value() == ""
@@ -4315,8 +4334,8 @@ def test_evidence_with_many_flows_loads_them_in_pages_and_host_review_is_saved(t
         arp = page.locator(".protocol-arp")
         source = arp.locator(".protocol-field").first
         destination = arp.locator(".protocol-field").nth(1)
-        assert source.locator(":scope > small").inner_text() == "SOURCE IP"
-        assert destination.locator(":scope > small").inner_text() == "DESTINATION IP"
+        assert source.locator(":scope > small").inner_text() == "Source IP"
+        assert destination.locator(":scope > small").inner_text() == "Destination IP"
         assert "important" in destination.get_attribute("class")
         assert "192.168.1.212" in destination.inner_text()
         assert destination.locator("button").count() == 1
@@ -4568,7 +4587,7 @@ def test_host_score_shows_unavailable_when_missing_and_keeps_the_peak(theme: str
             return {label:element.textContent, title:element.title};
         })""")
         assert [v['label'] for v in values[:4]] == ['Unavailable'] * 4
-        assert [v['label'] for v in values[4:]] == ['0 / 1.2', '0.32 / 1.2', '1.28 / 1.2']
+        assert [v['label'] for v in values[4:]] == ['0.00', '0.32', '1.28']
         assert all('Missing does not mean zero' in v['title'] for v in values[:4])
         page.evaluate("""() => renderHostScoreHistory({timeline:[
             {ts:100,score:1.28,peak_score:1.28,threshold:1.2},
@@ -4668,7 +4687,7 @@ def test_whitelist_editor_saves_source_ip_to_destination_port_rule(source: str, 
         selects = editor.locator("select")
         assert selects.nth(1).input_value() == "src"
         assert selects.nth(1).is_disabled()
-        assert selects.nth(3).locator('option[value="UNKNOWN_PORT"]').inner_text() == "Unknown Port"
+        assert selects.nth(3).locator('option[value="UNKNOWN_PORT"]').inner_text() == "Unknown port"
         selects.nth(3).select_option("UNKNOWN_PORT")
         editor.get_by_role("button", name="Add rule", exact=True).click()
         page.wait_for_function("() => window.savedWhitelist")
@@ -4849,7 +4868,7 @@ def test_arp_scan_evidence_shows_the_counts_the_detector_used(familiar: bool, th
         assert "at least 5 requests" not in content
         assert "Observed replies:" in content
         assert "observed two-way application traffic:" in content
-        assert detail.locator(".type-chip").first.inner_text() == ("ARP Discovery" if familiar else "ARP Scan")
+        assert detail.locator(".type-chip").first.inner_text() == ("ARP discovery" if familiar else "ARP scan")
         assert ("info" if familiar else "low") in detail.locator(".evidence-detail-stats").inner_text()
         assert detail.locator(".whitelist-dst-port").evaluate("el => el.closest('label').hidden")
         assert errors == []
@@ -4948,7 +4967,7 @@ def test_p2p_graph_shows_who_reported_which_host_and_filters_reports(theme: str,
                 state.headerNetwork={host_ip:'192.0.2.99'}; state.ownAddresses.add('192.0.2.99');
                 state.hostNames.set('192.0.2.2',{name:'rpi-one',checkedAt:Date.now()});
             }""", theme)
-            page.get_by_role("button", name="P2P Graph", exact=True).click()
+            open_page(page, "p2p-graph")
             page.wait_for_function("() => state.p2pGraph.groups.length===5")
             page.evaluate("clearTimeout(state.timer)")
             assert page.locator("#p2p-graph").is_visible()
@@ -5003,7 +5022,7 @@ def test_p2p_graph_shows_who_reported_which_host_and_filters_reports(theme: str,
             assert detail.locator("h3").first.inner_text() == "Reports about 192.0.2.99"
             assert detail.locator(".p2p-graph-delivery").inner_text() == "192.0.2.2 → This Slips · Cherry"
             assert detail.locator(".p2p-graph-report-list tbody tr").count() == 2
-            assert "Unknown Port" in detail.inner_text()
+            assert "Unknown port" in detail.inner_text()
             assert "192.0.2.99" in detail.locator(".peer-connection").inner_text()
             detail.locator(".p2p-graph-report-select").nth(1).click()
             detail.locator("details.json-details").evaluate("node=>node.open=true")
@@ -5024,13 +5043,13 @@ def test_p2p_graph_shows_who_reported_which_host_and_filters_reports(theme: str,
             page.locator("#host-evidence-table").wait_for(state="visible")
             assert page.locator("#host-evidence-table").is_visible()
             assert "Local test evidence" in page.locator("#host-evidence-table").inner_text()
-            page.get_by_role("button", name="P2P Graph", exact=True).click()
+            open_page(page, "p2p-graph")
             page.wait_for_function("() => !state.requests.has('p2p-graph')")
             detail.get_by_role("button", name="Open local alerts", exact=True).click()
             page.wait_for_function("() => state.activeTab==='hosts' && state.hostActivity==='alerts' && !state.requests.has('hostAlerts')")
             page.locator("#host-alerts-panel").wait_for(state="visible")
             assert page.locator("#host-alerts-panel").is_visible()
-            page.get_by_role("button", name="P2P Graph", exact=True).click()
+            open_page(page, "p2p-graph")
             page.wait_for_function("() => !state.requests.has('p2p-graph')")
             page.evaluate("clearTimeout(state.timer)")
             before_filters = len(graph_requests)
@@ -5606,7 +5625,7 @@ def test_continue_catchup_button_posts_peer_and_shows_result(
             assert page.locator("#p2p-catchup-exchange-section").get_attribute("open") is None
             assert "18" in page.locator("#p2p-catchup-counts").inner_text()
             assert "99" in page.locator("#p2p-catchup-counts").inner_text()
-            assert "DNS ARPA Scan" in page.locator("#p2p-catchup-table").inner_text()
+            assert "DNS ARPA scan" in page.locator("#p2p-catchup-table").inner_text()
             heading = page.locator("#p2p-transfers-title")
             table_header = page.locator("#p2p-catchup-transfers-table th").first
             assert heading.evaluate("e=>parseFloat(getComputedStyle(e).fontSize)") > table_header.evaluate("e=>parseFloat(getComputedStyle(e).fontSize)")
@@ -6012,7 +6031,7 @@ def test_current_network_filter_and_network_selectors_are_shared_by_all_tabs(the
             assert page.locator(".topbar #network-filter").count() == 0
             history = page.get_by_role("combobox", name="Detection history source")
             bounds = history.bounding_box()
-            assert bounds and bounds["width"] <= 180 and bounds["height"] <= 28
+            assert bounds and bounds["width"] <= 180 and bounds["height"] <= 36
             assert history.locator("option").first.inner_text() == "History · Active"
             assert page.locator(".topbar-actions > :last-child").get_attribute("class") == "run-state"
             assert page.locator(".run-state > :last-child").get_attribute("class") == "run-state-meta"
