@@ -686,6 +686,43 @@ const text = (tag, value, className = "") => {
   if (className) element.className = className;
   return element;
 };
+/** The line drawings of the icon set, as SVG shapes on a 24 by 24 grid.
+ * Icons mark actions that repeat across pages (refresh, export, copy, review, whitelist) and one state (locked).
+ * They always sit next to a text label, never alone, so the page stays readable without them.
+ */
+const ICON_SHAPES = {
+  refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
+  review: '<circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/>',
+  whitelist: '<path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+  download: '<path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/>',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h6"/>',
+  trash: '<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="m6 7 1 13h10l1-13"/>',
+};
+
+/** Build one icon of the icon set.
+ * @param {string} name A key of ICON_SHAPES, for example "refresh".
+ * @returns {SVGElement} The icon, hidden from screen readers because the label next to it says the same.
+ */
+function buildIcon(name) {
+  const holder = document.createElement("span");
+  holder.innerHTML = `<svg class="ui-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_SHAPES[name] || ""}</svg>`;
+  return holder.firstChild;
+}
+
+/** Put an icon before the label of a button or link. The label stays as it is.
+ * @param {HTMLElement} control The button or link.
+ * @param {string} name A key of ICON_SHAPES.
+ * @returns {HTMLElement} The same button or link.
+ */
+function addIconToControl(control, name) {
+  control.querySelector(":scope > .ui-icon")?.remove();
+  control.prepend(buildIcon(name));
+  control.classList.add("has-icon");
+  return control;
+}
 const cell = (value, className = "") => {
   const td = document.createElement("td");
   if (value instanceof Node) td.append(value);
@@ -5526,7 +5563,7 @@ function buildReviewEditor(entity, record) {
       ["flows", "Alert + unshared evidence + flows"]]
     : [["evidence", "Evidence only"], ["flows", "Evidence + unshared flows"]];
   depths.forEach(([value, label]) => depth.append(new Option(label, value)));
-  const remove = text("button", "Delete…", "secondary review-delete");
+  const remove = addIconToControl(text("button", "Delete…", "secondary review-delete"), "trash");
   remove.type = "button";
   remove.disabled = !state.reviewAvailable;
   remove.addEventListener("click", async () => {
@@ -7894,7 +7931,7 @@ function rawBlock(record, label) {
   const details = document.createElement("details");
   details.className = "json-details";
   const summary = text("summary", `View complete ${label} record (JSON)`);
-  const copy = text("button", "Copy JSON", "secondary json-copy");
+  const copy = addIconToControl(text("button", "Copy JSON", "secondary json-copy"), "copy");
   copy.type = "button";
   copy.addEventListener("click", () => copyText(details.querySelector("pre")?.textContent
     ?? JSON.stringify(displayData(record), null, 2), `${label} JSON`));
@@ -11318,6 +11355,9 @@ showSectionOfTab(state.activeTab || "overview");
 document.querySelectorAll(".refresh-list").forEach((button) =>
   button.addEventListener("click", () => tabLoader(button.dataset.target)().catch(() => {})));
 byId("refresh-overview").addEventListener("click", () => loadOverview().catch(() => {}));
+document.querySelectorAll(".refresh-list, #refresh-overview").forEach((button) => addIconToControl(button, "refresh"));
+[["evidence-export", "download"], ["hosts-export", "download"], ["configuration-yaml-button", "file"],
+  ["host-whitelist-action", "whitelist"], ["host-ti-copy", "copy"]].forEach(([id, name]) => addIconToControl(byId(id), name));
 byId("overview-alerts-link").addEventListener("click", () => switchTab("alerts"));
 byId("toggle-overview-details").addEventListener("click", () => {
   const details = byId("overview-details");

@@ -89,6 +89,8 @@ figcaption small { display: block; margin-top: .2rem; font-size: .7rem; }
 .secondary, .icon-button, .text-button { min-height: 36px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 0 14px; font-weight: 500; cursor: pointer; }
 .text-button { margin-bottom: .9rem; background: transparent; }
 .secondary:hover, .icon-button:hover, .text-button:hover { background: var(--surface-2); }
+.ui-icon { flex: none; width: 16px; height: 16px; }
+.has-icon { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .summary-grid { display: grid; grid-template-columns: repeat(5, minmax(130px, 1fr)); gap: .8rem; margin-bottom: .8rem; }
 .overview-summary { grid-template-columns: repeat(7, minmax(120px, 1fr)); }

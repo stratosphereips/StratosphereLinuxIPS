@@ -17,6 +17,7 @@
 - [Header and shared controls](#header-and-shared-controls)
   - [Header](#header)
   - [Light and dark theme](#light-and-dark-theme)
+  - [Icons](#icons)
   - [Browser tab title](#browser-tab-title)
   - [Names next to IP addresses](#names-next-to-ip-addresses)
   - [Network filter](#network-filter)
@@ -226,6 +227,26 @@ The menu on the left and the header at the top are the same on every page.
 - Use the **Light theme** or **Dark theme** button at the bottom of the menu to switch the theme.
 - The choice is saved in this browser and is used again when you reopen the page, also after Slips restarts.
 - The default is the light theme.
+
+### Icons
+
+- A small icon sits in front of the buttons that repeat on many pages, so the same action looks the same everywhere.
+- Every icon has its text label next to it. No button is an icon only, except the **×** that closes a panel.
+
+| Icon | Button |
+| --- | --- |
+| Circular arrow | **Refresh** |
+| Arrow pointing down to a line | **Export CSV**, **Export reviewed flows** |
+| Two sheets | **Copy JSON** |
+| Sheet with lines | **View YAML** |
+| Check mark in a circle | **Review** |
+| Shield with a check mark | **Whitelist** |
+| Plus sign | **Add rule** |
+| Bin | **Delete…** |
+| Padlock | The **View only** mark of the Configuration page |
+| Funnel | The filter button |
+
+- Tables, headings and numbers have no icons.
 
 ### Browser tab title
 
