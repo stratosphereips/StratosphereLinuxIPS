@@ -4314,7 +4314,8 @@ def test_evidence_with_many_flows_loads_them_in_pages_and_host_review_is_saved(t
         assert page.locator(".evidence-detail-flow-list .flow-group").count() == 20
         assert page.locator(".evidence-detail-flow-list .protocol-card").count() == 20
         assert page.locator(".evidence-detail-flow-list .json-details pre").count() == 0
-        assert page.locator(".evidence-flow-status").inner_text() == "20 of 1.1k linked flows loaded"
+        # the browser writes 1.1k or 1.1K, depending on the language it runs in
+        assert page.locator(".evidence-flow-status").inner_text().lower() == "20 of 1.1k linked flows loaded"
         first = page.locator(".flow-group").first
         first.get_by_role("tab", name="Related DNS · 1", exact=True).click()
         assert "query-7.example" in first.inner_text()
