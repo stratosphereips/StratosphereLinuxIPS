@@ -53,15 +53,25 @@ class UIManager:
         Move this run's web interface to the next free port when the
         configured one is in use, e.g. by another Slips run.
 
-        Does nothing when the web interface is off or the user chose the
-        port with --web-port. A port the user asked for is never replaced,
-        so a busy one stays an explicit error.
+        Does nothing when the web interface is off. A port the user chose
+        with --web-port is never replaced: if it is busy, Slips stops and
+        asks for another port.
+
+        Raises:
+            SystemExit: when the port given with --web-port is busy.
         """
         # a restarted Slips inherits the port its previous run picked
         os.environ.pop(AUTO_WEB_PORT_ENV, None)
         if not self.main.conf.web_interface_enabled():
             return
-        if get_web_port_override() is not None:
+        requested_port = get_web_port_override()
+        if requested_port is not None:
+            if not self._is_port_free(requested_port):
+                raise SystemExit(
+                    f"Web interface port {requested_port} is busy. "
+                    f"Choose another port with --web-port. Without "
+                    f"--web-port, Slips uses a free port automatically."
+                )
             return
         busy_port = self.main.conf.web_interface_port
         if self._is_port_free(busy_port):

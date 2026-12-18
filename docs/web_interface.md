@@ -170,8 +170,8 @@ curl --max-time 5 -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:15513/log
 - Each run needs its own Redis server, output directory, permanent directory and web port. Follow the [separate PCAP instance example](usage.md#running-several-slips-instances).
 - Each web page shows only its own run.
 - If you don't give `--web-port` and the configured port is already in use, for example by another Slips run, the new run picks the next free port, prints it in the console, and records it in the saved configuration. The page of the other run stays open.
-- If you give `--web-port` and that port is used by an older Slips web server of the same user, the new run replaces that older server.
-- It never stops a program that is not a Slips web server. If another program uses a port you gave with `--web-port`, the module prints an error and stops.
+- If the port you give with `--web-port` is busy, Slips prints that it is busy and stops. Choose another port, or leave `--web-port` out and Slips uses a free port automatically.
+- Slips never stops a web server or program that it didn't start in this run.
 
 Every data request checks that Redis still advertises the output directory configured for that server. If Redis belongs to a different run, the API returns HTTP 409 and the page displays a persistent run-mismatch banner instead of mixing runs. Detection producers perform the same ownership check before publishing evidence, so a delayed process from a replaced run cannot write into the new run.
 

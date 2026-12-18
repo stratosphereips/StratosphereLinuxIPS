@@ -99,20 +99,48 @@ def test_free_web_port_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
     assert AUTO_WEB_PORT_ENV not in os.environ
 
 
-def test_busy_web_port_given_with_web_port_flag_is_kept(
+def test_busy_web_port_given_with_web_port_flag_stops_slips(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A port that the user asked for with --web-port is never replaced."""
+    """
+    A busy port that the user asked for with --web-port is never replaced.
+    Slips stops and says how to choose another port.
+    """
     monkeypatch.delenv(AUTO_WEB_PORT_ENV, raising=False)
     first_run = _listen_on_loopback()
-    manager = _manager_for_port(first_run.getsockname()[1])
+    busy_port = first_run.getsockname()[1]
+    manager = _manager_for_port(busy_port)
 
     with patch(
-        "managers.ui_manager.get_web_port_override",
-        return_value=first_run.getsockname()[1],
+        "managers.ui_manager.get_web_port_override", return_value=busy_port
+    ):
+        with pytest.raises(SystemExit) as stop:
+            manager.pick_free_web_port_if_busy()
+    first_run.close()
+
+    message = str(stop.value)
+    assert str(busy_port) in message
+    assert "busy" in message
+    assert "--web-port" in message
+    assert "free port automatically" in message
+    assert manager.moved_web_port is None
+    assert AUTO_WEB_PORT_ENV not in os.environ
+
+
+def test_free_web_port_given_with_web_port_flag_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A free port given with --web-port is used as it is."""
+    monkeypatch.delenv(AUTO_WEB_PORT_ENV, raising=False)
+    probe = _listen_on_loopback()
+    free_port = probe.getsockname()[1]
+    probe.close()
+    manager = _manager_for_port(free_port)
+
+    with patch(
+        "managers.ui_manager.get_web_port_override", return_value=free_port
     ):
         manager.pick_free_web_port_if_busy()
-    first_run.close()
 
     assert manager.moved_web_port is None
     assert AUTO_WEB_PORT_ENV not in os.environ
