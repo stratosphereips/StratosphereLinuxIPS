@@ -1087,6 +1087,7 @@ Pigeon adds the running Slips version to every Go-to-Python message. The P2P mod
 ### Configuration
 
 - The Configuration tab reads the copy of the YAML configuration that was saved to `output/<run>/metadata/` when this run started.
+- Next to the title, a **View only** mark with a padlock says that the page shows the settings and can't change them. To change a setting, edit the configuration file and start Slips again. The line after it says how many settings were saved and from which file.
 - It shows a few cards with the main facts, a list of sections, and a table of settings.
 - For each setting the table shows its name, the saved value, the complete YAML path, an explanation, and the default that comes with Slips when it is known.
 - Search matches names, keys, values and explanations in all sections.

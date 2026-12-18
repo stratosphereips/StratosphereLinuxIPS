@@ -5270,9 +5270,16 @@ async function loadConfiguration() {
   const payload = await api("configuration", "/api/configuration");
   if (!payload) return;
   state.configuration = payload;
-  byId("configuration-status").textContent = payload.captured
-    ? `${payload.source || "run.yaml"} · read-only snapshot taken at start · ${payload.total} settings`
-    : "No configuration snapshot was captured for this run.";
+  const status = byId("configuration-status");
+  if (payload.captured) {
+    // say in plain words what the page is: the settings of this run, to look at and not to change.
+    const viewOnly = addIconToControl(text("span", "View only", "config-view-only"), "lock");
+    viewOnly.title = "This page shows the settings and can't change them. To change a setting, edit the configuration file and start Slips again.";
+    status.replaceChildren(viewOnly, text("span",
+      `The ${payload.total} settings this run started with, read from ${payload.source || "run.yaml"}`));
+  } else {
+    status.replaceChildren(text("span", "Slips did not save the settings of this run."));
+  }
   byId("configuration-source").textContent = payload.source || "Run YAML snapshot";
   byId("configuration-yaml-content").textContent = payload.redacted_yaml || "No YAML snapshot is available.";
   byId("configuration-all-count").textContent = payload.total;

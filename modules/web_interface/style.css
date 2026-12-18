@@ -628,9 +628,12 @@ body.drawer-resizing { cursor: ew-resize; user-select: none; }
 .status.whitelisted, .slips-score.whitelisted { border-color: #ad8cff55; background: #ad8cff18; color: #c8b4ff; }
 body.configuration-active main { max-width: none; padding: .75rem 1rem 2rem; }
 .config-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .65rem; }
-.config-heading { display: flex; align-items: baseline; gap: .75rem; min-width: 0; }
+.config-heading { display: flex; align-items: center; gap: .75rem; min-width: 0; }
 .config-heading h2 { flex: none; margin: 0; font-size: 1.05rem; }
-.config-heading span { overflow: hidden; color: var(--muted); font-size: .75rem; text-overflow: ellipsis; white-space: nowrap; }
+.config-status { display: flex; align-items: center; gap: .5rem; min-width: 0; color: var(--muted); font-size: .75rem; }
+.config-status > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.config-view-only { flex: none; gap: .3rem; padding: .1rem .5rem; border: 1px solid var(--line); border-radius: 99px; background: var(--surface); font-size: .7rem; font-weight: 500; cursor: help; }
+.config-view-only .ui-icon { width: 13px; height: 13px; }
 .config-actions { display: flex; align-items: center; gap: .45rem; flex: none; }
 .config-actions input { width: 245px; padding: .42rem .65rem; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--text); font-size: .76rem; }
 .config-actions .secondary { padding: .43rem .72rem; background: var(--surface); font-size: .75rem; white-space: nowrap; }
