@@ -1612,6 +1612,7 @@ web_interface:
   # Allowed values: localhost, interface
   bind: localhost
   # Web listener port. Override for one run with ./slips.py --web-port 55002.
+  # If it is busy and --web-port isn't given, Slips uses the next free port.
   port: 55000
   # Require the shared redis/web password to log in before granting access.
   # Only disable this for CI/tests - never on a machine reachable beyond

@@ -78,6 +78,7 @@ class Main:
         # TODO use mocks instead of this testing param
         if not testing:
             self.args = self.conf.get_args()
+            self.ui_man.pick_free_web_port_if_busy()
             self.profilers_manager = ProfilersManager(self)
             self.pid = os.getpid()
             # isolated run: -m with -o and -f, to analyze a file while
@@ -578,6 +579,7 @@ class Main:
             self.printer = Printer(self.logger, self.name)
 
             self.print(header_line("Logs", self.args.output))
+            self.ui_man.announce_web_port_change()
 
             self.redis_port: int = self.redis_man.get_redis_port()
             if self.args.is_slips_started_by_an_update:

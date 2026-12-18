@@ -91,6 +91,7 @@ Use `--web-port` to choose the port for one analysis without changing the config
 - `--web-port` accepts a port from 1 to 65535. It is used instead of `web_interface.port` for this run only.
 - Your configuration file is not changed. The copy of the configuration saved with the run, and the Configuration tab, show the port that was used.
 - `--web-port` only chooses the port. The page is on unless `web_interface.enabled` is `false`.
+- Without `--web-port`, Slips moves to the next free port when `web_interface.port` is busy.
 - To run another analysis at the same time, give it another free port and another output directory. The example above uses the separate PCAP configuration described in [Usage](usage.md#running-several-slips-instances).
 
 ### Login
@@ -168,9 +169,9 @@ curl --max-time 5 -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:15513/log
 - Several Slips runs can each have their own web page at the same time.
 - Each run needs its own Redis server, output directory, permanent directory and web port. Follow the [separate PCAP instance example](usage.md#running-several-slips-instances).
 - Each web page shows only its own run.
-- When a new `-w` run finds its port used by an older Slips web server of the same user, it replaces that older server.
-- It never stops a program that is not a Slips web server. If another program uses the port, the module prints an error and stops.
-- To keep the page of the other run open, give the new run a free port with `--web-port`.
+- If you don't give `--web-port` and the configured port is already in use, for example by another Slips run, the new run picks the next free port, prints it in the console, and records it in the saved configuration. The page of the other run stays open.
+- If you give `--web-port` and that port is used by an older Slips web server of the same user, the new run replaces that older server.
+- It never stops a program that is not a Slips web server. If another program uses a port you gave with `--web-port`, the module prints an error and stops.
 
 Every data request checks that Redis still advertises the output directory configured for that server. If Redis belongs to a different run, the API returns HTTP 409 and the page displays a persistent run-mismatch banner instead of mixing runs. Detection producers perform the same ownership check before publishing evidence, so a delayed process from a replaced run cannot write into the new run.
 

@@ -44,6 +44,9 @@ def create_run_profile_parser() -> argparse.ArgumentParser:
     return profile_parser
 
 
+AUTO_WEB_PORT_ENV = "SLIPS_AUTO_WEB_PORT"
+
+
 def parse_web_port(value: str) -> int:
     """Check that the web port given on the command line is valid.
 
@@ -78,6 +81,22 @@ def get_web_port_override(arguments: list[str] | None = None) -> int | None:
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--web-port", type=parse_web_port)
     return parser.parse_known_args(arguments)[0].web_port
+
+
+def get_auto_web_port() -> int | None:
+    """Read the web port that this run picked because the configured one was busy.
+
+    The main Slips process stores it in the environment, so every module
+    that starts after it inherits it.
+
+    Returns:
+        The port, or None if this run kept the configured web port.
+    """
+    value = os.environ.get(AUTO_WEB_PORT_ENV)
+    try:
+        return parse_web_port(value) if value else None
+    except argparse.ArgumentTypeError:
+        return None
 
 
 def add_instance_arguments(parser: argparse.ArgumentParser) -> None:

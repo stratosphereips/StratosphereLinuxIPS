@@ -57,6 +57,38 @@ def test_web_port_flag_wins_over_slips_yaml_and_leaves_the_file_unchanged(
 
 
 @pytest.mark.parametrize(
+    "cli_port, expected",
+    [
+        # no --web-port: the free port the run picked wins over slips.yaml
+        (None, 55007),
+        # --web-port always wins
+        (55020, 55020),
+    ],
+)
+def test_free_port_picked_by_the_run_wins_over_slips_yaml(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli_port: int | None,
+    expected: int,
+) -> None:
+    """
+    When the configured web port was busy, every module of the run reads
+    the free port that was picked, unless --web-port was given.
+    """
+    _factory = ModuleFactory()
+    config_file = tmp_path / "slips.yaml"
+    config_file.write_text("web_interface:\n  port: 55005\n")
+    arguments = ["slips.py", "-c", str(config_file), "-m"]
+    if cli_port is not None:
+        arguments.extend(["--web-port", str(cli_port)])
+    monkeypatch.setattr(sys, "argv", arguments)
+    monkeypatch.setenv("SLIPS_AUTO_WEB_PORT", "55007")
+    monkeypatch.setattr(ConfigParser, "_instance", None)
+
+    assert ConfigParser().web_interface_port == expected
+
+
+@pytest.mark.parametrize(
     "invalid_port",
     [
         # below and above the valid range

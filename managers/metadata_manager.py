@@ -17,6 +17,7 @@ from slips_files.common.parsers.analysis_config import (
     build_isolated_analysis_config,
     is_isolated_run,
 )
+from slips_files.common.parsers.arg_parser import get_auto_web_port
 from slips_files.common.slips_utils import utils
 from slips_files.common.style import header_line
 
@@ -106,7 +107,10 @@ class MetadataManager:
         if is_isolated_run():
             self._write_isolated_run_config(captured_config)
 
-        if isinstance(getattr(self.main.args, "web_port", None), int):
+        if (
+            isinstance(getattr(self.main.args, "web_port", None), int)
+            or get_auto_web_port() is not None
+        ):
             self._write_web_port(captured_config)
 
     def _copy_whitelist(self, metadata_dir: str) -> None:
