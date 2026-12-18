@@ -822,7 +822,7 @@ Where the review and whitelist forms are:
 | Button | What it opens |
 | --- | --- |
 | **Review** | The review form: decision, analyst note, **Save review** and **Delete…**. |
-| **Whitelist** | The whitelist form, with values from the record already suggested. An alert opened from the Overview has no **Whitelist** button. |
+| **Whitelist** | The whitelist form, with values from the record already suggested. The side panel of an alert, which opens from the Overview, has only the **Review** button. |
 
 - The form opens right under the heading. Click the same button again to hide it.
 - Only one form is open at a time. Opening one closes the other.
