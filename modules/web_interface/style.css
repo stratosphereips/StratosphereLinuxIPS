@@ -1147,7 +1147,8 @@ body.evidence-active main { max-width: none; padding: 0; }
 #evidence-table th:nth-child(6) { width: 7%; }
 #evidence-table th:nth-child(7) { width: 6%; }
 .evidence-footer { display: flex; min-height: 31px; align-items: center; justify-content: space-between; gap: .4rem; padding: .25rem .55rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .68rem; }
-.evidence-footer .pager { display: flex; align-items: center; gap: .25rem; margin: 0; padding: 0; }
+.evidence-footer #evidence-summary { flex: 1 1 0; min-width: 0; margin-top: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.evidence-footer .pager { display: flex; flex: none; align-items: center; gap: .25rem; margin: 0; padding: 0; white-space: nowrap; }
 .evidence-footer .pager button { padding: .18rem .35rem; font-size: .65rem; }
 .evidence-footer .pager span { font-size: .66rem; }
 .evidence-right { display: flex; min-width: 0; min-height: 0; padding: .45rem .55rem 1rem; overflow: auto; flex-direction: column; }

@@ -4666,7 +4666,10 @@ async function loadEvidence() {
     : recordsLabel;
   const selectedRange = byId("evidence-range");
   byId("evidence-range-badge").textContent = selectedRange.selectedOptions[0]?.textContent || "Full run";
-  byId("evidence-summary").textContent = `${payload.page_size} of ${compact(payload.total)} ${mode === "individual" ? "records" : "groups"}${state.evidenceWorkspace.typeFilter ? ` · ${state.evidenceWorkspace.typeFilter}` : ""}${state.evidenceWorkspace.thresholdNote ? ` · ${state.evidenceWorkspace.thresholdNote}` : ""}`;
+  const evidenceSummary = byId("evidence-summary");
+  evidenceSummary.textContent = `${payload.page_size} of ${compact(payload.total)} ${mode === "individual" ? "records" : "groups"}${state.evidenceWorkspace.typeFilter ? ` · ${state.evidenceWorkspace.typeFilter}` : ""}${state.evidenceWorkspace.thresholdNote ? ` · ${state.evidenceWorkspace.thresholdNote}` : ""}`;
+  // the line is cut when the table is narrow, the hover text keeps it readable
+  evidenceSummary.title = evidenceSummary.textContent;
   const scoreHeading = document.querySelector('#evidence-table th[data-sort="score"]');
   if (scoreHeading) {
     scoreHeading.title = `Score of the host when the evidence was seen${state.evidenceWorkspace.thresholdNote ? `. ${state.evidenceWorkspace.thresholdNote}.` : "."}`;
