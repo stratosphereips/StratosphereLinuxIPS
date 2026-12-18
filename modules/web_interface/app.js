@@ -1972,7 +1972,8 @@ function renderLineChart(id, points, series, formatValue = formatChartValue, min
     label.textContent = formatValue(minimumValue + valueSpan * ratio, maximum);
     svg.append(label);
   });
-  [0, 0.5, 1].forEach((ratio) => {
+  // a narrow chart has no room for a time in the middle, the three labels would run into each other.
+  (plotWidth < 300 ? [0, 1] : [0, 0.5, 1]).forEach((ratio) => {
     const x = left + ratio * plotWidth;
     const timestamp = minimumTime + ratio * span;
     const label = document.createElementNS("http://www.w3.org/2000/svg", "text");
@@ -9802,15 +9803,15 @@ function renderHostCards(host) {
     .filter((profile) => getHostProfileNetworkObservation(profile).verified).length;
   const exactAggregates = host.exact_aggregates !== false;
   const evidenceRangeLabel = byId("host-range").selectedOptions[0]?.textContent || "selected range";
-  const evidenceScopeLabel = `${evidenceRangeLabel}${networkScoped ? " · current network" : ""}`;
+  const evidenceScopeLabel = `${evidenceRangeLabel}, ${networkScoped ? "current network only" : "all networks"}`;
   setSummaryCards([
     ["Current score", slipsScore(host)],
     ["Peak score", pastPeakSlipsScore(host)],
-    [`Alerts · ${evidenceScopeLabel}`, exactAggregates ? compact(host.alert_count) : "—"],
-    [`Evidence · ${evidenceScopeLabel}`, exactAggregates ? compact(host.evidence_count) : "—"],
-    [networkScoped ? "Flows in / out · current network" : "Flows in / out", exactAggregates ? compact(host.load?.flows) : "—"],
-    [networkScoped ? "Traffic in / out · current network" : "Traffic in / out", exactAggregates ? formatBytes(host.load?.bytes) : "—"],
-    [networkScoped ? "Packets · current network" : "Packets", exactAggregates ? compact(host.load?.packets) : "—"],
+    ["Alerts", exactAggregates ? compact(host.alert_count) : "—"],
+    ["Evidence", exactAggregates ? compact(host.evidence_count) : "—"],
+    ["Flows", exactAggregates ? compact(host.load?.flows) : "—"],
+    ["Traffic", exactAggregates ? formatBytes(host.load?.bytes) : "—"],
+    ["Packets", exactAggregates ? compact(host.load?.packets) : "—"],
     [networkScoped ? "IP traffic observed" : host.mac ? "Verified device networks" : "IP capture networks", networkScoped
       ? host.seen_on_current_network ? "Current network" : "No current observations"
       : `${compact(verifiedNetworks)} network${verifiedNetworks === 1 ? "" : "s"}`],
@@ -9820,8 +9821,15 @@ function renderHostCards(host) {
     summaryCards[index].id = id;
     summaryCards[index].classList.add("host-score-card");
   });
-  summaryCards[4].append(text("small", `${compact(host.load?.inbound_flows)} in / ${compact(host.load?.outbound_flows)} out`));
-  summaryCards[5].append(text("small", `${formatBytes(host.load?.inbound_bytes)} in / ${formatBytes(host.load?.outbound_bytes)} out`));
+  // the range and the network are shown once, in the filter chips of the page. the cards repeat them only on hover.
+  [...summaryCards].slice(2, 7).forEach((card) => { card.title = `Counted in: ${evidenceScopeLabel}`; });
+  const threshold = Number(host.alert_threshold);
+  if (host.alert_threshold !== null && host.alert_threshold !== undefined && Number.isFinite(threshold)) {
+    summaryCards[0].append(text("small", `Slips alerts at ${threshold.toFixed(1)}`));
+  }
+  summaryCards[1].append(text("small", `Highest in: ${evidenceRangeLabel}`));
+  summaryCards[4].append(text("small", `${compact(host.load?.inbound_flows)} in · ${compact(host.load?.outbound_flows)} out`));
+  summaryCards[5].append(text("small", `${formatBytes(host.load?.inbound_bytes)} in · ${formatBytes(host.load?.outbound_bytes)} out`));
   const identity = byId("host-identity");
   const editingCurrentHost = identity.dataset.profileIp === host.ip
     && identity.contains(document.activeElement)
@@ -9832,12 +9840,14 @@ function renderHostCards(host) {
     const displayedName = text("span", "—");
     displayedName.id = "host-displayed-name";
     identity.replaceChildren(
+      text("h4", "Name and notes", "host-identity-group"),
       detailRow("Name", host.user_name || displayedName),
       detailRow("Review", HOST_REVIEW_LABELS[host.user_status] || "Unmarked"),
       detailRow("Labels", (host.user_labels || []).join(", ") || "—"),
       detailRow("Note", host.user_note || "—"),
       ...((networkScoped ? scopedProfiles.length : host.permanent_profiles?.length) || host.annotation_profile?.network_id
-        ? [detailRow("Edit identification", annotationEntry)] : []),
+        ? [annotationEntry] : []),
+      text("h4", "Seen on the network", "host-identity-group"),
       detailRow("Hostname", host.hostname || "Unknown"),
       detailRow("Reverse DNS", buildReverseDnsDetails(host)),
       detailRow("MAC", buildMacIdentityNode(host.mac)),

@@ -1437,13 +1437,23 @@ The threat and score columns:
 
 The page of one host:
 
-- The left column has the identity, the mDNS names and the saved networks.
-- The middle column has the score chart, then the **Alerts**, **Evidence** and **Flows** tabs, then the traffic charts.
-- The right column has the top peers and the protocols.
+- Under the title there is one strip with the numbers of the host. Then the page has three columns, one for each question:
+
+| Column | Question it answers | What it has |
+| --- | --- | --- |
+| Left | Who is this host? | One card with the identity, the mDNS names and the saved networks. The identity is split into **Name and notes**, which you can edit, and **Seen on the network**, which Slips learned from the traffic. |
+| Middle | What did Slips detect? | The score chart, then the **Alerts**, **Evidence** and **Flows** tabs. |
+| Right | How much traffic, and with whom? | One card with the flows per minute, the bytes per minute, the top peers and the protocols. |
+
+- The strip shows the current score, the peak score, the alerts, the evidence, the flows, the traffic, the packets and where the host was seen.
+  - The time range and the network that these numbers are counted in are shown once, in the filter chips at the top right. Hover a number to read them again.
+  - The current score has the alert threshold under it. The peak score has the time range under it.
+  - The two scores have a grey background to set them apart. A score turns orange when it is near the threshold and red when it reached it.
+- A long peer name is cut with "…". Hover it to read the whole name.
 - Each column scrolls on its own, so the header stays visible.
+- In a window narrower than 1180 pixels, the traffic card moves under the card about the host.
 - A host with alerts opens on Alerts. Without alerts it opens on Evidence, and without evidence on Flows. After you choose a tab yourself, the page keeps using it.
-- The page uses the time range of the list, also a custom one. The summary cards, the peak score, the highest threat, the score chart and the tables all use that range and the network filter. Choose **Full run** to see older evidence.
-- The first two summary cards show the current score and the peak score of the chosen range, with the alert threshold.
+- The page uses the time range of the list, also a custom one. The strip of numbers, the peak score, the highest threat, the score chart and the tables all use that range and the network filter. Choose **Full run** to see older evidence.
 - For a device, the top of the page lists all its IPv4 and IPv6 addresses.
 - **Whitelist** opens the rule editor next to the host.
 - Click an IP in the evidence or flows of a host to open that address, with a **Back** button. Back brings the earlier host back with its selected evidence, filters, time range, page and scroll position. The page remembers up to twelve hosts this way.
