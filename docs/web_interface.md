@@ -812,6 +812,21 @@ Evidence has a review mark and an optional note:
 | **Expected behavior** | The detection is right, but the activity is allowed. |
 | **Inconclusive** | There is not enough data to decide. |
 
+Where the review and whitelist forms are:
+
+- The details of an evidence and of an alert open with the facts only. The forms are optional and stay hidden until you ask for them.
+- The buttons are in the heading of the record, next to its threat level and score:
+
+| Button | What it opens |
+| --- | --- |
+| **Review** | The review form: decision, analyst note, **Save review** and **Delete…**. |
+| **Whitelist** | The whitelist form, with values from the record already suggested. An alert opened from the Overview has no **Whitelist** button. |
+
+- The form opens right under the heading. Click the same button again to hide it.
+- Only one form is open at a time. Opening one closes the other.
+- After you save a decision, the **Review** button shows it, for example **Review · true positive**. A record that nobody reviewed shows only **Review**.
+- On a host page, the open form and an unsaved note are kept when you follow a link to another host and come back.
+
 - Each single evidence has **Ignore**, **FP** and **TP** buttons in its row and in its details.
   - **FP** and **TP** save the review at once. No note is needed, and a note you wrote before is kept.
   - **Ignore** only hides the record from the normal lists. The evidence, its flows, its alerts, its score and its review mark are all kept.
@@ -1112,7 +1127,7 @@ Adding a rule from the page:
 | Where | Button |
 | --- | --- |
 | Whitelists tab | **Add a whitelist rule** |
-| The details of an evidence | **Whitelist future matches from this evidence** |
+| The details of an evidence or an alert | **Whitelist**, next to **Review** in the heading of the record. |
 | A host page | **Whitelist**. The IP is filled in and **Both sides** is selected. |
 
 - Slips must be running, and `whitelists.enable_local_whitelist` must be on.

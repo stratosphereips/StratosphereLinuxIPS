@@ -3452,14 +3452,17 @@ function renderAlertDetailPane(record) {
   const back = text("button", "← Back to alerts", "secondary");
   back.type = "button";
   back.addEventListener("click", closeAlertDetailPane);
-  const whitelist = text("button", "Whitelist", "secondary");
-  whitelist.type = "button";
+  const reviewEditor = buildReviewEditor("alert", record);
+  const editor = buildWhitelistEditor("alert-pane", firstEvidence.profile_ip
+    ? firstEvidence : { profile_ip: record.ip_alerted });
+  const panelClosers = [];
   const close = text("button", "×", "secondary");
   close.type = "button";
   close.title = "Close alert details";
   close.setAttribute("aria-label", "Close alert details pane");
   close.addEventListener("click", closeAlertDetailPane);
-  actions.append(back, whitelist, close);
+  actions.append(back, buildReviewToggle(reviewEditor, panelClosers),
+    buildPanelToggle("Whitelist", "whitelist", editor, panelClosers), close);
   header.append(context, actions);
   const types = countAlertEvidenceTypes(record);
   const count = numeric(record.evidence_count || record.evidence?.length);
@@ -3484,22 +3487,13 @@ function renderAlertDetailPane(record) {
     ["Network", buildNetworkLabel(record)],
     ["Evidence", compact(record.evidence_count)],
   ]));
-  const editor = buildWhitelistEditor("alert-pane", firstEvidence.profile_ip
-    ? firstEvidence : { profile_ip: record.ip_alerted });
-  editor.hidden = true;
-  whitelist.addEventListener("click", () => {
-    editor.hidden = !editor.hidden;
-    // the editor is a <details>, show it already unfolded.
-    editor.open = !editor.hidden;
-    whitelist.setAttribute("aria-expanded", String(!editor.hidden));
-  });
-  container.append(editor, investigationHeading("Related evidence", "Select evidence to inspect its triggering flows"));
+  container.append(reviewEditor, editor, investigationHeading("Related evidence", "Select evidence to inspect its triggering flows"));
   const evidence = document.createElement("div");
   evidence.className = "investigation-list";
   (record.evidence || []).forEach((item) => evidence.append(buildEvidenceCard(item, record.evidence, true)));
   if (!record.evidence?.length) evidence.append(text("p", "No related evidence is available.", "muted"));
   container.append(evidence, investigationHeading("Identifiers"),
-    text("p", record.alert_id, "mono"), rawBlock(record, "alert"), buildReviewEditor("alert", record));
+    text("p", record.alert_id, "mono"), rawBlock(record, "alert"));
 }
 
 /** Show an automatic alert explanation when the module completes it.
@@ -5358,6 +5352,7 @@ function syncEvidenceQuickActions(identifier, result = {}) {
     if (editor.dataset.recordId !== identifier || !result.status) return;
     editor.querySelector("select").value = result.status;
     editor.querySelector(".review-current").textContent = `Current: ${result.status.replaceAll("_", " ")}`;
+    editor.dispatchEvent(new CustomEvent("review-status", { detail: result.status }));
   });
 }
 
@@ -5455,6 +5450,57 @@ async function refreshAfterReview(entity, keepOpen = false) {
   await currentLoader()();
 }
 
+/** Build a button that shows or hides an optional form, like Review or Whitelist. The form starts hidden,
+ * so a record opens with its facts only and the forms take space only when asked for.
+ * @param {string} label Text of the button, for example "Review".
+ * @param {string} iconName A key of ICON_SHAPES.
+ * @param {HTMLElement} panel The form that the button shows and hides.
+ * @param {Array<Function>} closers Shared by the buttons of one record. Opening one form closes the others.
+ * @returns {HTMLButtonElement} The button.
+ */
+function buildPanelToggle(label, iconName, panel, closers) {
+  const button = addIconToControl(text("button", label, "secondary panel-toggle"), iconName);
+  button.type = "button";
+  button.setAttribute("aria-expanded", "false");
+  panel.hidden = true;
+  /** Show or hide the form and say so on the button. */
+  const showPanel = (visible) => {
+    panel.hidden = !visible;
+    if (panel instanceof HTMLDetailsElement) panel.open = visible;
+    button.setAttribute("aria-expanded", String(visible));
+  };
+  closers.push(() => showPanel(false));
+  button.addEventListener("click", () => {
+    const visible = panel.hidden;
+    closers.forEach((closePanel) => closePanel());
+    showPanel(visible);
+    if (visible) panel.scrollIntoView({ block: "nearest" });
+  });
+  // a <details> form can also be folded from its own title, keep the button in step with it.
+  panel.addEventListener("toggle", () => { if (!panel.open && !panel.hidden) showPanel(false); });
+  return button;
+}
+
+/** Build the Review button of an alert or evidence. It also shows the saved decision, when there is one.
+ * @param {HTMLElement} editor The form made by buildReviewEditor.
+ * @param {Array<Function>} closers Shared by the buttons of one record.
+ * @returns {HTMLButtonElement} The button.
+ */
+function buildReviewToggle(editor, closers) {
+  const button = buildPanelToggle("Review", "review", editor, closers);
+  const decision = text("small", "", "panel-toggle-state");
+  button.append(decision);
+  /** Write the saved decision on the button. Records that nobody reviewed yet show no decision. */
+  const showDecision = (status) => {
+    const reviewed = Boolean(status) && !["unreviewed", "active"].includes(status);
+    decision.textContent = reviewed ? status.replaceAll("_", " ") : "";
+    decision.hidden = !reviewed;
+  };
+  showDecision(editor.dataset.reviewStatus);
+  editor.addEventListener("review-status", (event) => showDecision(event.detail));
+  return button;
+}
+
 /** Build the form used to review or delete one alert or evidence.
  * @param {string} entity "alert" or "evidence".
  * @param {object} record The alert or evidence.
@@ -5472,6 +5518,7 @@ function buildReviewEditor(entity, record) {
   availability.hidden = state.reviewAvailable;
   panel.append(availability);
   const current = record.review_status || (entity === "alert" ? "active" : "unreviewed");
+  panel.dataset.reviewStatus = current;
   const currentStatus = text("p", `Current: ${current.replaceAll("_", " ")}`, "muted review-current");
   if (record.review_updated_at) currentStatus.append(" · ", buildTimeElement(record.review_updated_at));
   panel.append(currentStatus);
@@ -5543,6 +5590,7 @@ function buildReviewEditor(entity, record) {
         review_updated_at: null, ...(entity === "alert" ? { review_verdict: result.verdict } : {}) });
       if (entity === "evidence") syncEvidenceQuickActions(identifier, result);
       currentStatus.textContent = `Current: ${result.status.replaceAll("_", " ")}`;
+      panel.dispatchEvent(new CustomEvent("review-status", { detail: result.status }));
       note.value = result.note;
       feedback.hidden = true;
       toast(result.p2p_feedback_note || (result.p2p_feedback === "pending"
@@ -7622,6 +7670,7 @@ function saveHostPageState() {
       records: state.evidenceDetail.records,
       fields: [...content.querySelectorAll(".review-editor :is(input, select, textarea)")].map((node) =>
         ({ value: node.value, checked: node.checked })),
+      openPanels: [...content.querySelectorAll(".panel-toggle")].map((node) => node.getAttribute("aria-expanded") === "true"),
       details: [...content.querySelectorAll("details")].map((node) => node.open),
       tabs: [...content.querySelectorAll(".evidence-flow-tabs")].map((node) =>
         [...node.children].findIndex((tab) => tab.getAttribute("aria-selected") === "true")),
@@ -8906,7 +8955,16 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
     ["Host score then", slipsScore(record)],
     ["Confidence", `${Math.round(numeric(record.confidence) * 100)}%`],
   ]));
-  bannerStats.append(buildEvidenceQuickActions(record));
+  const reviewEditor = buildReviewEditor("evidence", record);
+  const whitelistSection = buildWhitelistEditor("evidence-detail", isPeerReport(record)
+    ? { ...record, evidence_type: "P2P_REPORT" } : record);
+  const panelClosers = [];
+  const recordActions = document.createElement("div");
+  recordActions.className = "evidence-detail-actions";
+  recordActions.append(buildEvidenceQuickActions(record),
+    buildReviewToggle(reviewEditor, panelClosers),
+    buildPanelToggle("Whitelist", "whitelist", whitelistSection, panelClosers));
+  bannerStats.append(recordActions);
   const alertCount = record.alert_ids?.length || 0;
   if (alertCount) bannerStats.append(text("span", `Part of ${compact(alertCount)} alert${alertCount === 1 ? "" : "s"}`, "evidence-detail-alert-count"));
   banner.append(bannerCopy, bannerStats);
@@ -8927,13 +8985,13 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
   const recordHead = document.createElement("summary");
   recordHead.className = "evidence-detail-record-head";
   recordHead.append(text("span", "Evidence record"));
-  const recordActions = document.createElement("div");
+  const recordLinks = document.createElement("div");
   const copyId = text("button", "Copy ID", "evidence-detail-link");
   copyId.type = "button";
   copyId.addEventListener("click", () => copyEvidenceId(record.id)
     .catch(() => toast("Could not copy the evidence ID.")));
-  recordActions.append(copyId);
-  recordHead.append(recordActions);
+  recordLinks.append(copyId);
+  recordHead.append(recordLinks);
   recordCard.append(recordHead,
     detailRow("Evidence ID", text("code", record.id || "—")),
     detailRow(isPeerReport(record) ? "Received" : "Detected", buildTimeElement(record.timestamp)),
@@ -8962,9 +9020,7 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
     });
     recordCard.append(detailRow("Alerts", links));
   } else recordCard.append(detailRow("Alerts", "None"));
-  const whitelistSection = buildWhitelistEditor("evidence-detail", isPeerReport(record)
-    ? { ...record, evidence_type: "P2P_REPORT" } : record);
-  side.append(recordCard, whitelistSection);
+  side.append(recordCard);
   const json = document.createElement("section");
   json.className = "surface evidence-detail-json";
   json.append(rawBlock(record, "evidence"));
@@ -8974,12 +9030,12 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
     json.querySelector("details").open = true;
     json.scrollIntoView({ block: "nearest" });
   });
-  recordActions.append(showJson);
+  recordLinks.append(showJson);
   side.append(json);
   columns.append(flowSection, side);
-  content.append(toolbar, banner);
+  content.append(toolbar, banner, reviewEditor, whitelistSection);
   if (!state.archiveSource) content.append(explanationCard("evidence", () => ({ id: record.id })));
-  content.append(columns, buildReviewEditor("evidence", record));
+  content.append(columns);
 
   if (record.whitelisted) {
     const notice = document.createElement("section");
@@ -9117,7 +9173,13 @@ async function openAlert(record) {
     }
     body.replaceChildren();
   }
+  const reviewEditor = buildReviewEditor("alert", record);
+  const drawerActions = document.createElement("div");
+  drawerActions.className = "record-actions";
+  drawerActions.append(buildReviewToggle(reviewEditor, []));
   body.append(
+    drawerActions,
+    reviewEditor,
     investigationStats([
       ["Created", buildTimeElement(record.alert_time)],
       ["Affected host", hostLink(record.ip_alerted)],
@@ -9140,7 +9202,6 @@ async function openAlert(record) {
     evidenceList,
     investigationHeading("Complete alert data", "Original durable alert object and evidence links"),
     rawBlock(record, "alert"),
-    buildReviewEditor("alert", record),
   );
 }
 
@@ -10748,6 +10809,7 @@ async function openHost(ip, summary = null, previous = null) {
     content.querySelectorAll(".evidence-flow-tabs").forEach((tabs, index) => {
       tabs.children[previous.evidence.tabs[index]]?.click();
     });
+    content.querySelectorAll(".panel-toggle").forEach((node, index) => { if (previous.evidence.openPanels?.[index]) node.click(); });
     content.querySelectorAll("details").forEach((node, index) => { node.open = Boolean(previous.evidence.details[index]); });
     content.querySelectorAll(".review-editor :is(input, select, textarea)").forEach((node, index) => {
       const field = previous.evidence.fields[index];

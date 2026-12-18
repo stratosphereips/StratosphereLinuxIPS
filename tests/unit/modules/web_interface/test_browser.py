@@ -1282,7 +1282,11 @@ def test_saving_review_keeps_the_reviewed_item_open(workspace: str, decision: st
                 "#alerts-detail" if workspace == "alert" else "#evidence-detail")
             pane = page.locator(selector)
             editor = pane.locator(".review-editor")
-            assert editor.evaluate("node => node.parentElement.lastElementChild === node")
+            assert not editor.is_visible()
+            review_button = pane.get_by_role("button", name="Review", exact=True)
+            assert review_button.get_attribute("aria-expanded") == "false"
+            review_button.click()
+            assert editor.is_visible()
             editor.locator("select").first.select_option(decision)
             editor.locator("textarea").fill("  Checked manually  ")
             editor.get_by_role("button", name="Save review", exact=True).click()
@@ -1291,7 +1295,8 @@ def test_saving_review_keeps_the_reviewed_item_open(workspace: str, decision: st
                 !document.querySelector(selector + ' .review-editor button').disabled""", arg=selector)
             assert saved[-1]["status"] == decision
             assert pane.is_visible()
-            assert editor.evaluate("node => node.parentElement.lastElementChild === node")
+            assert editor.is_visible()
+            assert decision.replace("_", " ") in pane.locator(".panel-toggle-state").inner_text().lower()
             assert f"Current: {decision.replace('_', ' ')}" in editor.inner_text()
             assert editor.locator("textarea").input_value() == "Checked manually"
             if workspace not in {"alert", "drawer"}:
@@ -2466,10 +2471,14 @@ def test_host_evidence_opens_next_to_the_evidence_table(theme: str, width: int) 
         assert inspector.bounding_box()["x"] > page.locator(".host-center-column").bounding_box()["x"]
         assert inspector.bounding_box()["x"] + inspector.bounding_box()["width"] <= width
         assert inspector.locator(".flow-card").count() == 1
+        assert not inspector.locator(".review-editor").is_visible()
+        inspector.get_by_role("button", name="Review", exact=True).click()
         assert inspector.locator(".review-editor").evaluate("""node =>
             node.parentElement.id === 'evidence-detail-content'
-            && node.parentElement.lastElementChild === node
-            && node.getBoundingClientRect().top >= node.parentElement.querySelector('.evidence-detail-columns').getBoundingClientRect().bottom""")
+            && node.previousElementSibling.classList.contains('evidence-detail-banner')
+            && node.getBoundingClientRect().bottom <= node.parentElement.querySelector('.evidence-detail-columns').getBoundingClientRect().top""")
+        inspector.get_by_role("button", name="Review", exact=True).click()
+        assert not inspector.locator(".review-editor").is_visible()
         assert "1 of 1 linked flows loaded" in inspector.inner_text()
         inspector.get_by_role("button", name="next ↓").click()
         page.wait_for_function("() => state.evidenceDetail.record?.id === 'host-evidence-1' && !state.requests.has('evidenceFlows')")
@@ -2590,6 +2599,7 @@ def test_back_from_linked_host_restores_open_evidence_and_filters(profiled: bool
             page.locator("#host-evidence-table tbody tr[data-clickable]").nth(1).click()
             page.wait_for_function("state.evidenceDetail.record?.id==='return-evidence-1' && !state.requests.has('evidenceFlows')")
             inspector = page.locator("#host-evidence-pane #evidence-detail")
+            inspector.get_by_role("button", name="Review", exact=True).click()
             inspector.locator(".review-editor textarea").fill("Unsaved investigation note")
             inspector.locator(".flow-card .ip-link").filter(has_text=source).click()
             assert page.evaluate("state.hostHistory.length") == 0
@@ -4270,11 +4280,17 @@ def test_evidence_with_many_flows_loads_them_in_pages_and_host_review_is_saved(t
         assert .24 < records_pane.bounding_box()["width"] / workspace_width < .26
         assert page.locator("#evidence-detail").bounding_box()["width"] > .47 * workspace_width
         whitelist = page.locator("#evidence-detail .whitelist-editor")
-        assert whitelist.get_attribute("open") is None
-        assert not whitelist.locator(".whitelist-form").is_visible()
-        whitelist.locator("summary").click()
+        whitelist_button = page.locator("#evidence-detail").get_by_role("button", name="Whitelist", exact=True)
+        assert not whitelist.is_visible()
+        whitelist_button.click()
         assert whitelist.locator(".whitelist-form").is_visible()
-        whitelist.locator("summary").click()
+        page.locator("#evidence-detail").get_by_role("button", name="Review", exact=True).click()
+        assert not whitelist.is_visible()
+        assert page.locator("#evidence-detail .review-editor").is_visible()
+        whitelist_button.click()
+        assert not page.locator("#evidence-detail .review-editor").is_visible()
+        whitelist_button.click()
+        assert not whitelist.is_visible()
         assert page.locator(".evidence-detail-columns").evaluate("element => getComputedStyle(element).gridTemplateColumns.split(' ').length") == 1
         assert page.locator(".evidence-detail-banner").evaluate("element => getComputedStyle(element).flexDirection") == "column"
         page.set_viewport_size({"width": 2400, "height": 1000})
@@ -5897,7 +5913,7 @@ def test_whitelist_editor_suggests_http_host_and_saves_every_rule_type(theme: st
                     DNS_resolution:['192.0.2.1','192.0.2.2','192.0.2.3','192.0.2.4','192.0.2.5']}};
             const editor = buildWhitelistEditor('host-test',record); editor.id = 'host-test';
             editor.style.width = '420px'; editor.style.maxWidth = '100%';
-            const side = document.createElement('div'); side.className = 'evidence-detail-side';
+            const side = document.createElement('div');
             side.style.width = '420px'; side.style.maxWidth = '100%';
             side.append(editor); document.body.append(side);
             updateWhitelistSuggestions(editor, record, [{network_flow:{flow:{proto:'tcp',
