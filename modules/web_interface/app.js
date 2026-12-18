@@ -3919,11 +3919,13 @@ function renderEvidenceTable(payload) {
   const mode = byId("evidence-view").value;
   const threshold = (payload.items || []).map((row) => Number(row.alert_threshold))
     .find((value) => Number.isFinite(value) && value > 0);
-  const scoreHeading = threshold
-    ? `Score (alert at ${new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(threshold)})` : "Score";
-  configureTable("evidence", `${mode}|${scoreHeading}`, [
+  // a column heading names the column and nothing else. the alert threshold is the same for every row,
+  // so it is written once under the table, and in the hover text of the heading and of each score.
+  state.evidenceWorkspace.thresholdNote = threshold
+    ? `Slips raises an alert at a score of ${new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(threshold)}` : "";
+  configureTable("evidence", mode, [
     ["Latest", "time"], ["Host", "host"], ["Type · module", "type"],
-    ["Threat", "threat"], [scoreHeading, "score"],
+    ["Threat", "threat"], ["Score", "score"],
     [mode === "individual" ? "Flows" : "Records", mode === "individual" ? "flows" : "evidence"],
     ["Alerts", "alert"],
   ], loadEvidence);
@@ -4660,7 +4662,11 @@ async function loadEvidence() {
     : recordsLabel;
   const selectedRange = byId("evidence-range");
   byId("evidence-range-badge").textContent = selectedRange.selectedOptions[0]?.textContent || "Full run";
-  byId("evidence-summary").textContent = `${payload.page_size} of ${compact(payload.total)} ${mode === "individual" ? "records" : "groups"}${state.evidenceWorkspace.typeFilter ? ` · ${state.evidenceWorkspace.typeFilter}` : ""}`;
+  byId("evidence-summary").textContent = `${payload.page_size} of ${compact(payload.total)} ${mode === "individual" ? "records" : "groups"}${state.evidenceWorkspace.typeFilter ? ` · ${state.evidenceWorkspace.typeFilter}` : ""}${state.evidenceWorkspace.thresholdNote ? ` · ${state.evidenceWorkspace.thresholdNote}` : ""}`;
+  const scoreHeading = document.querySelector('#evidence-table th[data-sort="score"]');
+  if (scoreHeading) {
+    scoreHeading.title = `Score of the host when the evidence was seen${state.evidenceWorkspace.thresholdNote ? `. ${state.evidenceWorkspace.thresholdNote}.` : "."}`;
+  }
   pager("evidence", "evidence-pager", loadEvidence);
   const workspace = state.evidenceWorkspace;
   if (workspace.group) {
