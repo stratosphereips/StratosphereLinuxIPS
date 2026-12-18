@@ -6084,7 +6084,7 @@ def test_current_network_filter_and_network_selectors_are_shared_by_all_tabs(the
             assert host_filters.locator("#host-range").is_visible()
             assert host_filters.locator(".excluded-visibility-toggle").is_visible()
             host_filters.locator("#host-range").select_option("7d")
-            assert page.locator("#host-filter-summary").inner_text().startswith("7 days")
+            assert page.locator("#host-filter-summary .filter-chip").first.inner_text().split() == ["Time", "7", "days"]
             host_filters.locator(".excluded-visibility-toggle").click()
             assert page.evaluate("state.hideExcluded") is False
             page.keyboard.press("Escape")

@@ -344,7 +344,9 @@ PCAPs, log files, saved runs and archives are not filtered by the networks of th
 ### Filters
 
 - Alerts, Evidence and Hosts always show the search box and the number of results.
-- A funnel icon opens the other filters in a small window. The icon shows how many filters are active, and a short summary next to it shows the range and the severity.
+- A funnel icon opens the other filters in a small window. The icon shows how many filters are active.
+- Next to the funnel, one small labelled box shows each choice that limits what the page shows, for example **Time** Full run and **Network** Current network. **Interface** and **Threat** boxes appear when those are set.
+- A page whose range selector is already visible next to the funnel, like P2P Graph, has no **Time** box, so the range is not written twice.
 - Filters are used as soon as you change them. There is no Apply button.
 - Close the window with its close button, with Escape, by clicking outside it, or by changing tabs. Closing it keeps your choices.
 - The **From** and **To** fields are shown only when the range is **Custom**.
@@ -991,7 +993,7 @@ Using the graph:
 Filters:
 
 - Search matches peer IDs, IPs, known names, reported hosts, evidence names and descriptions.
-- **Direction**, **Peer**, **Evidence** and **Range** narrow the graph. **Show** sets how many routes are drawn: 12, 24 or 48. The 12 routes with the newest activity are shown by default.
+- **Direction**, **Peer**, **Evidence** and **Range** narrow the graph. The range **All saved reports** shows every report that Slips still has. **Show** sets how many routes are drawn: 12, 24 or 48. The 12 routes with the newest activity are shown by default.
 - **Current network only** is used here too.
 - **Reset filters** clears the filters and puts the range back to the starting range of this run.
 - Use the zoom buttons, **Fit width** and the scroll bars for big graphs. Your selection stays while the graph refreshes.

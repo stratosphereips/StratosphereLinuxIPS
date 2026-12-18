@@ -175,7 +175,9 @@ function positionFilterPopup(popup) {
   popup.style.top = `${Math.max(12, Math.min(below, innerHeight - bounds.height - 12))}px`;
 }
 
-/** Show on each filter button how many filters are active, plus the selected range and network. */
+/** Show on each filter button how many filters are active. Next to it, one labelled chip per choice that
+ * limits what the page shows: the time range, the network, the interface and the threat level.
+ */
 function syncFilterPopups() {
   moveNetworkFiltersToActiveTab();
   document.querySelectorAll(".filter-popup").forEach((popup) => {
@@ -193,16 +195,19 @@ function syncFilterPopups() {
     if (range && !["live", "all"].includes(range.value)) count += 1;
     const selected = tab === "alerts" ? state.alertsWorkspace.severity
       : byId(`${tab}-threat`)?.value;
-    const labels = range ? [range.selectedOptions[0]?.textContent || "Live"] : [];
+    // a range select that sits next to the button already shows the range, do not write it twice.
+    const scopeChoices = range && popup.contains(range)
+      ? [["Time", range.selectedOptions[0]?.textContent || "Live"]] : [];
     if (state.networkFilterSupported) {
       if (state.networkOnly && !state.archiveSource) count += 1;
       if (state.interfaceSelection && !state.archiveSource) count += 1;
       const network = byId("network-selection").selectedOptions[0]?.textContent;
-      labels.push(state.networkOnly && !state.archiveSource
-        ? state.networks.length > 1 ? network?.split(" · ")[0] || "Current networks" : "Current network" : "All networks");
-      if (state.interfaceSelection && !state.archiveSource) labels.push(state.interfaceSelection);
+      scopeChoices.push(["Network", state.networkOnly && !state.archiveSource
+        ? state.networks.length > 1 ? network?.split(" · ")[0] || "Current networks" : "Current network" : "All networks"]);
+      if (state.interfaceSelection && !state.archiveSource) scopeChoices.push(["Interface", state.interfaceSelection]);
     }
-    if (selected) labels.push(selected[0].toUpperCase() + selected.slice(1).replace("_or_more", "+"));
+    if (selected) scopeChoices.push(["Threat", selected[0].toUpperCase() + selected.slice(1).replace("_or_more", "+")]);
+    const labels = scopeChoices.map(([caption, choice]) => `${caption}: ${choice}`);
     const button = byId(`${tab}-filter-button`);
     const scopeOnly = popup.dataset.scopeOnly === "true";
     button.hidden = scopeOnly && !state.networkFilterSupported;
@@ -213,7 +218,11 @@ function syncFilterPopups() {
     badge.hidden = count === 0;
     button.title = `Filters · ${count} active · ${labels.join(" · ")}`;
     button.setAttribute("aria-description", button.title);
-    byId(`${tab}-filter-summary`).textContent = labels.join(" · ");
+    byId(`${tab}-filter-summary`).replaceChildren(...scopeChoices.map(([caption, choice]) => {
+      const chip = text("span", "", "filter-chip");
+      chip.append(text("span", caption, "filter-chip-label"), text("span", choice));
+      return chip;
+    }));
     positionFilterPopup(popup);
   });
 }
@@ -269,7 +278,7 @@ function initFilterPopups() {
     button.setAttribute("aria-expanded", "false");
     button.setAttribute("popovertarget", `${tab}-filter-popup`);
     button.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg><span class="filter-count" aria-hidden="true" hidden></span>';
-    const summary = text("span", "", "filter-context muted");
+    const summary = text("span", "", "filter-context");
     summary.id = `${tab}-filter-summary`;
     const popup = document.createElement("div");
     popup.id = `${tab}-filter-popup`;
@@ -7091,7 +7100,7 @@ function renderP2PGraph() {
   graph.groups = visible;
   if (!visible.some((group) => group.key === graph.selected)) { graph.selected = null; graph.message = null; }
   const reports = all.reduce((count, group) => count + group.records.length, 0);
-  byId("p2p-graph-status").textContent = `${visible.length} of ${all.length} routes · ${reports} recorded reports · retained report history, separate from connection updates`;
+  byId("p2p-graph-status").textContent = `Showing ${visible.length} of ${all.length} routes, from ${reports} saved report${reports === 1 ? "" : "s"}. Connection updates are not counted here.`;
   byId("p2p-graph-empty").hidden = visible.length > 0;
   byId("p2p-graph-scroll").hidden = !visible.length;
   const signature = JSON.stringify([visible.map((group) => [group.key, group.records, group.sender, group.receiver]), state.computerName, document.documentElement.dataset.theme]);
