@@ -973,7 +973,6 @@ body.hosts-active main { max-width: none; padding: 0; }
 #host-detail-view > #host-summary .summary-card { min-height: 55px; padding: .5rem .65rem; }
 #host-detail-view > #host-summary .summary-card span { font-size: .69rem; }
 #host-detail-view > #host-summary .summary-card strong { margin-top: .12rem; font-size: 1.1rem; white-space: nowrap; }
-#host-detail-view > #host-summary .host-score-card { border-top: 3px solid var(--accent); }
 #host-detail-view > #host-summary .host-score-card strong { font-size: 1.7rem; }
 #host-detail-view > #host-summary .host-score-card .slips-score { min-width: 0; font-size: inherit; }
 #host-detail-view > #host-summary .summary-card small { display: block; overflow: hidden; color: var(--muted); font-size: .62rem; text-overflow: ellipsis; white-space: nowrap; }
