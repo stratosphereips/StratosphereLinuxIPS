@@ -642,11 +642,11 @@ body.configuration-active main { max-width: none; padding: .75rem 1rem 2rem; }
 .config-filters button:last-child { border-right: 0; }
 .config-filters button:hover, .config-filters button.active { background: var(--surface-2); color: var(--text); }
 .config-filters button[data-config-filter="changed"]:not(.active) { color: var(--warn); }
-.config-summary { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .5rem; margin-bottom: .6rem; }
-.config-fact { min-width: 0; min-height: 70px; margin: 0; padding: .65rem .8rem; background: var(--surface); }
-.config-fact span, .config-fact small { display: block; overflow: hidden; color: var(--muted); font-size: .72rem; text-overflow: ellipsis; white-space: nowrap; }
-.config-fact strong { display: block; margin: .12rem 0; overflow: hidden; font: 700 1.06rem var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
-.config-fact small { font-size: .64rem; }
+.config-summary { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .6rem 0; margin: 0 0 .6rem; padding: .6rem 0; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.config-fact { min-width: 0; padding: 0 .9rem; border-left: 1px solid var(--line); }
+.config-fact:first-child { border-left-color: transparent; }
+.config-fact dt { color: var(--muted); font-size: .7rem; }
+.config-fact dd { margin: .15rem 0 0; font-size: .88rem; font-weight: 600; overflow-wrap: anywhere; }
 .config-workspace { display: grid; grid-template-columns: 210px minmax(0, 1fr); align-items: start; gap: .6rem; }
 .config-navigation { display: flex; flex-direction: column; max-height: calc(100vh - 290px); overflow-y: auto; padding: .4rem 0; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
 .config-nav-title { padding: .2rem .7rem .55rem; color: var(--muted); font-size: .65rem; }
@@ -1545,7 +1545,7 @@ body.overview-active main { max-width: none; }
 [data-theme="light"] .flow-missing { background: var(--surface-2); color: var(--warn); }
 [data-theme="light"] .ip-link .host-name { color: var(--muted); }
 [data-theme="light"] .status.whitelisted, [data-theme="light"] .slips-score.whitelisted { background: var(--surface-2); color: #65389b; }
-[data-theme="light"] .config-actions input, [data-theme="light"] .config-actions .secondary, [data-theme="light"] .config-filters button, [data-theme="light"] .config-navigation, [data-theme="light"] .config-fact, [data-theme="light"] .config-table-panel { border-color: var(--line); background: var(--surface); }
+[data-theme="light"] .config-actions input, [data-theme="light"] .config-actions .secondary, [data-theme="light"] .config-filters button, [data-theme="light"] .config-navigation, [data-theme="light"] .config-table-panel { border-color: var(--line); background: var(--surface); }
 [data-theme="light"] .config-navigation { background: var(--surface-2); }
 [data-theme="light"] .config-nav-item { color: var(--muted); }
 [data-theme="light"] .config-nav-item:hover, [data-theme="light"] .config-nav-item.active { background: var(--surface-2); color: var(--text); }

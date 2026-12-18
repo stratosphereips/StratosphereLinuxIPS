@@ -1088,7 +1088,18 @@ Pigeon adds the running Slips version to every Go-to-Python message. The P2P mod
 
 - The Configuration tab reads the copy of the YAML configuration that was saved to `output/<run>/metadata/` when this run started.
 - Next to the title, a **View only** mark with a padlock says that the page shows the settings and can't change them. To change a setting, edit the configuration file and start Slips again. The line after it says how many settings were saved and from which file.
-- It shows a few cards with the main facts, a list of sections, and a table of settings.
+- Under the title, one strip shows the six main settings. Each one is a name and a value in plain words, for example **Analysis interval** 1 hour. Hover a setting to read what it means.
+
+| Setting in the strip | What it shows |
+| --- | --- |
+| **Alert threshold** | The score a host must reach before Slips raises an alert in a live capture. |
+| **Analysis interval** | How long Slips adds up the evidence of a host, as hours, minutes or seconds. |
+| **Traffic analyzed** | **Outgoing only**, or **Incoming and outgoing**. |
+| **Modules turned off** | The names of the modules that are off, their number when there are more than two, or **None**. |
+| **Threat intelligence feeds** | How often Slips checks the feeds for a newer copy. |
+| **Local P2P** | **On** or **Off**. |
+
+- Below the strip are a list of sections and a table of settings.
 - For each setting the table shows its name, the saved value, the complete YAML path, an explanation, and the default that comes with Slips when it is known.
 - Search matches names, keys, values and explanations in all sections.
 - The **All**, **Changed** and **Secrets** buttons narrow the sections and the table.

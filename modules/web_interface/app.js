@@ -4703,7 +4703,20 @@ function formatConfigurationText(value) {
     .replace(/\bTWs?\b/g, "periods");
 }
 
-/** Fill the six quick facts at the top of the Configuration tab from the config this run started with. */
+/** Write a number of seconds as hours or minutes when it is a whole number of them.
+ * @param {number} seconds A duration in seconds.
+ * @returns {string} For example "1 hour", "30 minutes" or "45 seconds".
+ */
+function formatSettingDuration(seconds) {
+  const units = [[3600, "hour"], [60, "minute"], [1, "second"]];
+  const [size, name] = units.find(([unitSeconds]) => seconds % unitSeconds === 0);
+  const amount = seconds / size;
+  return `${amount} ${name}${amount === 1 ? "" : "s"}`;
+}
+
+/** Fill the strip of main settings at the top of the Configuration tab from the config this run started with.
+ * Each setting is one name and one value in plain words, with nothing else under it.
+ */
 function renderConfigurationSummary(sections) {
   /** Get the value of a setting from its "section.key" path. */
   const setting = (path) => {
@@ -4711,28 +4724,39 @@ function renderConfigurationSummary(sections) {
     return sections.find((section) => section.key === sectionKey)
       ?.settings?.find((item) => item.key === keys.join("."))?.value;
   };
-  const windowSeconds = Number(setting("parameters.time_window_width"));
+  const intervalSeconds = Number(setting("parameters.time_window_width"));
   const disabled = setting("modules.disable");
   const disabledNames = Array.isArray(disabled)
     ? disabled.filter((name) => name !== "template") : [];
-  const tiPeriod = Number(setting("threatintelligence.TI_files_update_period"));
-  const facts = [
-    ["Alert threshold", formatConfigValue(setting("detection.risk_accumulated_threat_level")), "score to raise an alert"],
-    ["Analysis interval", Number.isFinite(windowSeconds) && windowSeconds > 0
-      ? windowSeconds % 3600 === 0 ? `${windowSeconds / 3600} h` : `${windowSeconds} s`
-      : formatConfigValue(setting("parameters.time_window_width")), `${windowSeconds || 0} s`],
-    ["Direction", formatConfigValue(setting("parameters.analysis_direction")),
-      setting("parameters.analysis_direction") === "out" ? "outbound only" : "traffic analyzed"],
-    ["Modules", `${disabledNames.length} off`, disabledNames.join(", ") || "all detection modules available"],
-    ["Threat-intel feeds", setting("threatintelligence.ti_files") ? "configured" : "none",
-      Number.isFinite(tiPeriod) && tiPeriod > 0 ? `updated every ${Math.round(tiPeriod / 3600)} h` : "update period unknown"],
-    ["P2P", setting("local_p2p.use_p2p") ? "on" : "off", "local peer network"],
+  const feedCheckSeconds = Number(setting("threatintelligence.TI_files_update_period"));
+  const direction = setting("parameters.analysis_direction");
+  let feeds = "Not set";
+  if (setting("threatintelligence.ti_files")) {
+    feeds = Number.isFinite(feedCheckSeconds) && feedCheckSeconds > 0
+      ? `Checked every ${formatSettingDuration(feedCheckSeconds)}` : "On";
+  }
+  let modulesOff = "None";
+  if (disabledNames.length) {
+    modulesOff = disabledNames.length <= 2 ? disabledNames.join(", ") : `${disabledNames.length} modules`;
+  }
+  const mainSettings = [
+    ["Alert threshold", formatConfigValue(setting("detection.risk_accumulated_threat_level")),
+      "The score a host must reach before Slips raises an alert in a live capture."],
+    ["Analysis interval", Number.isFinite(intervalSeconds) && intervalSeconds > 0
+      ? formatSettingDuration(intervalSeconds) : formatConfigValue(setting("parameters.time_window_width")),
+    "How long Slips adds up the evidence of a host before it starts again."],
+    ["Traffic analyzed", direction === "out" ? "Outgoing only" : direction === "all" ? "Incoming and outgoing" : formatConfigValue(direction),
+      "Which traffic of the local network Slips looks at."],
+    ["Modules turned off", modulesOff, disabledNames.join(", ") || "Every detection module can run."],
+    ["Threat intelligence feeds", feeds, "How often Slips checks its feeds for a newer copy."],
+    ["Local P2P", setting("local_p2p.use_p2p") ? "On" : "Off", "Sharing detections with other Slips peers on the local network."],
   ];
-  byId("configuration-summary").replaceChildren(...facts.map(([label, value, hint]) => {
-    const card = document.createElement("article");
-    card.className = "surface config-fact";
-    card.append(text("span", label), text("strong", value), text("small", hint));
-    return card;
+  byId("configuration-summary").replaceChildren(...mainSettings.map(([label, value, explanation]) => {
+    const item = document.createElement("div");
+    item.className = "config-fact";
+    item.title = explanation;
+    item.append(text("dt", label), text("dd", value));
+    return item;
   }));
 }
 
