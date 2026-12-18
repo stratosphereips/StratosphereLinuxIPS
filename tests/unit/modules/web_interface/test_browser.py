@@ -1058,6 +1058,8 @@ def test_copy_json_button_copies_the_displayed_json(clipboard_mode: str) -> None
             page.evaluate("""() => {
                 state.activeTab='p2p';
                 document.querySelectorAll('.panel').forEach(panel => panel.classList.toggle('active',panel.id==='p2p'));
+                // the messages section is folded until the user opens it
+                byId('p2p-stats').hidden=false; byId('p2p-messages-section').open=true;
                 renderP2PMessageDetail({message_type:'request',direction:'sent',timestamp:100,
                   peer:'fixture-peer',message:{nested:{value:'P2P payload'}}});
             }""")
@@ -5194,6 +5196,8 @@ def test_p2p_catchup_table_shows_state_author_and_forwarder_of_each_incident() -
               clearTimeout(state.timer); clearTimeout(state.statusTimer); clearInterval(state.titleTimer);
               state.activeTab='p2p'; document.querySelectorAll('.panel').forEach(panel => panel.classList.toggle('active',panel.id==='p2p'));
               byId('p2p-stats').hidden=false;
+              // the catch-up section is folded until the user opens it
+              byId('p2p-catchup').open=true;
               const base={author:'original-author',via:'forwarding-peer',target:'192.0.2.4',evidence_type:'SMB_SCAN',confidence:.95,threat:3,description:'<img src=x onerror=alert(1)>',first_seen:100,last_seen:200,received:300,expires:250,state:'observed'};
               state.p2p={catch_up:{total:3,transfers:[{peer:'forwarding-peer',state:'partial',bytes:1024,received:3,coverage_start:100}],incidents:[
                 {...base,incident:'old',expired:true}, {...base,incident:'fresh',expired:false,last_seen:400}, {...base,incident:'withdrawn',state:'withdrawn',expired:true,last_seen:500}]}};
