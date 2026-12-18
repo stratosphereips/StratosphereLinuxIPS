@@ -80,6 +80,7 @@ def test_conf_file(
                     "feeds_update_manager",
                 ]
             },
+            "web_interface": {"enabled": False},
         },
     )
     success = False
@@ -188,6 +189,7 @@ def test_conf_file2(
                     "feeds_update_manager",
                 ]
             },
+            "web_interface": {"enabled": False},
         },
     )
 

@@ -397,7 +397,8 @@ def create_config_without_ti_update(output_dir) -> PosixPath:
     """
     Creates a slips config that disables the feeds_update_manager, so
     tests that don't check TI detections don't wait for the TI feeds
-    download when slips is stopping.
+    download when slips is stopping. The web interface is disabled too
+    because these tests don't check it.
 
     :param output_dir: directory to store the generated config in
     :return: path to the generated config file
@@ -405,7 +406,10 @@ def create_config_without_ti_update(output_dir) -> PosixPath:
     return modify_yaml_config(
         output_filename="no_ti_update_slips.yaml",
         output_dir=output_dir,
-        changes={"modules": {"disable": ["template", "feeds_update_manager"]}},
+        changes={
+            "modules": {"disable": ["template", "feeds_update_manager"]},
+            "web_interface": {"enabled": False},
+        },
     )
 
 

@@ -325,6 +325,7 @@ def prepare_and_start_peer1(
     output_dir,
     redis_port,
     server_port,
+    web_port,
     default_interface,
     log_file,
 ):
@@ -336,6 +337,7 @@ def prepare_and_start_peer1(
         output_dir: Output directory for peer1.
         redis_port: Redis port used by peer1.
         server_port: Iris server port used by peer1.
+        web_port: Web interface port used by peer1.
         default_interface: Interface required by Slips when using `-g`.
         log_file: Open file handle used to capture peer1 output.
 
@@ -373,6 +375,7 @@ def prepare_and_start_peer1(
                 "iris_binary": get_iris_binary_path(),
             },
             "modules": {"disable": ["template", "feeds_update_manager"]},
+            "web_interface": {"enabled": False},
         },
     )
 
@@ -392,6 +395,8 @@ def prepare_and_start_peer1(
         str(peer1_slips_config),
         "-P",
         str(redis_port),
+        "--web-port",
+        str(web_port),
     ]
 
     process = subprocess.Popen(
@@ -414,6 +419,7 @@ def prepare_and_start_peer2(
     output_dir_peer,
     peer_redis_port,
     peer_server_port,
+    peer_web_port,
     default_interface,
     connection_string,
     log_file,
@@ -426,6 +432,7 @@ def prepare_and_start_peer2(
         output_dir_peer: Output directory for peer2.
         peer_redis_port: Redis port used by peer2.
         peer_server_port: Iris server port used by peer2.
+        peer_web_port: Web interface port used by peer2.
         default_interface: Interface required by Slips when using `-g`.
         connection_string: Multiaddress of peer1 used by peer2.
         log_file: Open file handle used to capture peer2 output.
@@ -453,6 +460,7 @@ def prepare_and_start_peer2(
                 "iris_binary": get_iris_binary_path(),
             },
             "modules": {"disable": ["template", "feeds_update_manager"]},
+            "web_interface": {"enabled": False},
         },
     )
     modify_yaml_config(
@@ -486,6 +494,8 @@ def prepare_and_start_peer2(
         str(peer2_slips_config),
         "-P",
         str(peer_redis_port),
+        "--web-port",
+        str(peer_web_port),
     ]
     peer_process = subprocess.Popen(
         peer_command,
@@ -569,6 +579,8 @@ def test_messaging(
     default_interface = get_default_interface()
     server_port = integration_port_factory("peer1 iris")
     peer_server_port = integration_port_factory("peer2 iris")
+    web_port = integration_port_factory("peer1 web")
+    peer_web_port = integration_port_factory("peer2 web")
 
     # Two Slips instances are necessary to be run in this test.
 
@@ -611,6 +623,7 @@ def test_messaging(
                     output_dir=output_dir,
                     redis_port=redis_port,
                     server_port=server_port,
+                    web_port=web_port,
                     default_interface=default_interface,
                     log_file=log_file,
                 )
@@ -642,6 +655,7 @@ def test_messaging(
                     output_dir_peer=output_dir_peer,
                     peer_redis_port=peer_redis_port,
                     peer_server_port=peer_server_port,
+                    peer_web_port=peer_web_port,
                     default_interface=default_interface,
                     connection_string=original_conn_string,
                     log_file=iris_log_file,

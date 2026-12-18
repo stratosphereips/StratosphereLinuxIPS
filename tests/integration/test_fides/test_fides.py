@@ -363,7 +363,8 @@ def create_runtime_fides_configs(
         changes={
             "global_p2p": {
                 "fides_conf": str(runtime_fides_config),
-            }
+            },
+            "web_interface": {"enabled": False},
         },
     )
 
