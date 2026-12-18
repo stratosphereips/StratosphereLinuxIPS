@@ -447,8 +447,9 @@ tbody tr:hover { background: var(--surface-2); }
 .detail-card { margin-top: .55rem; padding: .75rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); cursor: pointer; }
 .detail-card:hover { border-color: var(--accent); }
 .detail-card p { margin: .35rem 0 0; }
-.drawer { position: fixed; z-index: 20; top: 0; right: 0; bottom: 0; display: flex; width: min(860px, 78vw); min-width: 440px; max-width: 94vw; overflow: hidden; border-left: 1px solid var(--line); background: var(--surface); box-shadow: -18px 0 45px #0008; transform: translateX(100%); transition: transform .18s ease; flex-direction: column; }
-.drawer.open { transform: translateX(0); }
+.drawer { position: fixed; z-index: 20; top: 0; right: 0; bottom: 0; display: flex; width: min(860px, 78vw); min-width: 440px; max-width: 94vw; overflow: hidden; border-left: 1px solid var(--line); background: var(--surface); transform: translateX(100%); transition: transform .18s ease; flex-direction: column; }
+/* the shadow is only on the open panel: on the closed one it reached back into the page and greyed its right edge */
+.drawer.open { box-shadow: -18px 0 45px #0008; transform: translateX(0); }
 .drawer-head { position: relative; z-index: 2; display: flex; flex: none; align-items: flex-start; justify-content: space-between; gap: 1rem; padding: 1.35rem 1.5rem 1.15rem; border-bottom: 1px solid var(--line); background: var(--surface); }
 .drawer-head > div { min-width: 0; }
 .drawer-head h2 { margin: 0; overflow-wrap: anywhere; font-size: 1.35rem; line-height: 1.2; }
