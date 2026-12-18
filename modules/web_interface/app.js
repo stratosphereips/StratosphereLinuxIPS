@@ -6246,6 +6246,10 @@ async function loadWhitelists() {
     });
     select.value = selected;
   });
+  // with no rule yet there is no list to read, so the form is the first thing to show. only done once.
+  const newRule = byId("whitelists-new-rule");
+  if (!payload.total && !state.whitelistFormOffered && newRule?.getAttribute("aria-expanded") === "false") newRule.click();
+  state.whitelistFormOffered = true;
   byId("whitelists-status").textContent = `${payload.total} local rules were parsed for this run. Evidence marked “Whitelisted” was excluded by Slips before score accumulation.`;
   setSummaryCards([
     ["Parsed local rules", compact(payload.total)],
@@ -11857,7 +11861,14 @@ byId("configuration-yaml-close").addEventListener("click", () => {
 });
 byId("whitelists-search").addEventListener("input", renderWhitelists);
 byId("whitelists-type").addEventListener("change", renderWhitelists);
-byId("whitelists-editor").append(buildWhitelistEditor("tab"));
+// the list of rules is what the page is for, so the form to add one stays closed behind a button
+// in the toolbar of the list, and opens right above the table.
+const whitelistTabEditor = buildWhitelistEditor("tab");
+byId("whitelists-editor").append(whitelistTabEditor);
+const newWhitelistRule = buildPanelToggle("New rule", "plus", whitelistTabEditor, []);
+newWhitelistRule.id = "whitelists-new-rule";
+newWhitelistRule.classList.replace("secondary", "primary-action");
+byId("whitelists-count").after(newWhitelistRule);
 bindView("evidence", loadEvidence);
 bindRange("alerts", "alerts", loadAlerts);
 bindRange("evidence", "evidence", loadEvidence);

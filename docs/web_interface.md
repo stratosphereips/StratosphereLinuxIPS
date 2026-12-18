@@ -241,7 +241,7 @@ The menu on the left and the header at the top are the same on every page.
 | Sheet with lines | **View YAML** |
 | Check mark in a circle | **Review** |
 | Shield with a check mark | **Whitelist** |
-| Plus sign | **Add rule** |
+| Plus sign | **New rule** |
 | Bin | **Delete…** |
 | Padlock | The **View only** mark of the Configuration page |
 | Funnel | The filter button |
@@ -1151,7 +1151,7 @@ Adding a rule from the page:
 
 | Where | Button |
 | --- | --- |
-| Whitelists tab | **Add a whitelist rule** |
+| Whitelists tab | **New rule**, at the right end of the toolbar above the table. The form opens between the toolbar and the table, and the same button hides it again. With no rules yet, the form is already open. |
 | The details of an evidence or an alert | **Whitelist**, next to **Review** in the heading of the record. |
 | A host page | **Whitelist**. The IP is filled in and **Both sides** is selected. |
 

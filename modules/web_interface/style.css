@@ -493,6 +493,9 @@ body.drawer-resizing { cursor: ew-resize; user-select: none; }
 .evidence-card > .evidence-quick-actions { justify-self: end; }
 .panel-toggle { min-height: 1.65rem; padding: .15rem .5rem; border-radius: 5px; font-size: .72rem; white-space: nowrap; }
 .panel-toggle .ui-icon { width: 14px; height: 14px; }
+.primary-action { min-height: 36px; padding: 0 14px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent); color: var(--on-accent); font-size: inherit; font-weight: 500; cursor: pointer; }
+.primary-action:hover { filter: brightness(1.08); }
+.primary-action.panel-toggle[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
 .panel-toggle[aria-expanded="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .panel-toggle-state { padding: 0 .35rem; border-radius: 99px; background: var(--surface-2); color: var(--muted); font-size: .64rem; font-weight: 500; text-transform: capitalize; }
 .record-actions, .evidence-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
@@ -734,7 +737,7 @@ body.configuration-active main { max-width: none; padding: .75rem 1rem 2rem; }
 .whitelist-notice h3 { color: #d5c8ff; }
 .whitelist-notice p, .whitelist-notice li { color: var(--text); font-size: .8rem; line-height: 1.5; }
 .whitelist-notice ul { margin: .6rem 0 0; padding-left: 1.2rem; }
-.whitelist-editor { margin: .8rem 0 1rem; }
+.whitelist-editor { margin: 0 0 .8rem; }
 .whitelist-editor > summary { display: flex; align-items: center; gap: .45rem; cursor: pointer; list-style: none; font-weight: 700; }
 .whitelist-editor > summary::-webkit-details-marker { display: none; }
 .whitelist-editor > summary::before { content: "▸"; color: var(--accent); }
