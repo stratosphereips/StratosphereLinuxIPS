@@ -1134,18 +1134,22 @@ browser.
 
 ### Whitelists
 
-The Whitelists tab shows what the run actually parsed. Local IP, request URI,
-domain, organization, and MAC rules come from the run's Redis whitelist hashes, with
-the captured `metadata/*.conf` file as an offline fallback. Each row explains
-whether the rule applies to a source, destination, or either side and whether
-it suppresses flows, evidence/alerts, both, or only enforcement. The table is
-searchable and can be filtered by rule type.
+The Whitelists tab shows the rules that the run really read.
 
-The source cards also show whether local and online whitelisting were enabled,
-the captured local filename, the configured online benign-domain source and
-limit, its refresh period, and the number of domains currently present in the
-shared cache. The latter is explicitly current cache state because that cache
-can be refreshed independently of an already completed run.
+- Local IP, request URI, domain, organization and MAC rules come from the whitelist that Slips keeps in Redis. The `metadata/*.conf` file saved with the run is used when Redis is not there.
+- Each row says whether the rule applies to the source, the destination or both sides, and whether it stops flows, evidence and alerts, both, or only blocking.
+- The page is laid out from top to bottom in the order you need it:
+
+| Part | What it shows |
+| --- | --- |
+| Sources strip | One line for the **Local rules file** and one for the **Online benign domains**, each with an **On** or **Off** mark. |
+| Toolbar | The search box, the rule type buttons, the number of rules shown, and **New rule**. |
+| Table | The rules. Every column can be sorted. |
+
+- The rule type buttons are **All**, **IP addresses**, **Domains**, **Organizations**, **MAC addresses** and **Request URIs**. Each shows how many rules of that type exist, and a click shows only those rules.
+- The **Local rules file** line shows the name of the saved file and how many rules were read from it.
+- The **Online benign domains** line shows how many domains are in the shared cache now, the limit from the settings, how often the list is refreshed, and a link to the list.
+  - The number of loaded domains is the state of the cache now. The cache can be refreshed after a run has ended, so it can differ from the limit of that run.
 
 Adding a rule from the page:
 

@@ -6190,7 +6190,12 @@ function renderWhitelists() {
   const type = byId("whitelists-type").value;
   const rows = sortLocalRows("whitelists-table", (payload.rules || []).filter((rule) =>
     (!type || rule.type === type) && (!query || JSON.stringify(rule).toLowerCase().includes(query))));
-  byId("whitelists-count").textContent = `${rows.length} shown · ${payload.total} parsed local rules`;
+  byId("whitelists-count").textContent = `${rows.length} of ${payload.total} rule${payload.total === 1 ? "" : "s"}`;
+  byId("whitelists-type-chips").querySelectorAll("button").forEach((button) => {
+    const selected = button.dataset.ruleType === type;
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
   renderTable("whitelists-table", rows, [
     (row) => text("span", row.type, "type-chip"),
     (row) => row.type === "MAC address" ? buildMacIdentityNode(row.value) : text("code", row.value),
@@ -6225,6 +6230,69 @@ function renderWhitelists() {
   ]);
 }
 
+/** Build one place that rules come from: its name, an On or Off mark, and its facts on one line.
+ * @param {string} name Name of the place, for example "Local rules file".
+ * @param {boolean} enabled True when slips uses this place.
+ * @param {Array<Node|string|null>} facts What to show about it. Empty ones are left out.
+ * @returns {HTMLElement} The name and the facts.
+ */
+function buildWhitelistSource(name, enabled, facts) {
+  const source = document.createElement("div");
+  source.className = "whitelist-source";
+  const title = text("dt", name);
+  title.append(text("span", enabled ? "On" : "Off", `status ${enabled ? "ok" : ""}`));
+  const details = document.createElement("dd");
+  facts.filter(Boolean).forEach((fact) => details.append(fact instanceof Node ? fact : text("span", fact)));
+  source.append(title, details);
+  return source;
+}
+
+/** Draw where the whitelist rules come from: the local file and the list of benign domains from the internet.
+ * @param {object} payload The whitelists of this run, as the server sent them.
+ */
+function renderWhitelistSources(payload) {
+  let onlineList = null;
+  if (payload.online_source) {
+    const isLink = /^https?:\/\//.test(payload.online_source);
+    onlineList = text(isLink ? "a" : "span", payload.online_source);
+    onlineList.title = payload.online_source;
+    if (isLink) { onlineList.href = payload.online_source; onlineList.target = "_blank"; onlineList.rel = "noopener noreferrer"; }
+  }
+  const limit = numeric(payload.online_domain_limit);
+  byId("whitelists-sources").replaceChildren(
+    buildWhitelistSource("Local rules file", Boolean(payload.local_enabled), [
+      text("code", payload.local_source || "No file saved"),
+      `${compact(payload.total)} rule${payload.total === 1 ? "" : "s"} read`,
+    ]),
+    buildWhitelistSource("Online benign domains", Boolean(payload.online_enabled), [
+      `${compact(payload.online_domains_loaded)} domains loaded now`,
+      limit ? `limit of ${compact(limit)} in the settings` : null,
+      numeric(payload.online_update_period) > 0 ? `refreshed every ${formatSettingDuration(numeric(payload.online_update_period))}` : null,
+      onlineList,
+    ]),
+  );
+}
+
+/** Draw the rule type buttons of the Whitelists tab. Each one shows how many rules of that type exist
+ * and filters the table to them, so the numbers are useful and need no cards of their own.
+ * @param {object} payload The whitelists of this run, as the server sent them.
+ */
+function renderWhitelistTypeChips(payload) {
+  const ruleTypes = [["", "All", payload.total], ["IP address", "IP addresses"], ["Domain", "Domains"],
+    ["Organization", "Organizations"], ["MAC address", "MAC addresses"], ["Request URI", "Request URIs"]];
+  byId("whitelists-type-chips").replaceChildren(...ruleTypes.map(([ruleType, label, total]) => {
+    const button = text("button", `${label} `);
+    button.type = "button";
+    button.dataset.ruleType = ruleType;
+    button.append(text("span", compact(total ?? payload.counts?.[ruleType])));
+    button.addEventListener("click", () => {
+      byId("whitelists-type").value = ruleType;
+      byId("whitelists-type").dispatchEvent(new Event("change"));
+    });
+    return button;
+  }));
+}
+
 /** Load the whitelist rules from the server and update the whitelist forms and the table. */
 async function loadWhitelists() {
   const payload = await api("whitelists", "/api/whitelists");
@@ -6250,27 +6318,9 @@ async function loadWhitelists() {
   const newRule = byId("whitelists-new-rule");
   if (!payload.total && !state.whitelistFormOffered && newRule?.getAttribute("aria-expanded") === "false") newRule.click();
   state.whitelistFormOffered = true;
-  byId("whitelists-status").textContent = `${payload.total} local rules were parsed for this run. Evidence marked “Whitelisted” was excluded by Slips before score accumulation.`;
-  setSummaryCards([
-    ["Parsed local rules", compact(payload.total)],
-    ["IP addresses", compact(payload.counts?.["IP address"])],
-    ["Domains", compact(payload.counts?.Domain)],
-    ["Organizations", compact(payload.counts?.Organization)],
-    ["Online domains loaded", compact(payload.online_domains_loaded)],
-  ], "whitelists-summary");
-  byId("whitelists-local-source").replaceChildren(
-    detailRow("Enabled", payload.local_enabled ? "Yes" : "No"),
-    detailRow("Captured source", payload.local_source || "Not captured"),
-    detailRow("Runtime result", `${payload.total} parsed rules`),
-  );
-  byId("whitelists-online-source").replaceChildren(
-    detailRow("Enabled", payload.online_enabled ? "Yes" : "No"),
-    detailRow("Source", payload.online_source || "Not configured"),
-    detailRow("Configured limit", payload.online_domain_limit ?? "Not configured"),
-    detailRow("Loaded now", `${compact(payload.online_domains_loaded)} domains`),
-    detailRow("Refresh period", payload.online_update_period
-      ? formatDuration(payload.online_update_period) : "Not configured"),
-  );
+  byId("whitelists-status").textContent = "Slips raises no evidence or alert for traffic that matches these rules. Evidence marked “Whitelisted” was left out of the host score.";
+  renderWhitelistSources(payload);
+  renderWhitelistTypeChips(payload);
   renderWhitelists();
 }
 

@@ -640,10 +640,10 @@ body.configuration-active main { max-width: none; padding: .75rem 1rem 2rem; }
 .config-actions { display: flex; align-items: center; gap: .45rem; flex: none; }
 .config-actions input { width: 245px; padding: .42rem .65rem; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--text); font-size: .76rem; }
 .config-actions .secondary { padding: .43rem .72rem; background: var(--surface); font-size: .75rem; white-space: nowrap; }
-.config-filters { display: flex; align-items: center; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
-.config-filters button { padding: .42rem .62rem; border: 0; border-right: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: .75rem; cursor: pointer; white-space: nowrap; }
-.config-filters button:last-child { border-right: 0; }
-.config-filters button:hover, .config-filters button.active { background: var(--surface-2); color: var(--text); }
+.config-filters, .segmented { display: flex; align-items: center; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+.config-filters button, .segmented button { padding: .42rem .62rem; border: 0; border-right: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: .75rem; cursor: pointer; white-space: nowrap; }
+.config-filters button:last-child, .segmented button:last-child { border-right: 0; }
+.config-filters button:hover, .config-filters button.active, .segmented button:hover, .segmented button.active { background: var(--surface-2); color: var(--text); }
 .config-filters button[data-config-filter="changed"]:not(.active) { color: var(--warn); }
 .config-summary { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .6rem 0; margin: 0 0 .6rem; padding: .6rem 0; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
 .config-fact { min-width: 0; padding: 0 .9rem; border-left: 1px solid var(--line); }
@@ -738,6 +738,16 @@ body.configuration-active main { max-width: none; padding: .75rem 1rem 2rem; }
 .whitelist-notice p, .whitelist-notice li { color: var(--text); font-size: .8rem; line-height: 1.5; }
 .whitelist-notice ul { margin: .6rem 0 0; padding-left: 1.2rem; }
 .whitelist-editor { margin: 0 0 .8rem; }
+.segmented button span { margin-left: .15rem; font-weight: 600; }
+.segmented button.active { font-weight: 600; }
+#whitelists .section-heading { margin-bottom: .8rem; }
+.whitelist-sources { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: .6rem 0; margin: 0 0 .8rem; padding: .6rem 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.whitelist-source { min-width: 0; padding: 0 1rem; border-left: 1px solid var(--line); }
+.whitelist-source:first-child { border-left-color: transparent; }
+.whitelist-source dt { display: flex; align-items: center; gap: .5rem; color: var(--muted); font-size: .74rem; }
+.whitelist-source dd { display: flex; flex-wrap: wrap; gap: .1rem .9rem; margin: .25rem 0 0; font-size: .82rem; }
+.whitelist-source dd > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 900px) { .whitelist-sources { grid-template-columns: 1fr; } .whitelist-source { border-left-color: transparent; } }
 .whitelist-editor > summary { display: flex; align-items: center; gap: .45rem; cursor: pointer; list-style: none; font-weight: 700; }
 .whitelist-editor > summary::-webkit-details-marker { display: none; }
 .whitelist-editor > summary::before { content: "▸"; color: var(--accent); }
@@ -1551,7 +1561,7 @@ body.overview-active main { max-width: none; }
 [data-theme="light"] .p2p-panel-foot, [data-theme="light"] .p2p-chart-note, [data-theme="light"] .config-nav-title, [data-theme="light"] .config-nav-item small, [data-theme="light"] .config-table td:first-child small, [data-theme="light"] .config-default, [data-theme="light"] .config-footnote { color: var(--muted); }
 [data-theme="light"] .p2p-filter-chips button { border-color: var(--line); }
 [data-theme="light"] .p2p-filter-chips button:last-child { border-right-color: var(--line); }
-[data-theme="light"] .p2p-filter-chips button.active, [data-theme="light"] .config-filters button.active, [data-theme="light"] .config-filters button:hover { background: var(--surface-2); color: var(--accent); }
+[data-theme="light"] .p2p-filter-chips button.active, [data-theme="light"] .config-filters button.active, [data-theme="light"] .config-filters button:hover, [data-theme="light"] .segmented button.active, [data-theme="light"] .segmented button:hover { background: var(--surface-2); color: var(--accent); }
 [data-theme="light"] .dns-fact, [data-theme="light"] .dns-chip, [data-theme="light"] .flow-path, [data-theme="light"] .identifier-list code, [data-theme="light"] .host-profile-facts { background: var(--surface-2); }
 [data-theme="light"] .drawer, [data-theme="light"] .drawer-head, [data-theme="light"] .investigation-stat, [data-theme="light"] .investigation-card, [data-theme="light"] .flow-card, [data-theme="light"] .entity-card, [data-theme="light"] .detail-link, [data-theme="light"] .host-alert-chip { background: var(--surface); }
 [data-theme="light"] .drawer-body { scrollbar-color: var(--line) var(--bg); }

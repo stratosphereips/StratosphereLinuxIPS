@@ -365,15 +365,11 @@
     </section>
 
     <section id="whitelists" class="panel" aria-labelledby="whitelists-title">
-      <div class="section-heading"><div><p class="eyebrow">Suppression rules</p><h2 id="whitelists-title">Whitelists used in this run</h2><p id="whitelists-status">Loading parsed runtime rules and online benign-domain settings…</p></div><button class="secondary refresh-list" data-target="whitelists">Refresh</button></div>
-      <div id="whitelists-summary" class="summary-grid"></div>
-      <div class="split-grid">
-        <article class="surface"><h3>Local rules</h3><div id="whitelists-local-source" class="metadata-grid"></div></article>
-        <article class="surface"><h3>Online benign domains</h3><div id="whitelists-online-source" class="metadata-grid"></div></article>
-      </div>
-      <div class="toolbar"><input id="whitelists-search" type="search" placeholder="Search value, type, or effect…"><select id="whitelists-type"><option value="">All rule types</option><option>IP address</option><option>Request URI</option><option>Domain</option><option>Organization</option><option>MAC address</option></select><span id="whitelists-count" class="result-count"></span></div>
+      <div class="section-heading"><div><h2 id="whitelists-title">Whitelists</h2><p id="whitelists-status">Loading the whitelist rules…</p></div><button class="secondary refresh-list" data-target="whitelists">Refresh</button></div>
+      <dl id="whitelists-sources" class="whitelist-sources" aria-label="Where the rules come from"></dl>
+      <div class="toolbar"><input id="whitelists-search" type="search" placeholder="Search value, type, or effect…"><div id="whitelists-type-chips" class="segmented" role="group" aria-label="Rule type"></div><select id="whitelists-type" aria-label="Rule type" hidden><option value="">All rule types</option><option>IP address</option><option>Request URI</option><option>Domain</option><option>Organization</option><option>MAC address</option></select><span id="whitelists-count" class="result-count"></span></div>
       <div id="whitelists-editor"></div>
-      <div class="surface table-surface"><div class="table-wrap"><table id="whitelists-table"><thead><tr><th data-sort="type">Type</th><th data-sort="value">Value</th><th data-sort="direction">Applies on</th><th data-sort="ignore">Suppresses</th><th data-sort="evidence_type">Evidence type</th><th data-sort="dst_port">Destination port</th><th data-sort="effect">Meaning</th><th data-sort="source">Runtime source</th><th data-sort="managed">Action</th></tr></thead><tbody></tbody></table></div></div>
+      <div class="surface table-surface"><div class="table-wrap"><table id="whitelists-table"><thead><tr><th data-sort="type">Type</th><th data-sort="value">Value</th><th data-sort="direction">Applies on</th><th data-sort="ignore">Suppresses</th><th data-sort="evidence_type">Evidence type</th><th data-sort="dst_port">Destination port</th><th data-sort="effect">Meaning</th><th data-sort="source">Read from</th><th data-sort="managed">Action</th></tr></thead><tbody></tbody></table></div></div>
     </section>
 
     <section id="hosts" class="panel" aria-labelledby="hosts-title">
