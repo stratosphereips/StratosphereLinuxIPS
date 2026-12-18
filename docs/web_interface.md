@@ -1107,19 +1107,21 @@ Pigeon adds the running Slips version to every Go-to-Python message. The P2P mod
 - **View YAML** opens the saved YAML with the secret values hidden.
 - Click a table heading to sort the settings of the selected section.
 
-The **Detection** section also explains how these settings decide when an alert is made:
+The **Detection** section also shows how these settings decide when an alert is made. It is a picture of three numbered steps, with the saved values of this run filled in:
 
-- Each evidence adds **threat value × confidence** to the score of its host. The threat values are info 0, low 0.2, medium 0.5, high 0.8 and critical 1. Confidence goes from 0 to 1.
-- **ATL** (accumulated threat level) is the sum of these values for one host and time window since the last alert.
-  - Whitelisted evidence, evidence received from P2P peers and evidence already used in an alert are not counted.
-  - After an alert the sum starts again from zero. The alert keeps the score that caused it.
-- For a live capture, **RATL = ATL × active risk weight**, and an alert is made when **RATL ≥ risk_accumulated_threat_level**.
-  - The low, medium and high weights are risk levels that go up after alerts. They are not the threat level of one evidence.
+| Step | What it shows |
+| --- | --- |
+| **1. Each evidence adds points** | **points = threat level × confidence**, and a bar for the points of each threat level: info 0, low 0.2, medium 0.5, high 0.8 and critical 1. Confidence goes from 0 to 1. |
+| **2. The points of a host add up** | The points of one host are added up during one analysis interval. The step also lists what is not counted: whitelisted evidence, reports received from P2P peers, and evidence already used in an alert. After an alert the total starts again from zero. |
+| **3. An alert is raised at the threshold** | For a live capture, **host total × risk weight ≥ alert threshold**, and a bar chart of the host total needed for an alert at the low, medium and high risk weight. For PCAPs and log files, **host total ≥ evidence_detection_threshold × interval_seconds / 60**, already worked out. |
+
+- The low, medium and high weights are risk levels that go up after alerts. They are not the threat level of one evidence.
   - The highest weight that was reached is used for all hosts.
   - A higher weight or a lower threshold makes Slips more sensitive.
-- For PCAPs and log files, an alert is made when **ATL ≥ evidence_detection_threshold × interval_seconds / 60**. `interval_seconds` is the saved `parameters.time_window_width`, in seconds. The risk weight is not used here.
+- Hover a bar of step 3 to see the calculation behind it.
+- A bar or a formula is left out when the value it needs was not saved. The default of today is not used in its place.
+- **Exact rules and setting names** under the steps opens the full rules as a list, with the names used in the YAML: **ATL** (accumulated threat level, the host total), **RATL** (ATL × active risk weight), `risk_accumulated_threat_level`, `evidence_detection_threshold` and `interval_seconds`, which is the saved `parameters.time_window_width`.
 - **popup_alerts** only turns desktop notifications on or off. It does not change detection.
-- The page shows the saved weights and thresholds, and worked examples when it has the numbers it needs. A missing value is marked as missing, and the default of today is not used in its place.
 - These are the values of the saved YAML. Options given on the command line can change what the run really used.
 
 This is the configuration supplied to the run, not the current repository

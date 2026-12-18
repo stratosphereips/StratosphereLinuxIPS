@@ -4782,15 +4782,26 @@ def test_configuration_tab_shows_alert_threshold_math_with_values_of_the_run(tmp
         note = page.get_by_role("region", name="How evidence becomes an alert")
         assert note.is_visible()
         content = note.inner_text()
-        assert "Evidence contribution = threat value × confidence" in content
-        assert "Live score (RATL) = ATL × active risk weight" in content
-        assert "RATL ≥ risk_accumulated_threat_level" in content
-        assert "ATL ≥ evidence_detection_threshold × interval_seconds / 60" in content
-        assert "1.2 / 0.4 = 3" in content
-        assert "0.6 × 120 / 60 = 1.2" in content
-        assert "separate from evidence threat levels" in content
-        assert "resets to zero" in content
-        assert "popup_alerts" in content
+        assert note.locator(".config-score-step").count() == 3
+        assert "points = threat level × confidence" in content
+        assert "(2 minutes)" in content
+        assert "host total × risk weight ≥ 1.2" in content
+        assert "host total ≥ 0.6 × 120 / 60 = 1.2" in content
+        assert note.locator(".config-score-step").first.locator(".config-score-bar strong").all_inner_texts() == ["0", "0.2", "0.5", "0.8", "1"]
+        low_risk = note.locator(".config-score-bar", has_text="Low risk")
+        assert low_risk.get_attribute("title") == "1.2 / 0.4 = 3"
+        assert low_risk.locator("strong").inner_text() == "3"
+        assert low_risk.locator(".bar-fill").evaluate("fill => fill.style.width") == "100%"
+        assert not note.locator(".config-score-rules li").first.is_visible()
+        note.locator(".config-score-rules summary").click()
+        rules = note.locator(".config-score-rules").inner_text()
+        assert "Evidence contribution = threat value × confidence" in rules
+        assert "Live score (RATL) = ATL × active risk weight" in rules
+        assert "RATL ≥ risk_accumulated_threat_level" in rules
+        assert "ATL ≥ evidence_detection_threshold × interval_seconds / 60" in rules
+        assert "separate from evidence threat levels" in rules
+        assert "resets to zero" in rules
+        assert "popup_alerts" in rules
         table = page.locator(".config-table")
         assert "not just medium-threat evidence" in table.inner_text()
         bounds = note.bounding_box()
@@ -4802,7 +4813,7 @@ def test_configuration_tab_shows_alert_threshold_math_with_values_of_the_run(tmp
             detection.settings.find(s => s.key === 'risk_accumulated_threat_level').value = 2.4;
             byId('configuration-search').value = 'risk_accumulated_threat_level'; renderConfiguration();
         }""")
-        assert "2.4 / 0.4 = 6" in note.inner_text()
+        assert note.locator(".config-score-bar", has_text="Low risk").get_attribute("title") == "2.4 / 0.4 = 6"
         assert table.locator("tbody tr").count() == 1
         page.evaluate("""() => {
             byId('configuration-search').value = '';
@@ -4811,9 +4822,12 @@ def test_configuration_tab_shows_alert_threshold_math_with_values_of_the_run(tmp
             });
             renderConfiguration();
         }""")
-        assert "low_risk_weight = not captured" in note.inner_text()
-        assert "interval_seconds = not captured" in note.inner_text()
-        assert note.locator(".config-score-example").count() == 0
+        assert "low_risk_weight = not captured" in note.text_content()
+        assert "interval_seconds = not captured" in note.text_content()
+        assert note.locator(".config-score-bar", has_text="Low risk").count() == 0
+        assert note.locator(".config-score-bar", has_text="Medium risk").count() == 1
+        assert note.locator("code.config-score-example").count() == 0
+        assert "were not saved with this run" in note.inner_text()
         page.locator(".config-nav-item", has_text="Parameters").click()
         assert note.count() == 0
         assert errors == []

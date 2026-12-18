@@ -4760,9 +4760,34 @@ function renderConfigurationSummary(sections) {
   }));
 }
 
-/** Build the text that explains how evidence adds up to an alert, using the config values of this run.
+/** Build a small horizontal bar chart: one row per value, all drawn on the same scale.
+ * @param {Array<object>} rows Each row has a label, a number, the text of the number, and optionally a color and a hover text.
+ * @returns {HTMLElement} The chart.
+ */
+function buildScoreBars(rows) {
+  const chart = document.createElement("div");
+  chart.className = "config-score-bars";
+  const largest = Math.max(...rows.map((row) => row.amount), 0);
+  rows.forEach((row) => {
+    const line = document.createElement("div");
+    line.className = "config-score-bar";
+    if (row.hint) line.title = row.hint;
+    const track = text("span", "", "bar-track");
+    const fill = text("span", "", "bar-fill");
+    fill.style.display = "block";
+    fill.style.width = `${largest > 0 ? Math.max(0, row.amount / largest * 100) : 0}%`;
+    if (row.color) fill.style.background = row.color;
+    track.append(fill);
+    line.append(text("span", row.label), track, text("strong", row.amountText));
+    chart.append(line);
+  });
+  return chart;
+}
+
+/** Build the picture that explains how evidence adds up to an alert, using the config values of this run.
+ * Three numbered steps with small charts come first. The exact rules and setting names are folded under them.
  * @param {Array<object>} sections Config sections of this run.
- * @returns {HTMLElement} The explanation, with the formulas and an example.
+ * @returns {HTMLElement} The explanation.
  */
 function buildDetectionScoreExplanation(sections) {
   /** Get the value of one setting of a section. */
@@ -4773,35 +4798,94 @@ function buildDetectionScoreExplanation(sections) {
     const value = setting(section, key);
     return value === null || value === undefined || value === "" ? "not captured" : String(value);
   };
+  /** Get a setting as a number, or null when it is missing or not a number. */
+  const getSavedNumber = (section, key) => {
+    const value = setting(section, key);
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
+  };
+  /** Write a number with at most 2 decimals. */
+  const formatPoints = (value) => String(Number(value.toFixed(2)));
+  /** Build one numbered step: a short title and what belongs to it. */
+  const buildStep = (number, title, ...parts) => {
+    const step = document.createElement("article");
+    step.className = "config-score-step";
+    const heading = text("h5", "");
+    heading.append(text("span", String(number), "config-score-number"), text("span", title));
+    step.append(heading, ...parts);
+    return step;
+  };
+  const threshold = getSavedNumber("detection", "risk_accumulated_threat_level");
+  const rate = getSavedNumber("detection", "evidence_detection_threshold");
+  const intervalSeconds = getSavedNumber("parameters", "time_window_width");
   const note = document.createElement("section");
   note.className = "config-score-explanation";
   note.setAttribute("aria-label", "How evidence becomes an alert");
-  note.append(text("h4", "How evidence becomes an alert"),
-    text("code", "Evidence contribution = threat value × confidence", "config-score-equation"),
-    text("p", "Threat values: info = 0, low = 0.2, medium = 0.5, high = 0.8, critical = 1. Confidence uses 0–1: 80% means 0.8. For example, high threat at 80% confidence contributes 0.8 × 0.8 = 0.64."),
-    text("code", "Host total (ATL) = sum of eligible evidence contributions", "config-score-equation"),
-    text("p", "Add evidence for one host during the current analysis period, since its previous alert. Whitelisted evidence, received P2P reports and evidence already used in an alert do not add to this total. After an alert, the host total resets to zero; the alert keeps the score that triggered it."),
-    text("h4", "Live capture"),
-    text("code", "Live score (RATL) = ATL × active risk weight", "config-score-equation"),
-    text("code", "Alert when RATL ≥ risk_accumulated_threat_level", "config-score-equation"),
-    text("p", `Captured risk weights: low_risk_weight = ${captured("detection", "low_risk_weight")}, medium_risk_weight = ${captured("detection", "medium_risk_weight")}, high_risk_weight = ${captured("detection", "high_risk_weight")}. Captured live alert threshold: ${captured("detection", "risk_accumulated_threat_level")}.`),
-    text("p", "Risk starts low and rises toward medium and high after alerts. Slips shares the highest reached risk weight across hosts, so an alert on one host can increase sensitivity for others. These risk levels are separate from evidence threat levels. A larger weight, or a lower alert threshold, makes alerts easier to reach."),
-    text("h4", "PCAP and log analysis"),
-    text("code", "Alert when ATL ≥ evidence_detection_threshold × interval_seconds / 60", "config-score-equation"),
-    text("p", `interval_seconds is the analysis interval in seconds; dividing by 60 converts it to minutes. Captured evidence_detection_threshold = ${captured("detection", "evidence_detection_threshold")}; interval_seconds = ${captured("parameters", "time_window_width")}. This mode compares ATL directly, without the risk multiplier.`));
-  const low = setting("detection", "low_risk_weight");
-  const threshold = setting("detection", "risk_accumulated_threat_level");
-  if (typeof low === "number" && Number.isFinite(low) && low > 0
-      && typeof threshold === "number" && Number.isFinite(threshold)) {
-    note.append(text("p", `With the captured low risk weight, a live alert needs ATL ≥ ${threshold} / ${low} = ${Number((threshold / low).toFixed(6))}.`, "config-score-example"));
+  const steps = document.createElement("div");
+  steps.className = "config-score-steps";
+
+  const threatPoints = [["Info", 0, "var(--info)"], ["Low", 0.2, "var(--low)"], ["Medium", 0.5, "var(--med)"],
+    ["High", 0.8, "var(--high)"], ["Critical", 1, "var(--crit)"]];
+  steps.append(buildStep(1, "Each evidence adds points",
+    text("code", "points = threat level × confidence", "config-score-formula"),
+    buildScoreBars(threatPoints.map(([label, amount, color]) => ({ label, amount, amountText: String(amount), color }))),
+    text("p", "Example: a high threat at 80% confidence adds 0.8 × 0.8 = 0.64 points.")));
+
+  const interval = intervalSeconds && intervalSeconds > 0 ? ` (${formatSettingDuration(intervalSeconds)})` : "";
+  const notCounted = document.createElement("ul");
+  ["Whitelisted evidence", "Reports received from P2P peers", "Evidence already used in an alert"]
+    .forEach((exception) => notCounted.append(text("li", exception)));
+  steps.append(buildStep(2, "The points of a host add up",
+    text("code", "host total = sum of its points", "config-score-formula"),
+    text("p", `Slips adds up the points of one host during one analysis interval${interval}. After an alert the total starts again from zero.`),
+    text("p", "Not counted:"), notCounted));
+
+  const alertStep = buildStep(3, "An alert is raised at the threshold");
+  alertStep.append(text("h6", "Live capture"));
+  if (threshold === null) {
+    alertStep.append(text("p", "The alert threshold was not saved with this run."));
+  } else {
+    alertStep.append(text("code", `host total × risk weight ≥ ${threshold}`, "config-score-formula"));
+    const neededTotals = [["Low risk", "low_risk_weight"], ["Medium risk", "medium_risk_weight"], ["High risk", "high_risk_weight"]]
+      .map(([label, key]) => [label, getSavedNumber("detection", key)])
+      .filter(([, weight]) => weight !== null && weight > 0)
+      .map(([label, weight]) => ({
+        label: `${label} · weight ${weight}`, amount: threshold / weight,
+        amountText: formatPoints(threshold / weight),
+        hint: `${threshold} / ${weight} = ${Number((threshold / weight).toFixed(6))}`,
+      }));
+    if (neededTotals.length) {
+      const chart = buildScoreBars(neededTotals);
+      chart.classList.add("config-score-example");
+      alertStep.append(text("p", "Host total needed for an alert:"), chart,
+        text("p", "Risk starts low and goes up after alerts, so the next alert needs fewer points."));
+    }
   }
-  const rate = setting("detection", "evidence_detection_threshold");
-  const width = setting("parameters", "time_window_width");
-  if (typeof rate === "number" && Number.isFinite(rate)
-      && typeof width === "number" && Number.isFinite(width) && width > 0) {
-    note.append(text("p", `For this captured file-analysis configuration, the alert threshold is ${rate} × ${width} / 60 = ${Number((rate * width / 60).toFixed(6))}.`, "config-score-example"));
+  alertStep.append(text("h6", "PCAP and log files"));
+  if (rate !== null && intervalSeconds !== null && intervalSeconds > 0) {
+    alertStep.append(
+      text("code", `host total ≥ ${rate} × ${intervalSeconds} / 60 = ${Number((rate * intervalSeconds / 60).toFixed(6))}`, "config-score-formula config-score-example"),
+      text("p", "The risk weight is not used for files."));
+  } else {
+    alertStep.append(text("p", "The values needed for this were not saved with this run."));
   }
-  note.append(text("p", "popup_alerts only controls desktop notifications after an alert is created; it does not change the score or threshold. Values above come from the run's YAML snapshot. Missing values are marked “not captured”; Slips may use built-in defaults or startup overrides."));
+  steps.append(alertStep);
+
+  const rules = document.createElement("details");
+  rules.className = "config-score-rules";
+  const ruleList = document.createElement("ul");
+  [
+    "Evidence contribution = threat value × confidence. Threat values: info = 0, low = 0.2, medium = 0.5, high = 0.8, critical = 1. Confidence goes from 0 to 1, so 80% is 0.8.",
+    "Host total (ATL) = sum of eligible evidence contributions of one host in the current analysis period, since its previous alert.",
+    "After an alert, the host total resets to zero. The alert keeps the score that triggered it.",
+    "Live capture: Live score (RATL) = ATL × active risk weight. Alert when RATL ≥ risk_accumulated_threat_level.",
+    `Captured risk weights: low_risk_weight = ${captured("detection", "low_risk_weight")}, medium_risk_weight = ${captured("detection", "medium_risk_weight")}, high_risk_weight = ${captured("detection", "high_risk_weight")}. Captured live alert threshold: ${captured("detection", "risk_accumulated_threat_level")}.`,
+    "Slips shares the highest reached risk weight across hosts, so an alert on one host can increase sensitivity for others. These risk levels are separate from evidence threat levels.",
+    `PCAP and log analysis: Alert when ATL ≥ evidence_detection_threshold × interval_seconds / 60. interval_seconds is the analysis interval in seconds. Captured evidence_detection_threshold = ${captured("detection", "evidence_detection_threshold")}; interval_seconds = ${captured("parameters", "time_window_width")}.`,
+    "popup_alerts only turns desktop notifications on or off. It does not change the score or the threshold.",
+    "The values come from the YAML saved with the run. A value that was not saved is marked “not captured”; Slips may have used a built-in default or a command-line option.",
+  ].forEach((rule) => ruleList.append(text("li", rule)));
+  rules.append(text("summary", "Exact rules and setting names"), ruleList);
+  note.append(text("h4", "How evidence becomes an alert"), steps, rules);
   return note;
 }
 

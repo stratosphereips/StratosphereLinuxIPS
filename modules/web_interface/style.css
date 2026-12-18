@@ -664,12 +664,27 @@ body.configuration-active main { max-width: none; padding: .75rem 1rem 2rem; }
 .config-table-heading span, .config-table-heading small { overflow: hidden; color: var(--muted); font-size: .7rem; text-overflow: ellipsis; white-space: nowrap; }
 .config-table-heading small { flex: none; }
 .config-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.config-score-explanation { margin: .6rem .8rem .9rem; padding: .65rem .8rem; border-left: 3px solid var(--accent); color: var(--text); overflow-wrap: anywhere; }
-.config-score-explanation h4 { margin: .7rem 0 .35rem; font-size: .82rem; }
-.config-score-explanation h4:first-child { margin-top: 0; }
-.config-score-explanation p { margin: .35rem 0 .65rem; color: var(--muted); font-size: .76rem; line-height: 1.5; }
-.config-score-equation { display: block; margin: .35rem 0; font-size: .78rem; white-space: normal; }
-.config-score-explanation .config-score-example { color: var(--text); }
+.config-score-explanation { margin: .6rem .8rem .9rem; color: var(--text); overflow-wrap: anywhere; }
+.config-score-explanation h4 { margin: 0 0 .5rem; font-size: .82rem; }
+.config-score-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; }
+.config-score-step { min-width: 0; padding: .7rem .8rem; border: 1px solid var(--line); border-radius: 8px; }
+.config-score-step h5 { display: flex; align-items: center; gap: .45rem; margin: 0 0 .5rem; font-size: .8rem; }
+.config-score-step h6 { margin: .7rem 0 .3rem; color: var(--muted); font-size: .66rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.config-score-step h5 + h6 { margin-top: 0; }
+.config-score-number { display: inline-grid; flex: none; width: 1.3rem; height: 1.3rem; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-size: .7rem; font-weight: 700; place-items: center; }
+.config-score-step p, .config-score-step li, .config-score-rules li { color: var(--muted); font-size: .74rem; line-height: 1.45; }
+.config-score-step p { margin: .35rem 0 0; }
+.config-score-step ul { margin: .15rem 0 0; padding-left: 1.1rem; }
+.config-score-formula { display: block; padding: .3rem .5rem; border-radius: 5px; background: var(--surface-2); font: 500 .74rem var(--font-mono); white-space: normal; }
+.config-score-bars { display: grid; gap: .3rem; margin: .5rem 0 0; }
+.config-score-bar { display: grid; grid-template-columns: minmax(3.6rem, max-content) minmax(2rem, 1fr) 2.6rem; align-items: center; gap: .5rem; font-size: .72rem; }
+.config-score-bar > span:first-child { color: var(--muted); }
+.config-score-bar strong { font-weight: 600; text-align: right; }
+.config-score-rules { margin-top: .6rem; font-size: .76rem; }
+.config-score-rules summary { width: max-content; color: var(--accent); cursor: pointer; }
+.config-score-rules ul { margin: .4rem 0 0; padding-left: 1.1rem; }
+.config-score-rules li { margin: .25rem 0; }
+@media (max-width: 1250px) { .config-score-steps { grid-template-columns: 1fr; } }
 .config-table th { padding: .42rem .75rem; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); color: var(--muted); text-align: left; font-size: .65rem; }
 .config-table th:nth-child(1) { width: 27%; }
 .config-table th:nth-child(2) { width: 18%; }
