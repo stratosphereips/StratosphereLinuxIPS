@@ -9,6 +9,8 @@
   --faint: #8c95a3;
   --accent: #86a8ff;
   --accent-soft: #1d2944;
+  /* the empty part of a score or usage bar. darker than a row and than a hovered row, so the bar never disappears. */
+  --track: #3b4452;
   --on-accent: #0d1015;
   --blue: var(--accent);
   --ok: #62c995;
@@ -162,7 +164,7 @@ body.metadata-active main { max-width: none; padding: 0; }
 #modules-table td:nth-child(3), #modules-table td:nth-child(5), #modules-table td:nth-child(6), #modules-table td:nth-child(7), #modules-table td:nth-child(8) { font-variant-numeric: tabular-nums; }
 #modules-table td:nth-child(8) { color: var(--warn); text-align: right; }
 .module-cpu { display: flex; align-items: center; gap: .5rem; }
-.module-cpu-track { display: block; height: 4px; min-width: 0; flex: 1; border-radius: 4px; background: var(--surface-2); }
+.module-cpu-track { display: block; height: 4px; min-width: 0; flex: 1; border-radius: 4px; background: var(--track); }
 .module-cpu-fill { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 .module-cpu.hot .module-cpu-fill { background: var(--danger); }
 .module-cpu strong { min-width: 37px; color: var(--muted); font: 700 .68rem var(--font-mono); text-align: right; }
@@ -324,7 +326,7 @@ tbody tr:hover { background: var(--surface-2); }
 .p2p-reliability code { min-width: 3rem; }
 .p2p-trust-value { display: grid; gap: .2rem; }
 .p2p-trust-value small { color: var(--muted); font-size: .68rem; }
-.p2p-reliability-track { display: block; min-width: 30px; height: 4px; flex: 1; border-radius: 4px; background: var(--surface-2); }
+.p2p-reliability-track { display: block; min-width: 30px; height: 4px; flex: 1; border-radius: 4px; background: var(--track); }
 .p2p-reliability-track > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 .p2p-panel-foot, .p2p-chart-note { margin: 0; padding: .42rem .7rem; color: var(--muted); font-size: .64rem; }
 #p2p .p2p-trust-history { overflow: hidden; }
@@ -390,7 +392,7 @@ tbody tr:hover { background: var(--surface-2); }
 .chart-grid .chart-point.peer-trust-line-7 { fill: #ff9860; }
 .bar-chart { display: grid; gap: .45rem; min-height: 180px; align-content: start; }
 .bar-row { display: grid; grid-template-columns: minmax(90px, 1fr) 3fr 55px; align-items: center; gap: .55rem; font-size: .72rem; }
-.bar-track { height: 8px; overflow: hidden; border-radius: 9px; background: var(--surface-2); }
+.bar-track { height: 8px; overflow: hidden; border-radius: 9px; background: var(--track); }
 .bar-fill { height: 100%; border-radius: 9px; background: var(--accent); }
 .event-list { max-height: 260px; margin: 0; padding: 0; overflow: auto; list-style: none; }
 .event-list li { display: grid; grid-template-columns: 165px 1fr; gap: .8rem; padding: .65rem 0; border-top: 1px solid var(--line); font-size: .78rem; }
@@ -914,7 +916,7 @@ body.hosts-active main { max-width: none; padding: 0; }
 .hosts-peak-cell strong { text-align: right; font-weight: 500; }
 .hosts-threat-level { justify-self: start; }
 .hosts-threat-level.muted { color: var(--faint); font-size: 12px; }
-.hosts-score-track { position: relative; display: block; height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.hosts-score-track { position: relative; display: block; height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
 .hosts-score-fill { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 .hosts-score-fill.over-threshold { background: var(--high); }
 .hosts-score-fill:not([style*="width: 0%"]) { min-width: 2px; }
@@ -1109,7 +1111,7 @@ body.evidence-active main { max-width: none; padding: 0; }
 .evidence-bar-row { display: grid; width: 100%; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 4rem 2.3rem; align-items: center; gap: .55rem; padding: .1rem 0; border: 0; background: none; color: var(--text); text-align: left; font-size: .72rem; cursor: pointer; }
 .evidence-bar-row:hover .evidence-bar-label { color: var(--blue); }
 .evidence-bar-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.evidence-bar-track { height: 4px; overflow: hidden; border-radius: 5px; background: var(--surface-2); }
+.evidence-bar-track { height: 4px; overflow: hidden; border-radius: 5px; background: var(--track); }
 .evidence-score-track { background: linear-gradient(90deg, var(--surface-2) 0 49.6%, #9aafbc 49.6% 50.4%, var(--surface-2) 50.4%); }
 .evidence-bar-track > span { display: block; height: 100%; background: var(--accent); }
 .evidence-bar-count { text-align: right; font: 700 .68rem var(--font-mono); }
@@ -1325,7 +1327,7 @@ body.overview-active main { max-width: none; }
 .metric-heading strong { margin: 0; color: var(--text); font: 700 .84rem var(--font-mono); }
 .metric.warning .metric-heading strong { color: var(--warn); }
 .metric.danger .metric-heading strong { color: var(--danger); }
-.metric-track { display: block; height: 5px; margin-top: .35rem; overflow: hidden; border-radius: 99px; background: var(--surface-2); }
+.metric-track { display: block; height: 5px; margin-top: .35rem; overflow: hidden; border-radius: 99px; background: var(--track); }
 .metric-fill { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 .metric.warning .metric-fill { background: var(--warn); }
 .metric.danger .metric-fill { background: var(--danger); }
@@ -1427,6 +1429,7 @@ body.overview-active main { max-width: none; }
   --faint: #6a7180;
   --accent: #1f55d0;
   --accent-soft: #e7edfb;
+  --track: #cbd1da;
   --on-accent: #ffffff;
   --ok: #18774a;
   --ok-soft: #e3f2ea;
@@ -1455,7 +1458,6 @@ body.overview-active main { max-width: none; }
 [data-theme="light"] .chart-grid .grid-line, [data-theme="light"] .host-workspace-grid .grid-line, [data-theme="light"] :is(.overview-performance, .overview-throughput) .chart-grid .grid-line { stroke: #d3e0e9; }
 [data-theme="light"] .chart-tooltip { background: var(--surface); box-shadow: 0 4px 16px #20384824; }
 [data-theme="light"] .chart-grid .chart-label, [data-theme="light"] :is(.overview-performance, .overview-throughput) .chart-grid .chart-y-label { fill: #526a7d; }
-[data-theme="light"] .module-cpu-track, [data-theme="light"] .p2p-reliability-track, [data-theme="light"] .hosts-score-track, [data-theme="light"] .metric-track, [data-theme="light"] .bar-track, [data-theme="light"] .evidence-bar-track { background: var(--surface-2); }
 [data-theme="light"] .module-cpu-fill, [data-theme="light"] .evidence-bar-track > span { background: var(--blue); }
 [data-theme="light"] .evidence-score-track { background: linear-gradient(90deg, var(--surface-2) 0 49.6%, #7f99aa 49.6% 50.4%, var(--surface-2) 50.4%); }
 [data-theme="light"] :is(.overview-performance, .overview-throughput) .chart-grid .chart-line { stroke: var(--blue); }
