@@ -119,9 +119,9 @@ terminal interface.
 
 ##### Web interface
 
-    ./slips.py -e 1 -f dataset/test7-malicious.pcap -w
+    ./slips.py -e 1 -f dataset/test7-malicious.pcap
 
-Then navigate to `http://localhost:55000/`. The interface is read-only, localhost-only, and fixed to this run's Redis database, SQLite flow database, and output logs. It shows runtime and module health, alerts, all evidence, triggering flows, and host context. It can also be enabled with `web_interface.enabled: true` in `config/slips.yaml`.
+Then navigate to `http://localhost:55000/`. The interface is read-only, localhost-only, and fixed to this run's Redis database, SQLite flow database, and output logs. It shows runtime and module health, alerts, all evidence, triggering flows, and host context. It is on by default. Set `web_interface.enabled: false` in `config/slips.yaml` to turn it off.
 
 For more info about the web interface, check the docs: https://stratospherelinuxips.readthedocs.io/en/develop/usage.html#the-web-interface
 

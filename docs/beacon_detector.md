@@ -544,7 +544,7 @@ For a cleaner test of this capture:
 - Use a free web port and a new output directory.
 
 ```bash
-nice -n 15 .venv-macos/bin/python slips.py -m -w \
+nice -n 15 .venv-macos/bin/python slips.py -m \
   -c output/packet-rhythm-development/conservative-pcap-022.yaml \
   -f output/packet-rhythm-development/readable-capture.pcap \
   -o output/pcap-case-22-packet-timing --web-port 55022

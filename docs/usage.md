@@ -157,7 +157,7 @@ to that folder.
 ### Running Slips as a daemon
 
 ```bash
-./slips.py -i eth0 -o output/my-network -w -D
+./slips.py -i eth0 -o output/my-network -D
 ```
 
 What to expect:
@@ -211,7 +211,7 @@ start Slips:
 - Daemons only. It can't restart interactive runs or stopped daemons.
 - Waits up to 5 minutes for saving, with progress every 10 seconds. If stopping fails, nothing new starts.
 - Config files are read again, so config changes apply.
-- Your options (`-i`, `-o`, `-c`, `-w`, `--web-port`, `--keep-history`) are kept as they were.
+- Your options (`-i`, `-o`, `-c`, `--web-port`, `--keep-history`) are kept as they were.
 
 On macOS, use the Python from your virtual environment, for example:
 
@@ -243,8 +243,8 @@ Each Slips run needs Redis. By default Slips starts and uses Redis on port 6379:
 - Slips starts the Redis servers it needs automatically.
 - On macOS, you may get a popup asking to allow the new port. Click **Allow**.
 - Running Slips twice on the same input creates a new output folder each time.
-- Each web interface only shows the run that started it. If you use `-w` on
-  several runs, give each one its own `--web-port`.
+- Each web interface only shows the run that started it. If you run
+  several Slips runs at once, give each one its own `--web-port`, or leave it out and Slips picks a free port.
 - When you are done, close the Redis servers Slips started with
   `./slips.py --killall`.
 
@@ -254,7 +254,7 @@ Each Slips run needs Redis. By default Slips starts and uses Redis on port 6379:
 - Use `-m`, `-f` and `-o` together:
 
 ```bash
-nice -n 15 ./slips.py -m -w \
+nice -n 15 ./slips.py -m \
   -c config/slips.yaml \
   --web-port 55002 \
   -f dataset/test7-malicious.pcap -o output/pcap-analysis-01
@@ -299,7 +299,7 @@ Use `--keep-history` with the same interface and output folder every time you
 start Slips:
 
 ```bash
-./slips.py -i eth0 -o output/my-network --keep-history -w
+./slips.py -i eth0 -o output/my-network --keep-history
 ```
 
 - **First start:** no `databases/flows.sqlite` yet? Slips starts fresh. No setup needed.
@@ -438,10 +438,10 @@ Changing the settings:
 
 ```bash
 # analyze a PCAP or PCAPNG file, with the web interface
-./slips.py --profile ml-lite -m -f capture.pcap -o output/ml-lite-pcap -w
+./slips.py --profile ml-lite -m -f capture.pcap -o output/ml-lite-pcap
 
 # capture live
-./slips.py --profile ml-lite -i en0 -o output/ml-lite-live -w
+./slips.py --profile ml-lite -i en0 -o output/ml-lite-live
 ```
 
 What's different from lite:
@@ -485,17 +485,17 @@ Where to find Slips' results:
 
 ### The Web Interface
 
-Enable the run-specific local interface with `-w`:
+The run-specific local interface starts with every run:
 
 ```bash
-./slips.py -e 1 -f dataset/test7-malicious.pcap -w
+./slips.py -e 1 -f dataset/test7-malicious.pcap
 ```
 
 - Open `http://localhost:55000/`.
-- Or enable it in `config/slips.yaml` with `web_interface.enabled: true`. The port is `web_interface.port`.
-- To use another port for one run, add `--web-port`, for example `-w --web-port 55002`.
+- To turn it off, set `web_interface.enabled: false` in `config/slips.yaml`. The port is `web_interface.port`.
+- To use another port for one run, add `--web-port`, for example `--web-port 55002`.
   - It accepts ports from 1 to 65535 and is used instead of `web_interface.port`.
-  - It does not turn the web interface on. You still need `-w` or `web_interface.enabled: true`.
+  - It does not turn the web interface on or off. Use `web_interface.enabled` for that.
 - A menu of six sections: Overview, Detections (alerts and evidence), Hosts, Peers, Rules and System, with search, sorting and filters.
 - You can click from an alert to its evidence to its flows.
 - More details: [Local web interface](web_interface.md).
@@ -575,7 +575,7 @@ python3 slips.py --view output/pcap-case-18 --web-port 55001
 ```
 
 - The page only listens on this computer (127.0.0.1). To open it from another machine, forward the port over SSH like for any Slips web interface.
-- `--view` only accepts `--web-port`, `-c` and `-D`. Other flags, such as `-w`, `-f` or `-i`, are rejected.
+- `--view` only accepts `--web-port`, `-c` and `-D`. Other flags, such as `-f` or `-i`, are rejected.
 - Add `-c config/custom.yaml` if your installation uses its own config file. The viewer reads the permanent folder (where the web password is kept) and `web_interface.port` from it.
 
 **Stop it, or run it in the background**
@@ -1076,8 +1076,7 @@ or
 - ```-P``` or  ```--port``` The redis-server port to use
 - ```--keep-history``` Keep the previous live run's detections and web history in the same `-o` folder (starts fresh if there is none). Redis DB 0 is cleared.
 - ```-g``` or  ```--growing``` Treat the given Zeek folder as growing, such as one made when running on an interface.
-- ```-w``` or  ```--webinterface``` Enable the local web interface for this Slips run
-- `--web-port PORT` Use this port for the web interface in this run instead of `web_interface.port`. It does not turn the web interface on, so use it with `-w`.
+- `--web-port PORT` Use this port for the web interface in this run instead of `web_interface.port`. It does not turn the web interface on or off.
 - `--view OUTPUT_FOLDER` Open the web interface of a saved output folder without analyzing the traffic again. Works with `--web-port`, `-c` and `-D`.
 - ```-V``` or  ```--version``` Used for checking your running Slips version flags.
 - ```-im``` or  ```--input-module``` Used for reading flows from a module other than input process.

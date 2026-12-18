@@ -58,13 +58,13 @@
 
 ## Start it
 
-Enable the interface with -w:
+The interface starts with every run. Nothing needs to be passed:
 
 ```bash
-./slips.py -e 1 -f dataset/test7-malicious.pcap -w
+./slips.py -e 1 -f dataset/test7-malicious.pcap
 ```
 
-The default URL is http://localhost:55000/. It can also be enabled in config/slips.yaml:
+The default URL is http://localhost:55000/. To turn it off, set `enabled: false` in config/slips.yaml. This is the only way to disable it:
 
 ```yaml
 web_interface:
@@ -74,7 +74,7 @@ web_interface:
   require_password: true
 ```
 
-The `-w` flag enables the module even when `enabled` is false. `bind` accepts:
+`bind` accepts:
 
 - `localhost` — default; listens only on `127.0.0.1`.
 - `interface` — listens only on the IPv4 address of the interface Slips is monitoring. Slips reports the resulting URL in the console. This mode fails closed if no monitored IPv4 interface is available.
@@ -84,13 +84,13 @@ The `-w` flag enables the module even when `enabled` is false. `bind` accepts:
 Use `--web-port` to choose the port for one analysis without changing the configuration file:
 
 ```bash
-./slips.py -m -w --web-port 55002 -c permanent/pcap-analysis/slips.yaml \
+./slips.py -m --web-port 55002 -c permanent/pcap-analysis/slips.yaml \
   -f dataset/test7-malicious.pcap -o output/pcap-analysis-01
 ```
 
 - `--web-port` accepts a port from 1 to 65535. It is used instead of `web_interface.port` for this run only.
 - Your configuration file is not changed. The copy of the configuration saved with the run, and the Configuration tab, show the port that was used.
-- `--web-port` only chooses the port. You still need `-w` or `web_interface.enabled: true` to turn the page on.
+- `--web-port` only chooses the port. The page is on unless `web_interface.enabled` is `false`.
 - To run another analysis at the same time, give it another free port and another output directory. The example above uses the separate PCAP configuration described in [Usage](usage.md#running-several-slips-instances).
 
 ### Login
