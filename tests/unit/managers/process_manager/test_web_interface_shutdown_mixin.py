@@ -16,7 +16,7 @@ def test_worker_timeout_keeps_interactive_web_choice(normal_completion: bool) ->
         normal_completion: Input finished naturally instead of a first Ctrl-C.
     """
     manager = ModuleFactory().create_process_manager_obj()
-    manager.main.args.webinterface = True
+    manager.main.conf.web_interface_enabled.return_value = True
     manager.main.conf.web_interface_port = 55213
     manager.keyboard_interrupt_received = not normal_completion
     manager.shutdown_cause = "natural"
@@ -43,7 +43,7 @@ def test_worker_timeout_keeps_interactive_web_choice(normal_completion: bool) ->
 def test_wait_defers_web_stopped_message_while_server_is_running() -> None:
     """Do not report the launcher exit as an HTTP server shutdown."""
     process_manager = ModuleFactory().create_process_manager_obj()
-    process_manager.main.args.webinterface = True
+    process_manager.main.conf.web_interface_enabled.return_value = True
     process_manager.main.conf.web_interface_port = 55000
     process_manager.web_interface_shutdown = False
     web_launcher = Mock()
@@ -72,7 +72,7 @@ def test_wait_defers_web_stopped_message_while_server_is_running() -> None:
 def test_kill_skips_web_launcher_with_deferred_status() -> None:
     """Do not revisit the launcher while its stopped status is deferred."""
     process_manager = ModuleFactory().create_process_manager_obj()
-    process_manager.main.args.webinterface = True
+    process_manager.main.conf.web_interface_enabled.return_value = True
     process_manager.main.conf.web_interface_port = 55000
     process_manager.web_interface_shutdown = False
     web_launcher = Mock(pid=1234)
@@ -155,7 +155,7 @@ def test_stop_web_interface_reports_status_after_server_stops() -> None:
 def test_forced_shutdown_stops_web_interface_without_prompt() -> None:
     """Test signal-driven shutdown immediately stops the verified server."""
     process_manager = ModuleFactory().create_process_manager_obj()
-    process_manager.main.args.webinterface = True
+    process_manager.main.conf.web_interface_enabled.return_value = True
     process_manager.main.conf.web_interface_port = 55000
     process_manager.web_interface_shutdown = False
     process_manager.force_shutdown_requested = True
@@ -184,7 +184,7 @@ def test_forced_shutdown_stops_web_interface_without_prompt() -> None:
 def test_first_ctrl_c_prompts_before_stopping_web_interface() -> None:
     """Keep the web interface available after the first Ctrl-C."""
     process_manager = ModuleFactory().create_process_manager_obj()
-    process_manager.main.args.webinterface = True
+    process_manager.main.conf.web_interface_enabled.return_value = True
     process_manager.main.conf.web_interface_port = 55000
     process_manager.shutdown_signal_received = True
     process_manager.keyboard_interrupt_received = True
@@ -222,7 +222,7 @@ def test_first_ctrl_c_prompts_before_stopping_web_interface() -> None:
 def test_normal_shutdown_keeps_web_until_ctrl_c() -> None:
     """Test a completed run stays available until the user interrupts it."""
     process_manager = ModuleFactory().create_process_manager_obj()
-    process_manager.main.args.webinterface = True
+    process_manager.main.conf.web_interface_enabled.return_value = True
     process_manager.main.conf.web_interface_port = 55000
     process_manager.shutdown_signal_received = False
     process_manager.web_interface_shutdown = False
@@ -258,7 +258,7 @@ def test_normal_shutdown_keeps_web_until_ctrl_c() -> None:
 def test_shutdown_reports_interface_web_address() -> None:
     """Keep the externally reachable interface URL visible during shutdown."""
     process_manager = ModuleFactory().create_process_manager_obj()
-    process_manager.main.args.webinterface = True
+    process_manager.main.conf.web_interface_enabled.return_value = True
     process_manager.main.args.interface = "eno1"
     process_manager.main.conf.web_interface_port = 55000
     process_manager.main.conf.web_interface_bind = "interface"

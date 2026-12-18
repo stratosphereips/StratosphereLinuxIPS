@@ -253,6 +253,7 @@ def test_browser_interface_and_network_selectors_filter_the_evidence_list(tmp_pa
             assert "Uplink" in page.locator("#run-meta").inner_text()
             assert "Test AP" in page.locator("#run-meta").inner_text()
             assert "192.168.12.1" in page.locator("#run-addresses").inner_text()
+            page.locator('.section-link[data-section="detections"]').click()
             page.locator('.tab[data-tab="evidence"]').click()
             page.wait_for_function("byId('evidence-count').textContent === '3 records'")
             page.evaluate("""() => { byId('evidence-threat').value='low_or_more'; byId('evidence-view').value='grouped'; }""")

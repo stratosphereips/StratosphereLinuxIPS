@@ -19,14 +19,11 @@ class WebInterfaceShutdownMixin:
 
     def _is_web_interface_enabled(self) -> bool:
         """
-        Check whether CLI or configuration enabled the local web interface.
+        Check whether configuration enabled the local web interface.
 
         Returns:
             True when this run started the local web interface.
         """
-        if getattr(self.main.args, "webinterface", False) is True:
-            return True
-
         return self.main.conf.web_interface_enabled()
 
     def _should_delay_web_interface_stopped_msg(

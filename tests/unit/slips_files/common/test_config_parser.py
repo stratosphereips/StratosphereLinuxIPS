@@ -40,7 +40,7 @@ def test_web_port_flag_wins_over_slips_yaml_and_leaves_the_file_unchanged(
     config_file = tmp_path / "slips.yaml"
     config_text = "web_interface:\n  enabled: true\n  port: 55005\n"
     config_file.write_text(config_text)
-    arguments = ["slips.py", "-c", str(config_file), "-m", "-w"]
+    arguments = ["slips.py", "-c", str(config_file), "-m"]
     if cli_port is not None:
         arguments.extend(["--web-port", str(cli_port)])
     monkeypatch.setattr(sys, "argv", arguments)
@@ -54,6 +54,38 @@ def test_web_port_flag_wins_over_slips_yaml_and_leaves_the_file_unchanged(
     assert parser.get_args().web_port == cli_port
     assert parser.web_interface_enabled()
     assert config_file.read_text() == config_text
+
+
+@pytest.mark.parametrize(
+    "cli_port, expected",
+    [
+        # no --web-port: the free port the run picked wins over slips.yaml
+        (None, 55007),
+        # --web-port always wins
+        (55020, 55020),
+    ],
+)
+def test_free_port_picked_by_the_run_wins_over_slips_yaml(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli_port: int | None,
+    expected: int,
+) -> None:
+    """
+    When the configured web port was busy, every module of the run reads
+    the free port that was picked, unless --web-port was given.
+    """
+    _factory = ModuleFactory()
+    config_file = tmp_path / "slips.yaml"
+    config_file.write_text("web_interface:\n  port: 55005\n")
+    arguments = ["slips.py", "-c", str(config_file), "-m"]
+    if cli_port is not None:
+        arguments.extend(["--web-port", str(cli_port)])
+    monkeypatch.setattr(sys, "argv", arguments)
+    monkeypatch.setenv("SLIPS_AUTO_WEB_PORT", "55007")
+    monkeypatch.setattr(ConfigParser, "_instance", None)
+
+    assert ConfigParser().web_interface_port == expected
 
 
 @pytest.mark.parametrize(
@@ -79,7 +111,7 @@ def test_invalid_web_port_flag_stops_slips_with_a_usage_error(
         get_web_port_override(["--web-port", invalid_port])
     assert error.value.code == 2
 
-    arguments = ["slips.py", "-w", "--web-port", invalid_port]
+    arguments = ["slips.py", "--web-port", invalid_port]
     with patch.object(sys, "argv", arguments):
         with pytest.raises(SystemExit) as error:
             ArgumentParser().parse_arguments()
@@ -301,7 +333,7 @@ def test_web_interface_enabled(configured: object, expected: bool) -> None:
     parser.read_configuration = Mock(return_value=configured)
 
     assert parser.web_interface_enabled() is expected
-    parser.read_configuration.assert_called_once_with("web_interface", "enabled", False)
+    parser.read_configuration.assert_called_once_with("web_interface", "enabled", True)
 
 
 @pytest.mark.parametrize(

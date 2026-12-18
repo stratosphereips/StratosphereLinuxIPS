@@ -514,7 +514,7 @@ container, then, When rerunning slips, use the `--keep-history` parameter and re
 
 This command
 
-	docker run --restart unless-stopped -d --cpu-shares "700" --memory="14g" --memory-swap="40g" --net=host --cap-add=NET_ADMIN -v $(pwd)/output:/StratosphereLinuxIPS/output --name slips_rpi stratosphereips/slips:latest /StratosphereLinuxIPS/slips.py -i eth0 -w -p -c config/slips.yaml -o output/slips_rpi
+	docker run --restart unless-stopped -d --cpu-shares "700" --memory="14g" --memory-swap="40g" --net=host --cap-add=NET_ADMIN -v $(pwd)/output:/StratosphereLinuxIPS/output --name slips_rpi stratosphereips/slips:latest /StratosphereLinuxIPS/slips.py -i eth0 -p -c config/slips.yaml -o output/slips_rpi
 
 The meaning of the parameters are:
 
@@ -560,9 +560,6 @@ The meaning of the parameters are:
 
   - -i eth0
     Captures and analyzes live traffic from eth0.
-
-  - -w
-    Starts the Slips web interface automatically.
 
   - -p
     Enables active blocking of malicious IP addresses. This is also required if you want ARP poisoning isolation of attackers, but it should also be enabled in the configuration.
@@ -610,7 +607,7 @@ Check the [Debugging common AP errors](https://stratospherelinuxips.readthedocs.
 4. Run Slips in the RPI using the command below to listen to the traffic from the access point.
 
 ```bash
-docker run --restart unless-stopped -d --cpu-shares "700" --memory="14g" --memory-swap="40g" --net=host --cap-add=NET_ADMIN -v $(pwd)/output:/StratosphereLinuxIPS/output --name slips_rpi stratosphereips/slips:latest /StratosphereLinuxIPS/slips.py -i wlan0 -w -p -c config/slips.yaml -o output/slips_rpi
+docker run --restart unless-stopped -d --cpu-shares "700" --memory="14g" --memory-swap="40g" --net=host --cap-add=NET_ADMIN -v $(pwd)/output:/StratosphereLinuxIPS/output --name slips_rpi stratosphereips/slips:latest /StratosphereLinuxIPS/slips.py -i wlan0 -p -c config/slips.yaml -o output/slips_rpi
 ```
 
 Now connect your devices to the rpi_wifi with "changemysecurepassword" as the password, and enjoy the protection of Slips.

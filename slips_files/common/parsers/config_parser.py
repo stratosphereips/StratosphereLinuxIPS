@@ -17,6 +17,7 @@ from modules.supported_module_names import Modules
 from slips_files.common.ips import LOCALHOST_HOSTNAME
 from slips_files.common.parsers.arg_parser import (
     ArgumentParser,
+    get_auto_web_port,
     get_web_port_override,
 )
 from slips_files.run_profiles.run_profiles import (
@@ -131,8 +132,15 @@ class ConfigParser(object):
 
     @property
     def web_interface_port(self) -> int:
-        """Read the web interface port, --web-port wins over slips.yaml."""
+        """Read the web interface port.
+
+        --web-port wins, then the free port this run picked because the
+        configured one was busy, then slips.yaml.
+        """
         port = get_web_port_override()
+        if port is not None:
+            return port
+        port = get_auto_web_port()
         if port is not None:
             return port
         port = self.read_configuration("web_interface", "port", 55000)
@@ -163,7 +171,7 @@ class ConfigParser(object):
         Returns:
             True when web_interface.enabled is enabled.
         """
-        value = self.read_configuration("web_interface", "enabled", False)
+        value = self.read_configuration("web_interface", "enabled", True)
         if isinstance(value, bool):
             return value
         return str(value).strip().lower() in ("true", "1", "yes", "on")

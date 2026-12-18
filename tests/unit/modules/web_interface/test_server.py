@@ -2193,7 +2193,7 @@ def test_idle_connection_does_not_block_page_requests() -> None:
                 assert b"Slips" in page
                 assert b'class="brand-logo"' in page
                 assert b'src="/slips-logo.png?v=4"' in page
-                assert b'<p class="brand-name">SLIPS</p>' in page
+                assert b'<span class="brand-name">Slips</span>' in page
             with urlopen(
                 f"http://127.0.0.1:{port}/slips-logo.png?v=4", timeout=10
             ) as response:
@@ -2326,7 +2326,7 @@ def test_primary_tables_render_real_slips_score_column(tab: str) -> None:
         section = app_source.split(
             "function renderAlertDetailPane(record)", 1
         )[1].split("async function selectAlertDetailPane", 1)[0]
-        assert '"Score / threshold", slipsScore(record)' in section
+        assert '"Score", slipsScore(record)' in section
         assert '"Network", buildNetworkLabel(record)' in section
         assert 'id="alerts-detail-pane"' in index_source
     elif tab == "evidence":
@@ -2357,12 +2357,10 @@ def test_primary_tables_render_real_slips_score_column(tab: str) -> None:
         )
         assert "(row) => buildHostPeakScoreCell(row)" in section
         assert (
-            'id="host-score-chart" class="line-chart" viewBox="0 0 1200 180"'
+            'id="host-score-chart" class="line-chart" viewBox="0 0 1200 120"'
             in index_source
         )
-        assert (
-            ".score-history-figure .line-chart { height: 180px" in style_source
-        )
+        assert ".host-score-panel .line-chart { height: 120px" in style_source
         assert "height * renderedWidth / renderedHeight" in app_source
         assert "async function loadLegacyScoreHistory(params)" in app_source
         assert "compatibility_limited: total > records.length" in app_source

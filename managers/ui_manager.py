@@ -4,17 +4,95 @@ from slips_files.common.slips_utils import utils
 from slips_files.common.ips import LOCALHOST_HOSTNAME
 from slips_files.common.style import green
 
+import socket
 import subprocess
 import os
 import sys
 import threading
 from queue import Queue
 
+from slips_files.common.parsers.arg_parser import (
+    AUTO_WEB_PORT_ENV,
+    get_web_port_override,
+)
+
 
 class UIManager:
     def __init__(self, main):
         self.main = main
-        self.web_interface_port = self.main.conf.web_interface_port
+        # (busy port, free port) when this run had to move its web interface
+        self.moved_web_port: tuple[int, int] | None = None
+
+    @property
+    def web_interface_port(self) -> int:
+        """The port this run serves its web interface on."""
+        return self.main.conf.web_interface_port
+
+    @staticmethod
+    def _is_port_free(port: int) -> bool:
+        """
+        Check that nothing listens on the port, on any address of this
+        machine. A server bound to one interface address also counts.
+
+        Parameters:
+            port: TCP port to check.
+
+        Returns:
+            True when the port can be bound.
+        """
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind(("0.0.0.0", port))
+            except OSError:
+                return False
+        return True
+
+    def pick_free_web_port_if_busy(self) -> None:
+        """
+        Move this run's web interface to the next free port when the
+        configured one is in use, e.g. by another Slips run.
+
+        Does nothing when the web interface is off. A port the user chose
+        with --web-port is never replaced: if it is busy, Slips stops and
+        asks for another port.
+
+        Raises:
+            SystemExit: when the port given with --web-port is busy.
+        """
+        # a restarted Slips inherits the port its previous run picked
+        os.environ.pop(AUTO_WEB_PORT_ENV, None)
+        if not self.main.conf.web_interface_enabled():
+            return
+        requested_port = get_web_port_override()
+        if requested_port is not None:
+            if not self._is_port_free(requested_port):
+                raise SystemExit(
+                    f"Web interface port {requested_port} is busy. "
+                    f"Choose another port with --web-port. Without "
+                    f"--web-port, Slips uses a free port automatically."
+                )
+            return
+        busy_port = self.main.conf.web_interface_port
+        if self._is_port_free(busy_port):
+            return
+        for candidate in range(busy_port + 1, 65536):
+            if self._is_port_free(candidate):
+                # modules are started later, so they inherit the new port
+                os.environ[AUTO_WEB_PORT_ENV] = str(candidate)
+                self.moved_web_port = (busy_port, candidate)
+                return
+
+    def announce_web_port_change(self) -> None:
+        """Tell the user which port the web interface moved to, and why."""
+        if not self.moved_web_port:
+            return
+        busy_port, free_port = self.moved_web_port
+        self.main.print(
+            f"Web interface port {busy_port} is in use, so this run will "
+            f"use the free port {free_port}. Use --web-port to choose "
+            f"another port."
+        )
 
     def check_if_webinterface_started(self):
         if not hasattr(self, "webinterface_return_value"):
@@ -43,7 +121,7 @@ class UIManager:
 
     def start_webinterface(self):
         """
-        Starts the web interface if -w is given
+        Starts the web interface unless web_interface.enabled is false
         """
 
         def detach_child():

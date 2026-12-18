@@ -66,7 +66,7 @@ networking and permission to administer the network:
 
 ```bash
 docker run ... --net=host --cap-add=NET_ADMIN ...
-./slips.py -i eth0 -p -w
+./slips.py -i eth0 -p
 ```
 
 The `-p` option enables prevention. When `arp_poisoner` receives a blocking

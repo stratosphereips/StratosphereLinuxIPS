@@ -299,3 +299,39 @@ def test_input_metadata_records_every_capture_interface(
 
     metadata = metadata_manager.main.db.set_input_metadata.call_args.args[0]
     assert metadata["interface"] == expected_interfaces
+
+
+def test_metadata_records_the_free_port_picked_by_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The saved config shows the web port that was used, also when the run
+    moved to a free port without --web-port.
+
+    Parameters:
+        tmp_path: Original config and run output.
+        monkeypatch: Sets the port the run picked.
+    """
+    manager = ModuleFactory().create_metadata_manager_obj()
+    source = tmp_path / "slips.yaml"
+    source.write_text(yaml.safe_dump({"web_interface": {"port": 55000}}))
+    output = tmp_path / "analysis"
+    output.mkdir()
+    manager.main.args.config = str(source)
+    manager.main.args.output = str(output)
+    manager.main.args.web_port = None
+    manager.main.db.is_running_non_stop.return_value = False
+    manager.main.conf.web_interface_port = 55001
+    manager.main.conf.local_whitelist_path.return_value = str(
+        tmp_path / "missing.conf"
+    )
+    monkeypatch.setenv("SLIPS_AUTO_WEB_PORT", "55001")
+    with patch(
+        "managers.metadata_manager.is_isolated_run", return_value=False
+    ):
+        manager._add_metadata()
+
+    captured = yaml.safe_load(
+        (output / "metadata" / "slips.yaml").read_text()
+    )
+    assert captured["web_interface"]["port"] == 55001

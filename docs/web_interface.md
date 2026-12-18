@@ -17,6 +17,7 @@
 - [Header and shared controls](#header-and-shared-controls)
   - [Header](#header)
   - [Light and dark theme](#light-and-dark-theme)
+  - [Icons](#icons)
   - [Browser tab title](#browser-tab-title)
   - [Names next to IP addresses](#names-next-to-ip-addresses)
   - [Network filter](#network-filter)
@@ -33,7 +34,8 @@
   - [Log rotation](#log-rotation)
 - [Live network changes](#live-network-changes)
 - [Permanent host profiles](#permanent-host-profiles)
-- [Tabs](#tabs)
+- [Sections and pages](#sections-and-pages)
+  - [Severity, scores and times](#severity-scores-and-times)
   - [Overview](#overview)
   - [Alerts](#alerts)
   - [Evidence](#evidence)
@@ -57,13 +59,13 @@
 
 ## Start it
 
-Enable the interface with -w:
+The interface starts with every run. Nothing needs to be passed:
 
 ```bash
-./slips.py -e 1 -f dataset/test7-malicious.pcap -w
+./slips.py -e 1 -f dataset/test7-malicious.pcap
 ```
 
-The default URL is http://localhost:55000/. It can also be enabled in config/slips.yaml:
+The default URL is http://localhost:55000/. To turn it off, set `enabled: false` in config/slips.yaml. This is the only way to disable it:
 
 ```yaml
 web_interface:
@@ -73,7 +75,7 @@ web_interface:
   require_password: true
 ```
 
-The `-w` flag enables the module even when `enabled` is false. `bind` accepts:
+`bind` accepts:
 
 - `localhost` — default; listens only on `127.0.0.1`.
 - `interface` — listens only on the IPv4 address of the interface Slips is monitoring. Slips reports the resulting URL in the console. This mode fails closed if no monitored IPv4 interface is available.
@@ -83,13 +85,14 @@ The `-w` flag enables the module even when `enabled` is false. `bind` accepts:
 Use `--web-port` to choose the port for one analysis without changing the configuration file:
 
 ```bash
-./slips.py -m -w --web-port 55002 -c permanent/pcap-analysis/slips.yaml \
+./slips.py -m --web-port 55002 -c permanent/pcap-analysis/slips.yaml \
   -f dataset/test7-malicious.pcap -o output/pcap-analysis-01
 ```
 
 - `--web-port` accepts a port from 1 to 65535. It is used instead of `web_interface.port` for this run only.
 - Your configuration file is not changed. The copy of the configuration saved with the run, and the Configuration tab, show the port that was used.
-- `--web-port` only chooses the port. You still need `-w` or `web_interface.enabled: true` to turn the page on.
+- `--web-port` only chooses the port. The page is on unless `web_interface.enabled` is `false`.
+- Without `--web-port`, Slips moves to the next free port when `web_interface.port` is busy.
 - To run another analysis at the same time, give it another free port and another output directory. The example above uses the separate PCAP configuration described in [Usage](usage.md#running-several-slips-instances).
 
 ### Login
@@ -167,9 +170,9 @@ curl --max-time 5 -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:15513/log
 - Several Slips runs can each have their own web page at the same time.
 - Each run needs its own Redis server, output directory, permanent directory and web port. Follow the [separate PCAP instance example](usage.md#running-several-slips-instances).
 - Each web page shows only its own run.
-- When a new `-w` run finds its port used by an older Slips web server of the same user, it replaces that older server.
-- It never stops a program that is not a Slips web server. If another program uses the port, the module prints an error and stops.
-- To keep the page of the other run open, give the new run a free port with `--web-port`.
+- If you don't give `--web-port` and the configured port is already in use, for example by another Slips run, the new run picks the next free port, prints it in the console, and records it in the saved configuration. The page of the other run stays open.
+- If the port you give with `--web-port` is busy, Slips prints that it is busy and stops. Choose another port, or leave `--web-port` out and Slips uses a free port automatically.
+- Slips never stops a web server or program that it didn't start in this run.
 
 Every data request checks that Redis still advertises the output directory configured for that server. If Redis belongs to a different run, the API returns HTTP 409 and the page displays a persistent run-mismatch banner instead of mixing runs. Detection producers perform the same ownership check before publishing evidence, so a delayed process from a replaced run cannot write into the new run.
 
@@ -196,19 +199,23 @@ python3 slips.py --view output/pcap-case-18 --web-port 55001
 
 ### Header
 
-The header is the same on every tab.
+The menu on the left and the header at the top are the same on every page.
 
 | Part | What it shows |
 | --- | --- |
-| Run name | The name of the output directory. |
-| Computer name | The hostname of the computer that runs Slips. |
-| Line below the name | The monitored interface or input file, the saved name of the connected network, the Slips version, and a **run details** link that opens the Metadata tab. |
+| Run name | The name of the output directory, in the box at the top of the menu. |
+| Computer name | The hostname of the computer that runs Slips, next to the run name. |
+| Line below the name | The monitored interface or input file, the saved name of the connected network, the Slips version, and a **run details** link that opens **System > Modules and run**. |
 | Address line | Every IPv4 and IPv6 address that the monitored interfaces have now, including IPv6 link-local and temporary addresses. |
 | **Loading…** or **Searching…** | Shown while the page waits for data that you asked for. Checks that run in the background do not show it. |
-| **Light** / **Dark** button | Switches the theme. |
+| Menu | The six sections. See [sections and pages](#sections-and-pages). |
+| **Light theme** / **Dark theme** button | At the bottom of the menu. Switches the theme. |
+| Section title | The name of the open section, at the top left of the header. |
 | **Detection history** selector | Opens an archive of older detections. See [detection history archives](#detection-history-archives). |
 | Status | The state of the run, **Viewing saved results**, or **Disconnected from backend**. |
 | Uptime and last update | How long the run has been going, and when the page last got data. |
+
+- On a narrow window the menu moves above the page.
 
 - The network name and the addresses are checked every five seconds, on every tab. You do not need to open Overview after changing networks.
 - While the browser tab is in the background, this check runs once per minute and everything else is paused.
@@ -217,16 +224,37 @@ The header is the same on every tab.
 
 ### Light and dark theme
 
-- Use the **Light** or **Dark** button in the header to switch the theme.
+- Use the **Light theme** or **Dark theme** button at the bottom of the menu to switch the theme.
 - The choice is saved in this browser and is used again when you reopen the page, also after Slips restarts.
 - The default is the light theme.
+
+### Icons
+
+- A small icon sits in front of the buttons that repeat on many pages, so the same action looks the same everywhere.
+- Every icon has its text label next to it. No button is an icon only, except the **×** that closes a panel.
+
+| Icon | Button |
+| --- | --- |
+| Circular arrow | **Refresh** |
+| Arrow pointing down to a line | **Export CSV**, **Export reviewed flows** |
+| Two sheets | **Copy JSON** |
+| Sheet with lines | **View YAML** |
+| Check mark in a circle | **Review** |
+| Shield with a check mark | **Whitelist** |
+| Plus sign | **New rule** |
+| Bin | **Delete…** |
+| Padlock | The **View only** mark of the Configuration page |
+| Funnel | The filter button |
+
+- Tables, headings and numbers have no icons.
 
 ### Browser tab title
 
 - The title of the browser tab shows the number of alerts and the run name, for example `Slips (7 alerts) · pcap-case-18`.
 - The number counts the single alerts that match the filters of the Alerts tab: time range, network, interface, review, search and severity. Grouping and paging do not change it.
 - The title keeps updating while another tab of the page is open, and while the browser tab is in the background.
-- The tabs of the page show only their names, with no numbers. The numbers are shown next to the data inside each tab.
+- The menu shows the same number next to **Detections**, for example **7 alerts**.
+- The menu shows the number of system warnings next to **System**, for example **1 issue**. They are the warnings of the System card of Overview.
 
 ### Names next to IP addresses
 
@@ -316,7 +344,9 @@ PCAPs, log files, saved runs and archives are not filtered by the networks of th
 ### Filters
 
 - Alerts, Evidence and Hosts always show the search box and the number of results.
-- A funnel icon opens the other filters in a small window. The icon shows how many filters are active, and a short summary next to it shows the range and the severity.
+- A funnel icon opens the other filters in a small window. The icon shows how many filters are active.
+- Next to the funnel, one small labelled box shows each choice that limits what the page shows, for example **Time** Full run and **Network** Current network. **Interface** and **Threat** boxes appear when those are set.
+- A page whose range selector is already visible next to the funnel, like P2P Graph, has no **Time** box, so the range is not written twice.
 - Filters are used as soon as you change them. There is no Apply button.
 - Close the window with its close button, with Escape, by clicking outside it, or by changing tabs. Closing it keeps your choices.
 - The **From** and **To** fields are shown only when the range is **Custom**.
@@ -579,9 +609,29 @@ The **Network observations** card of a host:
 - Records of the same IP with another MAC, or with no proof of who used it, are in the opened address history with a warning.
 - An IP that was only mentioned, for example in a DNS answer, does not count as the device being on that network.
 
-## Tabs
+## Sections and pages
 
-The page has these tabs: Overview, Alerts, Evidence, Hosts, Firewall, ARP poisoning, P2P, P2P Graph, Logs, Configuration, Threat Intelligence, Whitelists and Metadata.
+The menu on the left has six sections. A section with more than one page shows its pages in a bar under the header.
+
+| Section | Pages |
+| --- | --- |
+| Overview | Overview |
+| Detections | Alerts, Evidence |
+| Hosts | Hosts, and the page of each host |
+| Peers | Peers (the P2P page), Report graph (the P2P Graph page) |
+| Rules | Whitelists, Firewall, ARP isolation (the ARP poisoning page) |
+| System | Modules and run (the Metadata page), Logs, Configuration, Threat intelligence, T cell, Regex generator |
+
+- Opening a section again shows the page it showed last.
+- The sections below keep their old page names in their headings, for example [Metadata](#metadata) is **System > Modules and run**.
+
+### Severity, scores and times
+
+- Severity is shown with one chip everywhere: **Critical**, **High**, **Medium**, **Low** or **Info**. The chip has four bars, and the number of filled bars gives the level, so it can be read without colors.
+- Scores have two decimals, like **0.04**. The column heading is only **Score**. The alert threshold is the same for every row, so it is written once under the table, like **Slips raises an alert at a score of 5**, and in the hover text of the heading and of each score.
+- The bar next to a host score is full at the alert threshold, and turns orange once the host reaches it.
+- Times from today show the clock, like **06:12:51**. Older times show the day and the minute, like **26 Oct 19:28**. Hover a time to see the full date.
+- Evidence types are written as words, like **Connection without DNS**, not as names like `CONNECTION_WITHOUT_DNS`.
 
 ### Overview
 
@@ -589,8 +639,8 @@ Overview fits these parts on one desktop screen:
 
 | Part | What it shows |
 | --- | --- |
-| STATUS card | **Alerts grouped by host**: how many alerts and hosts match, and the first four hosts. Click a host to open its page. When there are no alerts, it shows the highest current host score. |
-| SYSTEM card | Warnings: the output disk is almost full, host CPU or memory is at 90% or more, or there are errors in the logs. The CPU warning has a **Modules** link to the Metadata tab. |
+| Status card | **Alerts grouped by host**: how many alerts and hosts match, and the first four hosts. Click a host to open its page. When there are no alerts, it shows the highest current host score. |
+| System card | Warnings: the output disk is almost full, host CPU or memory is at 90% or more, or there are errors in the logs. The CPU warning has a **Modules** link to the Metadata page. |
 | Count cards | Alerts, Evidence, Hosts seen, Flows processed and Firewall blocks. |
 | Network card | The network of each monitored interface, with **Rename**. See [live network changes](#live-network-changes). |
 | **Host load** | CPU, memory and disk use. See the table below. |
@@ -598,7 +648,7 @@ Overview fits these parts on one desktop screen:
 | **Flow throughput** | Flows per second, for the same time range as the performance charts. |
 | **More run details** | The estimated attacks stopped by the firewall. |
 
-- The STATUS card and the Alerts count use the filters of the Alerts tab: time range, review state, severity and search.
+- The Status card and the Alerts count use the filters of the Alerts tab: time range, review state, severity and search.
 - The Evidence card first reads **Evidence retained · full run** and counts the whole run. Press **Load evidence counts** in the Metadata tab to count only the selected network. The card then reads **Evidence**.
 - Each chart has numbers and a unit on its Y axis.
 - Uptime is the time since this Slips run started. It stops at the end of the analysis for finished runs.
@@ -764,6 +814,21 @@ Evidence has a review mark and an optional note:
 | **Expected behavior** | The detection is right, but the activity is allowed. |
 | **Inconclusive** | There is not enough data to decide. |
 
+Where the review and whitelist forms are:
+
+- The details of an evidence and of an alert open with the facts only. The forms are optional and stay hidden until you ask for them.
+- The buttons are in the heading of the record, next to its threat level and score:
+
+| Button | What it opens |
+| --- | --- |
+| **Review** | The review form: decision, analyst note, **Save review** and **Delete…**. |
+| **Whitelist** | The whitelist form, with values from the record already suggested. The side panel of an alert, which opens from the Overview, has only the **Review** button. |
+
+- The form opens right under the heading. Click the same button again to hide it.
+- Only one form is open at a time. Opening one closes the other.
+- After you save a decision, the **Review** button shows it, for example **Review · true positive**. A record that nobody reviewed shows only **Review**.
+- On a host page, the open form and an unsaved note are kept when you follow a link to another host and come back.
+
 - Each single evidence has **Ignore**, **FP** and **TP** buttons in its row and in its details.
   - **FP** and **TP** save the review at once. No note is needed, and a note you wrote before is kept.
   - **Ignore** only hides the record from the normal lists. The evidence, its flows, its alerts, its score and its review mark are all kept.
@@ -791,7 +856,14 @@ Deleting:
 
 ### Metadata
 
-- The **Run** card shows the Slips version, branch and commit. **More** opens the other saved facts of the run. It stays open or closed while the page refreshes.
+- The **Run** card shows every saved fact of the run at once, in two groups. Nothing has to be unfolded.
+
+| Group | Facts |
+| --- | --- |
+| **This run** | When it started, when it ended (once it has ended), the input (interface or file), and the command that started it. |
+| **Software** | The Slips version, branch and commit, and the Zeek version. |
+
+- A fact that Slips did not save shows **Not recorded**.
 - The **This device** card shows the monitored interface and its IPv4 and IPv6 addresses.
 - The **Modules** table lists each module with its state, PID, CPU, memory, flows per minute, evidence and errors.
   - Click a heading to sort. Use the box to filter by module name.
@@ -822,11 +894,13 @@ The **Threat Intelligence** tab lists the remote feeds and the local threat inte
 
 | Status | Meaning |
 | --- | --- |
-| **Ready** | The source is loaded and nothing is wrong. |
-| **Update failed** | The last try failed. The counts from before stay visible. |
-| **Check overdue** | The update interval has passed since the last good check. |
-| **Not loaded yet** | The source is known but has no saved results yet. |
-| **Older status** | The source was saved by an older Slips that did not record these counts and dates. It shows **Not recorded** until the source is loaded again. |
+| **In use** | Slips read the source into its cache without errors and checks traffic against it. Slips saves this status as `ready`. |
+| **In use, check is late** | Slips checks traffic against the copy it loaded, but the update interval has passed since the last good check. |
+| **Update failed** | The last try failed. Slips keeps using the copy it loaded before, when there is one, and the counts from before stay visible. |
+| **Not loaded yet** | The source is known but has no saved results yet, so it is not used. |
+| **Status not saved** | The source was saved by an older Slips that did not record these counts and dates. It shows **Not recorded** until the source is loaded again. |
+
+- Hover a status to read what it means for detection. A failed update also shows the error there.
 
 Which cache is shown:
 
@@ -928,7 +1002,7 @@ Using the graph:
 Filters:
 
 - Search matches peer IDs, IPs, known names, reported hosts, evidence names and descriptions.
-- **Direction**, **Peer**, **Evidence** and **Range** narrow the graph. **Show** sets how many routes are drawn: 12, 24 or 48. The 12 routes with the newest activity are shown by default.
+- **Direction**, **Peer**, **Evidence** and **Range** narrow the graph. The range **All saved reports** shows every report that Slips still has. **Show** sets how many routes are drawn: 12, 24 or 48. The 12 routes with the newest activity are shown by default.
 - **Current network only** is used here too.
 - **Reset filters** clears the filters and puts the range back to the starting range of this run.
 - Use the zoom buttons, **Fit width** and the scroll bars for big graphs. Your selection stays while the graph refreshes.
@@ -1015,7 +1089,19 @@ Pigeon adds the running Slips version to every Go-to-Python message. The P2P mod
 ### Configuration
 
 - The Configuration tab reads the copy of the YAML configuration that was saved to `output/<run>/metadata/` when this run started.
-- It shows a few cards with the main facts, a list of sections, and a table of settings.
+- Next to the title, a **View only** mark with a padlock says that the page shows the settings and can't change them. To change a setting, edit the configuration file and start Slips again. The line after it says how many settings were saved and from which file.
+- Under the title, one strip shows the six main settings. Each one is a name and a value in plain words, for example **Analysis interval** 1 hour. Hover a setting to read what it means.
+
+| Setting in the strip | What it shows |
+| --- | --- |
+| **Alert threshold** | The score a host must reach before Slips raises an alert in a live capture. |
+| **Analysis interval** | How long Slips adds up the evidence of a host, as hours, minutes or seconds. |
+| **Traffic analyzed** | **Outgoing only**, or **Incoming and outgoing**. |
+| **Modules turned off** | The names of the modules that are off, their number when there are more than two, or **None**. |
+| **Threat intelligence feeds** | How often Slips checks the feeds for a newer copy. |
+| **Local P2P** | **On** or **Off**. |
+
+- Below the strip are a list of sections and a table of settings.
 - For each setting the table shows its name, the saved value, the complete YAML path, an explanation, and the default that comes with Slips when it is known.
 - Search matches names, keys, values and explanations in all sections.
 - The **All**, **Changed** and **Secrets** buttons narrow the sections and the table.
@@ -1023,19 +1109,21 @@ Pigeon adds the running Slips version to every Go-to-Python message. The P2P mod
 - **View YAML** opens the saved YAML with the secret values hidden.
 - Click a table heading to sort the settings of the selected section.
 
-The **Detection** section also explains how these settings decide when an alert is made:
+The **Detection** section also shows how these settings decide when an alert is made. It is a picture of three numbered steps, with the saved values of this run filled in:
 
-- Each evidence adds **threat value × confidence** to the score of its host. The threat values are info 0, low 0.2, medium 0.5, high 0.8 and critical 1. Confidence goes from 0 to 1.
-- **ATL** (accumulated threat level) is the sum of these values for one host and time window since the last alert.
-  - Whitelisted evidence, evidence received from P2P peers and evidence already used in an alert are not counted.
-  - After an alert the sum starts again from zero. The alert keeps the score that caused it.
-- For a live capture, **RATL = ATL × active risk weight**, and an alert is made when **RATL ≥ risk_accumulated_threat_level**.
-  - The low, medium and high weights are risk levels that go up after alerts. They are not the threat level of one evidence.
+| Step | What it shows |
+| --- | --- |
+| **1. Each evidence adds points** | **points = threat level × confidence**, and a bar for the points of each threat level: info 0, low 0.2, medium 0.5, high 0.8 and critical 1. Confidence goes from 0 to 1. |
+| **2. The points of a host add up** | The points of one host are added up during one analysis interval. The step also lists what is not counted: whitelisted evidence, reports received from P2P peers, and evidence already used in an alert. After an alert the total starts again from zero. |
+| **3. An alert is raised at the threshold** | For a live capture, **host total × risk weight ≥ alert threshold**, and a bar chart of the host total needed for an alert at the low, medium and high risk weight. For PCAPs and log files, **host total ≥ evidence_detection_threshold × interval_seconds / 60**, already worked out. |
+
+- The low, medium and high weights are risk levels that go up after alerts. They are not the threat level of one evidence.
   - The highest weight that was reached is used for all hosts.
   - A higher weight or a lower threshold makes Slips more sensitive.
-- For PCAPs and log files, an alert is made when **ATL ≥ evidence_detection_threshold × interval_seconds / 60**. `interval_seconds` is the saved `parameters.time_window_width`, in seconds. The risk weight is not used here.
+- Hover a bar of step 3 to see the calculation behind it.
+- A bar or a formula is left out when the value it needs was not saved. The default of today is not used in its place.
+- **Exact rules and setting names** under the steps opens the full rules as a list, with the names used in the YAML: **ATL** (accumulated threat level, the host total), **RATL** (ATL × active risk weight), `risk_accumulated_threat_level`, `evidence_detection_threshold` and `interval_seconds`, which is the saved `parameters.time_window_width`.
 - **popup_alerts** only turns desktop notifications on or off. It does not change detection.
-- The page shows the saved weights and thresholds, and worked examples when it has the numbers it needs. A missing value is marked as missing, and the default of today is not used in its place.
 - These are the values of the saved YAML. Options given on the command line can change what the run really used.
 
 This is the configuration supplied to the run, not the current repository
@@ -1046,25 +1134,29 @@ browser.
 
 ### Whitelists
 
-The Whitelists tab shows what the run actually parsed. Local IP, request URI,
-domain, organization, and MAC rules come from the run's Redis whitelist hashes, with
-the captured `metadata/*.conf` file as an offline fallback. Each row explains
-whether the rule applies to a source, destination, or either side and whether
-it suppresses flows, evidence/alerts, both, or only enforcement. The table is
-searchable and can be filtered by rule type.
+The Whitelists tab shows the rules that the run really read.
 
-The source cards also show whether local and online whitelisting were enabled,
-the captured local filename, the configured online benign-domain source and
-limit, its refresh period, and the number of domains currently present in the
-shared cache. The latter is explicitly current cache state because that cache
-can be refreshed independently of an already completed run.
+- Local IP, request URI, domain, organization and MAC rules come from the whitelist that Slips keeps in Redis. The `metadata/*.conf` file saved with the run is used when Redis is not there.
+- Each row says whether the rule applies to the source, the destination or both sides, and whether it stops flows, evidence and alerts, both, or only blocking.
+- The page is laid out from top to bottom in the order you need it:
+
+| Part | What it shows |
+| --- | --- |
+| Sources strip | One line for the **Local rules file** and one for the **Online benign domains**, each with an **On** or **Off** mark. |
+| Toolbar | The search box, the rule type buttons, the number of rules shown, and **New rule**. |
+| Table | The rules. Every column can be sorted. |
+
+- The rule type buttons are **All**, **IP addresses**, **Domains**, **Organizations**, **MAC addresses** and **Request URIs**. Each shows how many rules of that type exist, and a click shows only those rules.
+- The **Local rules file** line shows the name of the saved file and how many rules were read from it.
+- The **Online benign domains** line shows how many domains are in the shared cache now, the limit from the settings, how often the list is refreshed, and a link to the list.
+  - The number of loaded domains is the state of the cache now. The cache can be refreshed after a run has ended, so it can differ from the limit of that run.
 
 Adding a rule from the page:
 
 | Where | Button |
 | --- | --- |
-| Whitelists tab | **Add a whitelist rule** |
-| The details of an evidence | **Whitelist future matches from this evidence** |
+| Whitelists tab | **New rule**, at the right end of the toolbar above the table. The form opens between the toolbar and the table, and the same button hides it again. With no rules yet, the form is already open. |
+| The details of an evidence or an alert | **Whitelist**, next to **Review** in the heading of the record. |
 | A host page | **Whitelist**. The IP is filled in and **Both sides** is selected. |
 
 - Slips must be running, and `whitelists.enable_local_whitelist` must be on.
@@ -1316,6 +1408,7 @@ table, so the next selection starts a new investigation.
 
 The list of hosts:
 
+- The title of the page is in the top bar only, so the row of the search box starts with the search box.
 - It fills the height of the browser window and loads more hosts as you scroll, until every matching host is shown. There is also a **Load more** button. The line under the table says how many hosts are loaded.
 - The columns are host, vendor and MAC, scope, threat and peak score, flows, traffic, evidence, alerts, last seen, review and labels. **Columns** adds the hostname, the TI feeds and the current score.
 - Click any heading to sort all the matching hosts.
@@ -1340,18 +1433,28 @@ The threat and score columns:
 - The threat of a host is the highest threat level of its evidence in the chosen time range and network. The filter uses the same evidence.
 - **No evidence** is a status, not a threat level. These hosts are listed under **All** but match no severity filter.
 - Info evidence means Info. It does not mean the host is benign.
-- The peak score is the highest score saved for that exact IP in the chosen range. Its bar marks the alert threshold. Hover it to see the current score.
+- The peak score is the highest score saved for that exact IP in the chosen range. Its bar is full when the peak score reached the alert threshold, and turns red then. Hover it to see the current score. The line under the table says the same.
 - Hiding whitelisted evidence also leaves it out of the peak score, the threat and the evidence count.
 
 The page of one host:
 
-- The left column has the identity, the mDNS names and the saved networks.
-- The middle column has the score chart, then the **Alerts**, **Evidence** and **Flows** tabs, then the traffic charts.
-- The right column has the top peers and the protocols.
+- Under the title there is one strip with the numbers of the host. Then the page has three columns, one for each question:
+
+| Column | Question it answers | What it has |
+| --- | --- | --- |
+| Left | Who is this host? | One card with the identity, the mDNS names and the saved networks. The identity is split into **Name and notes**, which you can edit, and **Seen on the network**, which Slips learned from the traffic. |
+| Middle | What did Slips detect? | The score chart, then the **Alerts**, **Evidence** and **Flows** tabs. |
+| Right | How much traffic, and with whom? | One card with the flows per minute, the bytes per minute, the top peers and the protocols. |
+
+- The strip shows the current score, the peak score, the alerts, the evidence, the flows, the traffic, the packets and where the host was seen.
+  - The time range and the network that these numbers are counted in are shown once, in the filter chips at the top right. Hover a number to read them again.
+  - The current score has the alert threshold under it. The peak score has the time range under it.
+  - The two scores have a grey background to set them apart. A score turns orange when it is near the threshold and red when it reached it.
+- A long peer name is cut with "…". Hover it to read the whole name.
 - Each column scrolls on its own, so the header stays visible.
+- In a window narrower than 1180 pixels, the traffic card moves under the card about the host.
 - A host with alerts opens on Alerts. Without alerts it opens on Evidence, and without evidence on Flows. After you choose a tab yourself, the page keeps using it.
-- The page uses the time range of the list, also a custom one. The summary cards, the peak score, the highest threat, the score chart and the tables all use that range and the network filter. Choose **Full run** to see older evidence.
-- The first two summary cards show the current score and the peak score of the chosen range, with the alert threshold.
+- The page uses the time range of the list, also a custom one. The strip of numbers, the peak score, the highest threat, the score chart and the tables all use that range and the network filter. Choose **Full run** to see older evidence.
 - For a device, the top of the page lists all its IPv4 and IPv6 addresses.
 - **Whitelist** opens the rule editor next to the host.
 - Click an IP in the evidence or flows of a host to open that address, with a **Back** button. Back brings the earlier host back with its selected evidence, filters, time range, page and scroll position. The page remembers up to twelve hosts this way.

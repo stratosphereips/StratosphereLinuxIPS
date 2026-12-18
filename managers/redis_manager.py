@@ -255,13 +255,8 @@ class RedisManager:
         Parameters:
             other: Settings of the other run.
         """
-        this_has_web = (
-            self.main.args.webinterface is True
-            or self.main.conf.web_interface_enabled()
-        )
-        other_has_web = other.args.webinterface or other.web_config.get(
-            "enabled", False
-        )
+        this_has_web = self.main.conf.web_interface_enabled()
+        other_has_web = other.web_config.get("enabled", True)
         if (
             this_has_web
             and other_has_web
@@ -353,15 +348,13 @@ class RedisManager:
 
     def _is_web_interface_enabled(self) -> bool:
         """
-        Check whether CLI or configuration enabled the local interface.
+        Check whether configuration enabled the local interface.
 
         Returns:
             True when the current run must remain readable by the interface.
         """
         if self.main.proc_man.web_interface_shutdown:
             return False
-        if getattr(self.main.args, "webinterface", False) is True:
-            return True
         accessor = getattr(self.main.conf, "web_interface_enabled", None)
         return callable(accessor) and accessor() is True
 
@@ -485,7 +478,7 @@ class RedisManager:
 
         print(
             f"{self.main.args.db} loaded successfully.\n"
-            f"Run ./slips.py -d {self.main.args.db} -w "
+            f"Run ./slips.py -d {self.main.args.db} "
             f"and choose port {redis_port}"
         )
 

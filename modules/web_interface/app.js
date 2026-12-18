@@ -125,11 +125,11 @@ const state = {
 const byId = (id) => document.getElementById(id);
 const MACHINE_LEARNING_EVIDENCE = {
   ML_LINEAR_MALICIOUS_FLOW: {
-    name: "ML suspicious flow · Linear",
+    name: "ML suspicious flow (linear)",
     explanation: "Machine learning (ML) flagged this flow using the linear model, which trains on batches of labeled flows.",
   },
   ML_ONLINE_MALICIOUS_FLOW: {
-    name: "ML suspicious flow · Online",
+    name: "ML suspicious flow (online)",
     explanation: "Machine learning (ML) flagged this flow using the online model, which trains on labeled flows one at a time.",
   },
 };
@@ -175,7 +175,9 @@ function positionFilterPopup(popup) {
   popup.style.top = `${Math.max(12, Math.min(below, innerHeight - bounds.height - 12))}px`;
 }
 
-/** Show on each filter button how many filters are active, plus the selected range and network. */
+/** Show on each filter button how many filters are active. Next to it, one labelled chip per choice that
+ * limits what the page shows: the time range, the network, the interface and the threat level.
+ */
 function syncFilterPopups() {
   moveNetworkFiltersToActiveTab();
   document.querySelectorAll(".filter-popup").forEach((popup) => {
@@ -193,16 +195,19 @@ function syncFilterPopups() {
     if (range && !["live", "all"].includes(range.value)) count += 1;
     const selected = tab === "alerts" ? state.alertsWorkspace.severity
       : byId(`${tab}-threat`)?.value;
-    const labels = range ? [range.selectedOptions[0]?.textContent || "Live"] : [];
+    // a range select that sits next to the button already shows the range, do not write it twice.
+    const scopeChoices = range && popup.contains(range)
+      ? [["Time", range.selectedOptions[0]?.textContent || "Live"]] : [];
     if (state.networkFilterSupported) {
       if (state.networkOnly && !state.archiveSource) count += 1;
       if (state.interfaceSelection && !state.archiveSource) count += 1;
       const network = byId("network-selection").selectedOptions[0]?.textContent;
-      labels.push(state.networkOnly && !state.archiveSource
-        ? state.networks.length > 1 ? network?.split(" · ")[0] || "Current networks" : "Current network" : "All networks");
-      if (state.interfaceSelection && !state.archiveSource) labels.push(state.interfaceSelection);
+      scopeChoices.push(["Network", state.networkOnly && !state.archiveSource
+        ? state.networks.length > 1 ? network?.split(" · ")[0] || "Current networks" : "Current network" : "All networks"]);
+      if (state.interfaceSelection && !state.archiveSource) scopeChoices.push(["Interface", state.interfaceSelection]);
     }
-    if (selected) labels.push(selected[0].toUpperCase() + selected.slice(1).replace("_or_more", "+"));
+    if (selected) scopeChoices.push(["Threat", selected[0].toUpperCase() + selected.slice(1).replace("_or_more", "+")]);
+    const labels = scopeChoices.map(([caption, choice]) => `${caption}: ${choice}`);
     const button = byId(`${tab}-filter-button`);
     const scopeOnly = popup.dataset.scopeOnly === "true";
     button.hidden = scopeOnly && !state.networkFilterSupported;
@@ -213,7 +218,11 @@ function syncFilterPopups() {
     badge.hidden = count === 0;
     button.title = `Filters · ${count} active · ${labels.join(" · ")}`;
     button.setAttribute("aria-description", button.title);
-    byId(`${tab}-filter-summary`).textContent = labels.join(" · ");
+    byId(`${tab}-filter-summary`).replaceChildren(...scopeChoices.map(([caption, choice]) => {
+      const chip = text("span", "", "filter-chip");
+      chip.append(text("span", caption, "filter-chip-label"), text("span", choice));
+      return chip;
+    }));
     positionFilterPopup(popup);
   });
 }
@@ -269,7 +278,7 @@ function initFilterPopups() {
     button.setAttribute("aria-expanded", "false");
     button.setAttribute("popovertarget", `${tab}-filter-popup`);
     button.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg><span class="filter-count" aria-hidden="true" hidden></span>';
-    const summary = text("span", "", "filter-context muted");
+    const summary = text("span", "", "filter-context");
     summary.id = `${tab}-filter-summary`;
     const popup = document.createElement("div");
     popup.id = `${tab}-filter-popup`;
@@ -512,7 +521,7 @@ function setTheme(theme, persist = false) {
   document.documentElement.dataset.theme = selected;
   const toggle = byId("theme-toggle");
   toggle.querySelector(".theme-icon").textContent = selected === "light" ? "☾" : "☀";
-  toggle.querySelector(".theme-label").textContent = selected === "light" ? "Dark" : "Light";
+  toggle.querySelector(".theme-label").textContent = selected === "light" ? "Dark theme" : "Light theme";
   toggle.setAttribute("aria-label", `Switch to ${selected === "light" ? "dark" : "light"} theme`);
   if (persist) {
     try {
@@ -565,8 +574,26 @@ const formatTime = (value) => {
     const seconds = String(elapsed % 60).padStart(2, "0");
     return `T+${hours}:${minutes}:${seconds}`;
   }
-  return new Date(amount * 1000).toLocaleString();
+  return formatClockOrDay(amount);
 };
+const clockFormat = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+const dayAndMinuteFormat = new Intl.DateTimeFormat(undefined, {
+  day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+/**
+ * Write a date the one way the whole interface uses: the clock for today,
+ * like 06:12:51, and the day with the minute for older dates, like 26 Oct 19:28.
+ * @param {number} seconds Unix seconds.
+ * @returns {string} The short time.
+ */
+function formatClockOrDay(seconds) {
+  const date = new Date(seconds * 1000);
+  if (!Number.isFinite(date.getTime())) return "—";
+  return date.toDateString() === new Date().toDateString()
+    ? clockFormat.format(date) : dayAndMinuteFormat.format(date).replace(",", "");
+}
 /** Convert a timestamp to unix seconds.
  * Small numbers are returned as they are, they can be durations and not dates.
  * @param {number|string|Date|null} value Unix seconds, milliseconds or an ISO date.
@@ -668,6 +695,43 @@ const text = (tag, value, className = "") => {
   if (className) element.className = className;
   return element;
 };
+/** The line drawings of the icon set, as SVG shapes on a 24 by 24 grid.
+ * Icons mark actions that repeat across pages (refresh, export, copy, review, whitelist) and one state (locked).
+ * They always sit next to a text label, never alone, so the page stays readable without them.
+ */
+const ICON_SHAPES = {
+  refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
+  review: '<circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/>',
+  whitelist: '<path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+  download: '<path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/>',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h6"/>',
+  trash: '<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="m6 7 1 13h10l1-13"/>',
+};
+
+/** Build one icon of the icon set.
+ * @param {string} name A key of ICON_SHAPES, for example "refresh".
+ * @returns {SVGElement} The icon, hidden from screen readers because the label next to it says the same.
+ */
+function buildIcon(name) {
+  const holder = document.createElement("span");
+  holder.innerHTML = `<svg class="ui-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_SHAPES[name] || ""}</svg>`;
+  return holder.firstChild;
+}
+
+/** Put an icon before the label of a button or link. The label stays as it is.
+ * @param {HTMLElement} control The button or link.
+ * @param {string} name A key of ICON_SHAPES.
+ * @returns {HTMLElement} The same button or link.
+ */
+function addIconToControl(control, name) {
+  control.querySelector(":scope > .ui-icon")?.remove();
+  control.prepend(buildIcon(name));
+  control.classList.add("has-icon");
+  return control;
+}
 const cell = (value, className = "") => {
   const td = document.createElement("td");
   if (value instanceof Node) td.append(value);
@@ -981,13 +1045,9 @@ const slipsScore = (record) => {
   }
   const ratio = threshold > 0 ? score / threshold : 0;
   const tone = ratio >= 1 ? "reached" : ratio >= 0.75 ? "near" : "below";
-  const formatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
-  const element = text(
-    "span",
-    `${formatter.format(score)} / ${formatter.format(threshold)}`,
-    `slips-score ${tone}`,
-  );
-  element.title = `${record.alert_score_mode || "Slips"} · ${String(record.alert_score_basis || "detector accumulator").replace(/current host time window/gi, "current host score")}`;
+  const element = text("span", score.toFixed(2), `slips-score ${tone}`);
+  const thresholdText = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(threshold);
+  element.title = `${record.alert_score_mode || "Slips"} · ${String(record.alert_score_basis || "detector accumulator").replace(/current host time window/gi, "current host score")} · alert at ${thresholdText}`;
   return element;
 };
 
@@ -1361,7 +1421,7 @@ function renderConnectionState(connected, savedView = false) {
     dot.className = "state-dot error";
     label.textContent = "Disconnected from backend";
     updated.textContent = state.lastSuccessfulRequest
-      ? `Last update ${state.lastSuccessfulRequest.toLocaleTimeString()}`
+      ? `Last update ${clockFormat.format(state.lastSuccessfulRequest)}`
       : "No connection";
     renderHeaderUptime();
     return;
@@ -1372,7 +1432,7 @@ function renderConnectionState(connected, savedView = false) {
     ? (runState === "running" ? "Analysis running" : "Analysis complete")
     : "Web connected";
   updated.textContent = state.lastSuccessfulRequest
-    ? `Updated ${state.lastSuccessfulRequest.toLocaleTimeString()}`
+    ? `Updated ${clockFormat.format(state.lastSuccessfulRequest)}`
     : "Connected";
   renderHeaderUptime();
 }
@@ -1427,7 +1487,7 @@ function applyRunIdentity(identity) {
     state.overviewEvidenceLoading = false;
     state.overviewAlertGroups = null;
     state.overviewAlertQuery = "";
-    state.titleAlertCount = null;updatePageTitle();
+    state.titleAlertCount = null;updatePageTitle();setSectionCount("detections", "");
     state.metadata = null;
     state.p2pGraph = { payload: null, groups: [], selected: null, message: null, signature: "", detailSignature: "", zoom: 1 };
     byId("p2p-report-graph").replaceChildren();
@@ -1912,7 +1972,8 @@ function renderLineChart(id, points, series, formatValue = formatChartValue, min
     label.textContent = formatValue(minimumValue + valueSpan * ratio, maximum);
     svg.append(label);
   });
-  [0, 0.5, 1].forEach((ratio) => {
+  // a narrow chart has no room for a time in the middle, the three labels would run into each other.
+  (plotWidth < 300 ? [0, 1] : [0, 0.5, 1]).forEach((ratio) => {
     const x = left + ratio * plotWidth;
     const timestamp = minimumTime + ratio * span;
     const label = document.createElementNS("http://www.w3.org/2000/svg", "text");
@@ -2048,6 +2109,7 @@ function acceptTitleAlertCount(count, scope, request) {
   state.titleAlertApplied = request;
   state.titleAlertCount = count;
   updatePageTitle();
+  setSectionCount("detections", `${compact(count)} ${count === 1 ? "alert" : "alerts"}`);
 }
 
 /** Update the interface, network name and slips version shown in the page header.
@@ -2294,7 +2356,7 @@ function renderOverviewStatus(data) {
     row.type = "button";
     row.className = "overview-alert-row";
     const level = host.threat_level || "info";
-    row.append(text("span", level, `overview-alert-severity threat-${level}`),
+    row.append(text("span", level, `status overview-alert-severity threat-${level}`),
       buildHostIdentityNode(host.ip_alerted),
       text("span", `${compact(host.alert_count)} alerts`, "overview-alert-count"),
       text("span", host.alert_score == null ? "—" : numeric(host.alert_score).toFixed(2), "overview-alert-score"),
@@ -2330,7 +2392,9 @@ function renderOverviewSystem(data) {
     action: "Logs", open: () => switchTab("logs"),
   });
   byId("overview-system-label").textContent = warnings.length
-    ? `SYSTEM NEEDS ATTENTION · ${warnings.length}` : "SYSTEM";
+    ? `System needs attention · ${warnings.length}` : "System";
+  setSectionCount("system", warnings.length
+    ? `${warnings.length} ${warnings.length === 1 ? "issue" : "issues"}` : "", "warn");
   byId("overview-system").classList.toggle("needs-attention", warnings.length > 0);
   if (!warnings.length) {
     const running = (data.modules || []).filter((module) => module.running).length;
@@ -2479,35 +2543,29 @@ function renderNetworkStates(networkStates) {
  * @param {Object|null} overview Overview API response, used for the interface and IPs of this device.
  */
 function renderMetadata(metadata, overview = null) {
-  const runMetadata = byId("run-metadata");
-  let primary = runMetadata.querySelector(".metadata-primary");
-  if (!primary) {
-    primary = document.createElement("div");
-    primary.className = "metadata-primary";
-    runMetadata.append(primary);
-  }
   const version = metadata["Slips version"] || overview?.run_metadata?.["Slips version"] || "";
-  primary.replaceChildren(
-    buildMetadataRow("Version", version ? (/^slips\b/i.test(version) ? version : `Slips ${version}`) : "Unavailable"),
-    buildMetadataRow("Branch", metadata.Branch || overview?.run_metadata?.Branch || "Unavailable"),
-    buildMetadataRow("Commit", metadata.Commit || overview?.run_metadata?.Commit || "Unavailable"),
-  );
-  const extras = ["File", "Command", "Slips start date", "Zeek version"]
-    .filter((label) => metadata[label] !== undefined);
-  let details = runMetadata.querySelector(".metadata-more");
-  if (!details && extras.length) {
-    details = document.createElement("details");
-    details.className = "metadata-more";
-    const fields = document.createElement("div");
-    fields.className = "metadata-more-fields";
-    details.append(text("summary", "More"), fields);
-    runMetadata.append(details);
-  }
-  if (details) {
-    details.hidden = !extras.length;
-    details.querySelector(".metadata-more-fields").replaceChildren(
-      ...extras.map((label) => buildMetadataRow(label, metadata[label] || "Unavailable")));
-  }
+  /** Get a saved fact of the run, or "Not recorded" when slips did not save it. */
+  const getSavedFact = (label) => {
+    const fact = metadata[label];
+    if (fact === undefined || fact === null || fact === "" || fact === "None") return "Not recorded";
+    return String(fact).replace(/(\d{2}:\d{2}:\d{2})\.\d+$/, "$1");
+  };
+  const runFacts = [["Started", getSavedFact("Slips start date")]];
+  if (metadata["Slips end date"]) runFacts.push(["Ended", getSavedFact("Slips end date")]);
+  runFacts.push(["Input", getSavedFact("File")], ["Command", getSavedFact("Command")]);
+  const softwareFacts = [
+    ["Version", version ? (/^slips\b/i.test(version) ? version : `Slips ${version}`) : "Unavailable"],
+    ["Branch", metadata.Branch || overview?.run_metadata?.Branch || "Unavailable"],
+    ["Commit", metadata.Commit || overview?.run_metadata?.Commit || "Unavailable"],
+    ["Zeek version", getSavedFact("Zeek version")],
+  ];
+  // every saved fact is shown at once, in two named groups, so nothing has to be unfolded to be read.
+  byId("run-metadata").replaceChildren(...[["This run", runFacts], ["Software", softwareFacts]].map(([title, facts]) => {
+    const group = document.createElement("div");
+    group.className = "metadata-group";
+    group.append(text("h4", title), ...facts.map(([label, fact]) => buildMetadataRow(label, fact)));
+    return group;
+  }));
   const device = byId("metadata-device");
   device.replaceChildren();
   const addresses = overview?.host_addresses || {};
@@ -2634,7 +2692,7 @@ function renderLogs(payload) {
   byId("logs-count").textContent = `${errors.length} shown · ${compact(payload.total)} total`;
   byId("logs-scope-note").textContent = payload.scope === "history"
     ? "All retained runs in this output directory"
-    : payload.run_started_at ? `This run started ${new Date(payload.run_started_at * 1000).toLocaleString()}`
+    : payload.run_started_at ? `This run started ${formatClockOrDay(payload.run_started_at)}`
       : "Run start unavailable; select All retained runs to browse saved logs.";
   byId("logs-scope-note").title = payload.scope === "history" ? "" : buildTimeTooltip(payload.run_started_at);
   renderTable("logs-table", errors, [
@@ -3091,9 +3149,9 @@ function countAlertEvidenceTypes(record) {
     .sort((left, right) => right.count - left.count || left.type.localeCompare(right.type));
 }
 
-/** Convert an evidence type like "ARP_SCAN" to a readable name like "ARP Scan".
+/** Convert an evidence type like "ARP_SCAN" to a readable name like "ARP scan".
  * @param {string} type Evidence type as slips saves it, or a name that is already readable.
- * @returns {string} Title Case name. Acronyms like ARP, DNS and SMB stay in capitals.
+ * @returns {string} Sentence case name. Acronyms like ARP, DNS and SMB stay in capitals.
  */
 function formatEvidenceTypeName(type) {
   const key = String(type || "").trim().replace(/\s+/g, "_").toUpperCase();
@@ -3126,11 +3184,14 @@ function formatEvidenceTypeName(type) {
     P2P_REPORT: "P2P report",
   };
   const name = MACHINE_LEARNING_EVIDENCE[key]?.name || names[key] || String(type || "Unknown Detection").replaceAll("_", " ");
+  let isFirstWord = true;
   return name.replace(/\b[a-z][a-z0-9]*\b/gi, (word) => {
     const upper = word.toUpperCase();
-    return /^(?:ARP|ARPA|ASN|C2|CN|DGA|DHCP|DNS|FTP|GPS|GRE|HTTP|HTTPS|ICMP|IP|JA3|JA3S|JA4|JARM|MAC|MIME|MITM|ML|NXDOMAINS|P2P|POST|SMB|SMTP|SSH|SSL|TCP|TI|TLS|UDP|URI|URL)$/.test(upper)
-      ? upper : word[0].toUpperCase() + word.slice(1).toLowerCase();
-  });
+    const capitalize = isFirstWord;
+    isFirstWord = false;
+    if (/^(?:ARP|ARPA|ASN|C2|CN|DGA|DHCP|DNS|FTP|GPS|GRE|HTTP|HTTPS|ICMP|IP|JA3|JA3S|JA4|JARM|MAC|MIME|MITM|ML|NXDOMAINS|P2P|POST|SMB|SMTP|SSH|SSL|TCP|TI|TLS|UDP|URI|URL)$/.test(upper)) return upper;
+    return capitalize ? word[0].toUpperCase() + word.slice(1).toLowerCase() : word.toLowerCase();
+  }).replace(/\bcontent-type\b/gi, "Content-Type");
 }
 
 /** Build the one-line text of the evidence types in an alert, like "ARP Scan (3) · Unknown Port (1)". */
@@ -3395,14 +3456,17 @@ function renderAlertDetailPane(record) {
   const back = text("button", "← Back to alerts", "secondary");
   back.type = "button";
   back.addEventListener("click", closeAlertDetailPane);
-  const whitelist = text("button", "Whitelist", "secondary");
-  whitelist.type = "button";
+  const reviewEditor = buildReviewEditor("alert", record);
+  const editor = buildWhitelistEditor("alert-pane", firstEvidence.profile_ip
+    ? firstEvidence : { profile_ip: record.ip_alerted });
+  const panelClosers = [];
   const close = text("button", "×", "secondary");
   close.type = "button";
   close.title = "Close alert details";
   close.setAttribute("aria-label", "Close alert details pane");
   close.addEventListener("click", closeAlertDetailPane);
-  actions.append(back, whitelist, close);
+  actions.append(back, buildReviewToggle(reviewEditor, panelClosers),
+    buildPanelToggle("Whitelist", "whitelist", editor, panelClosers), close);
   header.append(context, actions);
   const types = countAlertEvidenceTypes(record);
   const count = numeric(record.evidence_count || record.evidence?.length);
@@ -3423,26 +3487,17 @@ function renderAlertDetailPane(record) {
     container.append(text("p", firstEvidence.description, "alerts-detail-summary"));
   }
   container.append(investigationStats([
-    ["Score / threshold", slipsScore(record), "danger"],
+    ["Score", slipsScore(record), "danger"],
     ["Network", buildNetworkLabel(record)],
     ["Evidence", compact(record.evidence_count)],
   ]));
-  const editor = buildWhitelistEditor("alert-pane", firstEvidence.profile_ip
-    ? firstEvidence : { profile_ip: record.ip_alerted });
-  editor.hidden = true;
-  whitelist.addEventListener("click", () => {
-    editor.hidden = !editor.hidden;
-    // the editor is a <details>, show it already unfolded.
-    editor.open = !editor.hidden;
-    whitelist.setAttribute("aria-expanded", String(!editor.hidden));
-  });
-  container.append(editor, investigationHeading("Related evidence", "Select evidence to inspect its triggering flows"));
+  container.append(reviewEditor, editor, investigationHeading("Related evidence", "Select evidence to inspect its triggering flows"));
   const evidence = document.createElement("div");
   evidence.className = "investigation-list";
   (record.evidence || []).forEach((item) => evidence.append(buildEvidenceCard(item, record.evidence, true)));
   if (!record.evidence?.length) evidence.append(text("p", "No related evidence is available.", "muted"));
   container.append(evidence, investigationHeading("Identifiers"),
-    text("p", record.alert_id, "mono"), rawBlock(record, "alert"), buildReviewEditor("alert", record));
+    text("p", record.alert_id, "mono"), rawBlock(record, "alert"));
 }
 
 /** Show an automatic alert explanation when the module completes it.
@@ -3866,6 +3921,12 @@ function renderEvidenceGroupControls() {
  */
 function renderEvidenceTable(payload) {
   const mode = byId("evidence-view").value;
+  const threshold = (payload.items || []).map((row) => Number(row.alert_threshold))
+    .find((value) => Number.isFinite(value) && value > 0);
+  // a column heading names the column and nothing else. the alert threshold is the same for every row,
+  // so it is written once under the table, and in the hover text of the heading and of each score.
+  state.evidenceWorkspace.thresholdNote = threshold
+    ? `Slips raises an alert at a score of ${new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(threshold)}` : "";
   configureTable("evidence", mode, [
     ["Latest", "time"], ["Host", "host"], ["Type · module", "type"],
     ["Threat", "threat"], ["Score", "score"],
@@ -3914,7 +3975,7 @@ function renderEvidenceTable(payload) {
  */
 function formatEvidenceTime(timestamp) {
   const value = numeric(timestamp);
-  return value >= 946684800 ? new Date(value * 1000).toLocaleTimeString() : formatTime(value);
+  return value >= 946684800 ? formatClockOrDay(value) : formatTime(value);
 }
 
 /** Draw what the right side of the Evidence tab shows before a group is opened. */
@@ -4605,7 +4666,14 @@ async function loadEvidence() {
     : recordsLabel;
   const selectedRange = byId("evidence-range");
   byId("evidence-range-badge").textContent = selectedRange.selectedOptions[0]?.textContent || "Full run";
-  byId("evidence-summary").textContent = `${payload.page_size} of ${compact(payload.total)} ${mode === "individual" ? "records" : "groups"}${state.evidenceWorkspace.typeFilter ? ` · ${state.evidenceWorkspace.typeFilter}` : ""}`;
+  const evidenceSummary = byId("evidence-summary");
+  evidenceSummary.textContent = `${payload.page_size} of ${compact(payload.total)} ${mode === "individual" ? "records" : "groups"}${state.evidenceWorkspace.typeFilter ? ` · ${state.evidenceWorkspace.typeFilter}` : ""}${state.evidenceWorkspace.thresholdNote ? ` · ${state.evidenceWorkspace.thresholdNote}` : ""}`;
+  // the line is cut when the table is narrow, the hover text keeps it readable
+  evidenceSummary.title = evidenceSummary.textContent;
+  const scoreHeading = document.querySelector('#evidence-table th[data-sort="score"]');
+  if (scoreHeading) {
+    scoreHeading.title = `Score of the host when the evidence was seen${state.evidenceWorkspace.thresholdNote ? `. ${state.evidenceWorkspace.thresholdNote}.` : "."}`;
+  }
   pager("evidence", "evidence-pager", loadEvidence);
   const workspace = state.evidenceWorkspace;
   if (workspace.group) {
@@ -4639,7 +4707,20 @@ function formatConfigurationText(value) {
     .replace(/\bTWs?\b/g, "periods");
 }
 
-/** Fill the six quick facts at the top of the Configuration tab from the config this run started with. */
+/** Write a number of seconds as hours or minutes when it is a whole number of them.
+ * @param {number} seconds A duration in seconds.
+ * @returns {string} For example "1 hour", "30 minutes" or "45 seconds".
+ */
+function formatSettingDuration(seconds) {
+  const units = [[3600, "hour"], [60, "minute"], [1, "second"]];
+  const [size, name] = units.find(([unitSeconds]) => seconds % unitSeconds === 0);
+  const amount = seconds / size;
+  return `${amount} ${name}${amount === 1 ? "" : "s"}`;
+}
+
+/** Fill the strip of main settings at the top of the Configuration tab from the config this run started with.
+ * Each setting is one name and one value in plain words, with nothing else under it.
+ */
 function renderConfigurationSummary(sections) {
   /** Get the value of a setting from its "section.key" path. */
   const setting = (path) => {
@@ -4647,34 +4728,70 @@ function renderConfigurationSummary(sections) {
     return sections.find((section) => section.key === sectionKey)
       ?.settings?.find((item) => item.key === keys.join("."))?.value;
   };
-  const windowSeconds = Number(setting("parameters.time_window_width"));
+  const intervalSeconds = Number(setting("parameters.time_window_width"));
   const disabled = setting("modules.disable");
   const disabledNames = Array.isArray(disabled)
     ? disabled.filter((name) => name !== "template") : [];
-  const tiPeriod = Number(setting("threatintelligence.TI_files_update_period"));
-  const facts = [
-    ["Alert threshold", formatConfigValue(setting("detection.risk_accumulated_threat_level")), "score to raise an alert"],
-    ["Analysis interval", Number.isFinite(windowSeconds) && windowSeconds > 0
-      ? windowSeconds % 3600 === 0 ? `${windowSeconds / 3600} h` : `${windowSeconds} s`
-      : formatConfigValue(setting("parameters.time_window_width")), `${windowSeconds || 0} s`],
-    ["Direction", formatConfigValue(setting("parameters.analysis_direction")),
-      setting("parameters.analysis_direction") === "out" ? "outbound only" : "traffic analyzed"],
-    ["Modules", `${disabledNames.length} off`, disabledNames.join(", ") || "all detection modules available"],
-    ["Threat-intel feeds", setting("threatintelligence.ti_files") ? "configured" : "none",
-      Number.isFinite(tiPeriod) && tiPeriod > 0 ? `updated every ${Math.round(tiPeriod / 3600)} h` : "update period unknown"],
-    ["P2P", setting("local_p2p.use_p2p") ? "on" : "off", "local peer network"],
+  const feedCheckSeconds = Number(setting("threatintelligence.TI_files_update_period"));
+  const direction = setting("parameters.analysis_direction");
+  let feeds = "Not set";
+  if (setting("threatintelligence.ti_files")) {
+    feeds = Number.isFinite(feedCheckSeconds) && feedCheckSeconds > 0
+      ? `Checked every ${formatSettingDuration(feedCheckSeconds)}` : "On";
+  }
+  let modulesOff = "None";
+  if (disabledNames.length) {
+    modulesOff = disabledNames.length <= 2 ? disabledNames.join(", ") : `${disabledNames.length} modules`;
+  }
+  const mainSettings = [
+    ["Alert threshold", formatConfigValue(setting("detection.risk_accumulated_threat_level")),
+      "The score a host must reach before Slips raises an alert in a live capture."],
+    ["Analysis interval", Number.isFinite(intervalSeconds) && intervalSeconds > 0
+      ? formatSettingDuration(intervalSeconds) : formatConfigValue(setting("parameters.time_window_width")),
+    "How long Slips adds up the evidence of a host before it starts again."],
+    ["Traffic analyzed", direction === "out" ? "Outgoing only" : direction === "all" ? "Incoming and outgoing" : formatConfigValue(direction),
+      "Which traffic of the local network Slips looks at."],
+    ["Modules turned off", modulesOff, disabledNames.join(", ") || "Every detection module can run."],
+    ["Threat intelligence feeds", feeds, "How often Slips checks its feeds for a newer copy."],
+    ["Local P2P", setting("local_p2p.use_p2p") ? "On" : "Off", "Sharing detections with other Slips peers on the local network."],
   ];
-  byId("configuration-summary").replaceChildren(...facts.map(([label, value, hint]) => {
-    const card = document.createElement("article");
-    card.className = "surface config-fact";
-    card.append(text("span", label), text("strong", value), text("small", hint));
-    return card;
+  byId("configuration-summary").replaceChildren(...mainSettings.map(([label, value, explanation]) => {
+    const item = document.createElement("div");
+    item.className = "config-fact";
+    item.title = explanation;
+    item.append(text("dt", label), text("dd", value));
+    return item;
   }));
 }
 
-/** Build the text that explains how evidence adds up to an alert, using the config values of this run.
+/** Build a small horizontal bar chart: one row per value, all drawn on the same scale.
+ * @param {Array<object>} rows Each row has a label, a number, the text of the number, and optionally a color and a hover text.
+ * @returns {HTMLElement} The chart.
+ */
+function buildScoreBars(rows) {
+  const chart = document.createElement("div");
+  chart.className = "config-score-bars";
+  const largest = Math.max(...rows.map((row) => row.amount), 0);
+  rows.forEach((row) => {
+    const line = document.createElement("div");
+    line.className = "config-score-bar";
+    if (row.hint) line.title = row.hint;
+    const track = text("span", "", "bar-track");
+    const fill = text("span", "", "bar-fill");
+    fill.style.display = "block";
+    fill.style.width = `${largest > 0 ? Math.max(0, row.amount / largest * 100) : 0}%`;
+    if (row.color) fill.style.background = row.color;
+    track.append(fill);
+    line.append(text("span", row.label), track, text("strong", row.amountText));
+    chart.append(line);
+  });
+  return chart;
+}
+
+/** Build the picture that explains how evidence adds up to an alert, using the config values of this run.
+ * Three numbered steps with small charts come first. The exact rules and setting names are folded under them.
  * @param {Array<object>} sections Config sections of this run.
- * @returns {HTMLElement} The explanation, with the formulas and an example.
+ * @returns {HTMLElement} The explanation.
  */
 function buildDetectionScoreExplanation(sections) {
   /** Get the value of one setting of a section. */
@@ -4685,35 +4802,94 @@ function buildDetectionScoreExplanation(sections) {
     const value = setting(section, key);
     return value === null || value === undefined || value === "" ? "not captured" : String(value);
   };
+  /** Get a setting as a number, or null when it is missing or not a number. */
+  const getSavedNumber = (section, key) => {
+    const value = setting(section, key);
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
+  };
+  /** Write a number with at most 2 decimals. */
+  const formatPoints = (value) => String(Number(value.toFixed(2)));
+  /** Build one numbered step: a short title and what belongs to it. */
+  const buildStep = (number, title, ...parts) => {
+    const step = document.createElement("article");
+    step.className = "config-score-step";
+    const heading = text("h5", "");
+    heading.append(text("span", String(number), "config-score-number"), text("span", title));
+    step.append(heading, ...parts);
+    return step;
+  };
+  const threshold = getSavedNumber("detection", "risk_accumulated_threat_level");
+  const rate = getSavedNumber("detection", "evidence_detection_threshold");
+  const intervalSeconds = getSavedNumber("parameters", "time_window_width");
   const note = document.createElement("section");
   note.className = "config-score-explanation";
   note.setAttribute("aria-label", "How evidence becomes an alert");
-  note.append(text("h4", "How evidence becomes an alert"),
-    text("code", "Evidence contribution = threat value × confidence", "config-score-equation"),
-    text("p", "Threat values: info = 0, low = 0.2, medium = 0.5, high = 0.8, critical = 1. Confidence uses 0–1: 80% means 0.8. For example, high threat at 80% confidence contributes 0.8 × 0.8 = 0.64."),
-    text("code", "Host total (ATL) = sum of eligible evidence contributions", "config-score-equation"),
-    text("p", "Add evidence for one host during the current analysis period, since its previous alert. Whitelisted evidence, received P2P reports and evidence already used in an alert do not add to this total. After an alert, the host total resets to zero; the alert keeps the score that triggered it."),
-    text("h4", "Live capture"),
-    text("code", "Live score (RATL) = ATL × active risk weight", "config-score-equation"),
-    text("code", "Alert when RATL ≥ risk_accumulated_threat_level", "config-score-equation"),
-    text("p", `Captured risk weights: low_risk_weight = ${captured("detection", "low_risk_weight")}, medium_risk_weight = ${captured("detection", "medium_risk_weight")}, high_risk_weight = ${captured("detection", "high_risk_weight")}. Captured live alert threshold: ${captured("detection", "risk_accumulated_threat_level")}.`),
-    text("p", "Risk starts low and rises toward medium and high after alerts. Slips shares the highest reached risk weight across hosts, so an alert on one host can increase sensitivity for others. These risk levels are separate from evidence threat levels. A larger weight, or a lower alert threshold, makes alerts easier to reach."),
-    text("h4", "PCAP and log analysis"),
-    text("code", "Alert when ATL ≥ evidence_detection_threshold × interval_seconds / 60", "config-score-equation"),
-    text("p", `interval_seconds is the analysis interval in seconds; dividing by 60 converts it to minutes. Captured evidence_detection_threshold = ${captured("detection", "evidence_detection_threshold")}; interval_seconds = ${captured("parameters", "time_window_width")}. This mode compares ATL directly, without the risk multiplier.`));
-  const low = setting("detection", "low_risk_weight");
-  const threshold = setting("detection", "risk_accumulated_threat_level");
-  if (typeof low === "number" && Number.isFinite(low) && low > 0
-      && typeof threshold === "number" && Number.isFinite(threshold)) {
-    note.append(text("p", `With the captured low risk weight, a live alert needs ATL ≥ ${threshold} / ${low} = ${Number((threshold / low).toFixed(6))}.`, "config-score-example"));
+  const steps = document.createElement("div");
+  steps.className = "config-score-steps";
+
+  const threatPoints = [["Info", 0, "var(--info)"], ["Low", 0.2, "var(--low)"], ["Medium", 0.5, "var(--med)"],
+    ["High", 0.8, "var(--high)"], ["Critical", 1, "var(--crit)"]];
+  steps.append(buildStep(1, "Each evidence adds points",
+    text("code", "points = threat level × confidence", "config-score-formula"),
+    buildScoreBars(threatPoints.map(([label, amount, color]) => ({ label, amount, amountText: String(amount), color }))),
+    text("p", "Example: a high threat at 80% confidence adds 0.8 × 0.8 = 0.64 points.")));
+
+  const interval = intervalSeconds && intervalSeconds > 0 ? ` (${formatSettingDuration(intervalSeconds)})` : "";
+  const notCounted = document.createElement("ul");
+  ["Whitelisted evidence", "Reports received from P2P peers", "Evidence already used in an alert"]
+    .forEach((exception) => notCounted.append(text("li", exception)));
+  steps.append(buildStep(2, "The points of a host add up",
+    text("code", "host total = sum of its points", "config-score-formula"),
+    text("p", `Slips adds up the points of one host during one analysis interval${interval}. After an alert the total starts again from zero.`),
+    text("p", "Not counted:"), notCounted));
+
+  const alertStep = buildStep(3, "An alert is raised at the threshold");
+  alertStep.append(text("h6", "Live capture"));
+  if (threshold === null) {
+    alertStep.append(text("p", "The alert threshold was not saved with this run."));
+  } else {
+    alertStep.append(text("code", `host total × risk weight ≥ ${threshold}`, "config-score-formula"));
+    const neededTotals = [["Low risk", "low_risk_weight"], ["Medium risk", "medium_risk_weight"], ["High risk", "high_risk_weight"]]
+      .map(([label, key]) => [label, getSavedNumber("detection", key)])
+      .filter(([, weight]) => weight !== null && weight > 0)
+      .map(([label, weight]) => ({
+        label: `${label} · weight ${weight}`, amount: threshold / weight,
+        amountText: formatPoints(threshold / weight),
+        hint: `${threshold} / ${weight} = ${Number((threshold / weight).toFixed(6))}`,
+      }));
+    if (neededTotals.length) {
+      const chart = buildScoreBars(neededTotals);
+      chart.classList.add("config-score-example");
+      alertStep.append(text("p", "Host total needed for an alert:"), chart,
+        text("p", "Risk starts low and goes up after alerts, so the next alert needs fewer points."));
+    }
   }
-  const rate = setting("detection", "evidence_detection_threshold");
-  const width = setting("parameters", "time_window_width");
-  if (typeof rate === "number" && Number.isFinite(rate)
-      && typeof width === "number" && Number.isFinite(width) && width > 0) {
-    note.append(text("p", `For this captured file-analysis configuration, the alert threshold is ${rate} × ${width} / 60 = ${Number((rate * width / 60).toFixed(6))}.`, "config-score-example"));
+  alertStep.append(text("h6", "PCAP and log files"));
+  if (rate !== null && intervalSeconds !== null && intervalSeconds > 0) {
+    alertStep.append(
+      text("code", `host total ≥ ${rate} × ${intervalSeconds} / 60 = ${Number((rate * intervalSeconds / 60).toFixed(6))}`, "config-score-formula config-score-example"),
+      text("p", "The risk weight is not used for files."));
+  } else {
+    alertStep.append(text("p", "The values needed for this were not saved with this run."));
   }
-  note.append(text("p", "popup_alerts only controls desktop notifications after an alert is created; it does not change the score or threshold. Values above come from the run's YAML snapshot. Missing values are marked “not captured”; Slips may use built-in defaults or startup overrides."));
+  steps.append(alertStep);
+
+  const rules = document.createElement("details");
+  rules.className = "config-score-rules";
+  const ruleList = document.createElement("ul");
+  [
+    "Evidence contribution = threat value × confidence. Threat values: info = 0, low = 0.2, medium = 0.5, high = 0.8, critical = 1. Confidence goes from 0 to 1, so 80% is 0.8.",
+    "Host total (ATL) = sum of eligible evidence contributions of one host in the current analysis period, since its previous alert.",
+    "After an alert, the host total resets to zero. The alert keeps the score that triggered it.",
+    "Live capture: Live score (RATL) = ATL × active risk weight. Alert when RATL ≥ risk_accumulated_threat_level.",
+    `Captured risk weights: low_risk_weight = ${captured("detection", "low_risk_weight")}, medium_risk_weight = ${captured("detection", "medium_risk_weight")}, high_risk_weight = ${captured("detection", "high_risk_weight")}. Captured live alert threshold: ${captured("detection", "risk_accumulated_threat_level")}.`,
+    "Slips shares the highest reached risk weight across hosts, so an alert on one host can increase sensitivity for others. These risk levels are separate from evidence threat levels.",
+    `PCAP and log analysis: Alert when ATL ≥ evidence_detection_threshold × interval_seconds / 60. interval_seconds is the analysis interval in seconds. Captured evidence_detection_threshold = ${captured("detection", "evidence_detection_threshold")}; interval_seconds = ${captured("parameters", "time_window_width")}.`,
+    "popup_alerts only turns desktop notifications on or off. It does not change the score or the threshold.",
+    "The values come from the YAML saved with the run. A value that was not saved is marked “not captured”; Slips may have used a built-in default or a command-line option.",
+  ].forEach((rule) => ruleList.append(text("li", rule)));
+  rules.append(text("summary", "Exact rules and setting names"), ruleList);
+  note.append(text("h4", "How evidence becomes an alert"), steps, rules);
   return note;
 }
 
@@ -4866,8 +5042,18 @@ function renderThreatIntelligence() {
     ja3: "JA3 fingerprints", jarm: "JARM fingerprints", ssl_sha1: "TLS certificates",
     tor_nodes: "Tor exit IPs", allowlisted_domains: "Allowlisted domains",
     fp_hashes: "Known benign hashes", port_mappings: "Port mappings", services: "Services"};
-  const statusNames = {ready: "Ready", error: "Update failed", overdue: "Check overdue",
-    pending: "Not loaded yet", unrecorded: "Older status"};
+  // slips saves "ready" once a source was read into its cache without errors, so the source is in use from then on.
+  const statusNames = {ready: "In use", error: "Update failed", overdue: "In use, check is late",
+    pending: "Not loaded yet", unrecorded: "Status not saved"};
+  /** Say in one sentence what the status of a source means for detection. */
+  const explainStatus = (row) => {
+    if (row.status === "ready") return "Slips loaded this source and checks traffic against it.";
+    if (row.status === "overdue") return "Slips checks traffic against the copy it loaded, but it has not looked for a newer copy for longer than the update interval.";
+    if (row.status === "pending") return "Slips knows this source but has not loaded it yet, so it is not used.";
+    if (row.status === "unrecorded") return "An older Slips loaded this source without saving its status. It shows here again after the next load.";
+    const kept = row.loaded_at ? "Slips keeps using the copy it loaded before." : "Nothing from this source is in use.";
+    return `The last update failed${row.error ? `: ${row.error}` : "."} ${kept}`;
+  };
   const search = byId("ti-search").value.trim().toLowerCase();
   const status = byId("ti-status").value;
   const items = payload.items || [];
@@ -4899,7 +5085,12 @@ function renderThreatIntelligence() {
       return cell;
     },
     (row) => row.kind,
-    (row) => { const value = text("span", statusNames[row.status] || row.status, `status ${row.status === "error" ? "bad" : row.status === "ready" ? "ok" : ""}`); value.title = row.error || ""; return value; },
+    (row) => {
+      const tone = {error: "bad", ready: "ok", overdue: "warn"}[row.status] || "";
+      const value = text("span", statusNames[row.status] || row.status, `status ${tone}`);
+      value.title = explainStatus(row);
+      return value;
+    },
     (row) => {
       const value = document.createElement("div");
       value.append(text("strong", row.entries === null ? "Not recorded" : compact(row.entries)));
@@ -5206,9 +5397,16 @@ async function loadConfiguration() {
   const payload = await api("configuration", "/api/configuration");
   if (!payload) return;
   state.configuration = payload;
-  byId("configuration-status").textContent = payload.captured
-    ? `${payload.source || "run.yaml"} · read-only snapshot taken at start · ${payload.total} settings`
-    : "No configuration snapshot was captured for this run.";
+  const status = byId("configuration-status");
+  if (payload.captured) {
+    // say in plain words what the page is: the settings of this run, to look at and not to change.
+    const viewOnly = addIconToControl(text("span", "View only", "config-view-only"), "lock");
+    viewOnly.title = "This page shows the settings and can't change them. To change a setting, edit the configuration file and start Slips again.";
+    status.replaceChildren(viewOnly, text("span",
+      `The ${payload.total} settings this run started with, read from ${payload.source || "run.yaml"}`));
+  } else {
+    status.replaceChildren(text("span", "Slips did not save the settings of this run."));
+  }
   byId("configuration-source").textContent = payload.source || "Run YAML snapshot";
   byId("configuration-yaml-content").textContent = payload.redacted_yaml || "No YAML snapshot is available.";
   byId("configuration-all-count").textContent = payload.total;
@@ -5297,6 +5495,7 @@ function syncEvidenceQuickActions(identifier, result = {}) {
     if (editor.dataset.recordId !== identifier || !result.status) return;
     editor.querySelector("select").value = result.status;
     editor.querySelector(".review-current").textContent = `Current: ${result.status.replaceAll("_", " ")}`;
+    editor.dispatchEvent(new CustomEvent("review-status", { detail: result.status }));
   });
 }
 
@@ -5394,6 +5593,57 @@ async function refreshAfterReview(entity, keepOpen = false) {
   await currentLoader()();
 }
 
+/** Build a button that shows or hides an optional form, like Review or Whitelist. The form starts hidden,
+ * so a record opens with its facts only and the forms take space only when asked for.
+ * @param {string} label Text of the button, for example "Review".
+ * @param {string} iconName A key of ICON_SHAPES.
+ * @param {HTMLElement} panel The form that the button shows and hides.
+ * @param {Array<Function>} closers Shared by the buttons of one record. Opening one form closes the others.
+ * @returns {HTMLButtonElement} The button.
+ */
+function buildPanelToggle(label, iconName, panel, closers) {
+  const button = addIconToControl(text("button", label, "secondary panel-toggle"), iconName);
+  button.type = "button";
+  button.setAttribute("aria-expanded", "false");
+  panel.hidden = true;
+  /** Show or hide the form and say so on the button. */
+  const showPanel = (visible) => {
+    panel.hidden = !visible;
+    if (panel instanceof HTMLDetailsElement) panel.open = visible;
+    button.setAttribute("aria-expanded", String(visible));
+  };
+  closers.push(() => showPanel(false));
+  button.addEventListener("click", () => {
+    const visible = panel.hidden;
+    closers.forEach((closePanel) => closePanel());
+    showPanel(visible);
+    if (visible) panel.scrollIntoView({ block: "nearest" });
+  });
+  // a <details> form can also be folded from its own title, keep the button in step with it.
+  panel.addEventListener("toggle", () => { if (!panel.open && !panel.hidden) showPanel(false); });
+  return button;
+}
+
+/** Build the Review button of an alert or evidence. It also shows the saved decision, when there is one.
+ * @param {HTMLElement} editor The form made by buildReviewEditor.
+ * @param {Array<Function>} closers Shared by the buttons of one record.
+ * @returns {HTMLButtonElement} The button.
+ */
+function buildReviewToggle(editor, closers) {
+  const button = buildPanelToggle("Review", "review", editor, closers);
+  const decision = text("small", "", "panel-toggle-state");
+  button.append(decision);
+  /** Write the saved decision on the button. Records that nobody reviewed yet show no decision. */
+  const showDecision = (status) => {
+    const reviewed = Boolean(status) && !["unreviewed", "active"].includes(status);
+    decision.textContent = reviewed ? status.replaceAll("_", " ") : "";
+    decision.hidden = !reviewed;
+  };
+  showDecision(editor.dataset.reviewStatus);
+  editor.addEventListener("review-status", (event) => showDecision(event.detail));
+  return button;
+}
+
 /** Build the form used to review or delete one alert or evidence.
  * @param {string} entity "alert" or "evidence".
  * @param {object} record The alert or evidence.
@@ -5411,6 +5661,7 @@ function buildReviewEditor(entity, record) {
   availability.hidden = state.reviewAvailable;
   panel.append(availability);
   const current = record.review_status || (entity === "alert" ? "active" : "unreviewed");
+  panel.dataset.reviewStatus = current;
   const currentStatus = text("p", `Current: ${current.replaceAll("_", " ")}`, "muted review-current");
   if (record.review_updated_at) currentStatus.append(" · ", buildTimeElement(record.review_updated_at));
   panel.append(currentStatus);
@@ -5482,6 +5733,7 @@ function buildReviewEditor(entity, record) {
         review_updated_at: null, ...(entity === "alert" ? { review_verdict: result.verdict } : {}) });
       if (entity === "evidence") syncEvidenceQuickActions(identifier, result);
       currentStatus.textContent = `Current: ${result.status.replaceAll("_", " ")}`;
+      panel.dispatchEvent(new CustomEvent("review-status", { detail: result.status }));
       note.value = result.note;
       feedback.hidden = true;
       toast(result.p2p_feedback_note || (result.p2p_feedback === "pending"
@@ -5502,7 +5754,7 @@ function buildReviewEditor(entity, record) {
       ["flows", "Alert + unshared evidence + flows"]]
     : [["evidence", "Evidence only"], ["flows", "Evidence + unshared flows"]];
   depths.forEach(([value, label]) => depth.append(new Option(label, value)));
-  const remove = text("button", "Delete…", "secondary review-delete");
+  const remove = addIconToControl(text("button", "Delete…", "secondary review-delete"), "trash");
   remove.type = "button";
   remove.disabled = !state.reviewAvailable;
   remove.addEventListener("click", async () => {
@@ -5942,7 +6194,12 @@ function renderWhitelists() {
   const type = byId("whitelists-type").value;
   const rows = sortLocalRows("whitelists-table", (payload.rules || []).filter((rule) =>
     (!type || rule.type === type) && (!query || JSON.stringify(rule).toLowerCase().includes(query))));
-  byId("whitelists-count").textContent = `${rows.length} shown · ${payload.total} parsed local rules`;
+  byId("whitelists-count").textContent = `${rows.length} of ${payload.total} rule${payload.total === 1 ? "" : "s"}`;
+  byId("whitelists-type-chips").querySelectorAll("button").forEach((button) => {
+    const selected = button.dataset.ruleType === type;
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
   renderTable("whitelists-table", rows, [
     (row) => text("span", row.type, "type-chip"),
     (row) => row.type === "MAC address" ? buildMacIdentityNode(row.value) : text("code", row.value),
@@ -5977,6 +6234,69 @@ function renderWhitelists() {
   ]);
 }
 
+/** Build one place that rules come from: its name, an On or Off mark, and its facts on one line.
+ * @param {string} name Name of the place, for example "Local rules file".
+ * @param {boolean} enabled True when slips uses this place.
+ * @param {Array<Node|string|null>} facts What to show about it. Empty ones are left out.
+ * @returns {HTMLElement} The name and the facts.
+ */
+function buildWhitelistSource(name, enabled, facts) {
+  const source = document.createElement("div");
+  source.className = "whitelist-source";
+  const title = text("dt", name);
+  title.append(text("span", enabled ? "On" : "Off", `status ${enabled ? "ok" : ""}`));
+  const details = document.createElement("dd");
+  facts.filter(Boolean).forEach((fact) => details.append(fact instanceof Node ? fact : text("span", fact)));
+  source.append(title, details);
+  return source;
+}
+
+/** Draw where the whitelist rules come from: the local file and the list of benign domains from the internet.
+ * @param {object} payload The whitelists of this run, as the server sent them.
+ */
+function renderWhitelistSources(payload) {
+  let onlineList = null;
+  if (payload.online_source) {
+    const isLink = /^https?:\/\//.test(payload.online_source);
+    onlineList = text(isLink ? "a" : "span", payload.online_source);
+    onlineList.title = payload.online_source;
+    if (isLink) { onlineList.href = payload.online_source; onlineList.target = "_blank"; onlineList.rel = "noopener noreferrer"; }
+  }
+  const limit = numeric(payload.online_domain_limit);
+  byId("whitelists-sources").replaceChildren(
+    buildWhitelistSource("Local rules file", Boolean(payload.local_enabled), [
+      text("code", payload.local_source || "No file saved"),
+      `${compact(payload.total)} rule${payload.total === 1 ? "" : "s"} read`,
+    ]),
+    buildWhitelistSource("Online benign domains", Boolean(payload.online_enabled), [
+      `${compact(payload.online_domains_loaded)} domains loaded now`,
+      limit ? `limit of ${compact(limit)} in the settings` : null,
+      numeric(payload.online_update_period) > 0 ? `refreshed every ${formatSettingDuration(numeric(payload.online_update_period))}` : null,
+      onlineList,
+    ]),
+  );
+}
+
+/** Draw the rule type buttons of the Whitelists tab. Each one shows how many rules of that type exist
+ * and filters the table to them, so the numbers are useful and need no cards of their own.
+ * @param {object} payload The whitelists of this run, as the server sent them.
+ */
+function renderWhitelistTypeChips(payload) {
+  const ruleTypes = [["", "All", payload.total], ["IP address", "IP addresses"], ["Domain", "Domains"],
+    ["Organization", "Organizations"], ["MAC address", "MAC addresses"], ["Request URI", "Request URIs"]];
+  byId("whitelists-type-chips").replaceChildren(...ruleTypes.map(([ruleType, label, total]) => {
+    const button = text("button", `${label} `);
+    button.type = "button";
+    button.dataset.ruleType = ruleType;
+    button.append(text("span", compact(total ?? payload.counts?.[ruleType])));
+    button.addEventListener("click", () => {
+      byId("whitelists-type").value = ruleType;
+      byId("whitelists-type").dispatchEvent(new Event("change"));
+    });
+    return button;
+  }));
+}
+
 /** Load the whitelist rules from the server and update the whitelist forms and the table. */
 async function loadWhitelists() {
   const payload = await api("whitelists", "/api/whitelists");
@@ -5998,27 +6318,13 @@ async function loadWhitelists() {
     });
     select.value = selected;
   });
-  byId("whitelists-status").textContent = `${payload.total} local rules were parsed for this run. Evidence marked “Whitelisted” was excluded by Slips before score accumulation.`;
-  setSummaryCards([
-    ["Parsed local rules", compact(payload.total)],
-    ["IP addresses", compact(payload.counts?.["IP address"])],
-    ["Domains", compact(payload.counts?.Domain)],
-    ["Organizations", compact(payload.counts?.Organization)],
-    ["Online domains loaded", compact(payload.online_domains_loaded)],
-  ], "whitelists-summary");
-  byId("whitelists-local-source").replaceChildren(
-    detailRow("Enabled", payload.local_enabled ? "Yes" : "No"),
-    detailRow("Captured source", payload.local_source || "Not captured"),
-    detailRow("Runtime result", `${payload.total} parsed rules`),
-  );
-  byId("whitelists-online-source").replaceChildren(
-    detailRow("Enabled", payload.online_enabled ? "Yes" : "No"),
-    detailRow("Source", payload.online_source || "Not configured"),
-    detailRow("Configured limit", payload.online_domain_limit ?? "Not configured"),
-    detailRow("Loaded now", `${compact(payload.online_domains_loaded)} domains`),
-    detailRow("Refresh period", payload.online_update_period
-      ? formatDuration(payload.online_update_period) : "Not configured"),
-  );
+  // with no rule yet there is no list to read, so the form is the first thing to show. only done once.
+  const newRule = byId("whitelists-new-rule");
+  if (!payload.total && !state.whitelistFormOffered && newRule?.getAttribute("aria-expanded") === "false") newRule.click();
+  state.whitelistFormOffered = true;
+  byId("whitelists-status").textContent = "Slips raises no evidence or alert for traffic that matches these rules. Evidence marked “Whitelisted” was left out of the host score.";
+  renderWhitelistSources(payload);
+  renderWhitelistTypeChips(payload);
   renderWhitelists();
 }
 
@@ -6310,9 +6616,7 @@ function buildP2PMessageRows(payload) {
 function formatP2PTime(value) {
   const amount = Number(value);
   if (!Number.isFinite(amount) || amount < 946684800) return formatTime(value);
-  const date = new Date(amount * 1000);
-  return date.toDateString() === new Date().toDateString()
-    ? date.toLocaleTimeString() : formatTime(value);
+  return formatClockOrDay(amount);
 }
 
 /** Draw the P2P messages table, filtered by the selected message type. */
@@ -6978,7 +7282,7 @@ function renderP2PGraph() {
   graph.groups = visible;
   if (!visible.some((group) => group.key === graph.selected)) { graph.selected = null; graph.message = null; }
   const reports = all.reduce((count, group) => count + group.records.length, 0);
-  byId("p2p-graph-status").textContent = `${visible.length} of ${all.length} routes · ${reports} recorded reports · retained report history, separate from connection updates`;
+  byId("p2p-graph-status").textContent = `Showing ${visible.length} of ${all.length} routes, from ${reports} saved report${reports === 1 ? "" : "s"}. Connection updates are not counted here.`;
   byId("p2p-graph-empty").hidden = visible.length > 0;
   byId("p2p-graph-scroll").hidden = !visible.length;
   const signature = JSON.stringify([visible.map((group) => [group.key, group.records, group.sender, group.receiver]), state.computerName, document.documentElement.dataset.theme]);
@@ -7409,7 +7713,7 @@ function renderHostsPage() {
   const shown = page.items.length;
   const unit = state.deviceView ? "devices" : "hosts";
   byId("hosts-count").textContent = `${compact(page.total)} ${unit} · sorted by ${page.sort.replaceAll("_", " ")}`;
-  byId("hosts-list-status").textContent = `${shown} of ${compact(page.total)} ${unit} loaded${page.next ? " · scroll for more" : ""} · threshold line at ${numeric(page.items[0]?.alert_threshold).toFixed(1)} · current score on hover`;
+  byId("hosts-list-status").textContent = `${shown} of ${compact(page.total)} ${unit} loaded${page.next ? " · scroll for more" : ""} · A full bar means the peak score reached the alert threshold of ${numeric(page.items[0]?.alert_threshold).toFixed(1)} · Hover a score to see the current score`;
   byId("hosts-more").hidden = !page.next;
   applySortIndicators("hosts");
 }
@@ -7431,11 +7735,11 @@ function buildHostPeakScoreCell(row) {
   const hasNoEvidence = row.has_evidence === false || (row.has_evidence === undefined
     && !numeric(row.evidence_count) && !numeric(row.alert_count) && !numeric(peak));
   const label = text("span", hasNoEvidence ? "No evidence" : level,
-    `hosts-threat-level${hasNoEvidence ? " muted" : ` threat-${level}`}`);
+    `hosts-threat-level${hasNoEvidence ? " muted" : ` status threat-${level}`}`);
   const value = text("strong", peak === null ? "—" : peak.toFixed(2));
   const track = text("span", "", "hosts-score-track");
-  const fill = text("span", "", `hosts-score-fill threat-${level}`);
-  fill.style.width = `${Math.min(100, Math.max(0, numeric(peak) / Math.max(threshold * 2, 1) * 100))}%`;
+  const fill = text("span", "", `hosts-score-fill${numeric(peak) >= threshold ? " over-threshold" : ""}`);
+  fill.style.width = `${Math.min(100, Math.max(0, numeric(peak) / Math.max(threshold, 1) * 100))}%`;
   track.append(fill);
   wrapper.title = `Current score: ${row.alert_score ?? "unavailable"} · peak: ${peak ?? "unavailable"} · alert threshold: ${threshold}`;
   wrapper.append(label, value, track);
@@ -7563,6 +7867,7 @@ function saveHostPageState() {
       records: state.evidenceDetail.records,
       fields: [...content.querySelectorAll(".review-editor :is(input, select, textarea)")].map((node) =>
         ({ value: node.value, checked: node.checked })),
+      openPanels: [...content.querySelectorAll(".panel-toggle")].map((node) => node.getAttribute("aria-expanded") === "true"),
       details: [...content.querySelectorAll("details")].map((node) => node.open),
       tabs: [...content.querySelectorAll(".evidence-flow-tabs")].map((node) =>
         [...node.children].findIndex((tab) => tab.getAttribute("aria-selected") === "true")),
@@ -7872,7 +8177,7 @@ function rawBlock(record, label) {
   const details = document.createElement("details");
   details.className = "json-details";
   const summary = text("summary", `View complete ${label} record (JSON)`);
-  const copy = text("button", "Copy JSON", "secondary json-copy");
+  const copy = addIconToControl(text("button", "Copy JSON", "secondary json-copy"), "copy");
   copy.type = "button";
   copy.addEventListener("click", () => copyText(details.querySelector("pre")?.textContent
     ?? JSON.stringify(displayData(record), null, 2), `${label} JSON`));
@@ -8847,7 +9152,16 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
     ["Host score then", slipsScore(record)],
     ["Confidence", `${Math.round(numeric(record.confidence) * 100)}%`],
   ]));
-  bannerStats.append(buildEvidenceQuickActions(record));
+  const reviewEditor = buildReviewEditor("evidence", record);
+  const whitelistSection = buildWhitelistEditor("evidence-detail", isPeerReport(record)
+    ? { ...record, evidence_type: "P2P_REPORT" } : record);
+  const panelClosers = [];
+  const recordActions = document.createElement("div");
+  recordActions.className = "evidence-detail-actions";
+  recordActions.append(buildEvidenceQuickActions(record),
+    buildReviewToggle(reviewEditor, panelClosers),
+    buildPanelToggle("Whitelist", "whitelist", whitelistSection, panelClosers));
+  bannerStats.append(recordActions);
   const alertCount = record.alert_ids?.length || 0;
   if (alertCount) bannerStats.append(text("span", `Part of ${compact(alertCount)} alert${alertCount === 1 ? "" : "s"}`, "evidence-detail-alert-count"));
   banner.append(bannerCopy, bannerStats);
@@ -8868,13 +9182,13 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
   const recordHead = document.createElement("summary");
   recordHead.className = "evidence-detail-record-head";
   recordHead.append(text("span", "Evidence record"));
-  const recordActions = document.createElement("div");
+  const recordLinks = document.createElement("div");
   const copyId = text("button", "Copy ID", "evidence-detail-link");
   copyId.type = "button";
   copyId.addEventListener("click", () => copyEvidenceId(record.id)
     .catch(() => toast("Could not copy the evidence ID.")));
-  recordActions.append(copyId);
-  recordHead.append(recordActions);
+  recordLinks.append(copyId);
+  recordHead.append(recordLinks);
   recordCard.append(recordHead,
     detailRow("Evidence ID", text("code", record.id || "—")),
     detailRow(isPeerReport(record) ? "Received" : "Detected", buildTimeElement(record.timestamp)),
@@ -8903,9 +9217,7 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
     });
     recordCard.append(detailRow("Alerts", links));
   } else recordCard.append(detailRow("Alerts", "None"));
-  const whitelistSection = buildWhitelistEditor("evidence-detail", isPeerReport(record)
-    ? { ...record, evidence_type: "P2P_REPORT" } : record);
-  side.append(recordCard, whitelistSection);
+  side.append(recordCard);
   const json = document.createElement("section");
   json.className = "surface evidence-detail-json";
   json.append(rawBlock(record, "evidence"));
@@ -8915,12 +9227,12 @@ async function openEvidence(record, contextRecords = null, inAlertPane = false) 
     json.querySelector("details").open = true;
     json.scrollIntoView({ block: "nearest" });
   });
-  recordActions.append(showJson);
+  recordLinks.append(showJson);
   side.append(json);
   columns.append(flowSection, side);
-  content.append(toolbar, banner);
+  content.append(toolbar, banner, reviewEditor, whitelistSection);
   if (!state.archiveSource) content.append(explanationCard("evidence", () => ({ id: record.id })));
-  content.append(columns, buildReviewEditor("evidence", record));
+  content.append(columns);
 
   if (record.whitelisted) {
     const notice = document.createElement("section");
@@ -9058,7 +9370,13 @@ async function openAlert(record) {
     }
     body.replaceChildren();
   }
+  const reviewEditor = buildReviewEditor("alert", record);
+  const drawerActions = document.createElement("div");
+  drawerActions.className = "record-actions";
+  drawerActions.append(buildReviewToggle(reviewEditor, []));
   body.append(
+    drawerActions,
+    reviewEditor,
     investigationStats([
       ["Created", buildTimeElement(record.alert_time)],
       ["Affected host", hostLink(record.ip_alerted)],
@@ -9081,7 +9399,6 @@ async function openAlert(record) {
     evidenceList,
     investigationHeading("Complete alert data", "Original durable alert object and evidence links"),
     rawBlock(record, "alert"),
-    buildReviewEditor("alert", record),
   );
 }
 
@@ -9489,15 +9806,15 @@ function renderHostCards(host) {
     .filter((profile) => getHostProfileNetworkObservation(profile).verified).length;
   const exactAggregates = host.exact_aggregates !== false;
   const evidenceRangeLabel = byId("host-range").selectedOptions[0]?.textContent || "selected range";
-  const evidenceScopeLabel = `${evidenceRangeLabel}${networkScoped ? " · current network" : ""}`;
+  const evidenceScopeLabel = `${evidenceRangeLabel}, ${networkScoped ? "current network only" : "all networks"}`;
   setSummaryCards([
     ["Current score", slipsScore(host)],
     ["Peak score", pastPeakSlipsScore(host)],
-    [`Alerts · ${evidenceScopeLabel}`, exactAggregates ? compact(host.alert_count) : "—"],
-    [`Evidence · ${evidenceScopeLabel}`, exactAggregates ? compact(host.evidence_count) : "—"],
-    [networkScoped ? "Flows in / out · current network" : "Flows in / out", exactAggregates ? compact(host.load?.flows) : "—"],
-    [networkScoped ? "Traffic in / out · current network" : "Traffic in / out", exactAggregates ? formatBytes(host.load?.bytes) : "—"],
-    [networkScoped ? "Packets · current network" : "Packets", exactAggregates ? compact(host.load?.packets) : "—"],
+    ["Alerts", exactAggregates ? compact(host.alert_count) : "—"],
+    ["Evidence", exactAggregates ? compact(host.evidence_count) : "—"],
+    ["Flows", exactAggregates ? compact(host.load?.flows) : "—"],
+    ["Traffic", exactAggregates ? formatBytes(host.load?.bytes) : "—"],
+    ["Packets", exactAggregates ? compact(host.load?.packets) : "—"],
     [networkScoped ? "IP traffic observed" : host.mac ? "Verified device networks" : "IP capture networks", networkScoped
       ? host.seen_on_current_network ? "Current network" : "No current observations"
       : `${compact(verifiedNetworks)} network${verifiedNetworks === 1 ? "" : "s"}`],
@@ -9507,8 +9824,15 @@ function renderHostCards(host) {
     summaryCards[index].id = id;
     summaryCards[index].classList.add("host-score-card");
   });
-  summaryCards[4].append(text("small", `${compact(host.load?.inbound_flows)} in / ${compact(host.load?.outbound_flows)} out`));
-  summaryCards[5].append(text("small", `${formatBytes(host.load?.inbound_bytes)} in / ${formatBytes(host.load?.outbound_bytes)} out`));
+  // the range and the network are shown once, in the filter chips of the page. the cards repeat them only on hover.
+  [...summaryCards].slice(2, 7).forEach((card) => { card.title = `Counted in: ${evidenceScopeLabel}`; });
+  const threshold = Number(host.alert_threshold);
+  if (host.alert_threshold !== null && host.alert_threshold !== undefined && Number.isFinite(threshold)) {
+    summaryCards[0].append(text("small", `Slips alerts at ${threshold.toFixed(1)}`));
+  }
+  summaryCards[1].append(text("small", `Highest in: ${evidenceRangeLabel}`));
+  summaryCards[4].append(text("small", `${compact(host.load?.inbound_flows)} in · ${compact(host.load?.outbound_flows)} out`));
+  summaryCards[5].append(text("small", `${formatBytes(host.load?.inbound_bytes)} in · ${formatBytes(host.load?.outbound_bytes)} out`));
   const identity = byId("host-identity");
   const editingCurrentHost = identity.dataset.profileIp === host.ip
     && identity.contains(document.activeElement)
@@ -9519,12 +9843,14 @@ function renderHostCards(host) {
     const displayedName = text("span", "—");
     displayedName.id = "host-displayed-name";
     identity.replaceChildren(
+      text("h4", "Name and notes", "host-identity-group"),
       detailRow("Name", host.user_name || displayedName),
       detailRow("Review", HOST_REVIEW_LABELS[host.user_status] || "Unmarked"),
       detailRow("Labels", (host.user_labels || []).join(", ") || "—"),
       detailRow("Note", host.user_note || "—"),
       ...((networkScoped ? scopedProfiles.length : host.permanent_profiles?.length) || host.annotation_profile?.network_id
-        ? [detailRow("Edit identification", annotationEntry)] : []),
+        ? [annotationEntry] : []),
+      text("h4", "Seen on the network", "host-identity-group"),
       detailRow("Hostname", host.hostname || "Unknown"),
       detailRow("Reverse DNS", buildReverseDnsDetails(host)),
       detailRow("MAC", buildMacIdentityNode(host.mac)),
@@ -10689,6 +11015,7 @@ async function openHost(ip, summary = null, previous = null) {
     content.querySelectorAll(".evidence-flow-tabs").forEach((tabs, index) => {
       tabs.children[previous.evidence.tabs[index]]?.click();
     });
+    content.querySelectorAll(".panel-toggle").forEach((node, index) => { if (previous.evidence.openPanels?.[index]) node.click(); });
     content.querySelectorAll("details").forEach((node, index) => { node.open = Boolean(previous.evidence.details[index]); });
     content.querySelectorAll(".review-editor :is(input, select, textarea)").forEach((node, index) => {
       const field = previous.evidence.fields[index];
@@ -11113,8 +11440,73 @@ function scheduleBackendStatusPoll() {
   state.statusTimer = window.setTimeout(pollBackendStatus, document.hidden ? 60000 : 5000);
 }
 
+const SECTION_TITLES = {
+  overview: "Overview", detections: "Detections", hosts: "Hosts",
+  peers: "Peers", rules: "Rules", system: "System",
+};
+/** The page each section opened last, so going back to a section returns to it. */
+const lastTabOfSection = {};
+
+/**
+ * Give the section of the given page: Detections holds Alerts and Evidence,
+ * Rules holds Whitelists, Firewall and ARP isolation, and so on.
+ * @param {string} tabName The data-tab name of a page.
+ * @returns {string} The data-section name of the section that holds it.
+ */
+function findSectionOfTab(tabName) {
+  return document.querySelector(`.tab[data-tab="${tabName}"]`)?.dataset.section || "overview";
+}
+
+/**
+ * Show the menu and the page bar of the section that holds the open page.
+ * The page bar lists only the pages of that section and is hidden when the
+ * section has a single page.
+ * @param {string} tabName The data-tab name of the open page.
+ */
+function showSectionOfTab(tabName) {
+  const section = findSectionOfTab(tabName);
+  lastTabOfSection[section] = tabName;
+  document.body.dataset.section = section;
+  byId("section-title").textContent = SECTION_TITLES[section] || "Slips";
+  document.querySelectorAll(".section-link[data-section]").forEach((link) => {
+    const isOpen = link.dataset.section === section;
+    link.classList.toggle("active", isOpen);
+    if (isOpen) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+  const pagesOfSection = [...document.querySelectorAll(".tabs .tab")]
+    .filter((tab) => {
+      tab.hidden = tab.dataset.section !== section;
+      return !tab.hidden;
+    });
+  document.querySelector(".tabs").hidden = pagesOfSection.length < 2;
+}
+
+/**
+ * Open a section of the menu, on the page it showed last, else on its first page.
+ * @param {string} section The data-section name.
+ */
+function openSection(section) {
+  const firstTab = document.querySelector(`.tab[data-section="${section}"]`)?.dataset.tab;
+  switchTab(lastTabOfSection[section] || firstTab || "overview");
+}
+
+/**
+ * Write a short count next to a section of the menu, like "3 alerts".
+ * @param {string} section The data-section name.
+ * @param {string} label The text to show, empty to show nothing.
+ * @param {string} tone "warn" to color it as a problem, else empty.
+ */
+function setSectionCount(section, label, tone = "") {
+  const count = byId(`section-count-${section}`);
+  if (!count) return;
+  count.textContent = label;
+  count.classList.toggle("warn", tone === "warn");
+}
+
 function switchTab(name) {
   document.querySelectorAll(".filter-popup:popover-open").forEach((popup) => popup.hidePopover());
+  showSectionOfTab(name);
   if (name === "alerts" && state.activeTab !== "alerts") resetAlertPaneWidths();
   closeEvidenceDetail(false, true);
   state.activeTab = name;
@@ -11225,9 +11617,15 @@ document.addEventListener("pointerup", (event) => {
 
 document.querySelectorAll(".tab").forEach((tab) =>
   tab.addEventListener("click", () => switchTab(tab.dataset.tab)));
+document.querySelectorAll(".section-link[data-section]").forEach((link) =>
+  link.addEventListener("click", () => openSection(link.dataset.section)));
+showSectionOfTab(state.activeTab || "overview");
 document.querySelectorAll(".refresh-list").forEach((button) =>
   button.addEventListener("click", () => tabLoader(button.dataset.target)().catch(() => {})));
 byId("refresh-overview").addEventListener("click", () => loadOverview().catch(() => {}));
+document.querySelectorAll(".refresh-list, #refresh-overview").forEach((button) => addIconToControl(button, "refresh"));
+[["evidence-export", "download"], ["hosts-export", "download"], ["configuration-yaml-button", "file"],
+  ["host-whitelist-action", "whitelist"], ["host-ti-copy", "copy"]].forEach(([id, name]) => addIconToControl(byId(id), name));
 byId("overview-alerts-link").addEventListener("click", () => switchTab("alerts"));
 byId("toggle-overview-details").addEventListener("click", () => {
   const details = byId("overview-details");
@@ -11526,7 +11924,14 @@ byId("configuration-yaml-close").addEventListener("click", () => {
 });
 byId("whitelists-search").addEventListener("input", renderWhitelists);
 byId("whitelists-type").addEventListener("change", renderWhitelists);
-byId("whitelists-editor").append(buildWhitelistEditor("tab"));
+// the list of rules is what the page is for, so the form to add one stays closed behind a button
+// in the toolbar of the list, and opens right above the table.
+const whitelistTabEditor = buildWhitelistEditor("tab");
+byId("whitelists-editor").append(whitelistTabEditor);
+const newWhitelistRule = buildPanelToggle("New rule", "plus", whitelistTabEditor, []);
+newWhitelistRule.id = "whitelists-new-rule";
+newWhitelistRule.classList.replace("secondary", "primary-action");
+byId("whitelists-count").after(newWhitelistRule);
 bindView("evidence", loadEvidence);
 bindRange("alerts", "alerts", loadAlerts);
 bindRange("evidence", "evidence", loadEvidence);

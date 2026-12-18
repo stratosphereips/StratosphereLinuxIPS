@@ -206,12 +206,6 @@ class ConfigMixin:
         """
         disabled_modules: Set[Modules] = set()
         for module_name, accessor_name in self.FEATURE_TOGGLED_MODULES:
-            if (
-                module_name == Modules.WEB_INTERFACE
-                and getattr(self.main.args, "webinterface", False) is True
-            ):
-                continue
-
             accessor = getattr(self.main.conf, accessor_name, None)
             if not callable(accessor):
                 continue
