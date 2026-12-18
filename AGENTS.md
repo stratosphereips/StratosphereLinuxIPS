@@ -101,6 +101,11 @@ These rules MUST be followed:
 - Slower modules must not block the core. Bound their memory and queued work to avoid exhausting shared resources.
 - Verify core throughput when changing core integration for a module.
 
+### PRs
+- every PR you open should have a list of Problems and how this PR solves them in the PR description. list every problem, What was wrong before this PR, How this PR solves it, and where.
+-
+
+
 ### Paths:
 - NEVER use absolute paths
 - ALWAYS use relative paths
