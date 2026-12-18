@@ -937,6 +937,9 @@ def test_threat_intelligence_feeds_can_be_searched_filtered_sorted_and_refreshed
             assert "Not recorded" in table.inner_text()
             assert "9 IPs" in table.inner_text()
             assert "0 JA3 fingerprints" in table.inner_text()
+            assert sorted(table.locator("tbody .status").all_inner_texts()) == ["In use", "Status not saved", "Update failed"]
+            assert "checks traffic against it" in table.locator("tbody .status.ok").get_attribute("title")
+            assert "Nothing from this source is in use" in table.locator("tbody .status.bad").get_attribute("title")
             page.locator("#ti-search").fill("botnet")
             assert table.locator("tbody tr").count() == 1
             page.locator("#ti-search").fill("")

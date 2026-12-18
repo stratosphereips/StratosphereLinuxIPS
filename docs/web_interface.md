@@ -894,11 +894,13 @@ The **Threat Intelligence** tab lists the remote feeds and the local threat inte
 
 | Status | Meaning |
 | --- | --- |
-| **Ready** | The source is loaded and nothing is wrong. |
-| **Update failed** | The last try failed. The counts from before stay visible. |
-| **Check overdue** | The update interval has passed since the last good check. |
-| **Not loaded yet** | The source is known but has no saved results yet. |
-| **Older status** | The source was saved by an older Slips that did not record these counts and dates. It shows **Not recorded** until the source is loaded again. |
+| **In use** | Slips read the source into its cache without errors and checks traffic against it. Slips saves this status as `ready`. |
+| **In use, check is late** | Slips checks traffic against the copy it loaded, but the update interval has passed since the last good check. |
+| **Update failed** | The last try failed. Slips keeps using the copy it loaded before, when there is one, and the counts from before stay visible. |
+| **Not loaded yet** | The source is known but has no saved results yet, so it is not used. |
+| **Status not saved** | The source was saved by an older Slips that did not record these counts and dates. It shows **Not recorded** until the source is loaded again. |
+
+- Hover a status to read what it means for detection. A failed update also shows the error there.
 
 Which cache is shown:
 

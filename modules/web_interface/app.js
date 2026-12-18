@@ -5038,8 +5038,18 @@ function renderThreatIntelligence() {
     ja3: "JA3 fingerprints", jarm: "JARM fingerprints", ssl_sha1: "TLS certificates",
     tor_nodes: "Tor exit IPs", allowlisted_domains: "Allowlisted domains",
     fp_hashes: "Known benign hashes", port_mappings: "Port mappings", services: "Services"};
-  const statusNames = {ready: "Ready", error: "Update failed", overdue: "Check overdue",
-    pending: "Not loaded yet", unrecorded: "Older status"};
+  // slips saves "ready" once a source was read into its cache without errors, so the source is in use from then on.
+  const statusNames = {ready: "In use", error: "Update failed", overdue: "In use, check is late",
+    pending: "Not loaded yet", unrecorded: "Status not saved"};
+  /** Say in one sentence what the status of a source means for detection. */
+  const explainStatus = (row) => {
+    if (row.status === "ready") return "Slips loaded this source and checks traffic against it.";
+    if (row.status === "overdue") return "Slips checks traffic against the copy it loaded, but it has not looked for a newer copy for longer than the update interval.";
+    if (row.status === "pending") return "Slips knows this source but has not loaded it yet, so it is not used.";
+    if (row.status === "unrecorded") return "An older Slips loaded this source without saving its status. It shows here again after the next load.";
+    const kept = row.loaded_at ? "Slips keeps using the copy it loaded before." : "Nothing from this source is in use.";
+    return `The last update failed${row.error ? `: ${row.error}` : "."} ${kept}`;
+  };
   const search = byId("ti-search").value.trim().toLowerCase();
   const status = byId("ti-status").value;
   const items = payload.items || [];
@@ -5071,7 +5081,12 @@ function renderThreatIntelligence() {
       return cell;
     },
     (row) => row.kind,
-    (row) => { const value = text("span", statusNames[row.status] || row.status, `status ${row.status === "error" ? "bad" : row.status === "ready" ? "ok" : ""}`); value.title = row.error || ""; return value; },
+    (row) => {
+      const tone = {error: "bad", ready: "ok", overdue: "warn"}[row.status] || "";
+      const value = text("span", statusNames[row.status] || row.status, `status ${tone}`);
+      value.title = explainStatus(row);
+      return value;
+    },
     (row) => {
       const value = document.createElement("div");
       value.append(text("strong", row.entries === null ? "Not recorded" : compact(row.entries)));
