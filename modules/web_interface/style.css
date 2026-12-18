@@ -904,23 +904,23 @@ body.hosts-active main { max-width: none; padding: 0; }
 #hosts-list-view[hidden], #host-detail-view[hidden] { display: none; }
 .hosts-toolbar { display: flex; min-height: 49px; align-items: center; gap: .45rem; padding: .35rem .65rem; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .hosts-toolbar h2 { flex: none; margin: 0 .5rem 0 0; font-size: 1rem; }
-.hosts-toolbar > input[type="search"] { width: 260px; min-width: 180px; padding: .4rem .55rem; font-size: .73rem; }
+.hosts-toolbar > input[type="search"] { width: 300px; min-width: 180px; padding: .45rem .6rem; font-size: .8rem; }
 .hosts-filter-group { display: inline-flex; flex: none; align-items: center; gap: .12rem; padding: .08rem; border: 1px solid var(--line); border-radius: 5px; }
 .hosts-filter-chip { flex: none; padding: .37rem .45rem; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--muted); font-size: .71rem; cursor: pointer; }
 .hosts-filter-chip.active { border-color: var(--line); background: var(--surface-2); color: var(--text); font-weight: 750; }
 .hosts-alerts-only { display: inline-flex; flex: none; align-items: center; gap: .3rem; padding: .37rem .45rem; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); font-size: .71rem; cursor: pointer; }
 .hosts-alerts-only input { width: 13px; min-width: 13px; margin: 0; }
-.hosts-toolbar .result-count { font-size: .7rem; }
+.hosts-toolbar .result-count { font-size: .75rem; }
 .hosts-toolbar #hosts-range { min-width: 65px; max-width: 100px; padding: .35rem .3rem; font-size: .69rem; }
-.hosts-columns { position: relative; flex: none; font-size: .7rem; }
+.hosts-columns { position: relative; flex: none; font-size: .75rem; }
 .hosts-columns summary { padding: .4rem .5rem; border: 1px solid var(--line); border-radius: 5px; cursor: pointer; list-style: none; }
 .hosts-columns > div { position: absolute; top: 100%; right: 0; z-index: 8; display: grid; gap: .4rem; width: 155px; padding: .65rem; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); box-shadow: 0 12px 24px #0008; }
 .hosts-columns label { display: flex; gap: .4rem; align-items: center; }
 .hosts-columns input { width: 13px; min-width: 13px; }
 .hosts-list-table { flex: 1; min-height: 0; margin: .4rem .65rem 0; overflow: auto; border: 1px solid var(--line); border-radius: 5px 5px 0 0; }
-#hosts-table { table-layout: fixed; font-size: .73rem; }
-#hosts-table th { padding: .45rem .55rem; font-size: .62rem; }
-#hosts-table td { height: 36px; padding: .33rem .55rem; overflow: hidden; border-color: var(--line); text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+#hosts-table { table-layout: fixed; font-size: .8rem; }
+#hosts-table th { padding: .5rem .6rem; font-size: .7rem; }
+#hosts-table td { height: 42px; padding: .36rem .6rem; overflow: hidden; border-color: var(--line); text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 #hosts-table th:nth-child(1) { width: 27%; }
 #hosts-table th:nth-child(2) { width: 15%; }
 #hosts-table th:nth-child(3) { width: 5%; }
@@ -931,11 +931,11 @@ body.hosts-active main { max-width: none; padding: 0; }
 #hosts-table th:nth-child(8) { width: 5%; }
 #hosts-table th:nth-child(9) { width: 9%; }
 #hosts-table .host-label { display: inline-flex; align-items: baseline; gap: .4rem; min-width: 0; max-width: 100%; }
-#hosts-table .host-label code { flex: none; font-size: .73rem; font-weight: 750; }
-#hosts-table .host-name { overflow: hidden; color: var(--muted); font-size: .68rem; text-overflow: ellipsis; white-space: nowrap; }
+#hosts-table .host-label code { flex: none; font-size: .8rem; font-weight: 750; }
+#hosts-table .host-name { overflow: hidden; color: var(--muted); font-size: .75rem; text-overflow: ellipsis; white-space: nowrap; }
 .hosts-mac-vendor { display: inline-grid; max-width: 100%; min-width: 0; gap: .15rem; }
-.hosts-mac-vendor > strong { overflow: hidden; color: var(--text); font-size: .7rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.hosts-mac-vendor > .mac-identity { color: var(--muted); font-size: .68rem; }
+.hosts-mac-vendor > strong { overflow: hidden; color: var(--text); font-size: .76rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.hosts-mac-vendor > .mac-identity { color: var(--muted); font-size: .74rem; }
 .mac-identity { display: inline-flex; align-items: baseline; gap: .3em; white-space: nowrap; vertical-align: baseline; }
 .mac-identity > code { white-space: nowrap; }
 .mac-badge { display: inline-flex; flex: none; min-width: 1.2em; align-items: center; justify-content: center; padding: 0 .15em; border-radius: 3px; background: color-mix(in srgb, currentColor 12%, transparent); color: var(--muted); font: 750 .65rem/1.35 var(--font-sans); user-select: none; }
@@ -952,8 +952,8 @@ body.hosts-active main { max-width: none; padding: 0; }
 .hosts-score-fill.over-threshold { background: var(--high); }
 .hosts-score-fill:not([style*="width: 0%"]) { min-width: 2px; }
 #hosts-table td:nth-child(n+5) { font-variant-numeric: tabular-nums; text-align: right; }
-.hosts-list-footer { display: flex; min-height: 30px; align-items: center; justify-content: space-between; margin: 0 .65rem; padding: .25rem .55rem; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 5px 5px; color: var(--muted); font-size: .68rem; }
-.hosts-list-footer button { padding: .15rem .3rem; border: 0; background: transparent; color: var(--blue); font-size: .7rem; cursor: pointer; }
+.hosts-list-footer { display: flex; min-height: 30px; align-items: center; justify-content: space-between; margin: 0 .65rem; padding: .25rem .55rem; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 5px 5px; color: var(--muted); font-size: .74rem; }
+.hosts-list-footer button { padding: .15rem .3rem; border: 0; background: transparent; color: var(--blue); font-size: .75rem; cursor: pointer; }
 .hosts-list-footer button[hidden] { display: none; }
 .host-workspace-head { display: flex; min-height: 61px; flex: none; flex-wrap: wrap; align-items: center; gap: .7rem; padding: .45rem .65rem; border-bottom: 1px solid var(--line); }
 .host-workspace-head .text-button { flex: none; margin: 0; padding: .4rem .5rem; font-size: .72rem; }

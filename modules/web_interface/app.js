@@ -7710,7 +7710,7 @@ function renderHostsPage() {
   const shown = page.items.length;
   const unit = state.deviceView ? "devices" : "hosts";
   byId("hosts-count").textContent = `${compact(page.total)} ${unit} · sorted by ${page.sort.replaceAll("_", " ")}`;
-  byId("hosts-list-status").textContent = `${shown} of ${compact(page.total)} ${unit} loaded${page.next ? " · scroll for more" : ""} · threshold line at ${numeric(page.items[0]?.alert_threshold).toFixed(1)} · current score on hover`;
+  byId("hosts-list-status").textContent = `${shown} of ${compact(page.total)} ${unit} loaded${page.next ? " · scroll for more" : ""} · A full bar means the peak score reached the alert threshold of ${numeric(page.items[0]?.alert_threshold).toFixed(1)} · Hover a score to see the current score`;
   byId("hosts-more").hidden = !page.next;
   applySortIndicators("hosts");
 }

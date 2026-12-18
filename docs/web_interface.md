@@ -1408,6 +1408,7 @@ table, so the next selection starts a new investigation.
 
 The list of hosts:
 
+- The title of the page is in the top bar only, so the row of the search box starts with the search box.
 - It fills the height of the browser window and loads more hosts as you scroll, until every matching host is shown. There is also a **Load more** button. The line under the table says how many hosts are loaded.
 - The columns are host, vendor and MAC, scope, threat and peak score, flows, traffic, evidence, alerts, last seen, review and labels. **Columns** adds the hostname, the TI feeds and the current score.
 - Click any heading to sort all the matching hosts.
@@ -1432,7 +1433,7 @@ The threat and score columns:
 - The threat of a host is the highest threat level of its evidence in the chosen time range and network. The filter uses the same evidence.
 - **No evidence** is a status, not a threat level. These hosts are listed under **All** but match no severity filter.
 - Info evidence means Info. It does not mean the host is benign.
-- The peak score is the highest score saved for that exact IP in the chosen range. Its bar marks the alert threshold. Hover it to see the current score.
+- The peak score is the highest score saved for that exact IP in the chosen range. Its bar is full when the peak score reached the alert threshold, and turns red then. Hover it to see the current score. The line under the table says the same.
 - Hiding whitelisted evidence also leaves it out of the peak score, the threat and the evidence count.
 
 The page of one host:
