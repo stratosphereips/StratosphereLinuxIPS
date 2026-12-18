@@ -132,15 +132,14 @@ figcaption small { display: block; margin-top: .2rem; font-size: .7rem; }
 .metadata-grid .source-row span:last-child, .metadata-grid code { overflow-wrap: anywhere; text-align: right; }
 body.metadata-active main { max-width: none; padding: 0; }
 #metadata.active { display: flex; height: var(--metadata-panel-height, calc(100dvh - 120px)); min-height: 380px; gap: .5rem; overflow: hidden; flex-direction: column; padding: .65rem; }
-.metadata-top { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; flex: none; }
+.metadata-top { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: .5rem; flex: none; }
 .metadata-card { min-width: 0; min-height: 104px; margin: 0; padding: .65rem .8rem; }
 .metadata-card h3 { margin: 0 0 .35rem; font-size: .8rem; }
 .metadata-row { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: .4rem; padding: .13rem 0; font-size: .72rem; }
 .metadata-row > span { color: var(--muted); }
 .metadata-row code { min-width: 0; overflow-wrap: anywhere; font-size: .72rem; white-space: pre-line; }
-.metadata-more { margin-top: .35rem; color: var(--muted); font-size: .67rem; }
-.metadata-more summary { width: max-content; cursor: pointer; }
-.metadata-more .metadata-row { margin-top: .15rem; }
+#run-metadata { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem 1.5rem; }
+.metadata-group h4 { margin: 0 0 .2rem; color: var(--muted); font-size: .64rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
 .metadata-modules { display: flex; min-height: 0; flex: 1; flex-direction: column; margin: 0; }
 .metadata-modules .table-heading { min-height: 47px; flex: none; padding: .4rem .75rem; }
 .metadata-modules .table-heading h3 { margin: 0; font-size: .8rem; }

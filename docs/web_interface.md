@@ -856,7 +856,14 @@ Deleting:
 
 ### Metadata
 
-- The **Run** card shows the Slips version, branch and commit. **More** opens the other saved facts of the run. It stays open or closed while the page refreshes.
+- The **Run** card shows every saved fact of the run at once, in two groups. Nothing has to be unfolded.
+
+| Group | Facts |
+| --- | --- |
+| **This run** | When it started, when it ended (once it has ended), the input (interface or file), and the command that started it. |
+| **Software** | The Slips version, branch and commit, and the Zeek version. |
+
+- A fact that Slips did not save shows **Not recorded**.
 - The **This device** card shows the monitored interface and its IPv4 and IPv6 addresses.
 - The **Modules** table lists each module with its state, PID, CPU, memory, flows per minute, evidence and errors.
   - Click a heading to sort. Use the box to filter by module name.

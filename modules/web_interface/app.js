@@ -2542,35 +2542,29 @@ function renderNetworkStates(networkStates) {
  * @param {Object|null} overview Overview API response, used for the interface and IPs of this device.
  */
 function renderMetadata(metadata, overview = null) {
-  const runMetadata = byId("run-metadata");
-  let primary = runMetadata.querySelector(".metadata-primary");
-  if (!primary) {
-    primary = document.createElement("div");
-    primary.className = "metadata-primary";
-    runMetadata.append(primary);
-  }
   const version = metadata["Slips version"] || overview?.run_metadata?.["Slips version"] || "";
-  primary.replaceChildren(
-    buildMetadataRow("Version", version ? (/^slips\b/i.test(version) ? version : `Slips ${version}`) : "Unavailable"),
-    buildMetadataRow("Branch", metadata.Branch || overview?.run_metadata?.Branch || "Unavailable"),
-    buildMetadataRow("Commit", metadata.Commit || overview?.run_metadata?.Commit || "Unavailable"),
-  );
-  const extras = ["File", "Command", "Slips start date", "Zeek version"]
-    .filter((label) => metadata[label] !== undefined);
-  let details = runMetadata.querySelector(".metadata-more");
-  if (!details && extras.length) {
-    details = document.createElement("details");
-    details.className = "metadata-more";
-    const fields = document.createElement("div");
-    fields.className = "metadata-more-fields";
-    details.append(text("summary", "More"), fields);
-    runMetadata.append(details);
-  }
-  if (details) {
-    details.hidden = !extras.length;
-    details.querySelector(".metadata-more-fields").replaceChildren(
-      ...extras.map((label) => buildMetadataRow(label, metadata[label] || "Unavailable")));
-  }
+  /** Get a saved fact of the run, or "Not recorded" when slips did not save it. */
+  const getSavedFact = (label) => {
+    const fact = metadata[label];
+    if (fact === undefined || fact === null || fact === "" || fact === "None") return "Not recorded";
+    return String(fact).replace(/(\d{2}:\d{2}:\d{2})\.\d+$/, "$1");
+  };
+  const runFacts = [["Started", getSavedFact("Slips start date")]];
+  if (metadata["Slips end date"]) runFacts.push(["Ended", getSavedFact("Slips end date")]);
+  runFacts.push(["Input", getSavedFact("File")], ["Command", getSavedFact("Command")]);
+  const softwareFacts = [
+    ["Version", version ? (/^slips\b/i.test(version) ? version : `Slips ${version}`) : "Unavailable"],
+    ["Branch", metadata.Branch || overview?.run_metadata?.Branch || "Unavailable"],
+    ["Commit", metadata.Commit || overview?.run_metadata?.Commit || "Unavailable"],
+    ["Zeek version", getSavedFact("Zeek version")],
+  ];
+  // every saved fact is shown at once, in two named groups, so nothing has to be unfolded to be read.
+  byId("run-metadata").replaceChildren(...[["This run", runFacts], ["Software", softwareFacts]].map(([title, facts]) => {
+    const group = document.createElement("div");
+    group.className = "metadata-group";
+    group.append(text("h4", title), ...facts.map(([label, fact]) => buildMetadataRow(label, fact)));
+    return group;
+  }));
   const device = byId("metadata-device");
   device.replaceChildren();
   const addresses = overview?.host_addresses || {};
