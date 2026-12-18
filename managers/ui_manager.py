@@ -43,7 +43,7 @@ class UIManager:
 
     def start_webinterface(self):
         """
-        Starts the web interface if -w is given
+        Starts the web interface unless web_interface.enabled is false
         """
 
         def detach_child():

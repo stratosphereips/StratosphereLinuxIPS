@@ -83,7 +83,7 @@ def test_load_redis_db(mock_db):
         mock_remove.assert_called_once_with(redis_port)
         mock_print.assert_called_once_with(
             f"{db_path} loaded successfully.\n"
-            f"Run ./slips.py -d {db_path} -w and choose port {redis_port}"
+            f"Run ./slips.py -d {db_path} and choose port {redis_port}"
         )
 
 
@@ -112,7 +112,7 @@ def test_should_save_redis_db_after_analysis(
     webinterface, expected, mock_db
 ):
     redis_manager = ModuleFactory().create_redis_manager_obj()
-    redis_manager.main.args.webinterface = webinterface
+    redis_manager.main.conf.web_interface_enabled = Mock(return_value=webinterface)
 
     result = redis_manager._should_save_redis_db_after_analysis()
 
@@ -144,7 +144,7 @@ def test_save_redis_db_after_analysis(mock_db):
 def test_stop_redis_server_after_analysis_kills_non_default_port(mock_db):
     redis_manager = ModuleFactory().create_redis_manager_obj()
     redis_manager.main.redis_port = 32768
-    redis_manager.main.args.webinterface = False
+    redis_manager.main.conf.web_interface_enabled = Mock(return_value=False)
     redis_manager.main.print = Mock()
     redis_manager.saved_redis_dump = True
 
@@ -179,7 +179,7 @@ def test_stop_redis_server_after_analysis_keeps_required_ports(
 ):
     redis_manager = ModuleFactory().create_redis_manager_obj()
     redis_manager.main.redis_port = redis_port
-    redis_manager.main.args.webinterface = webinterface
+    redis_manager.main.conf.web_interface_enabled = Mock(return_value=webinterface)
 
     with (
         patch.object(redis_manager, "get_pid_of_redis_server") as mock_get_pid,
@@ -917,10 +917,10 @@ def test_shared_config_works_with_automatic_file_isolation(
         multiinstance=True, port=None, keep_history=False, webinterface=True)
     manager.main.args = live_args if history_starting else analysis_args
     manager.main.conf = Mock(web_interface_port=55000 if history_starting else analysis_web)
-    manager.main.conf.web_interface_enabled.return_value = True
+    manager.main.conf.web_interface_enabled = Mock(return_value=True)
     # an isolated analysis reuses the live permanent dir
     manager.main.conf.permanent_dir.return_value = str(tmp_path / "live-state")
-    command = ["python", "./slips.py", "-c", source.name, "-w"]
+    command = ["python", "./slips.py", "-c", source.name]
     if history_starting:
         command.extend(["-m", "-f", "test.pcap", "-o", str(analysis_output), "--web-port", str(analysis_web)])
         (live_output / "databases").mkdir(parents=True)
@@ -1059,7 +1059,7 @@ def test_history_run_concurrency_isolation(
     other_web_port = offline_port if history_starting else live_port
     manager.main.conf = Mock(web_interface_port=own_web_port)
     manager.main.conf.permanent_dir.return_value = str(own_permanent)
-    manager.main.conf.web_interface_enabled.return_value = True
+    manager.main.conf.web_interface_enabled = Mock(return_value=True)
     other_output = offline_output if history_starting else live_output
     other_config = tmp_path / "other.yaml"
     port_value = (
@@ -1119,7 +1119,7 @@ def test_history_isolation_uses_other_runs_cli_web_port(
         output=str(tmp_path / "new-output"), webinterface=True)
     manager.main.conf = Mock(web_interface_port=current_port)
     manager.main.conf.permanent_dir.return_value = str(tmp_path / "new-state")
-    manager.main.conf.web_interface_enabled.return_value = True
+    manager.main.conf.web_interface_enabled = Mock(return_value=True)
     config = tmp_path / "other.yaml"
     config.write_text("parameters:\n  permanent_dir: other-state\nweb_interface:\n  enabled: true\n  port: 55000\n")
     other = Mock(info={"pid":123, "cmdline":["python", "./slips.py",
@@ -1293,21 +1293,15 @@ def test_close_open_redis_servers_interactive(mock_db):
 
 
 @pytest.mark.parametrize(
-    "cli_enabled, config_enabled, expected",
-    [
-        (False, False, False),
-        (True, False, True),
-        (False, True, True),
-    ],
+    "config_enabled, expected",
+    [(False, False), (True, True)],
 )
 def test_is_web_interface_enabled(
-    cli_enabled: bool,
     config_enabled: bool,
     expected: bool,
     mock_db: object,
 ) -> None:
     redis_manager = ModuleFactory().create_redis_manager_obj()
-    redis_manager.main.args.webinterface = cli_enabled
     redis_manager.main.conf.web_interface_enabled = Mock(
         return_value=config_enabled
     )
@@ -1320,7 +1314,7 @@ def test_stopped_web_interface_does_not_keep_redis_alive(
 ) -> None:
     """Test Redis retention ends after the web server is stopped."""
     redis_manager = ModuleFactory().create_redis_manager_obj()
-    redis_manager.main.args.webinterface = True
+    redis_manager.main.conf.web_interface_enabled = Mock(return_value=True)
     redis_manager.main.proc_man.web_interface_shutdown = True
 
     assert redis_manager._is_web_interface_enabled() is False

@@ -163,7 +163,7 @@ class ConfigParser(object):
         Returns:
             True when web_interface.enabled is enabled.
         """
-        value = self.read_configuration("web_interface", "enabled", False)
+        value = self.read_configuration("web_interface", "enabled", True)
         if isinstance(value, bool):
             return value
         return str(value).strip().lower() in ("true", "1", "yes", "on")

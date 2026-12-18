@@ -593,7 +593,7 @@ def test_restart_preserves_launch_arguments_and_directory(tmp_path: Path, direct
     _factory = ModuleFactory()
     slips_script = tmp_path / "slips.py"
     arguments = ("-D", "-c", "config with spaces.yaml", "-i", "eth0",
-                 "-w", "--web-port", "55012", "-o", "output/live capture", "--keep-history")
+                 "--web-port", "55012", "-o", "output/live capture", "--keep-history")
     process = create_process(41001, slips_script, *arguments)
     process.cwd.return_value = str(tmp_path)
     original = ["./slips.py", *arguments]

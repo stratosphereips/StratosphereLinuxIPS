@@ -223,7 +223,6 @@ def create_run_conflict_parser() -> argparse.ArgumentParser:
     parser.add_argument("-o", "--output")
     parser.add_argument("-c", "--config", default="config/slips.yaml")
     parser.add_argument("-cc", "--clearcache", action="store_true")
-    parser.add_argument("-w", "--webinterface", action="store_true")
     parser.add_argument("--web-port", type=int)
     return parser
 
@@ -501,13 +500,6 @@ class ArgumentParser(argparse.ArgumentParser):
             "Zeek dirs generated when running on an interface",
         )
         self.add_argument(
-            "-w",
-            "--webinterface",
-            action="store_true",
-            required=False,
-            help="Enable the local web interface for this Slips run",
-        )
-        self.add_argument(
             "--view",
             metavar="OUTPUT_FOLDER",
             help=VIEW_HELP,
@@ -517,7 +509,7 @@ class ArgumentParser(argparse.ArgumentParser):
             type=parse_web_port,
             metavar="PORT",
             help="Override web_interface.port for this run (1-65535). "
-            "Enable the web interface with -w or in the configuration.",
+            "The web interface is on unless web_interface.enabled is false.",
         )
         self.add_argument(
             "-V",

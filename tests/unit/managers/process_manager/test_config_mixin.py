@@ -388,20 +388,14 @@ def test_reading_flows_from_cyst_uses_supported_module_name() -> None:
 
 
 @pytest.mark.parametrize(
-    "cli_enabled, config_enabled, expected_disabled",
-    [
-        (False, False, True),
-        (False, True, False),
-        (True, False, False),
-    ],
+    "config_enabled, expected_disabled",
+    [(False, True), (True, False)],
 )
 def test_web_interface_feature_toggle(
-    cli_enabled: bool,
     config_enabled: bool,
     expected_disabled: bool,
 ) -> None:
     process_manager = ModuleFactory().create_process_manager_obj()
-    process_manager.main.args.webinterface = cli_enabled
     process_manager.main.conf.web_interface_enabled.return_value = (
         config_enabled
     )
