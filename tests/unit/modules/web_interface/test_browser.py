@@ -5745,7 +5745,7 @@ def test_evidence_severity_filter_is_kept_and_sent_in_every_grouping(
             assert severity.is_visible()
             assert severity.input_value() == ""
             assert severity.locator("option").all_text_contents() == ["All", "Critical+", "High+", "Medium+", "Low+", "Info+"]
-            assert page.locator("#evidence-summary").inner_text() == "1 of 1 groups"
+            assert page.locator("#evidence-summary").inner_text() == "1 of 1 groups · Slips raises an alert at a score of 5"
             assert page.locator("#evidence-badge").count() == 0
             assert page.locator("#evidence-count").is_visible()
             page.evaluate("""async () => {
@@ -5758,7 +5758,7 @@ def test_evidence_severity_filter_is_kept_and_sent_in_every_grouping(
               byId('evidence-range').value='7d';byId('evidence-view').value='individual';await loadEvidence();
             }""")
             assert severity.locator("option:checked").inner_text() == "All"
-            assert page.locator("#evidence-summary").inner_text() == "4 of 4 records"
+            assert page.locator("#evidence-summary").inner_text() == "4 of 4 records · Slips raises an alert at a score of 5"
             assert page.locator("#evidence-table tbody tr").count() == 4
             for level in ("low_or_more", "critical_or_more", "high_or_more",
                           "medium_or_more", "info_or_more", ""):
