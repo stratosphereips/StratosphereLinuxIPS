@@ -292,12 +292,13 @@ These count as one name:
 
 - The same name asked again.
 - The same name with different capital letters or a dot at the end.
-- The same name with a `.lan` ending added by the local network.
 
 These are not counted:
 
 - Local service discovery names and reverse lookups.
 - `.local` and `.invalid` names, names without a dot, and whitelisted domains.
+- `.lan` names, including queries with a `.lan` search suffix. A separate
+  NXDOMAIN reply for the original public name still counts.
 
 When evidence is created:
 

@@ -495,8 +495,7 @@ class DNS(IFlowalertsAnalyzer):
 
     def _get_nxdomain_name_to_count(self, flow: DNSFlow) -> str:
         """
-        skips lookups that fail for normal reasons, like local and service
-        discovery names, and whitelisted domains.
+        Skip local names, DNS search-suffix retries, and whitelisted domains.
 
         Parameters:
             flow: the dns flow.
@@ -513,7 +512,7 @@ class DNS(IFlowalertsAnalyzer):
             "NXDOMAIN" not in flow.rcode_name
             or not query
             or "." not in query
-            or query.endswith((".arpa", ".local", ".invalid"))
+            or query.endswith((".arpa", ".local", ".lan", ".invalid"))
             or any(label.startswith("_") for label in query.split("."))
             or self.flowalerts.whitelist.domain_analyzer.is_whitelisted(
                 flow.query, Direction.DST, "alerts"
@@ -521,9 +520,6 @@ class DNS(IFlowalertsAnalyzer):
         ):
             return ""
 
-        # the local network may add .lan to a failed name, count both once
-        if query.endswith(".lan") and "." in query[:-4]:
-            query = query[:-4]
         return query
 
     def detect_dga(self, profileid: str, twid: str, flow: DNSFlow) -> bool:

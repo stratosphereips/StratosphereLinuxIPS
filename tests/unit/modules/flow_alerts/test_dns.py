@@ -545,6 +545,8 @@ async def test_analyze_new_flow_msg():
         ("example.com", "NXDOMAIN", True),
         ("example.in-addr.arpa", "NXDOMAIN", False),
         ("example.local", "NXDOMAIN", False),
+        ("printer.lan", "NXDOMAIN", False),
+        ("EXAMPLE.COM.LaN.", "NXDOMAIN", False),
         ("probe.invalid", "NXDOMAIN", False),
         ("_dns-sd._udp.lan", "NXDOMAIN", False),
     ],
@@ -577,16 +579,20 @@ def test_detect_dga_skips_lookups(query, rcode_name, is_whitelisted):
 
 
 @pytest.mark.parametrize(
-    "queries",
+    "queries, first_counted_index",
     [
-        ["example.com"] * 12,
-        ["EXAMPLE.COM.", "example.com.lan"] * 6,
+        (["example.com"] * 12, 0),
+        (["example.com.lan", "EXAMPLE.COM."] * 6, 1),
     ],
 )
-def test_detect_dga_counts_a_repeated_name_once(queries: list[str]) -> None:
-    """
-    asking for the same name again, also with other casing or with the .lan
-    suffix of the local network, doesn't get us closer to a DGA evidence.
+def test_detect_dga_counts_a_repeated_name_once(
+    queries: list[str], first_counted_index: int
+) -> None:
+    """Count the first failure for the public name and skip search retries.
+
+    Parameters:
+        queries: DNS queries in capture order.
+        first_counted_index: Position of the first public query.
     """
     dns = ModuleFactory().create_dns_analyzer_obj()
     dns.flowalerts.whitelist.domain_analyzer.is_whitelisted = Mock(return_value=False)
@@ -610,8 +616,9 @@ def test_detect_dga_counts_a_repeated_name_once(queries: list[str]) -> None:
         )
         assert dns.detect_dga(profileid, twid, flow) is False
 
-    counted_names = dns.nxdomains[f"{profileid}_{twid}"][0]
+    counted_names, counted_uids = dns.nxdomains[f"{profileid}_{twid}"]
     assert counted_names == ["example.com"]
+    assert counted_uids == [f"{uid}{first_counted_index}"]
     dns.set_evidence.dga.assert_not_called()
 
 
