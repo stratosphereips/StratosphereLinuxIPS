@@ -385,12 +385,13 @@ What to know about it:
 - Evidence types are shown in Title Case everywhere in the page. For example `UNKNOWN_PORT` is shown as **Unknown Port**.
 - Short forms such as DNS, HTTP, SMB and ML stay in capital letters.
 - The saved identifiers, the JSON, the whitelist rules and the exports keep the original names.
-- The two machine learning (ML) evidence types have short names:
+- The machine learning (ML) evidence types have short names:
 
 | Shown as | Evidence type | Module | The model learns from |
 | --- | --- | --- | --- |
 | **ML Suspicious Flow · Linear** | `ML_LINEAR_MALICIOUS_FLOW` | `ml_linear_model` | groups of labeled flows |
 | **ML Suspicious Flow · Online** | `ML_ONLINE_MALICIOUS_FLOW` | `ml_online_model` | one labeled flow at a time |
+| **ML suspicious flow (federated)** | `FEDERATED_NN_MALICIOUS_FLOW` | `federated_nn_module` | windows of flows labeled from alerts, and the P2P peers' models |
 
 - The page does not show time window numbers. It shows real dates, durations and what was done. The saved JSON and YAML still have the original fields.
 - The Configuration tab calls the width of the time window **Analysis interval**.
