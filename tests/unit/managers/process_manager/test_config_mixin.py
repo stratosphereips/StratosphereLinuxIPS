@@ -130,6 +130,8 @@ def test_get_runtime_disabled_modules_recomputes_from_current_settings() -> (
                 Modules.BLOCKING,
                 Modules.ARP_POISONER,
                 Modules.CYST,
+                # it needs P2P
+                Modules.FEDERATED_NN_MODULE,
             },
         ),
         (
@@ -145,6 +147,8 @@ def test_get_runtime_disabled_modules_recomputes_from_current_settings() -> (
                 Modules.ARP_POISONER,
                 Modules.LEAK_DETECTOR,
                 Modules.CYST,
+                # it needs P2P
+                Modules.FEDERATED_NN_MODULE,
             },
         ),
     ],
@@ -245,6 +249,8 @@ def test_get_runtime_disabled_modules_uses_runtime_rules() -> None:
         Modules.ARP_POISONER,
         Modules.LEAK_DETECTOR,
         Modules.CYST,
+        # it needs P2P
+        Modules.FEDERATED_NN_MODULE,
     }
 
 
@@ -325,6 +331,10 @@ def test_has_missing_dependency_respects_disabled_and_configured_dependencies(
             "modules.alert_summary.alert_summary",
             (Modules.LLM_PROXY,),
         ),
+        (
+            "federated_nn_module",
+            (Modules.FLOW_LABELER, Modules.P2P_TRUST),
+        ),
         ("unknown_module", ()),
     ],
 )
@@ -338,6 +348,30 @@ def test_get_module_dependencies(
         process_manager.get_module_dependencies(module_name)
         == expected_dependencies
     )
+
+
+@pytest.mark.parametrize(
+    "disabled_modules, is_disabled",
+    [
+        ({Modules.FLOW_LABELER}, True),
+        ({Modules.P2P_TRUST}, True),
+        (set(), False),
+    ],
+)
+def test_federated_nn_module_needs_the_flow_labeler_and_p2p(
+    disabled_modules: set, is_disabled: bool
+) -> None:
+    process_manager = ModuleFactory().create_process_manager_obj()
+    process_manager.user_disabled_modules = set()
+    process_manager.main.conf.read_configuration.side_effect = (
+        lambda section, name, default_value: default_value
+    )
+
+    disabled = process_manager._get_dependency_disabled_modules(
+        disabled_modules
+    )
+
+    assert (Modules.FEDERATED_NN_MODULE in disabled) is is_disabled
 
 
 def test_get_dependency_disabled_modules_disables_llm_dependents() -> None:

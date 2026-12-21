@@ -1827,10 +1827,70 @@ class ConfigParser(object):
 
     def flow_labeler_ignored_modules(self) -> List[str]:
         """Read the modules whose evidence never labels a flow."""
-        value = self.read_configuration("flow_labeler", "ignored_modules", [])
+        value = self.read_configuration(
+            "flow_labeler",
+            "ignored_modules",
+            [Modules.FEDERATED_NN_MODULE.value],
+        )
         if not isinstance(value, list):
             return []
         return [str(module).strip() for module in value if str(module).strip()]
+
+    def federated_nn_merge_rule(self) -> str:
+        """Read how federated_nn_module merges its model with its peers'."""
+        value = self.read_configuration(
+            "federated_nn_module", "merge_rule", "average"
+        )
+        value = str(value).strip().lower()
+        if value in (
+            "average",
+            "proximity",
+            "distance_weighted",
+            "trust_weighted",
+        ):
+            return value
+        return "average"
+
+    def federated_nn_learning_rate(self) -> float:
+        """Read the learning rate of federated_nn_module's network."""
+        value = self.read_configuration(
+            "federated_nn_module", "learning_rate", 0.015
+        )
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return 0.015
+        if value > 0:
+            return value
+        return 0.015
+
+    def federated_nn_local_training_epochs(self) -> int:
+        """Read how many steps federated_nn_module trains on a window."""
+        return self._read_federated_nn_epochs("local_training_epochs", 15)
+
+    def federated_nn_finetune_epochs(self) -> int:
+        """Read how many steps federated_nn_module fine-tunes its models."""
+        return self._read_federated_nn_epochs("finetune_epochs", 5)
+
+    def _read_federated_nn_epochs(self, setting: str, default: int) -> int:
+        """
+        Read a federated_nn_module setting that counts training steps.
+
+        Parameters:
+            setting: Name of the setting in the federated_nn_module section.
+            default: The count to use when it's missing, negative or not a
+                number.
+        """
+        value = self.read_configuration(
+            "federated_nn_module", setting, default
+        )
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            return default
+        if value >= 0:
+            return value
+        return default
 
     def t_cell_enabled(self) -> bool:
         value = self.read_configuration("t_cell", "enabled", True)

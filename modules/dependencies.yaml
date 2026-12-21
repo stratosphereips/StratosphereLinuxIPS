@@ -12,3 +12,8 @@ modules:
   alert_summary:
     depends_on:
       - llm_proxy
+
+  federated_nn_module:
+    depends_on:
+      - flow_labeler
+      - p2p_trust

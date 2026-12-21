@@ -101,7 +101,7 @@ All settings are in the `flow_labeler` section of `config/slips.yaml`.
 | `window_seconds` | `300` | Length of a window, in seconds. |
 | `wait_windows` | `1` | How many more windows to wait for late alerts before a window is labeled. |
 | `lookback_windows` | `1` | How many windows before a flow's window an alert can be raised and still label it. |
-| `ignored_modules` | `[]` | Modules whose evidence never labels a flow. |
+| `ignored_modules` | `[federated_nn_module]` | Modules whose evidence never labels a flow. `federated_nn_module` learns from these labels. |
 
 
 ## Limits

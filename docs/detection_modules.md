@@ -170,6 +170,11 @@ tr:nth-child(even) {
     <td>labels every flow malicious or benign from Slips' own alerts, one window at a time, for modules that learn from traffic</td>
     <td>✅</td>
   </tr>
+  <tr>
+    <td>Federated NN</td>
+    <td>learns malicious flows from the flow labeler's labels together with the other Slips peers, and sets evidence for flows it finds malicious</td>
+    <td>✅</td>
+  </tr>
 
 </table>
 
@@ -323,6 +328,17 @@ It is disabled by default.
 
 For how the windows work, where the labels are stored and how they compare
 with the ground truth, see [Flow labeler](flow_labeler.md).
+
+## Federated NN Module
+
+The federated NN module trains a small neural network on the flow labeler's
+labels, sends it to the other Slips peers over local P2P, and merges it with
+their models every window. The merged model checks every flow Slips reads,
+and the module sets evidence for the flows it finds malicious. It runs when
+the flow labeler and local P2P are both on.
+
+For how it learns, the merge rules and its settings, see
+[Federated NN module](federated_nn_module.md).
 
 ## Service anomaly detection
 

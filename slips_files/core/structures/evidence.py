@@ -145,6 +145,7 @@ class EvidenceType(Enum):
     SMB_SHARE_IP_MISMATCH = auto()
     PERIODIC_PACKETS = auto()
     SUSPICIOUS_PACKET_HEARTBEAT = auto()
+    FEDERATED_NN_MALICIOUS_FLOW = auto()
 
     def __str__(self):
         return self.name

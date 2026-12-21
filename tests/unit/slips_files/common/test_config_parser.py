@@ -313,7 +313,7 @@ def test_get_disabled_modules_tracks_t_cell_enablement():
             },
             (300.0, 1, 1, []),
         ),
-        ({}, (300.0, 1, 1, [])),
+        ({}, (300.0, 1, 1, ["federated_nn_module"])),
     ],
 )
 def test_flow_labeler_settings_fall_back_to_defaults(
@@ -327,6 +327,44 @@ def test_flow_labeler_settings_fall_back_to_defaults(
         parser.flow_labeler_wait_windows(),
         parser.flow_labeler_lookback_windows(),
         parser.flow_labeler_ignored_modules(),
+    ) == expected
+
+
+@pytest.mark.parametrize(
+    "settings, expected",
+    [
+        (
+            {
+                "merge_rule": " Trust_Weighted ",
+                "learning_rate": "0.1",
+                "local_training_epochs": 20,
+                "finetune_epochs": 0,
+            },
+            ("trust_weighted", 0.1, 20, 0),
+        ),
+        (
+            {
+                "merge_rule": "mean_with_closest",
+                "learning_rate": 0,
+                "local_training_epochs": -1,
+                "finetune_epochs": "many",
+            },
+            ("average", 0.015, 15, 5),
+        ),
+        ({}, ("average", 0.015, 15, 5)),
+    ],
+)
+def test_federated_nn_module_settings_fall_back_to_defaults(
+    settings: dict, expected: tuple
+) -> None:
+    parser = ConfigParser.__new__(ConfigParser)
+    parser.config = {"federated_nn_module": settings}
+
+    assert (
+        parser.federated_nn_merge_rule(),
+        parser.federated_nn_learning_rate(),
+        parser.federated_nn_local_training_epochs(),
+        parser.federated_nn_finetune_epochs(),
     ) == expected
 
 

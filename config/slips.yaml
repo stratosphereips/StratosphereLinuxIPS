@@ -783,8 +783,25 @@ flow_labeler:
   # and still label that flow.
   lookback_windows: 1
   # Evidence from these modules never labels a flow.
-  # Example: [http_analyzer]
-  ignored_modules: []
+  # federated_nn_module learns from these labels, so its own evidence
+  # must not label the flows it learns from.
+  ignored_modules: [federated_nn_module]
+
+#############################
+federated_nn_module:
+  # Learns to find malicious flows from the flow labeler's labels together
+  # with the other Slips peers, and sets evidence for the flows it finds
+  # malicious. It runs when the flow labeler and local P2P are both on.
+  # How to combine our model with the peers' models:
+  # average, proximity, distance_weighted or trust_weighted.
+  merge_rule: average
+  # How fast the model learns.
+  learning_rate: 0.015
+  # How many training steps the model takes on each window's flows.
+  local_training_epochs: 15
+  # Extra steps that fit our model and the merged model to our own flows.
+  # 0 turns them off.
+  finetune_epochs: 5
 
 #############################
 brute_force_detector:
