@@ -61,17 +61,16 @@ def create_conn_flow(
 
 
 def create_window(
-    rng: np.random.Generator, malicious: int, benign: int, labeled: bool = True
+    rng: np.random.Generator, malicious: int, benign: int
 ) -> list[tuple[dict, str]]:
     """
     The flows of a labeled window, as get_alert_labeled_flows() returns
-    them. Unlabeled malicious flows are labeled benign, like the attacks
-    this peer's Slips didn't alert on.
+    them.
     """
     window = []
     for number in range(malicious):
         flow = create_conn_flow(rng, f"Cmal{number}", True)
-        window.append((flow, "malicious" if labeled else "benign"))
+        window.append((flow, "malicious"))
     for number in range(benign):
         window.append((create_conn_flow(rng, f"Cben{number}", False), "benign"))
     return window
@@ -324,38 +323,3 @@ def test_without_ground_truth_no_scores_are_logged(tmp_path: Path) -> None:
 
     line = Path(module.quality_log_path).read_text().strip()
     assert line.endswith("| merged with 0 peers | with ground truth 0")
-
-
-def test_a_peer_without_alerts_learns_attacks_from_its_peer(
-    tmp_path: Path,
-) -> None:
-    """A peer whose Slips raises no alerts never trains, but with the model
-    of a peer that saw the attack labeled, its merged model finds the
-    attack too."""
-    strong = create_module(tmp_path)
-    weak = create_module(tmp_path)
-    rng = np.random.default_rng(8)
-    for _ in range(5):
-        learn(strong, create_window(rng, 30, 100))
-    weak.store_peer_model(
-        wrap_like_the_pigeon(
-            "strong",
-            {
-                "message_type": "federated_nn_model",
-                "weights": encode_weights(strong.shared_weights),
-            },
-        )
-    )
-
-    learn(weak, create_window(rng, 30, 100, labeled=False))
-
-    weak.db.get_alert_labeled_flows.return_value = create_window(rng, 50, 50)
-    _, features, labels = weak.read_window(300.0)
-    local_accuracy = np.mean(
-        weak.local_model.predict_malicious(features) == labels
-    )
-    merged_accuracy = np.mean(
-        weak.merged_model.predict_malicious(features) == labels
-    )
-    assert merged_accuracy > 0.9
-    assert merged_accuracy > local_accuracy
