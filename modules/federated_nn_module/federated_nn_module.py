@@ -11,7 +11,6 @@ import copy
 import ipaddress
 import json
 import os
-import sqlite3
 
 import numpy as np
 
@@ -258,23 +257,14 @@ class FederatedNNModule(IModule):
 
     def read_peer_trusts(self) -> dict:
         """
-        Read the latest trust p2p_trust computed for each peer we have a
-        model of. p2p_trust stores it once a minute in its own database.
+        Read the latest trust p2p_trust saved for each peer we have a
+        model of. Peers it saved no trust for are left out.
         """
         trusts = {}
-        path = self.db.get_p2p_trust_db_path()
-        try:
-            with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as trust_db:
-                for peer in self.peer_weights:
-                    row = trust_db.execute(
-                        "SELECT trust FROM peer_trust_history WHERE peerid = ? "
-                        "ORDER BY update_time DESC LIMIT 1",
-                        (peer,),
-                    ).fetchone()
-                    if row:
-                        trusts[peer] = float(row[0])
-        except sqlite3.Error as error:
-            self.print(f"Can't read the trust of the peers: {error}", 0, 1)
+        for peer in self.peer_weights:
+            trust = self.db.get_latest_peer_trust(peer)
+            if trust is not None:
+                trusts[peer] = trust
         return trusts
 
     def send_shared_weights(self) -> None:

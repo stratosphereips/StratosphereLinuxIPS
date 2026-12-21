@@ -492,6 +492,35 @@ def test_peer_trust_samples_are_kept_on_disk_and_old_ones_deleted(
     assert number_of_expired_samples == 1
 
 
+@pytest.mark.parametrize(
+    "peerid, expected",
+    [("peer", 0.85), ("other peer", -0.15), ("unknown peer", None)],
+)
+def test_the_latest_saved_trust_of_a_peer_is_read(
+    tmp_path: Path, peerid: str, expected: float | None
+) -> None:
+    trust_db = open_trust_db(tmp_path / "trust.db")
+    trust_db.store_peer_trust_samples(
+        [
+            ("peer", "192.0.2.1", "network", 0.85, 1.0),
+            ("other peer", "192.0.2.2", "network", 0.35, 1.0),
+        ],
+        200.0,
+    )
+    trust_db.store_peer_trust_samples(
+        [
+            ("peer", "192.0.2.1", "network", -0.5, 1.0),
+            ("other peer", "192.0.2.2", "network", -0.15, 1.0),
+        ],
+        100.0,
+    )
+    trust_db.store_peer_trust_samples(
+        [("other peer", "192.0.2.2", "network", -0.15, 1.0)], 300.0
+    )
+
+    assert trust_db.get_latest_peer_trust(peerid) == expected
+
+
 def test_ip_stored_without_a_timestamp_does_not_hide_newer_ips(tmp_path):
     """The default timestamp is unix seconds, like the ones pigeon sends."""
     trust_db = open_trust_db(tmp_path / "trust.db")

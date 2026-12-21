@@ -1,8 +1,6 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
 import math
-import sqlite3
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -33,22 +31,6 @@ def create_module_with_peers(
     return module
 
 
-def store_trust_samples(path: Path, samples: list[tuple]) -> None:
-    """Store (peer id, trust, time) samples the way p2p_trust does."""
-    with sqlite3.connect(path) as trust_db:
-        trust_db.execute(
-            "CREATE TABLE peer_trust_history (peerid TEXT NOT NULL, "
-            "ipaddress TEXT NOT NULL, network_id TEXT NOT NULL, "
-            "trust REAL NOT NULL, reliability REAL NOT NULL, "
-            "update_time REAL NOT NULL, PRIMARY KEY(peerid, update_time))"
-        )
-        trust_db.executemany(
-            "INSERT INTO peer_trust_history VALUES (?, '10.0.0.2', 'net', "
-            "?, 0.9, ?)",
-            samples,
-        )
-
-
 @pytest.mark.parametrize(
     "merge_rule, peers, expected",
     [
@@ -72,17 +54,13 @@ def test_merge_rules(
         assert np.allclose(weights, expected)
 
 
-def test_trust_weighted_merge_uses_each_peers_latest_trust(
-    tmp_path: Path,
-) -> None:
-    """A peer weighs (trust + 1) / 2 with its newest trust, and a peer
-    p2p_trust has no trust for yet is left out."""
+def test_trust_weighted_merge_weighs_each_peer_by_its_trust() -> None:
+    """A peer weighs (trust + 1) / 2, and a peer p2p_trust saved no trust
+    for yet is left out."""
     module = create_module_with_peers(
         "trust_weighted", 0.0, {"trusted": 1.0, "unknown": 3.0}
     )
-    trust_db = tmp_path / "trustdb.db"
-    store_trust_samples(trust_db, [("trusted", -0.5, 100), ("trusted", 0.85, 200)])
-    module.db.get_p2p_trust_db_path.return_value = str(trust_db)
+    module.db.get_latest_peer_trust.side_effect = {"trusted": 0.85}.get
 
     module.merge_with_peers(None)
 
@@ -91,11 +69,9 @@ def test_trust_weighted_merge_uses_each_peers_latest_trust(
         assert np.allclose(weights, weight * 1.0 / (1 + weight))
 
 
-def test_without_the_trust_database_only_our_model_counts(
-    tmp_path: Path,
-) -> None:
+def test_without_any_trust_only_our_model_counts() -> None:
     module = create_module_with_peers("trust_weighted", 2.0, {"peer": 5.0})
-    module.db.get_p2p_trust_db_path.return_value = str(tmp_path / "missing")
+    module.db.get_latest_peer_trust.return_value = None
 
     module.merge_with_peers(None)
 

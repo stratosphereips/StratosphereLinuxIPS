@@ -230,6 +230,9 @@ class DBManager:
     def get_p2p_trust_db_path(self) -> str:
         return self.trust_db_path
 
+    def get_latest_peer_trust(self, *args, **kwargs):
+        return self.trust_db.get_latest_peer_trust(*args, **kwargs)
+
     def print(self, *args, **kwargs):
         return self.printer.print(*args, **kwargs)
 
