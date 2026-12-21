@@ -1282,6 +1282,9 @@ def get_alert_labels(db: SQLiteDB) -> dict[str, str]:
     "alert_time, source_module, expected_label",
     [
         (150.0, "conn_analyzer", "malicious"),
+        # the span includes both of its ends
+        (100.0, "conn_analyzer", "malicious"),
+        (200.0, "conn_analyzer", "malicious"),
         # raised before or after the alerts that can label the window
         (50.0, "conn_analyzer", "benign"),
         (250.0, "conn_analyzer", "benign"),
@@ -1341,22 +1344,53 @@ def test_an_alert_label_is_deleted_only_with_its_flow(db: SQLiteDB) -> None:
     assert get_alert_labels(db) == {}
 
 
+def test_a_flow_keeps_its_first_label(db: SQLiteDB) -> None:
+    """Labeling the same rows again, e.g. after sqlite reused rowids,
+    never changes a label that was already written."""
+    _module_factory = ModuleFactory()
+    after_rowids = db.get_last_flow_rowids()
+    store_flow(db, "flows", "C_flow")
+    last_rowids = db.get_last_flow_rowids()
+    db.label_flows_from_alerts(300.0, after_rowids, last_rowids, 0.0, 1.0, [])
+    raise_alert(db, 400.0, "conn_analyzer", ["C_flow"])
+
+    db.label_flows_from_alerts(
+        600.0, after_rowids, last_rowids, 300.0, 500.0, []
+    )
+
+    assert db.execute(
+        "SELECT uid, label, window_end FROM alert_labels"
+    ).fetchall() == [("C_flow", "benign", 300.0)]
+
+
 def test_read_the_flows_of_a_labeled_window(db: SQLiteDB) -> None:
+    """Each labeled flow is read once with its label, including ARP
+    records, and flows that can't be parsed or belong to other windows
+    are left out."""
     _module_factory = ModuleFactory()
     after_rowids = db.get_last_flow_rowids()
     store_flow(db, "flows", "C_malicious", ground_truth="Malicious")
     store_flow(db, "flows", "C_benign", ground_truth="Benign")
+    store_flow(db, "altflows", "C_benign", flow_type="http")
     store_flow(db, "altflows", "A_arp", flow_type="arp")
+    store_flow(db, "flows", "C_broken")
+    db.execute("UPDATE flows SET flow = 'not json' WHERE uid = 'C_broken'")
     raise_alert(db, 150.0, "conn_analyzer", ["C_malicious"])
     db.label_flows_from_alerts(
         300.0, after_rowids, db.get_last_flow_rowids(), 100.0, 200.0, []
     )
 
-    assert sorted(db.count_alert_labels_by_ground_truth(300.0)) == [
-        ("benign", "", 1),
-        ("benign", "Benign", 1),
-        ("malicious", "Malicious", 1),
-    ]
+    assert sorted(
+        db.count_alert_labels_by_ground_truth(300.0), key=str
+    ) == sorted(
+        [
+            ("benign", None, 1),
+            ("benign", "", 1),
+            ("benign", "Benign", 1),
+            ("malicious", "Malicious", 1),
+        ],
+        key=str,
+    )
     labeled_flows = db.get_alert_labeled_flows(300.0)
     assert sorted((flow["uid"], label) for flow, label in labeled_flows) == [
         ("A_arp", "benign"),

@@ -114,6 +114,11 @@ All settings are in the `flow_labeler` section of `config/slips.yaml`.
 - Keep `(wait_windows + 1) × window_seconds` well below
   `size_min_age_minutes` of `flow_retention` (60 minutes). Above it, flow
   retention may delete flows of a full database before they are labeled.
+- Flow retention judges a flow's age by its start time, so it can delete a very
+  long connection right after Slips stores it. If that was the newest flow and
+  no newer flow came before the deletion, the database gives its row number to
+  the next flow, and the labeler can miss that flow. This only happens in very
+  quiet networks.
 - The windows follow the clock, not the flow timestamps. Slips reads a pcap or
   a Zeek file much faster than real time, so all of its flows land in a few
   windows, and most of its alerts come after those windows are labeled. The
