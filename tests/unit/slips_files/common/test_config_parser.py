@@ -292,20 +292,6 @@ def test_get_disabled_modules_tracks_t_cell_enablement():
     assert Modules.T_CELL not in disabled
 
 
-def test_get_disabled_modules_tracks_flow_labeler_enablement() -> None:
-    parser = ConfigParser.__new__(ConfigParser)
-    parser.config = {"modules": {"disable": ["template"]}}
-
-    assert Modules.FLOW_LABELER in parser.get_disabled_modules(
-        InputType.PCAP
-    )
-
-    parser.config["flow_labeler"] = {"enabled": True}
-    assert Modules.FLOW_LABELER not in parser.get_disabled_modules(
-        InputType.PCAP
-    )
-
-
 @pytest.mark.parametrize(
     "settings, expected",
     [

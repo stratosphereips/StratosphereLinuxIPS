@@ -33,6 +33,15 @@ def test_t_cell_module_can_be_turned_off(enabled: bool) -> None:
     assert (Modules.T_CELL in disabled) is (not enabled)
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_flow_labeler_module_can_be_turned_off(enabled: bool) -> None:
+    """The flow labeler runs only when slips.yaml turns it on."""
+    manager = ModuleFactory().create_process_manager_obj()
+    manager.main.conf.flow_labeler_enabled.return_value = enabled
+    disabled = manager._get_feature_toggled_disabled_modules()
+    assert (Modules.FLOW_LABELER in disabled) is (not enabled)
+
+
 @pytest.mark.parametrize(
     "module_name, modules_to_ignore, expected",
     [

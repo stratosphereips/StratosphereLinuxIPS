@@ -2368,9 +2368,6 @@ class ConfigParser(object):
         if not self.t_cell_enabled():
             to_ignore.append(Modules.T_CELL)
 
-        if not self.flow_labeler_enabled():
-            to_ignore.append(Modules.FLOW_LABELER)
-
         return to_ignore
 
     def get_cpu_profiler_enable(self):
