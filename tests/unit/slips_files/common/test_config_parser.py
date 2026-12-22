@@ -292,6 +292,49 @@ def test_get_disabled_modules_tracks_t_cell_enablement():
     assert Modules.T_CELL not in disabled
 
 
+@pytest.mark.parametrize(
+    "settings, expected",
+    [
+        (
+            {
+                "enabled": "yes",
+                "window_seconds": 60,
+                "wait_windows": 2,
+                "lookback_windows": 0,
+                "ignored_modules": ["http_analyzer", " "],
+            },
+            (True, 60.0, 2, 0, ["http_analyzer"]),
+        ),
+        (
+            {
+                "enabled": "maybe",
+                "window_seconds": 0,
+                "wait_windows": -1,
+                "lookback_windows": "many",
+                "ignored_modules": "http_analyzer",
+            },
+            (False, 300.0, 1, 1, []),
+        ),
+        ({}, (False, 300.0, 1, 1, [])),
+    ],
+)
+def test_flow_labeler_settings_fall_back_to_defaults(
+    settings: dict, expected: tuple
+) -> None:
+    """Missing or invalid flow_labeler settings fall back to the defaults."""
+    _module_factory = ModuleFactory()
+    parser = ConfigParser.__new__(ConfigParser)
+    parser.config = {"flow_labeler": settings}
+
+    assert (
+        parser.flow_labeler_enabled(),
+        parser.flow_labeler_window_seconds(),
+        parser.flow_labeler_wait_windows(),
+        parser.flow_labeler_lookback_windows(),
+        parser.flow_labeler_ignored_modules(),
+    ) == expected
+
+
 @patch(
     "slips_files.common.parsers.config_parser.sys.argv",
     ["slips.py", "-im", "cyst"],

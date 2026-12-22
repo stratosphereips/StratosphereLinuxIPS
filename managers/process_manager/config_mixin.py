@@ -30,6 +30,7 @@ class ConfigMixin:
         (Modules.BEACON_DETECTOR, "is_beacon_detector_enabled"),
         (Modules.SMB_ANALYZER, "is_smb_analyzer_enabled"),
         (Modules.WEB_INTERFACE, "web_interface_enabled"),
+        (Modules.FLOW_LABELER, "flow_labeler_enabled"),
     )
 
     def read_config(self) -> None:
