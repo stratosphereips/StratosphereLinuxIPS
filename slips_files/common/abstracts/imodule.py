@@ -398,10 +398,20 @@ class IModule(ABC, Process):
         except KeyboardInterrupt:
             return None
 
-    def print_traceback(self):
-        exception_line = sys.exc_info()[2].tb_lineno
-        self.print(f"Problem in line {exception_line}", 0, 1)
-        self.print(traceback.format_exc(), 0, 1)
+    def print_traceback(self, exception: BaseException | None = None) -> None:
+        """Log an exception, including one retrieved from a finished task.
+
+        Parameters:
+            exception: Exception to report, or None to use the active exception.
+        """
+        if exception is None:
+            exception = sys.exc_info()[1]
+        if exception is None:
+            return
+        if exception.__traceback__ is not None:
+            exception_line = exception.__traceback__.tb_lineno
+            self.print(f"Problem in line {exception_line}", 0, 1)
+        self.print("".join(traceback.format_exception(exception)), 0, 1)
 
     def run(self):
         """
