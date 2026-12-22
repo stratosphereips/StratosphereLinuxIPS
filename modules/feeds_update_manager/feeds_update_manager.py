@@ -100,14 +100,19 @@ class FeedsUpdateManager(
         """
         self.print(text, verbose=0, debug=1, log_to_logfiles_only=True)
 
-    def _handle_task_exception(self, task):
+    def _handle_task_exception(self, task: asyncio.Task) -> None:
+        """Report a failed feed task after it has left its exception handler.
+
+        Parameters:
+            task: Completed feed update task.
+        """
         try:
             exception = task.exception()
         except asyncio.CancelledError:
             return  # Task was cancelled, not an error
         if exception:
             self.print(f"Unhandled exception in task: {exception}")
-            self.print_traceback()
+            self.print_traceback(exception)
 
     async def update(self) -> bool:
         """

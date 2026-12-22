@@ -1,5 +1,6 @@
 """Checks that every run loads its own local whitelist during startup."""
 
+import asyncio
 from unittest.mock import Mock, patch
 
 import pytest
@@ -44,3 +45,27 @@ def test_startup_loads_local_whitelist_with_org_lock_contention(
     manager._init_whitelist.assert_called_once_with()
     manager.update_local_whitelist.assert_called_once_with()
     assert manager.update_org_files.call_count == (0 if lock_contended else 1)
+
+
+def test_feed_task_logs_its_original_exception() -> None:
+    """Report a socket timeout from a completed task without a second error."""
+    manager = FeedsUpdateManager.__new__(FeedsUpdateManager)
+    manager.print = Mock()
+
+    async def fail_to_update_feed() -> None:
+        """Simulate a feed task whose Redis socket times out."""
+        raise TimeoutError("Timeout reading from socket")
+
+    async def read_failed_task() -> None:
+        """Invoke the callback after the task has left its exception context."""
+        task = asyncio.create_task(fail_to_update_feed())
+        await asyncio.wait({task})
+        manager._handle_task_exception(task)
+
+    asyncio.run(read_failed_task())
+
+    assert any(
+        "TimeoutError: Timeout reading from socket" in recorded.args[0]
+        and "fail_to_update_feed" in recorded.args[0]
+        for recorded in manager.print.call_args_list
+    )
