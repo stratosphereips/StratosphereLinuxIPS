@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """
 Turns a conn flow or an ARP record into the 18 numbers the network reads,
-and scales them with the global scaler.
+and reads the global scaler that scales them.
 """
 
 import ipaddress
@@ -61,8 +61,8 @@ def read_number(value: Any) -> float:
 def encode_state(state: str, spkts: float, dpkts: float) -> float:
     """
     Tell whether a connection was established (1) or not (0).
-    Same as MLBaseDetection._infer_state(), which the network was
-    trained with.
+    Same as MLBaseDetection._infer_state(), which the global scaler was
+    fit with.
     """
     packets = int(spkts + dpkts)
     prefix = state.split("_")[0]
@@ -111,7 +111,7 @@ def extract_features(flow: Any) -> list[float]:
     dbytes = read_number(getattr(flow, "dbytes", 0))
     history = getattr(flow, "history", "")
     application_protocol = str(getattr(flow, "appproto", "")).strip().lower()
-    values = {
+    feature_values = {
         "dur": duration,
         "sport": read_number(getattr(flow, "sport", 0)),
         "dport": read_number(getattr(flow, "dport", 0)),
@@ -133,7 +133,7 @@ def extract_features(flow: Any) -> list[float]:
         "throughput": (sbytes + dbytes) / max(duration, 0.001),
         "history_len": float(len(str(history))) if history else 0.0,
     }
-    return [values[feature] for feature in FEATURES]
+    return [feature_values[feature] for feature in FEATURES]
 
 
 def load_global_scaler(path: str) -> tuple[np.ndarray, np.ndarray]:

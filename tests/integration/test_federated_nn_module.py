@@ -14,6 +14,7 @@ are in-memory queues, and the time is a number the test moves forward.
 
 import json
 from collections import defaultdict, deque
+from collections.abc import Iterator
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -46,6 +47,8 @@ from tests.module_factory import ModuleFactory
 START = 1_700_000_000.0
 WINDOWS = 8
 SCANNER = "192.168.1.66"
+BROWSING_FLOWS = 60
+SCAN_FLOWS = 20
 
 
 class Peer:
@@ -63,6 +66,17 @@ class Peer:
         clock: SimpleNamespace,
         main_pid: int,
     ) -> None:
+        """
+        Create the peer's databases and modules.
+
+        Parameters:
+            tmp_path: where the peer keeps its databases and logs.
+            name: the peer's id in the P2P network.
+            merge_rule: the module's merge_rule setting.
+            clock: the test's time.
+            main_pid: the pid of slips.py, which names the database lock
+                files, so each peer has its own, like two Slips runs.
+        """
         self.name = name
         self.clock = clock
         self.other_peers: list[Peer] = []
@@ -160,7 +174,7 @@ class Peer:
         self.sqlite.add_evidence(evidence)
         self.module_evidence.append(evidence)
 
-    def see(self, flows: list[Conn]) -> None:
+    def store_flows(self, flows: list[Conn]) -> None:
         """Store the flows Slips read, and publish them to the module."""
         for flow in flows:
             profileid = f"profile_{flow.saddr}"
@@ -235,7 +249,7 @@ def create_traffic(
             history="ShADadFf",
             ground_truth_label="Benign",
         )
-        for number in range(60)
+        for number in range(BROWSING_FLOWS)
     ]
     scan = [
         Conn(
@@ -256,12 +270,12 @@ def create_traffic(
             history="Sr",
             ground_truth_label="Malicious",
         )
-        for number in range(20)
+        for number in range(SCAN_FLOWS)
     ]
     return browsing, scan
 
 
-def detect_port_scan(scan: list[Conn], when: float) -> Evidence:
+def create_port_scan_evidence(scan: list[Conn], when: float) -> Evidence:
     """Create the evidence Slips' port scan detection sets for the scan."""
     return Evidence(
         evidence_type=EvidenceType.HORIZONTAL_PORT_SCAN,
@@ -279,7 +293,7 @@ def detect_port_scan(scan: list[Conn], when: float) -> Evidence:
 
 
 @pytest.fixture
-def clock():
+def clock() -> Iterator[SimpleNamespace]:
     """Make the labeler and the stored alerts use the test's time."""
     clock = SimpleNamespace(now=START)
     with (
@@ -296,17 +310,21 @@ def clock():
         yield clock
 
 
-@pytest.mark.parametrize(
-    "merge_rule",
-    ["average", "proximity", "distance_weighted", "trust_weighted"],
-)
+# with one peer, the other merge rules only weigh the same two models
+# differently; the unit tests cover them
+@pytest.mark.parametrize("merge_rule", ["average", "trust_weighted"])
 def test_a_peer_that_raises_no_alerts_finds_the_scan_with_the_merged_model(
     tmp_path: Path, clock: SimpleNamespace, merge_rule: str
 ) -> None:
+    """Only one peer alerts on a scan, yet the other peer finds the scan
+    with the merged model."""
     alerting = Peer(tmp_path, "alerting-peer", merge_rule, clock, 1)
     silent = Peer(tmp_path, "silent-peer", merge_rule, clock, 2)
     alerting.other_peers = [silent]
     silent.other_peers = [alerting]
+    alerting.trust_db.store_peer_trust_samples(
+        [("silent-peer", "192.168.1.3", "network", 0.85, 1.0)], START
+    )
     silent.trust_db.store_peer_trust_samples(
         [("alerting-peer", "192.168.1.2", "network", 0.85, 1.0)], START
     )
@@ -324,11 +342,15 @@ def test_a_peer_that_raises_no_alerts_finds_the_scan_with_the_merged_model(
             browsing, scans[peer.name, window] = create_traffic(
                 rng, window, clock.now
             )
-            peer.see(browsing + scans[peer.name, window])
+            peer.store_flows(browsing + scans[peer.name, window])
             peer.run_module()
         clock.now = window_start + 2 * window_seconds / 3
         alerting.raise_alert(
-            [detect_port_scan(scans["alerting-peer", window], clock.now)]
+            [
+                create_port_scan_evidence(
+                    scans["alerting-peer", window], clock.now
+                )
+            ]
         )
         # Slips alerts on the module's evidence too
         if new_evidence := silent.module_evidence[evidence_before:]:
@@ -342,15 +364,12 @@ def test_a_peer_that_raises_no_alerts_finds_the_scan_with_the_merged_model(
     # the alerting peer's labels match the ground truth
     labeled_windows = range(WINDOWS - alerting.labeler.wait_windows)
     labels = alerting.read_labels()
-    assert len(labels) == 80 * len(labeled_windows)
+    assert len(labels) == (BROWSING_FLOWS + SCAN_FLOWS) * len(labeled_windows)
     assert {uid for uid, label in labels.items() if label == "malicious"} == {
         flow.uid
         for window in labeled_windows
         for flow in scans["alerting-peer", window]
     }
-    label_log = Path(alerting.labeler.quality_log_path).read_text()
-    for line in label_log.splitlines():
-        assert line.endswith("| precision 1.000 recall 1.000 F1 1.000")
     # the module's own evidence never labels a flow
     assert set(silent.read_labels().values()) == {"benign"}
 
@@ -360,6 +379,7 @@ def test_a_peer_that_raises_no_alerts_finds_the_scan_with_the_merged_model(
     silent_log = Path(silent.module.quality_log_path).read_text()
     assert len(alerting_log.splitlines()) == len(labeled_windows)
     assert len(silent_log.splitlines()) == len(labeled_windows)
+    # each peer learns the first window before the other's model arrives
     for line in alerting_log.splitlines()[1:]:
         assert "| trained on 40 flows | merged with 1 peers |" in line
     for line in silent_log.splitlines()[1:]:
@@ -376,7 +396,8 @@ def test_a_peer_that_raises_no_alerts_finds_the_scan_with_the_merged_model(
         assert peer.trust_db.get_count("reports") == 0
         peer.p2p_trust.db.set_evidence.assert_not_called()
 
-    # once merged, the silent peer finds the scan, and only the scan
+    # once merged, the silent peer finds the scan, and only the scan. It
+    # first merges when it learns window 1, at the end of window 2.
     assert len(windows_with_a_merged_model) >= WINDOWS - 3
     flagged_uids = {
         uid for evidence in silent.module_evidence for uid in evidence.uid

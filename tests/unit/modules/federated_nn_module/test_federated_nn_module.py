@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
 import base64
+import copy
 import json
 from dataclasses import asdict
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -13,11 +14,10 @@ from modules.federated_nn_module.federated_nn_module import (
     FederatedNNModule,
 )
 from modules.federated_nn_module.neural_network import encode_weights
+from slips_files.core.flows.suricata import SuricataFlow
 from slips_files.core.flows.zeek import ARP, Conn
 from slips_files.core.structures.evidence import EvidenceType
 from tests.module_factory import ModuleFactory
-
-SEND = "modules.federated_nn_module.federated_nn_module.send_b64_to_go"
 
 
 def create_module(tmp_path: Path) -> FederatedNNModule:
@@ -44,7 +44,9 @@ def create_conn_flow(
             uid=uid,
             saddr=f"192.168.1.{rng.integers(2, 250)}",
             daddr="192.168.1.1",
-            dur=float(rng.uniform(0.1, 1) if malicious else rng.uniform(5, 60)),
+            dur=float(
+                rng.uniform(0.1, 1) if malicious else rng.uniform(5, 60)
+            ),
             proto="tcp",
             appproto="ssh" if malicious else "ssl",
             sport=str(rng.integers(30000, 60000)),
@@ -56,6 +58,29 @@ def create_conn_flow(
             state=state,
             history="ShADadf",
             ground_truth_label="Malicious" if malicious else "Benign",
+        )
+    )
+
+
+def create_suricata_flow(uid: str) -> dict:
+    """A conn flow as Slips stores it when it reads Suricata's eve.json."""
+    return asdict(
+        SuricataFlow(
+            uid=uid,
+            saddr="192.168.1.5",
+            sport="40000",
+            daddr="192.168.1.1",
+            dport="22",
+            proto="tcp",
+            appproto="ssh",
+            starttime="1700000000.0",
+            endtime="1700000001.0",
+            spkts=4,
+            dpkts=4,
+            sbytes=300,
+            dbytes=300,
+            state="established",
+            dur="1.0",
         )
     )
 
@@ -72,18 +97,19 @@ def create_window(
         flow = create_conn_flow(rng, f"Cmal{number}", True)
         window.append((flow, "malicious"))
     for number in range(benign):
-        window.append((create_conn_flow(rng, f"Cben{number}", False), "benign"))
+        window.append(
+            (create_conn_flow(rng, f"Cben{number}", False), "benign")
+        )
     return window
 
 
 def learn(module: FederatedNNModule, window: list[tuple[dict, str]]) -> None:
     """Give the module one labeled window."""
     module.db.get_alert_labeled_flows.return_value = window
-    with patch(SEND):
-        module.learn_from_window({"window_start": 0.0, "window_end": 300.0})
+    module.learn_from_window({"window_start": 0.0, "window_end": 300.0})
 
 
-def peer_weights(module: FederatedNNModule, value: float) -> dict:
+def create_uniform_weights(module: FederatedNNModule, value: float) -> dict:
     """Weights with our model's shapes, all set to value."""
     return {
         name: np.full_like(weights, value)
@@ -91,17 +117,20 @@ def peer_weights(module: FederatedNNModule, value: float) -> dict:
     }
 
 
-def wrap_like_the_pigeon(peer: str, message: dict) -> str:
-    """Wrap a message the way the pigeon puts it in the P2P channel."""
+def wrap_like_the_pigeon(peer: str, message: dict | bytes) -> str:
+    """
+    Wrap a message the way the pigeon puts it in the P2P channel. A dict
+    is sent as JSON, bytes as they are.
+    """
+    if isinstance(message, dict):
+        message = json.dumps(message).encode()
     return json.dumps(
         {
             "message_type": "go_data",
             "message_contents": {
                 "reporter": peer,
                 "report_time": 1700000000,
-                "message": base64.b64encode(
-                    json.dumps(message).encode()
-                ).decode(),
+                "message": base64.b64encode(message).decode(),
             },
         }
     )
@@ -123,7 +152,8 @@ def test_a_window_with_both_labels_is_trained_and_shared(
     learn(module, create_window(np.random.default_rng(1), 20, 80))
 
     assert not np.array_equal(
-        module.shared_weights["hidden_weight"], initial_weights["hidden_weight"]
+        module.shared_weights["hidden_weight"],
+        initial_weights["hidden_weight"],
     )
     is_shared_the_local_model = np.array_equal(
         module.shared_weights["hidden_weight"],
@@ -138,11 +168,13 @@ def test_a_window_with_both_labels_is_trained_and_shared(
 def test_a_window_with_one_label_is_not_trained_but_still_merged(
     tmp_path: Path, label: str
 ) -> None:
+    """Our untrained model is still merged with a peer's model."""
     module = create_module(tmp_path)
-    module.peer_weights = {"peer": peer_weights(module, 1.0)}
+    module.peer_weights = {"peer": create_uniform_weights(module, 1.0)}
     initial_weights = module.local_model.weights["hidden_weight"].copy()
     window = [
-        (flow, label) for flow, _ in create_window(np.random.default_rng(2), 5, 5)
+        (flow, label)
+        for flow, _ in create_window(np.random.default_rng(2), 5, 5)
     ]
 
     learn(module, window)
@@ -160,9 +192,9 @@ def test_the_merged_model_is_fine_tuned_on_a_trained_window(
     tmp_path: Path,
 ) -> None:
     """The merged model fine-tunes on the window's batch from a copy of the
-    local training's optimizer state."""
+    local training's optimizer state, which stays as it was."""
     module = create_module(tmp_path)
-    module.peer_weights = {"peer": peer_weights(module, 0.0)}
+    module.peer_weights = {"peer": create_uniform_weights(module, 0.0)}
 
     learn(module, create_window(np.random.default_rng(9), 10, 30))
 
@@ -172,6 +204,8 @@ def test_the_merged_model_is_fine_tuned_on_a_trained_window(
     )
     merged_steps = module.merged_model.optimizer_state["hidden_weight"]["step"]
     assert merged_steps == module.training_epochs + module.finetune_epochs
+    local_steps = module.local_model.optimizer_state["hidden_weight"]["step"]
+    assert local_steps == module.training_epochs
 
 
 def test_every_window_is_sent_to_the_peers(tmp_path: Path) -> None:
@@ -179,23 +213,21 @@ def test_every_window_is_sent_to_the_peers(tmp_path: Path) -> None:
     the weights we sent."""
     sender = create_module(tmp_path)
     receiver = create_module(tmp_path)
-    sender.db.get_alert_labeled_flows.return_value = create_window(
-        np.random.default_rng(3), 10, 10
-    )
 
-    with patch(SEND) as send:
-        sender.learn_from_window({"window_start": 0.0, "window_end": 300.0})
+    learn(sender, create_window(np.random.default_rng(3), 10, 10))
 
-    message, recipient, channel, _ = send.call_args.args
-    assert (recipient, channel) == ("*", "p2p_pygo")
+    channel, sent = sender.db.publish.call_args.args
+    sent = json.loads(sent)
+    assert (channel, sent["recipient"]) == ("p2p_pygo", "*")
     receiver.store_peer_model(
-        wrap_like_the_pigeon("sender", json.loads(base64.b64decode(message)))
+        wrap_like_the_pigeon("sender", base64.b64decode(sent["message"]))
     )
     for name, weights in sender.shared_weights.items():
         assert np.array_equal(receiver.peer_weights["sender"][name], weights)
 
 
 def test_only_the_latest_model_of_each_peer_is_kept(tmp_path: Path) -> None:
+    """A peer's new model takes the place of its previous one."""
     module = create_module(tmp_path)
     for value in (1.0, 2.0, 3.0):
         for peer in ("peer_a", "peer_b"):
@@ -204,7 +236,9 @@ def test_only_the_latest_model_of_each_peer_is_kept(tmp_path: Path) -> None:
                     peer,
                     {
                         "message_type": "federated_nn_model",
-                        "weights": encode_weights(peer_weights(module, value)),
+                        "weights": encode_weights(
+                            create_uniform_weights(module, value)
+                        ),
                     },
                 )
             )
@@ -216,22 +250,35 @@ def test_only_the_latest_model_of_each_peer_is_kept(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "message",
     [
-        json.dumps({"message_type": "peer_update", "message_contents": {}}),
-        wrap_like_the_pigeon("peer", {"message_type": "report"}),
-        wrap_like_the_pigeon(
-            "peer",
-            {
-                "message_type": "federated_nn_model",
-                "weights": base64.b64encode(b"short").decode(),
-            },
+        pytest.param(
+            json.dumps(
+                {"message_type": "peer_update", "message_contents": {}}
+            ),
+            id="peer update",
         ),
-        wrap_like_the_pigeon(
-            "peer", {"message_type": "federated_nn_model", "weights": "%%"}
+        pytest.param(
+            wrap_like_the_pigeon("peer", {"message_type": "report"}),
+            id="report",
         ),
-        "not json",
+        pytest.param(
+            wrap_like_the_pigeon(
+                "peer",
+                {
+                    "message_type": "federated_nn_model",
+                    "weights": base64.b64encode(b"short").decode(),
+                },
+            ),
+            id="model that doesn't fit",
+        ),
+        pytest.param(
+            wrap_like_the_pigeon("peer", b"[" * 100_000), id="deeply nested"
+        ),
+        pytest.param("not json", id="not json"),
     ],
 )
 def test_other_p2p_messages_are_ignored(tmp_path: Path, message: str) -> None:
+    """Only models that fit ours are kept, and no message stops the
+    module."""
     module = create_module(tmp_path)
 
     module.store_peer_model(message)
@@ -255,11 +302,30 @@ def test_without_peers_there_is_no_merged_model(tmp_path: Path) -> None:
     module.db.set_evidence.assert_not_called()
 
 
+def test_models_that_never_trained_are_not_merged(tmp_path: Path) -> None:
+    """While neither our model nor a peer's has trained, there is no merged
+    model, as an untrained model's verdicts mean nothing."""
+    module = create_module(tmp_path)
+    module.peer_weights = {"peer": copy.deepcopy(module.initial_weights)}
+    window = [
+        (flow, "benign")
+        for flow, _ in create_window(np.random.default_rng(11), 5, 5)
+    ]
+
+    learn(module, window)
+
+    assert module.merged_model is None
+    line = Path(module.quality_log_path).read_text()
+    assert "| not trained, one label | merged with 0 peers |" in line
+
+
 @pytest.mark.parametrize("is_malicious", [True, False])
 @pytest.mark.parametrize("record", ["conn", "arp"])
 def test_the_merged_model_sets_evidence_for_malicious_live_flows(
     tmp_path: Path, is_malicious: bool, record: str
 ) -> None:
+    """The merged model's verdict on a live conn flow or ARP record decides
+    the evidence. ARP records have no ports."""
     module = create_module(tmp_path)
     module.merged_model = Mock()
     module.merged_model.predict_malicious.return_value = np.array(
@@ -267,6 +333,10 @@ def test_the_merged_model_sets_evidence_for_malicious_live_flows(
     )
     if record == "conn":
         flow = create_conn_flow(np.random.default_rng(6), "C1", True)
+        ports = (flow["sport"], "22")
+        flow_description = (
+            f"Src IP {flow['saddr']}:{flow['sport']} to 192.168.1.1:22"
+        )
     else:
         flow = asdict(
             ARP(
@@ -281,6 +351,8 @@ def test_the_merged_model_sets_evidence_for_malicious_live_flows(
                 operation="request",
             )
         )
+        ports = (None, None)
+        flow_description = "Src IP 192.168.1.5 to 192.168.1.1"
 
     module.check_live_flow({"flow": flow, "twid": "timewindow3"})
 
@@ -294,13 +366,19 @@ def test_the_merged_model_sets_evidence_for_malicious_live_flows(
     assert evidence.timewindow.number == 3
     assert evidence.uid == [flow["uid"]]
     assert evidence.confidence == 0.1
+    assert evidence.description.endswith(flow_description)
+    assert (evidence.src_port, evidence.dst_port) == ports
 
 
 def test_a_window_is_logged_with_the_models_scores(tmp_path: Path) -> None:
     """Both models are scored against the ground truth before they train
     on the window."""
     module = create_module(tmp_path)
-    module.peer_weights = {"peer": peer_weights(module, 0.0)}
+    module.peer_weights = {"peer": create_uniform_weights(module, 0.0)}
+    # finds every flow malicious until it trains
+    module.local_model.predict_malicious = lambda rows: np.full(
+        len(rows), not module.local_model.optimizer_state
+    )
     module.merged_model = Mock()
     module.merged_model.predict_malicious.return_value = np.array([False] * 7)
 
@@ -309,15 +387,26 @@ def test_a_window_is_logged_with_the_models_scores(tmp_path: Path) -> None:
     line = Path(module.quality_log_path).read_text()
     assert "| malicious 3 | benign 4 | trained on 6 flows |" in line
     assert "| merged with 1 peers | with ground truth 7 |" in line
+    assert "| local TP 3 FP 4 TN 0 FN 0 F1 0.600 |" in line
     assert "| merged TP 0 FP 0 TN 4 FN 3 F1 0.000" in line
 
 
-def test_without_ground_truth_no_scores_are_logged(tmp_path: Path) -> None:
-    """Live traffic has no ground truth, so there is nothing to score."""
+@pytest.mark.parametrize("flow_source", ["zeek", "suricata"])
+def test_without_ground_truth_no_scores_are_logged(
+    tmp_path: Path, flow_source: str
+) -> None:
+    """Live traffic has no ground truth, so there is nothing to score.
+    Suricata's flows don't even have the field."""
     module = create_module(tmp_path)
-    window = create_window(np.random.default_rng(10), 3, 4)
-    for flow, _ in window:
-        flow["ground_truth_label"] = ""
+    if flow_source == "zeek":
+        window = create_window(np.random.default_rng(10), 3, 4)
+        for flow, _ in window:
+            flow["ground_truth_label"] = ""
+    else:
+        window = [
+            (create_suricata_flow("S1"), "malicious"),
+            (create_suricata_flow("S2"), "benign"),
+        ]
 
     learn(module, window)
 

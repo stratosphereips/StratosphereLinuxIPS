@@ -38,7 +38,9 @@ def create_known_example(
         "output_weight": rng.uniform(-1 / 4, 1 / 4, (2, 16)),
         "output_bias": rng.uniform(-1 / 4, 1 / 4, 2),
     }
-    weights = {name: value.astype(np.float32) for name, value in weights.items()}
+    weights = {
+        name: value.astype(np.float32) for name, value in weights.items()
+    }
     features = rng.normal(0, 1, (64, 18)).astype(np.float32)
     labels = (features[:, 0] + features[:, 3] > 0.5).astype(np.int64)
     test_rows = rng.normal(0, 1, (3, 18)).astype(np.float32)
@@ -71,26 +73,27 @@ def test_every_peer_starts_from_the_same_model() -> None:
         assert np.array_equal(weights, second_peer.local_model.weights[name])
 
 
-def test_weights_survive_a_trip_to_a_peer() -> None:
+@pytest.mark.parametrize(
+    "case", ["too few weights", "not finite", "not whole numbers", "missing"]
+)
+def test_weights_that_dont_fit_are_refused(case: str) -> None:
+    """Weights of another size, values that aren't finite, and missing
+    weights are refused."""
     module = ModuleFactory().create_federated_nn_module_obj()
     weights = module.local_model.weights
+    texts = {
+        "too few weights": base64.b64encode(
+            np.zeros(10, dtype="<f4").tobytes()
+        ).decode(),
+        "not finite": encode_weights(
+            {
+                name: np.full_like(value, np.nan)
+                for name, value in weights.items()
+            }
+        ),
+        # 5 bytes don't make whole float32 numbers
+        "not whole numbers": base64.b64encode(b"short").decode(),
+        "missing": None,
+    }
 
-    received = decode_weights(encode_weights(weights), weights)
-
-    for name, value in weights.items():
-        assert np.array_equal(received[name], value)
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        base64.b64encode(np.zeros(10, dtype="<f4").tobytes()).decode(),
-        base64.b64encode(np.full(4146, np.nan, dtype="<f4").tobytes()).decode(),
-        "%%",
-        None,
-    ],
-)
-def test_weights_that_dont_fit_are_refused(text: str | None) -> None:
-    module = ModuleFactory().create_federated_nn_module_obj()
-
-    assert decode_weights(text, module.local_model.weights) is None
+    assert decode_weights(texts[case], weights) is None

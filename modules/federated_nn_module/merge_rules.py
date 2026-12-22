@@ -93,16 +93,14 @@ def merge_trust_weighted(own: dict, peers: dict, trusts: dict) -> dict:
     Weigh our model 1 and each peer's model by how much we trust the peer.
     The trust is the one p2p_trust computes for every peer, between -0.5
     and 0.85, turned into a weight between 0.25 and 0.925 the way p2p_trust
-    weighs a peer's reports. Peers with no trust yet are left out.
+    weighs a peer's reports.
 
     Parameters:
         own: our model's weights.
         peers: each peer's model weights.
-        trusts: each peer's trust.
+        trusts: the trust of each of these peers.
     """
-    weights = {
-        peer: (trusts[peer] + 1) / 2 for peer in peers if peer in trusts
-    }
+    weights = {peer: (trusts[peer] + 1) / 2 for peer in peers}
     total = 1 + sum(weights.values())
     return {
         name: (

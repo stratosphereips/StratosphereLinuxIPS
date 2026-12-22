@@ -29,6 +29,8 @@ WEIGHT_NAMES = ("hidden_weight", "hidden_bias", "output_weight", "output_bias")
 class NeuralNetwork:
     def __init__(self, projection: np.ndarray, weights: dict) -> None:
         """
+        Create a network with the given learned weights.
+
         Parameters:
             projection: the fixed (18, 256) random projection.
             weights: the learned weights, named as in WEIGHT_NAMES.
@@ -179,7 +181,7 @@ def encode_weights(weights: dict) -> str:
     return base64.b64encode(vector.astype("<f4").tobytes()).decode()
 
 
-def decode_weights(text: str, template: dict) -> dict | None:
+def decode_weights(text: str | None, template: dict) -> dict | None:
     """
     Read weights a peer sent.
 

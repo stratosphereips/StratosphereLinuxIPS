@@ -11,6 +11,7 @@ import copy
 import ipaddress
 import json
 import os
+from typing import Any
 
 import numpy as np
 
@@ -29,6 +30,7 @@ from modules.federated_nn_module.neural_network import (
     encode_weights,
 )
 from modules.p2p_trust.utils.utils import send_b64_to_go
+from modules.supported_module_names import Modules
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.flow_classifier import FlowClassifier
 from slips_files.common.ml_modules_utils.binary_classification import (
@@ -62,7 +64,7 @@ UNDERSAMPLING_SEED = 1111
 
 
 class FederatedNNModule(IModule):
-    name = "federated_nn_module"
+    name = Modules.FEDERATED_NN_MODULE.value
     description = (
         "Learns malicious flows from Slips alerts together with P2P peers"
     )
@@ -78,6 +80,9 @@ class FederatedNNModule(IModule):
         self.local_model = NeuralNetwork.create(
             np.load(os.path.join(ARTIFACTS_DIR, "random_projection.npy"))
         )
+        # every peer starts from these weights, so a model that still has
+        # them hasn't trained
+        self.initial_weights = copy.deepcopy(self.local_model.weights)
         # what our peers get from us: the local model before its fine-tune
         self.shared_weights = copy.deepcopy(self.local_model.weights)
         # the latest model each peer sent
@@ -85,8 +90,8 @@ class FederatedNNModule(IModule):
         # merged from our model and our peers' models at every window
         self.merged_model = None
         self.windows_learned = 0
-        self.quality_log_path = os.path.join(
-            self.output_dir, "models_vs_ground_truth.log"
+        self.quality_log_path = self.get_module_specific_output_path(
+            "models_vs_ground_truth.log"
         )
 
     def read_configuration(self) -> None:
@@ -107,7 +112,7 @@ class FederatedNNModule(IModule):
                 P2P_RECEIVE_CHANNEL,
             )
         }
-        # the pigeon's messages don't carry Slips' version
+        # old pigeon binaries don't add Slips' version to their messages
         self.unversioned_channels = frozenset({P2P_RECEIVE_CHANNEL})
 
     def pre_main(self) -> None:
@@ -137,24 +142,26 @@ class FederatedNNModule(IModule):
 
     def read_window(
         self, window_end: float
-    ) -> tuple[list, np.ndarray, np.ndarray]:
+    ) -> tuple[list[str], np.ndarray, np.ndarray]:
         """
-        Read the flows of a labeled window with their scaled features and
-        labels, 1 for malicious and 0 for benign. Flows whose features
-        can't be read, e.g. with a broken IP, are left out.
+        Read the flows of a labeled window: the ground truth each flow came
+        with, their scaled features, and their labels, 1 for malicious and 0
+        for benign. Flows whose features can't be read, e.g. with a broken
+        IP, are left out.
         """
-        flows, rows, labels = [], [], []
+        ground_truths, rows, labels = [], [], []
         for flow, label in self.db.get_alert_labeled_flows(window_end):
             try:
                 flow = self.classifier.convert_to_flow_obj(flow)
                 row = extract_features(flow)
             except (TypeError, ValueError, KeyError):
                 continue
-            flows.append(flow)
+            # only Zeek's flows can bring a ground truth
+            ground_truths.append(getattr(flow, "ground_truth_label", ""))
             rows.append(row)
             labels.append(1 if label == "malicious" else 0)
         return (
-            flows,
+            ground_truths,
             self.scale_features(rows),
             np.array(labels, dtype=np.int64),
         )
@@ -169,19 +176,28 @@ class FederatedNNModule(IModule):
         Parameters:
             window: the new_window_flows_labeled message.
         """
-        flows, features, labels = self.read_window(window["window_end"])
+        ground_truths, features, labels = self.read_window(
+            window["window_end"]
+        )
         # scored before training, so no model is scored on what it learned
         local_scores = self.compare_with_ground_truth(
-            self.local_model, flows, features
+            self.local_model, ground_truths, features
         )
         merged_scores = self.compare_with_ground_truth(
-            self.merged_model, flows, features
+            self.merged_model, ground_truths, features
         )
         batch = self.train_local_model(features, labels)
         self.send_shared_weights()
-        self.merge_with_peers(batch)
+        merged_peer_count = self.merge_with_peers(batch)
         self.windows_learned += 1
-        self.log_window(window, labels, batch, local_scores, merged_scores)
+        self.log_window(
+            window,
+            labels,
+            batch,
+            merged_peer_count,
+            local_scores,
+            merged_scores,
+        )
 
     def undersample(
         self, features: np.ndarray, labels: np.ndarray
@@ -227,24 +243,31 @@ class FederatedNNModule(IModule):
         self.local_model.optimizer_state = optimizer_state
         return batch
 
-    def merge_with_peers(self, batch: tuple | None) -> None:
+    def merge_with_peers(self, batch: tuple | None) -> int:
         """
         Build the merged model from our shared model and the latest model
         of every peer, and fine-tune it on this window's batch when there
         is one. The merged model checks the live flows until the next
         window, then it's thrown away; the local model never takes it.
+        There is no merged model without a peer's model to merge, or while
+        none of the models has trained, as an untrained model's verdicts
+        mean nothing.
+
+        Returns:
+            How many peers' models were merged.
         """
-        if not self.peer_weights:
-            self.merged_model = None
-            return
+        peers = self.peer_weights
         if self.merge_rule == "trust_weighted":
-            weights = merge_trust_weighted(
-                self.shared_weights, self.peer_weights, self.read_peer_trusts()
-            )
+            trusts = self.read_peer_trusts()
+            peers = {peer: peers[peer] for peer in trusts}
+        models = [self.shared_weights, *peers.values()]
+        if not peers or all(map(self.is_untrained, models)):
+            self.merged_model = None
+            return 0
+        if self.merge_rule == "trust_weighted":
+            weights = merge_trust_weighted(self.shared_weights, peers, trusts)
         else:
-            weights = MERGE_RULES[self.merge_rule](
-                self.shared_weights, self.peer_weights
-            )
+            weights = MERGE_RULES[self.merge_rule](self.shared_weights, peers)
         merged_model = NeuralNetwork(self.local_model.projection, weights)
         if batch is not None:
             merged_model.optimizer_state = copy.deepcopy(
@@ -254,6 +277,15 @@ class FederatedNNModule(IModule):
                 *batch, self.finetune_epochs, self.learning_rate
             )
         self.merged_model = merged_model
+        return len(peers)
+
+    def is_untrained(self, weights: dict) -> bool:
+        """Tell whether a model still has the weights every peer starts
+        from."""
+        return all(
+            np.array_equal(weights[name], initial)
+            for name, initial in self.initial_weights.items()
+        )
 
     def read_peer_trusts(self) -> dict:
         """
@@ -295,7 +327,8 @@ class FederatedNNModule(IModule):
             contents = pigeon_message["message_contents"]
             message = json.loads(base64.b64decode(contents["message"]))
             peer = str(contents["reporter"])
-        except (KeyError, TypeError, ValueError):
+        # json.loads() raises RecursionError on deeply nested input
+        except (KeyError, TypeError, ValueError, RecursionError):
             return
         if not isinstance(message, dict) or (
             message.get("message_type") != MODEL_MESSAGE_TYPE
@@ -308,8 +341,8 @@ class FederatedNNModule(IModule):
     def check_live_flow(self, message: dict) -> None:
         """
         Let the merged model check a flow Slips just read, and set evidence
-        when it finds it malicious. Nothing is checked before the first
-        merge.
+        when it finds it malicious. Nothing is checked while there is no
+        merged model.
 
         Parameters:
             message: a new_flow or new_arp message.
@@ -324,7 +357,7 @@ class FederatedNNModule(IModule):
         if self.merged_model.predict_malicious(features)[0]:
             self.set_evidence_malicious_flow(flow, message["twid"])
 
-    def set_evidence_malicious_flow(self, flow, twid: str) -> None:
+    def set_evidence_malicious_flow(self, flow: Any, twid: str) -> None:
         """
         Set the evidence the ML modules set for a flow they find malicious
         (MLBaseDetection.set_evidence_malicious_flow()).
@@ -338,6 +371,11 @@ class FederatedNNModule(IModule):
             destination_ip = str(ipaddress.ip_address(flow.daddr))
         except ValueError:
             return
+        # ARP records have no ports
+        source = f"{source_ip}:{flow.sport}" if flow.sport else source_ip
+        destination = (
+            f"{destination_ip}:{flow.dport}" if flow.dport else destination_ip
+        )
         evidence = Evidence(
             evidence_type=EvidenceType.FEDERATED_NN_MALICIOUS_FLOW,
             attacker=Attacker(
@@ -352,25 +390,28 @@ class FederatedNNModule(IModule):
             confidence=0.1,
             description=(
                 f"Flow with malicious characteristics detected by "
-                f"{self.name}. Src IP {source_ip}:{flow.sport} to "
-                f"{destination_ip}:{flow.dport}"
+                f"{self.name}. Src IP {source} to {destination}"
             ),
             profile=ProfileID(ip=source_ip),
             timewindow=TimeWindow(int(twid.replace("timewindow", ""))),
             uid=[flow.uid],
             timestamp=flow.starttime,
             method=Method.AI,
-            src_port=flow.sport,
-            dst_port=flow.dport,
+            src_port=flow.sport or None,
+            dst_port=flow.dport or None,
         )
         self.db.set_evidence(evidence)
 
     def compare_with_ground_truth(
-        self, model: NeuralNetwork | None, flows: list, features: np.ndarray
+        self,
+        model: NeuralNetwork | None,
+        ground_truths: list[str],
+        features: np.ndarray,
     ) -> dict | None:
         """
         Count how the model's predictions match the ground truth of the
-        flows that have one, as in the labeled datasets.
+        flows that have one, as in the labeled datasets. Only those flows
+        are predicted.
 
         Returns:
             TP, FP, TN and FN, or None with no model.
@@ -378,17 +419,20 @@ class FederatedNNModule(IModule):
         if model is None:
             return None
         counts = {"TP": 0, "FP": 0, "TN": 0, "FN": 0}
-        if not flows:
+        truths = [normalize_binary_label(truth) for truth in ground_truths]
+        compared_rows = [
+            row
+            for row, truth in enumerate(truths)
+            if truth in (MALICIOUS, BENIGN)
+        ]
+        if not compared_rows:
             return counts
-        predictions = model.predict_malicious(features)
-        for flow, is_predicted_malicious in zip(flows, predictions):
-            truth = normalize_binary_label(flow.ground_truth_label)
-            if truth not in (MALICIOUS, BENIGN):
-                continue
+        predictions = model.predict_malicious(features[compared_rows])
+        for row, is_predicted_malicious in zip(compared_rows, predictions):
             if is_predicted_malicious:
-                counts["TP" if truth == MALICIOUS else "FP"] += 1
+                counts["TP" if truths[row] == MALICIOUS else "FP"] += 1
             else:
-                counts["FN" if truth == MALICIOUS else "TN"] += 1
+                counts["FN" if truths[row] == MALICIOUS else "TN"] += 1
         return counts
 
     def log_window(
@@ -396,6 +440,7 @@ class FederatedNNModule(IModule):
         window: dict,
         labels: np.ndarray,
         batch: tuple | None,
+        merged_peer_count: int,
         local_scores: dict,
         merged_scores: dict | None,
     ) -> None:
@@ -415,7 +460,7 @@ class FederatedNNModule(IModule):
         line = (
             f"{start} - {end} | malicious {int(labels.sum())} | "
             f"benign {len(labels) - int(labels.sum())} | {training} | "
-            f"merged with {len(self.peer_weights)} peers | "
+            f"merged with {merged_peer_count} peers | "
             f"with ground truth {with_ground_truth}"
         )
         if with_ground_truth:
