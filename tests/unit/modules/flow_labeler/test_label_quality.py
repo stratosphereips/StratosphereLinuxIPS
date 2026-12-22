@@ -35,6 +35,7 @@ from tests.module_factory import ModuleFactory
 def test_count_label_outcomes(
     label_counts: list[tuple[str, str | None, int]], expected: dict[str, int]
 ) -> None:
+    """Labels are counted, and compared where the ground truth is binary."""
     _module_factory = ModuleFactory()
     assert count_label_outcomes(label_counts) == expected
 
@@ -57,6 +58,7 @@ def test_count_label_outcomes(
 def test_describe_label_quality(
     outcomes: dict[str, int], expected_end: str
 ) -> None:
+    """The metrics are logged only when some flows had a ground truth."""
     _module_factory = ModuleFactory()
     line = describe_label_quality(1765274400.0, 1765274700.0, outcomes)
     assert line.split(" | ", 1)[1] == expected_end

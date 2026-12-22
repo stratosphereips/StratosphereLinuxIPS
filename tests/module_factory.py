@@ -624,7 +624,14 @@ class ModuleFactory:
         return alert_summary
 
     @patch(MODULE_DB_MANAGER, name="mock_db")
-    def create_flow_labeler_obj(self, mock_db):
+    def create_flow_labeler_obj(self, mock_db: Mock) -> object:
+        """
+        Create a flow labeler with a mocked database whose channel names
+        are the real ones.
+
+        Parameters:
+            mock_db: Patched database constructor.
+        """
         from modules.flow_labeler.flow_labeler import FlowLabeler
         from slips_files.core.database.redis_db.constants import Channels
 
@@ -640,7 +647,6 @@ class ModuleFactory:
         )
         flow_labeler._setup()
         flow_labeler.db.channels = Channels()
-        flow_labeler.db.count_alert_labels_by_ground_truth.return_value = []
         flow_labeler.print = Mock()
         return flow_labeler
 

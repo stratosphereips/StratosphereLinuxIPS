@@ -223,29 +223,6 @@ def label_by_hand(
     return labels
 
 
-def compare_with_ground_truth(labels: dict[str, str], truths: dict) -> str:
-    """Count the outcomes of a window's labels the way the log shows them."""
-    counts = {"TP": 0, "FP": 0, "TN": 0, "FN": 0}
-    for uid, label in labels.items():
-        truth = truths[uid].lower()
-        if truth not in ("malicious", "benign", "normal"):
-            continue
-        is_malicious = truth == "malicious"
-        if label == "malicious":
-            counts["TP" if is_malicious else "FP"] += 1
-        else:
-            counts["FN" if is_malicious else "TN"] += 1
-    compared = sum(counts.values())
-    text = (
-        f"malicious {list(labels.values()).count('malicious')} | "
-        f"benign {list(labels.values()).count('benign')} | "
-        f"with ground truth {compared}"
-    )
-    if compared:
-        text += " | TP {TP} FP {FP} TN {TN} FN {FN} |".format(**counts)
-    return text
-
-
 @pytest.mark.parametrize("seed", [1, 2, 3])
 @pytest.mark.parametrize(
     "wait_windows, lookback_windows", [(0, 0), (1, 1), (2, 1), (1, 3)]
@@ -255,18 +232,12 @@ def test_labels_of_random_traffic_match_the_documented_rule(
 ) -> None:
     """The real labeler and database label every conn flow and ARP record
     of random traffic exactly as the docs say, announce and log every
-    labeled window, and drop a label when retention deletes its flow."""
+    labeled window, and delete a label only together with its flow."""
     labeler = start_labeler(tmp_path, wait_windows, lookback_windows)
     labeler.ignored_modules = [IGNORED_MODULE]
     sqlite = connect_to_real_database(labeler, tmp_path)
     windows = 8
     flows_per_window, alerts = create_traffic(seed, windows)
-    truths = {
-        uid: truth
-        for flows in flows_per_window
-        for kind, uid, truth in flows
-        if kind != "http"
-    }
     store_conn_flow(sqlite, "C_stored_before_the_labeler_started", "Malicious")
     with patch(TIME, return_value=WINDOW_START), patch(
         "modules.flow_labeler.flow_labeler.utils.drop_root_privs_permanently"
@@ -302,9 +273,11 @@ def test_labels_of_random_traffic_match_the_documented_rule(
         for window, labels in expected.items()
         for uid, label in labels.items()
     }
-    announced = [
-        json.loads(call.args[1]) for call in labeler.db.publish.call_args_list
-    ]
+    publish_calls = labeler.db.publish.call_args_list
+    assert {call.args[0] for call in publish_calls} == {
+        "new_window_flows_labeled"
+    }
+    announced = [json.loads(call.args[1]) for call in publish_calls]
     assert announced == [
         {
             "window_start": WINDOW_START + window * WINDOW_SECONDS,
@@ -316,8 +289,6 @@ def test_labels_of_random_traffic_match_the_documented_rule(
     ]
     log_lines = Path(labeler.quality_log_path).read_text().splitlines()
     assert len(log_lines) == len(expected)
-    for line, labels in zip(log_lines, expected.values()):
-        assert compare_with_ground_truth(labels, truths) in line + " |"
 
     deleted = [uid for uid in expected.get(0, {}) if uid.startswith("C")]
     sqlite.execute(
@@ -386,6 +357,7 @@ def test_flows_stored_after_retention_emptied_a_table_are_labeled(
 def test_main_closes_the_window_only_when_it_ends(
     tmp_path: Path, seconds_since_start: float, closes_the_window: bool
 ) -> None:
+    """main() waits while the window lasts and closes it once it ends."""
     labeler = start_labeler(tmp_path)
     with patch(TIME, return_value=WINDOW_START + seconds_since_start), patch.object(
         labeler, "close_window"
