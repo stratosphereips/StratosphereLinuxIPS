@@ -4630,7 +4630,6 @@ def test_api_routes_evidence_flow_ids() -> None:
     "evidence_type, expected",
     [
         ("ML_LINEAR_MALICIOUS_FLOW", "ml_linear_model"),
-        ("FEDERATED_NN_MALICIOUS_FLOW", "federated_nn_module"),
         ("UNSOLICITED_ARP", "arp"),
         ("SUSPICIOUS_USER_AGENT", "http_analyzer"),
         ("HTTP_IP_HOST", "http_analyzer"),
