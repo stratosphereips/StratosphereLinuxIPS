@@ -47,8 +47,7 @@ labeled at 10:10, using the alerts raised between 09:55 and 10:10.
   per flow: its `uid`, its `label` (`malicious` or `benign`) and the
   `window_end` of its window.
 - They are kept apart from the ground truth that labeled datasets bring
-  (`ground_truth_label`), so a module never mistakes one for the other. Slips'
-  ML modules keep training on the ground truth only.
+  (`ground_truth_label`), so a module never mistakes one for the other.
 - A label is deleted together with its flow, when flow retention deletes the
   flow, and never earlier. See [How Slips forgets the past](data_retention.md).
 
@@ -59,15 +58,17 @@ After each window is labeled, the module publishes a message in the
 `new_window_flows_labeled` channel:
 
 ```json
-{"window_start": 1765274400.0, "window_end": 1765274700.0, "malicious": 41, "benign": 3079}
+{"window_start": 1796810400.0, "window_end": 1796810700.0, "malicious": 41, "benign": 3079}
 ```
 
 A module that subscribed to this channel then reads that window's flows with
 their labels:
 
 ```python
-for flow, label in self.db.get_alert_labeled_flows(message["window_end"]):
-    ...
+if message := self.get_msg("new_window_flows_labeled"):
+    window = json.loads(message["data"])
+    for flow, label in self.db.get_alert_labeled_flows(window["window_end"]):
+        flow = self.classifier.convert_to_flow_obj(flow)
 ```
 
 
@@ -107,18 +108,19 @@ All settings are in the `flow_labeler` section of `config/slips.yaml`.
 ## Limits
 
 - Flows stored before the module started, and the windows not labeled yet when
-  Slips stops, get no labels.
-- Only the flows an alert's evidence cites are labeled malicious. Some
-  detections cite only a sample of their flows, for example port scan and ARP
-  scan evidence cite at most 20 flows each.
+  Slips stops, get no labels, except in the flow retention case below.
+- Some detections cite only a sample of their flows, so the rest are labeled
+  benign. For example, port scan and ARP scan evidence cite at most 20 flows
+  each.
 - Keep `(wait_windows + 1) × window_seconds` well below
   `size_min_age_minutes` of `flow_retention` (60 minutes). Above it, flow
   retention may delete flows of a full database before they are labeled.
 - Flow retention judges a flow's age by its start time, so it can delete a very
-  long connection right after Slips stores it. If that was the newest flow and
-  no newer flow came before the deletion, the database gives its row number to
-  the next flow, and the labeler can miss that flow. This only happens in very
-  quiet networks.
+  long connection right after Slips stores it. If that was the newest flow, the
+  database gives its row number to the next flow, and the labeler can miss that
+  flow. When no flow comes before the window ends, the labeler instead labels
+  the unlabeled flows still stored, also those stored before it started. This
+  only happens in very quiet networks.
 - The windows follow the clock, not the flow timestamps. Slips reads a pcap or
   a Zeek file much faster than real time, so all of its flows land in a few
   windows, and most of its alerts come after those windows are labeled. The
