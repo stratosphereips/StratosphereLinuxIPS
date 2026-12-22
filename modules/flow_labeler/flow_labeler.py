@@ -6,7 +6,6 @@ alerts, one window at a time, and announces every labeled window.
 """
 
 import json
-import os
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -15,6 +14,7 @@ from modules.flow_labeler.label_quality import (
     count_label_outcomes,
     describe_label_quality,
 )
+from modules.supported_module_names import Modules
 from slips_files.common.abstracts.imodule import IModule
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
@@ -34,7 +34,7 @@ class LabelingWindow:
 
 
 class FlowLabeler(IModule):
-    name = "flow_labeler"
+    name = Modules.FLOW_LABELER.value
     description = "Labels flows malicious or benign from Slips alerts"
     authors = ["Jan Svoboda"]
 
@@ -43,8 +43,8 @@ class FlowLabeler(IModule):
         self.read_configuration()
         # closed windows still waiting for late alerts, oldest first
         self.waiting_windows: deque[LabelingWindow] = deque()
-        self.quality_log_path = os.path.join(
-            self.output_dir, "alert_labels_vs_ground_truth.log"
+        self.quality_log_path = self.get_module_specific_output_path(
+            "alert_labels_vs_ground_truth.log"
         )
 
     def read_configuration(self) -> None:
