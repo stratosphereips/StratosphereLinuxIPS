@@ -1834,12 +1834,9 @@ class ConfigParser(object):
 
     def flow_labeler_ignored_modules(self) -> List[str]:
         """Read the modules whose evidence never labels a flow."""
-        default = [Modules.FEDERATED_NN_MODULE.value]
-        value = self.read_configuration(
-            "flow_labeler", "ignored_modules", default
-        )
+        value = self.read_configuration("flow_labeler", "ignored_modules", [])
         if not isinstance(value, list):
-            return default
+            return []
         return [str(module).strip() for module in value if str(module).strip()]
 
     def federated_nn_merge_rule(self) -> str:
