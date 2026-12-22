@@ -771,8 +771,8 @@ ml_online_model:
 
 #############################
 flow_labeler:
-  # Labels each flow malicious or benign using Slips' own alerts, one
-  # window at a time, for modules that learn from these labels.
+  # Labels each conn flow and ARP record malicious or benign from Slips'
+  # own alerts, one window at a time, for modules that learn from them.
   # These labels never replace the ground truth of labeled datasets.
   enabled: false
   # Length of a labeling window, in seconds.

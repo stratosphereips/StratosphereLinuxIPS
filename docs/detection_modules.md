@@ -167,7 +167,7 @@ tr:nth-child(even) {
   </tr>
   <tr>
     <td>Flow Labeler</td>
-    <td>labels every flow malicious or benign from Slips' own alerts, one window at a time, for modules that learn from traffic</td>
+    <td>labels conn flows and ARP records malicious or benign from Slips' own alerts, one window at a time, for modules that learn from traffic</td>
     <td>✅</td>
   </tr>
   <tr>

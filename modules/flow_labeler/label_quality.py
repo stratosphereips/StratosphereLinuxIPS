@@ -47,18 +47,18 @@ def count_label_outcomes(
         "TN": 0,
         "FN": 0,
     }
-    for alert_label, ground_truth, flows in label_counts:
+    for alert_label, ground_truth, flow_count in label_counts:
         labeled_malicious = alert_label == "malicious"
         if labeled_malicious:
-            outcomes["malicious"] += flows
+            outcomes["malicious"] += flow_count
         else:
-            outcomes["benign"] += flows
+            outcomes["benign"] += flow_count
 
         ground_truth = normalize_binary_label(ground_truth)
         if ground_truth == MALICIOUS:
-            outcomes["TP" if labeled_malicious else "FN"] += flows
+            outcomes["TP" if labeled_malicious else "FN"] += flow_count
         elif ground_truth == BENIGN:
-            outcomes["FP" if labeled_malicious else "TN"] += flows
+            outcomes["FP" if labeled_malicious else "TN"] += flow_count
     return outcomes
 
 
@@ -66,7 +66,7 @@ def describe_label_quality(
     window_start: float, window_end: float, outcomes: dict[str, int]
 ) -> str:
     """
-    Writes one log line about the labels of a window. The metrics are
+    Builds the log line about the labels of a window. The metrics are
     only added when some flows had a ground truth.
 
     Parameters:
