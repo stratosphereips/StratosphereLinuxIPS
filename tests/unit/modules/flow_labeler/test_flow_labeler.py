@@ -30,7 +30,7 @@ def start_labeler(
     labeler.lookback_windows = lookback_windows
     labeler.ignored_modules = []
     labeler.window_start = WINDOW_START
-    labeler.last_rowids = {"flows": 0, "altflows": 0}
+    labeler.window_start_rowids = {"flows": 0, "altflows": 0}
     return labeler
 
 
@@ -350,12 +350,12 @@ def test_a_window_is_labeled_after_waiting_for_late_alerts(
         labeler.close_window()
 
     labeler.db.label_flows_from_alerts.assert_called_once_with(
-        WINDOW_START + WINDOW_SECONDS,
-        {"flows": 0, "altflows": 0},
-        {"flows": 10, "altflows": 1},
-        WINDOW_START - WINDOW_SECONDS,
-        labeling_time,
-        [],
+        window_end=WINDOW_START + WINDOW_SECONDS,
+        after_rowids={"flows": 0, "altflows": 0},
+        last_rowids={"flows": 10, "altflows": 1},
+        alerts_since=WINDOW_START - WINDOW_SECONDS,
+        alerts_until=labeling_time,
+        ignored_modules=[],
     )
     assert len(labeler.waiting_windows) == wait_windows
 

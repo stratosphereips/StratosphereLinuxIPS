@@ -70,7 +70,7 @@ class FlowLabeler(IModule):
             getattr(self.args, "is_slips_started_by_an_update", False),
         )
         self.window_start = time.time()
-        self.last_rowids = self.db.get_last_flow_rowids()
+        self.window_start_rowids = self.db.get_last_flow_rowids()
 
     def main(self) -> None:
         """Wait for the current window to end, then close it."""
@@ -88,7 +88,7 @@ class FlowLabeler(IModule):
         window_end = self.window_start + self.window_seconds
         last_rowids = self.db.get_last_flow_rowids()
         after_rowids = {}
-        for table, rowid in self.last_rowids.items():
+        for table, rowid in self.window_start_rowids.items():
             # once flow retention empties a table, sqlite starts its
             # rowids from 1 again
             if rowid > last_rowids[table]:
@@ -100,7 +100,7 @@ class FlowLabeler(IModule):
             )
         )
         self.window_start = window_end
-        self.last_rowids = last_rowids
+        self.window_start_rowids = last_rowids
         if len(self.waiting_windows) > self.wait_windows:
             self.label_window(self.waiting_windows.popleft())
 
@@ -112,13 +112,16 @@ class FlowLabeler(IModule):
         Parameters:
             window: the window to label.
         """
+        alerts_since = (
+            window.start - self.lookback_windows * self.window_seconds
+        )
         self.db.label_flows_from_alerts(
-            window.end,
-            window.after_rowids,
-            window.last_rowids,
-            window.start - self.lookback_windows * self.window_seconds,
-            time.time(),
-            self.ignored_modules,
+            window_end=window.end,
+            after_rowids=window.after_rowids,
+            last_rowids=window.last_rowids,
+            alerts_since=alerts_since,
+            alerts_until=time.time(),
+            ignored_modules=self.ignored_modules,
         )
         outcomes = count_label_outcomes(
             self.db.count_alert_labels_by_ground_truth(window.end)

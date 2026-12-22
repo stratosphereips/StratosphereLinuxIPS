@@ -610,8 +610,8 @@ class SQLiteDB(ISQLite):
                 flow.
             ignored_modules: Modules whose evidence never labels a flow.
         """
-        ignored = ",".join("?" * len(ignored_modules))
-        label = (
+        placeholders = ",".join("?" * len(ignored_modules))
+        label_sql = (
             "CASE WHEN uid IN (SELECT uid FROM cited) "
             "THEN 'malicious' ELSE 'benign' END"
         )
@@ -621,11 +621,11 @@ class SQLiteDB(ISQLite):
             "JOIN evidence e ON e.evidence_id = ae.evidence_id "
             "JOIN evidence_flows ef ON ef.evidence_id = ae.evidence_id "
             "WHERE a.alert_time BETWEEN ? AND ? "
-            f"AND COALESCE(e.source_module, '') NOT IN ({ignored})) "
+            f"AND COALESCE(e.source_module, '') NOT IN ({placeholders})) "
             "INSERT OR IGNORE INTO alert_labels (uid, label, window_end) "
-            f"SELECT uid, {label}, ? FROM flows "
+            f"SELECT uid, {label_sql}, ? FROM flows "
             "WHERE rowid > ? AND rowid <= ? "
-            f"UNION ALL SELECT uid, {label}, ? FROM altflows "
+            f"UNION ALL SELECT uid, {label_sql}, ? FROM altflows "
             "WHERE rowid > ? AND rowid <= ? AND flow_type = 'arp'",
             (
                 alerts_since,
@@ -653,15 +653,15 @@ class SQLiteDB(ISQLite):
             (alert label, ground truth label or None, number of flows)
             rows. The same pair of labels can come in more than one row.
         """
-        ground_truth = (
-            "CASE WHEN json_valid({0}.flow) "
-            "THEN json_extract({0}.flow, '$.ground_truth_label') END"
+        ground_truth_sql = (
+            "CASE WHEN json_valid(flow) "
+            "THEN json_extract(flow, '$.ground_truth_label') END"
         )
         cursor = self.execute(
-            f"SELECT l.label, {ground_truth.format('f')}, COUNT(*) "
+            f"SELECT l.label, {ground_truth_sql}, COUNT(*) "
             "FROM alert_labels l JOIN flows f ON f.uid = l.uid "
             "WHERE l.window_end = ? GROUP BY 1, 2 "
-            f"UNION ALL SELECT l.label, {ground_truth.format('a')}, COUNT(*) "
+            f"UNION ALL SELECT l.label, {ground_truth_sql}, COUNT(*) "
             "FROM alert_labels l JOIN altflows a ON a.uid = l.uid "
             "WHERE l.window_end = ? AND a.flow_type = 'arp' GROUP BY 1, 2",
             (window_end, window_end),

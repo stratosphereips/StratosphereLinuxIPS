@@ -1800,30 +1800,37 @@ class ConfigParser(object):
 
     def flow_labeler_wait_windows(self) -> int:
         """Read how many windows the labeler waits for late alerts."""
-        return self._read_flow_labeler_window_count("wait_windows")
+        return self._read_non_negative_int("flow_labeler", "wait_windows", 1)
 
     def flow_labeler_lookback_windows(self) -> int:
         """Read how many windows before a flow an alert can label it."""
-        return self._read_flow_labeler_window_count("lookback_windows")
+        return self._read_non_negative_int(
+            "flow_labeler", "lookback_windows", 1
+        )
 
-    def _read_flow_labeler_window_count(self, setting: str) -> int:
+    def _read_non_negative_int(
+        self, section: str, name: str, default: int
+    ) -> int:
         """
-        Read a flow labeler setting that counts windows.
+        Read a setting that is a count.
 
         Parameters:
-            setting: Name of the setting in the flow_labeler section.
+            section: Section of slips.yaml the setting is in.
+            name: Name of the setting.
+            default: The count to use when it's missing, negative or not a
+                number.
 
         Returns:
-            The count, or 1 when it's missing, negative or not a number.
+            The count, or the default.
         """
-        value = self.read_configuration("flow_labeler", setting, 1)
+        value = self.read_configuration(section, name, default)
         try:
             value = int(value)
         except (TypeError, ValueError):
-            return 1
+            return default
         if value >= 0:
             return value
-        return 1
+        return default
 
     def flow_labeler_ignored_modules(self) -> List[str]:
         """Read the modules whose evidence never labels a flow."""
