@@ -1834,13 +1834,12 @@ class ConfigParser(object):
 
     def flow_labeler_ignored_modules(self) -> List[str]:
         """Read the modules whose evidence never labels a flow."""
+        default = [Modules.FEDERATED_NN_MODULE.value]
         value = self.read_configuration(
-            "flow_labeler",
-            "ignored_modules",
-            [Modules.FEDERATED_NN_MODULE.value],
+            "flow_labeler", "ignored_modules", default
         )
         if not isinstance(value, list):
-            return []
+            return default
         return [str(module).strip() for module in value if str(module).strip()]
 
     def federated_nn_merge_rule(self) -> str:
@@ -1873,31 +1872,15 @@ class ConfigParser(object):
 
     def federated_nn_local_training_epochs(self) -> int:
         """Read how many steps federated_nn_module trains on a window."""
-        return self._read_federated_nn_epochs("local_training_epochs", 15)
+        return self._read_non_negative_int(
+            "federated_nn_module", "local_training_epochs", 15
+        )
 
     def federated_nn_finetune_epochs(self) -> int:
         """Read how many steps federated_nn_module fine-tunes its models."""
-        return self._read_federated_nn_epochs("finetune_epochs", 5)
-
-    def _read_federated_nn_epochs(self, setting: str, default: int) -> int:
-        """
-        Read a federated_nn_module setting that counts training steps.
-
-        Parameters:
-            setting: Name of the setting in the federated_nn_module section.
-            default: The count to use when it's missing, negative or not a
-                number.
-        """
-        value = self.read_configuration(
-            "federated_nn_module", setting, default
+        return self._read_non_negative_int(
+            "federated_nn_module", "finetune_epochs", 5
         )
-        try:
-            value = int(value)
-        except (TypeError, ValueError):
-            return default
-        if value >= 0:
-            return value
-        return default
 
     def t_cell_enabled(self) -> bool:
         value = self.read_configuration("t_cell", "enabled", True)

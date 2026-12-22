@@ -313,7 +313,7 @@ def test_get_disabled_modules_tracks_t_cell_enablement():
                 "lookback_windows": "many",
                 "ignored_modules": "http_analyzer",
             },
-            (False, 300.0, 1, 1, []),
+            (False, 300.0, 1, 1, ["federated_nn_module"]),
         ),
         ({}, (False, 300.0, 1, 1, ["federated_nn_module"])),
     ],
