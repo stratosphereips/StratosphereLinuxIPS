@@ -384,6 +384,8 @@ def test_a_peer_that_raises_no_alerts_finds_the_scan_with_the_merged_model(
         assert "| trained on 40 flows | merged with 1 peers |" in line
     for line in silent_log.splitlines()[1:]:
         assert "| not trained, one label | merged with 1 peers |" in line
+        # a model that never trained isn't scored
+        assert "| local none |" in line
     assert silent.module.read_peer_trusts() == {"alerting-peer": 0.85}
 
     # p2p_trust reads the models too, and leaves them alone

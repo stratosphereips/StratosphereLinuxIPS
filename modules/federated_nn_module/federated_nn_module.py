@@ -81,7 +81,7 @@ class FederatedNNModule(IModule):
             np.load(os.path.join(ARTIFACTS_DIR, "random_projection.npy"))
         )
         # every peer starts from these weights, so a model that still has
-        # them hasn't trained
+        # them never trained
         self.initial_weights = copy.deepcopy(self.local_model.weights)
         # what our peers get from us: the local model before its fine-tune
         self.shared_weights = copy.deepcopy(self.local_model.weights)
@@ -145,9 +145,9 @@ class FederatedNNModule(IModule):
     ) -> tuple[list[str], np.ndarray, np.ndarray]:
         """
         Read the flows of a labeled window: the ground truth each flow came
-        with, their scaled features, and their labels, 1 for malicious and 0
-        for benign. Flows whose features can't be read, e.g. with a broken
-        IP, are left out.
+        with (BENIGN, MALICIOUS or another label), their scaled features,
+        and their labels, 1 for malicious and 0 for benign. Flows whose
+        features can't be read, e.g. with a broken IP, are left out.
         """
         ground_truths, rows, labels = [], [], []
         for flow, label in self.db.get_alert_labeled_flows(window_end):
@@ -157,7 +157,9 @@ class FederatedNNModule(IModule):
             except (TypeError, ValueError, KeyError):
                 continue
             # only Zeek's flows can bring a ground truth
-            ground_truths.append(getattr(flow, "ground_truth_label", ""))
+            ground_truths.append(
+                normalize_binary_label(getattr(flow, "ground_truth_label", ""))
+            )
             rows.append(row)
             labels.append(1 if label == "malicious" else 0)
         return (
@@ -179,9 +181,13 @@ class FederatedNNModule(IModule):
         ground_truths, features, labels = self.read_window(
             window["window_end"]
         )
-        # scored before training, so no model is scored on what it learned
+        # scored before training, so no model is scored on what it learned,
+        # and a model that never trained predicts nothing
+        local_model = None
+        if self.has_trained(self.local_model.weights):
+            local_model = self.local_model
         local_scores = self.compare_with_ground_truth(
-            self.local_model, ground_truths, features
+            local_model, ground_truths, features
         )
         merged_scores = self.compare_with_ground_truth(
             self.merged_model, ground_truths, features
@@ -195,6 +201,7 @@ class FederatedNNModule(IModule):
             labels,
             batch,
             merged_peer_count,
+            ground_truths,
             local_scores,
             merged_scores,
         )
@@ -250,8 +257,8 @@ class FederatedNNModule(IModule):
         is one. The merged model checks the live flows until the next
         window, then it's thrown away; the local model never takes it.
         There is no merged model without a peer's model to merge, or while
-        none of the models has trained, as an untrained model's verdicts
-        mean nothing.
+        none of the models has trained: a model that never trained predicts
+        nothing.
 
         Returns:
             How many peers' models were merged.
@@ -261,7 +268,7 @@ class FederatedNNModule(IModule):
             trusts = self.read_peer_trusts()
             peers = {peer: peers[peer] for peer in trusts}
         models = [self.shared_weights, *peers.values()]
-        if not peers or all(map(self.is_untrained, models)):
+        if not peers or not any(map(self.has_trained, models)):
             self.merged_model = None
             return 0
         if self.merge_rule == "trust_weighted":
@@ -279,11 +286,11 @@ class FederatedNNModule(IModule):
         self.merged_model = merged_model
         return len(peers)
 
-    def is_untrained(self, weights: dict) -> bool:
-        """Tell whether a model still has the weights every peer starts
-        from."""
-        return all(
-            np.array_equal(weights[name], initial)
+    def has_trained(self, weights: dict) -> bool:
+        """Tell whether a model has trained, that is whether its weights
+        moved from the ones every peer starts from."""
+        return any(
+            not np.array_equal(weights[name], initial)
             for name, initial in self.initial_weights.items()
         )
 
@@ -419,20 +426,20 @@ class FederatedNNModule(IModule):
         if model is None:
             return None
         counts = {"TP": 0, "FP": 0, "TN": 0, "FN": 0}
-        truths = [normalize_binary_label(truth) for truth in ground_truths]
         compared_rows = [
             row
-            for row, truth in enumerate(truths)
+            for row, truth in enumerate(ground_truths)
             if truth in (MALICIOUS, BENIGN)
         ]
         if not compared_rows:
             return counts
         predictions = model.predict_malicious(features[compared_rows])
         for row, is_predicted_malicious in zip(compared_rows, predictions):
+            is_malicious = ground_truths[row] == MALICIOUS
             if is_predicted_malicious:
-                counts["TP" if truths[row] == MALICIOUS else "FP"] += 1
+                counts["TP" if is_malicious else "FP"] += 1
             else:
-                counts["FN" if truths[row] == MALICIOUS else "TN"] += 1
+                counts["FN" if is_malicious else "TN"] += 1
         return counts
 
     def log_window(
@@ -441,12 +448,14 @@ class FederatedNNModule(IModule):
         labels: np.ndarray,
         batch: tuple | None,
         merged_peer_count: int,
-        local_scores: dict,
+        ground_truths: list[str],
+        local_scores: dict | None,
         merged_scores: dict | None,
     ) -> None:
         """
         Write one line about what the module did with a window, and how
-        both models did on the flows that have a ground truth.
+        both models did on the flows that have a ground truth. A model that
+        doesn't exist or never trained shows as none.
         """
         start, end = (
             utils.convert_ts_format(window[key], "%Y/%m/%d %H:%M:%S")
@@ -456,7 +465,9 @@ class FederatedNNModule(IModule):
             training = "not trained, one label"
         else:
             training = f"trained on {len(batch[1])} flows"
-        with_ground_truth = sum(local_scores.values())
+        with_ground_truth = sum(
+            truth in (MALICIOUS, BENIGN) for truth in ground_truths
+        )
         line = (
             f"{start} - {end} | malicious {int(labels.sum())} | "
             f"benign {len(labels) - int(labels.sum())} | {training} | "

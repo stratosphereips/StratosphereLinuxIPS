@@ -75,11 +75,14 @@ benign traffic still gets its peers' models.
 
 ## Evidence
 
-For each flow the merged model finds malicious, the module sets a
-`FEDERATED_NN_MALICIOUS_FLOW` evidence: threat level low, confidence 0.1, with
-the flow's source IP as the attacker. There is no merged model, so nothing is
-checked, until a peer has sent its model and our model or a peer's has trained.
-A Slips without peers sets no evidence.
+Only the merged model checks flows, never the local one. For each flow the
+merged model finds malicious, the module sets a `FEDERATED_NN_MALICIOUS_FLOW`
+evidence: threat level low, confidence 0.1, with the flow's source IP as the
+attacker.
+
+A model that never trained predicts nothing. So there is no merged model, and
+nothing is checked, until a peer has sent its model and our model or a peer's
+has trained. A Slips without peers sets no evidence.
 
 `ignored_modules` of the flow labeler lists `federated_nn_module` by default, so
 the module's own evidence never labels a flow it learns from. Its evidence
@@ -92,8 +95,9 @@ evidence labels flows.
 For each window, the module writes one line to
 `federated_nn_module/models_vs_ground_truth.log` in the output directory. The
 local and the merged model are scored on the window's flows before they train
-on them, against the ground truth of labeled datasets. Flows without a ground
-truth are not counted, so on live traffic the line ends with
+on them, against the ground truth of labeled datasets. A model that never
+trained, or a merged model that doesn't exist, shows as `none`. Flows without a
+ground truth are not counted, so on live traffic the line ends with
 `with ground truth 0`. For example:
 
 ```

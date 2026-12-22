@@ -315,8 +315,9 @@ def test_models_that_never_trained_are_not_merged(tmp_path: Path) -> None:
     learn(module, window)
 
     assert module.merged_model is None
-    line = Path(module.quality_log_path).read_text()
+    line = Path(module.quality_log_path).read_text().strip()
     assert "| not trained, one label | merged with 0 peers |" in line
+    assert line.endswith("| local none | merged none")
 
 
 @pytest.mark.parametrize("is_malicious", [True, False])
@@ -375,16 +376,19 @@ def test_a_window_is_logged_with_the_models_scores(tmp_path: Path) -> None:
     on the window."""
     module = create_module(tmp_path)
     module.peer_weights = {"peer": create_uniform_weights(module, 0.0)}
-    # finds every flow malicious until it trains
+    learn(module, create_window(np.random.default_rng(8), 3, 4))
+    # finds every flow malicious until it trains a second time
     module.local_model.predict_malicious = lambda rows: np.full(
-        len(rows), not module.local_model.optimizer_state
+        len(rows),
+        module.local_model.optimizer_state["hidden_weight"]["step"]
+        == module.training_epochs,
     )
     module.merged_model = Mock()
     module.merged_model.predict_malicious.return_value = np.array([False] * 7)
 
     learn(module, create_window(np.random.default_rng(7), 3, 4))
 
-    line = Path(module.quality_log_path).read_text()
+    line = Path(module.quality_log_path).read_text().splitlines()[-1]
     assert "| malicious 3 | benign 4 | trained on 6 flows |" in line
     assert "| merged with 1 peers | with ground truth 7 |" in line
     assert "| local TP 3 FP 4 TN 0 FN 0 F1 0.600 |" in line
