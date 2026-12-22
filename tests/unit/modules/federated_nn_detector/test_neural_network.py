@@ -5,7 +5,7 @@ import base64
 import numpy as np
 import pytest
 
-from modules.federated_nn_module.neural_network import (
+from modules.federated_nn_detector.neural_network import (
     NeuralNetwork,
     decode_weights,
     encode_weights,
@@ -49,7 +49,7 @@ def create_known_example(
 
 def test_training_gives_the_same_model_as_the_torch_code() -> None:
     """15 AdamW steps and 5 more give the outputs the torch code gave."""
-    module = ModuleFactory().create_federated_nn_module_obj()
+    module = ModuleFactory().create_federated_nn_detector_obj()
     network, features, labels, test_rows = create_known_example(
         module.local_model.projection
     )
@@ -66,8 +66,8 @@ def test_training_gives_the_same_model_as_the_torch_code() -> None:
 
 def test_every_peer_starts_from_the_same_model() -> None:
     """Merging only works when the models started from the same weights."""
-    first_peer = ModuleFactory().create_federated_nn_module_obj()
-    second_peer = ModuleFactory().create_federated_nn_module_obj()
+    first_peer = ModuleFactory().create_federated_nn_detector_obj()
+    second_peer = ModuleFactory().create_federated_nn_detector_obj()
 
     for name, weights in first_peer.local_model.weights.items():
         assert np.array_equal(weights, second_peer.local_model.weights[name])
@@ -79,7 +79,7 @@ def test_every_peer_starts_from_the_same_model() -> None:
 def test_weights_that_dont_fit_are_refused(case: str) -> None:
     """Weights of another size, values that aren't finite, and missing
     weights are refused."""
-    module = ModuleFactory().create_federated_nn_module_obj()
+    module = ModuleFactory().create_federated_nn_detector_obj()
     weights = module.local_model.weights
     texts = {
         "too few weights": base64.b64encode(

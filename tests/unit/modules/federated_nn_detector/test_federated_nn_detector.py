@@ -10,19 +10,19 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from modules.federated_nn_module.federated_nn_module import (
-    FederatedNNModule,
+from modules.federated_nn_detector.federated_nn_detector import (
+    FederatedNNDetector,
 )
-from modules.federated_nn_module.neural_network import encode_weights
+from modules.federated_nn_detector.neural_network import encode_weights
 from slips_files.core.flows.suricata import SuricataFlow
 from slips_files.core.flows.zeek import ARP, Conn
 from slips_files.core.structures.evidence import EvidenceType
 from tests.module_factory import ModuleFactory
 
 
-def create_module(tmp_path: Path) -> FederatedNNModule:
+def create_module(tmp_path: Path) -> FederatedNNDetector:
     """Create the module with its log in tmp_path and no peers."""
-    module = ModuleFactory().create_federated_nn_module_obj()
+    module = ModuleFactory().create_federated_nn_detector_obj()
     module.quality_log_path = str(tmp_path / "models.log")
     return module
 
@@ -103,13 +103,13 @@ def create_window(
     return window
 
 
-def learn(module: FederatedNNModule, window: list[tuple[dict, str]]) -> None:
+def learn(module: FederatedNNDetector, window: list[tuple[dict, str]]) -> None:
     """Give the module one labeled window."""
     module.db.get_alert_labeled_flows.return_value = window
     module.learn_from_window({"window_start": 0.0, "window_end": 300.0})
 
 
-def create_uniform_weights(module: FederatedNNModule, value: float) -> dict:
+def create_uniform_weights(module: FederatedNNDetector, value: float) -> dict:
     """Weights with our model's shapes, all set to value."""
     return {
         name: np.full_like(weights, value)

@@ -651,20 +651,20 @@ class ModuleFactory:
         return flow_labeler
 
     @patch(MODULE_DB_MANAGER, name="mock_db")
-    def create_federated_nn_module_obj(self, mock_db: Mock) -> object:
+    def create_federated_nn_detector_obj(self, mock_db: Mock) -> object:
         """
-        Create the federated NN module with a mocked database whose
+        Create the federated NN detector with a mocked database whose
         channel names are the real ones.
 
         Parameters:
             mock_db: Patched database constructor.
         """
-        from modules.federated_nn_module.federated_nn_module import (
-            FederatedNNModule,
+        from modules.federated_nn_detector.federated_nn_detector import (
+            FederatedNNDetector,
         )
         from slips_files.core.database.redis_db.constants import Channels
 
-        module = FederatedNNModule(
+        module = FederatedNNDetector(
             logger=self.logger,
             output_dir="dummy_output_dir",
             redis_port=6379,

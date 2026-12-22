@@ -359,11 +359,14 @@ def test_flow_labeler_settings_fall_back_to_defaults(
         ({}, ("average", 0.015, 15, 5)),
     ],
 )
-def test_federated_nn_module_settings_fall_back_to_defaults(
+def test_federated_nn_detector_settings_fall_back_to_defaults(
     settings: dict, expected: tuple
 ) -> None:
+    """Missing or invalid federated_nn_detector settings fall back to the
+    defaults."""
+    _module_factory = ModuleFactory()
     parser = ConfigParser.__new__(ConfigParser)
-    parser.config = {"federated_nn_module": settings}
+    parser.config = {"federated_nn_detector": settings}
 
     assert (
         parser.federated_nn_merge_rule(),

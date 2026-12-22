@@ -13,7 +13,7 @@ modules:
     depends_on:
       - llm_proxy
 
-  federated_nn_module:
+  federated_nn_detector:
     depends_on:
       - flow_labeler
       - p2p_trust

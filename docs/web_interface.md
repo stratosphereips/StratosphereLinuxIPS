@@ -391,7 +391,7 @@ What to know about it:
 | --- | --- | --- | --- |
 | **ML Suspicious Flow · Linear** | `ML_LINEAR_MALICIOUS_FLOW` | `ml_linear_model` | groups of labeled flows |
 | **ML Suspicious Flow · Online** | `ML_ONLINE_MALICIOUS_FLOW` | `ml_online_model` | one labeled flow at a time |
-| **ML suspicious flow (federated)** | `FEDERATED_NN_MALICIOUS_FLOW` | `federated_nn_module` | windows of flows labeled from alerts, and the P2P peers' models |
+| **ML suspicious flow (federated)** | `FEDERATED_NN_MALICIOUS_FLOW` | `federated_nn_detector` | windows of flows labeled from alerts, and the P2P peers' models |
 
 - The page does not show time window numbers. It shows real dates, durations and what was done. The saved JSON and YAML still have the original fields.
 - The Configuration tab calls the width of the time window **Analysis interval**.

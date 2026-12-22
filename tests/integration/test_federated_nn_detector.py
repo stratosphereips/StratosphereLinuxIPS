@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
 """
-The flow labeler and federated_nn_module of two Slips peers working
+The flow labeler and federated_nn_detector of two Slips peers working
 together. A scanner scans both peers, but only one of them alerts on it.
 Each peer labels its flows from its own alerts and learns from them, and
 the modules send each other their models through p2p_trust's channels.
@@ -108,7 +108,7 @@ class Peer:
         self.labeler.db.publish.side_effect = self.publish
         self.labeler.pre_main()
 
-        self.module = ModuleFactory().create_federated_nn_module_obj()
+        self.module = ModuleFactory().create_federated_nn_detector_obj()
         self.module.quality_log_path = str(output_dir / "models.log")
         self.module.merge_rule = merge_rule
         self.module.db.subscribe.side_effect = lambda channel: channel

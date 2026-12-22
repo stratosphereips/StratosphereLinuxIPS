@@ -32,7 +32,7 @@ class ConfigMixin:
         (Modules.WEB_INTERFACE, "web_interface_enabled"),
         (Modules.FLOW_LABELER, "flow_labeler_enabled"),
         # it learns from the flow labeler's labels
-        (Modules.FEDERATED_NN_MODULE, "flow_labeler_enabled"),
+        (Modules.FEDERATED_NN_DETECTOR, "flow_labeler_enabled"),
     )
 
     def read_config(self) -> None:

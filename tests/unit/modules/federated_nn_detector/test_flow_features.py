@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from modules.federated_nn_module.flow_features import (
+from modules.federated_nn_detector.flow_features import (
     FEATURES,
     encode_state,
     extract_features,
@@ -17,7 +17,7 @@ from tests.module_factory import ModuleFactory
 
 
 def test_the_features_of_a_conn_flow() -> None:
-    _module = ModuleFactory().create_federated_nn_module_obj()
+    _module = ModuleFactory().create_federated_nn_detector_obj()
     flow = Conn(
         starttime="1700000000.0",
         uid="C1",
@@ -60,7 +60,7 @@ def test_the_features_of_a_conn_flow() -> None:
 
 def test_the_features_of_an_arp_record() -> None:
     """ARP records have no ports, packets or bytes, so those count as 0."""
-    _module = ModuleFactory().create_federated_nn_module_obj()
+    _module = ModuleFactory().create_federated_nn_detector_obj()
     flow = ARP(
         starttime="1700000000.0",
         uid="A1",
@@ -81,11 +81,13 @@ def test_the_features_of_an_arp_record() -> None:
     assert {
         name: value
         for name, value in features.items()
-        if name not in ("proto", "appproto", "dir_num", "saddr_num", "daddr_num")
+        if name
+        not in ("proto", "appproto", "dir_num", "saddr_num", "daddr_num")
     } == {
         name: 0.0
         for name in FEATURES
-        if name not in ("proto", "appproto", "dir_num", "saddr_num", "daddr_num")
+        if name
+        not in ("proto", "appproto", "dir_num", "saddr_num", "daddr_num")
     }
 
 
@@ -94,9 +96,25 @@ def test_the_features_of_an_arp_record() -> None:
     [
         (state, packets)
         for state in (
-            "SF", "S0", "S1", "REJ", "RSTO", "RSTOS0", "SH", "OTH",
-            "Established", "Not Established", "new", "closed",
-            "SA_SA", "PA_FA", "EST", "RST_FIN", "FIN_RST", "ECO", "",
+            "SF",
+            "S0",
+            "S1",
+            "REJ",
+            "RSTO",
+            "RSTOS0",
+            "SH",
+            "OTH",
+            "Established",
+            "Not Established",
+            "new",
+            "closed",
+            "SA_SA",
+            "PA_FA",
+            "EST",
+            "RST_FIN",
+            "FIN_RST",
+            "ECO",
+            "",
         )
         for packets in (2.0, 6.0)
     ],
@@ -104,7 +122,7 @@ def test_the_features_of_an_arp_record() -> None:
 def test_the_state_is_encoded_like_the_ml_modules_do(
     state: str, packets: float
 ) -> None:
-    _module = ModuleFactory().create_federated_nn_module_obj()
+    _module = ModuleFactory().create_federated_nn_detector_obj()
 
     assert encode_state(state, packets, 0.0) == MLBaseDetection._infer_state(
         None, state, packets, 0.0
@@ -112,7 +130,7 @@ def test_the_state_is_encoded_like_the_ml_modules_do(
 
 
 def test_a_scaler_fit_on_other_features_is_refused(tmp_path: Path) -> None:
-    _module = ModuleFactory().create_federated_nn_module_obj()
+    _module = ModuleFactory().create_federated_nn_detector_obj()
     scaler = tmp_path / "scaler.json"
     scaler.write_text(
         json.dumps({"features": FEATURES[::-1], "mean": [0], "scale": [1]})

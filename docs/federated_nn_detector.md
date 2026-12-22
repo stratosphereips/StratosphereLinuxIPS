@@ -1,6 +1,6 @@
-# Federated NN module
+# Federated NN detector
 
-The `federated_nn_module` learns to tell malicious flows from benign ones
+The `federated_nn_detector` learns to tell malicious flows from benign ones
 from the labels the [flow labeler](flow_labeler.md) gives each window, together
 with the other Slips peers it meets over local P2P. Every peer trains a small
 neural network on its own traffic, and the peers send each other what they
@@ -11,7 +11,8 @@ peers finds malicious.
 The module runs when the flow labeler and local P2P are both on: set
 `enabled: true` in the `flow_labeler` section and `use_p2p: true` in the
 `local_p2p` section of `config/slips.yaml`, and run Slips on an interface. To
-turn it off while they are on, add `federated_nn_module` to `modules: disable`.
+turn it off while they are on, add `federated_nn_detector` to
+`modules: disable`.
 
 **Contents**
 
@@ -50,7 +51,7 @@ benign traffic still gets its peers' models.
 
 - **Input**: 18 features of a conn flow or an ARP record, such as ports,
   packets, bytes, protocol and duration. They are scaled with a global scaler
-  in `modules/federated_nn_module/artifacts/global_scaler.json`, fit once on
+  in `modules/federated_nn_detector/artifacts/global_scaler.json`, fit once on
   the published [security datasets for testing](https://github.com/stratosphereips/security-datasets-for-testing).
   Every peer scales the same way, so a flow means the same to every model.
 - **Network**: a fixed random projection to 256 numbers with a LeakyReLU, a
@@ -84,16 +85,16 @@ A model that never trained predicts nothing. So there is no merged model, and
 nothing is checked, until a peer has sent its model and our model or a peer's
 has trained. A Slips without peers sets no evidence.
 
-`ignored_modules` of the flow labeler lists `federated_nn_module` by default, so
-the module's own evidence never labels a flow it learns from. Its evidence
-still adds to the hosts' scores, so it can help raise an alert whose other
-evidence labels flows.
+`config/slips.yaml` lists `federated_nn_detector` in the flow labeler's
+`ignored_modules`, so the module's own evidence never labels a flow it learns
+from. Keep it there. Its evidence still adds to the hosts' scores, so it can
+help raise an alert whose other evidence labels flows.
 
 
 ## Comparing the models with the ground truth
 
 For each window, the module writes one line to
-`federated_nn_module/models_vs_ground_truth.log` in the output directory. The
+`federated_nn_detector/models_vs_ground_truth.log` in the output directory. The
 local and the merged model are scored on the window's flows before they train
 on them, against the ground truth of labeled datasets. A model that never
 trained, or a merged model that doesn't exist, shows as `none`. Flows without a
@@ -107,7 +108,7 @@ ground truth are not counted, so on live traffic the line ends with
 
 ## Settings
 
-In the `federated_nn_module` section of `config/slips.yaml`.
+In the `federated_nn_detector` section of `config/slips.yaml`.
 
 | Setting | Default | Meaning |
 |---|---|---|

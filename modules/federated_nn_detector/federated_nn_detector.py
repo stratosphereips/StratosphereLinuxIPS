@@ -15,16 +15,16 @@ from typing import Any
 
 import numpy as np
 
-from modules.federated_nn_module.flow_features import (
+from modules.federated_nn_detector.flow_features import (
     FEATURES,
     extract_features,
     load_global_scaler,
 )
-from modules.federated_nn_module.merge_rules import (
+from modules.federated_nn_detector.merge_rules import (
     MERGE_RULES,
     merge_trust_weighted,
 )
-from modules.federated_nn_module.neural_network import (
+from modules.federated_nn_detector.neural_network import (
     NeuralNetwork,
     decode_weights,
     encode_weights,
@@ -54,7 +54,7 @@ from slips_files.core.structures.evidence import (
     Victim,
 )
 
-ARTIFACTS_DIR = os.path.join("modules", "federated_nn_module", "artifacts")
+ARTIFACTS_DIR = os.path.join("modules", "federated_nn_detector", "artifacts")
 LIVE_CHANNELS = ("new_flow", "new_arp")
 # the channels p2p_trust and its pigeon use to send and receive messages
 P2P_SEND_CHANNEL = "p2p_pygo"
@@ -63,8 +63,8 @@ MODEL_MESSAGE_TYPE = "federated_nn_model"
 UNDERSAMPLING_SEED = 1111
 
 
-class FederatedNNModule(IModule):
-    name = Modules.FEDERATED_NN_MODULE.value
+class FederatedNNDetector(IModule):
+    name = Modules.FEDERATED_NN_DETECTOR.value
     description = (
         "Learns malicious flows from Slips alerts together with P2P peers"
     )

@@ -1840,9 +1840,9 @@ class ConfigParser(object):
         return [str(module).strip() for module in value if str(module).strip()]
 
     def federated_nn_merge_rule(self) -> str:
-        """Read how federated_nn_module merges its model with its peers'."""
+        """Read how federated_nn_detector merges its model with its peers'."""
         value = self.read_configuration(
-            "federated_nn_module", "merge_rule", "average"
+            "federated_nn_detector", "merge_rule", "average"
         )
         value = str(value).strip().lower()
         if value in (
@@ -1855,9 +1855,9 @@ class ConfigParser(object):
         return "average"
 
     def federated_nn_learning_rate(self) -> float:
-        """Read the learning rate of federated_nn_module's network."""
+        """Read the learning rate of federated_nn_detector's network."""
         value = self.read_configuration(
-            "federated_nn_module", "learning_rate", 0.015
+            "federated_nn_detector", "learning_rate", 0.015
         )
         try:
             value = float(value)
@@ -1868,15 +1868,15 @@ class ConfigParser(object):
         return 0.015
 
     def federated_nn_local_training_epochs(self) -> int:
-        """Read how many steps federated_nn_module trains on a window."""
+        """Read how many steps federated_nn_detector trains on a window."""
         return self._read_non_negative_int(
-            "federated_nn_module", "local_training_epochs", 15
+            "federated_nn_detector", "local_training_epochs", 15
         )
 
     def federated_nn_finetune_epochs(self) -> int:
-        """Read how many steps federated_nn_module fine-tunes its models."""
+        """Read how many steps federated_nn_detector fine-tunes its models."""
         return self._read_non_negative_int(
-            "federated_nn_module", "finetune_epochs", 5
+            "federated_nn_detector", "finetune_epochs", 5
         )
 
     def t_cell_enabled(self) -> bool:

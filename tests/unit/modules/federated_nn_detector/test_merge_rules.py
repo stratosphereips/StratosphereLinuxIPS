@@ -5,17 +5,17 @@ import math
 import numpy as np
 import pytest
 
-from modules.federated_nn_module.federated_nn_module import (
-    FederatedNNModule,
+from modules.federated_nn_detector.federated_nn_detector import (
+    FederatedNNDetector,
 )
 from tests.module_factory import ModuleFactory
 
 
 def create_module_with_peers(
     merge_rule: str, own: float, peers: dict[str, float]
-) -> FederatedNNModule:
+) -> FederatedNNDetector:
     """A module whose shared model and peer models hold one value each."""
-    module = ModuleFactory().create_federated_nn_module_obj()
+    module = ModuleFactory().create_federated_nn_detector_obj()
     module.merge_rule = merge_rule
     module.shared_weights = {
         name: np.full_like(weights, own)

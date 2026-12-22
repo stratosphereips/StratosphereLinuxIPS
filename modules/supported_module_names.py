@@ -23,7 +23,7 @@ class Modules(str, Enum):
     EVIDENCE_HANDLER = "evidence_handler"
     EXPORTING_ALERTS = "exporting_alerts"
     FEEDS_UPDATE_MANAGER = "feeds_update_manager"
-    FEDERATED_NN_MODULE = "federated_nn_module"
+    FEDERATED_NN_DETECTOR = "federated_nn_detector"
     FIDES = "fides"
     FLOW_ALERTS = "flow_alerts"
     FLOW_LABELER = "flow_labeler"

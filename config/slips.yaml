@@ -783,12 +783,12 @@ flow_labeler:
   # and still label that flow.
   lookback_windows: 1
   # Evidence from these modules never labels a flow.
-  # federated_nn_module learns from these labels, so its own evidence
+  # federated_nn_detector learns from these labels, so its own evidence
   # must not label the flows it learns from.
-  ignored_modules: [federated_nn_module]
+  ignored_modules: [federated_nn_detector]
 
 #############################
-federated_nn_module:
+federated_nn_detector:
   # Learns to find malicious flows from the flow labeler's labels together
   # with the other Slips peers, and sets evidence for the flows it finds
   # malicious. It runs when the flow labeler and local P2P are both on.

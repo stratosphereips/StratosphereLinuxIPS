@@ -27,7 +27,7 @@ This documentation gives an overview how Slips works, how to use it and how to h
 
 - **T Cell module**. Immune-style responder that consumes PAMP evidence, regex matches, and context to decide blocking or memory. See :doc:`T Cell module <t_cell_module>`.
 - **Flow labeler**. Labels flows malicious or benign from Slips' own alerts, for modules that learn from traffic. See :doc:`Flow labeler <flow_labeler>`.
-- **Federated NN module**. Learns malicious flows from the flow labeler's labels together with the other Slips peers. See :doc:`Federated NN module <federated_nn_module>`.
+- **Federated NN detector**. Learns malicious flows from the flow labeler's labels together with the other Slips peers. See :doc:`Federated NN detector <federated_nn_detector>`.
 
 - **HTTPS anomaly detection**. Detailed design and behavior of the HTTPS anomaly detector. See :doc:`HTTPS anomaly detection <https_anomaly_detection>`.
 
@@ -78,7 +78,7 @@ This documentation gives an overview how Slips works, how to use it and how to h
    regex_generator_module
    t_cell_module
    flow_labeler
-   federated_nn_module
+   federated_nn_detector
    https_anomaly_detection
    service_anomaly_detection
    flow_alerts
