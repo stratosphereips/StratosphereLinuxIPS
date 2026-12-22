@@ -333,9 +333,9 @@ with the ground truth, see [Flow labeler](flow_labeler.md).
 
 The federated NN module trains a small neural network on the flow labeler's
 labels, sends it to the other Slips peers over local P2P, and merges it with
-their models every window. The merged model checks every flow Slips reads,
-and the module sets evidence for the flows it finds malicious. It runs when
-the flow labeler and local P2P are both on.
+their models every window. The merged model checks every conn flow and ARP
+record Slips reads, and the module sets evidence for the flows it finds
+malicious. It runs when the flow labeler and local P2P are both on.
 
 For how it learns, the merge rules and its settings, see
 [Federated NN module](federated_nn_module.md).

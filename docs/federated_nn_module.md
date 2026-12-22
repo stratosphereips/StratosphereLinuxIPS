@@ -10,8 +10,8 @@ peers finds malicious.
 
 The module runs when the flow labeler and local P2P are both on: set
 `enabled: true` in the `flow_labeler` section and `use_p2p: true` in the
-`local_p2p` section of `config/slips.yaml`, and run Slips on an interface. To turn it off while they are on, add `federated_nn_module` to
-`modules: disable`.
+`local_p2p` section of `config/slips.yaml`, and run Slips on an interface. To
+turn it off while they are on, add `federated_nn_module` to `modules: disable`.
 
 **Contents**
 
@@ -39,11 +39,11 @@ Each time the flow labeler announces a labeled window, the module:
    `merge_rule`, and fine-tunes the merged model on the window's flows when
    the window was trained on.
 
-The merged model checks every flow Slips reads until the next window, then it
-is thrown away and merged again. The local model never takes the merged one,
-so it only ever learns from this peer's traffic. Windows the local model
-wasn't trained on are still merged, so a peer that only sees benign traffic
-still gets its peers' models.
+The merged model checks every conn flow and ARP record Slips reads until the
+next window, then it is thrown away and merged again. The local model never
+takes the merged one, so it only ever learns from this peer's traffic. Windows
+the local model wasn't trained on are still merged, so a peer that only sees
+benign traffic still gets its peers' models.
 
 
 ## The model
@@ -70,19 +70,21 @@ still gets its peers' models.
 | `average` | The average of our model and every peer's model. |
 | `proximity` | Each layer of each model weighs more the closer it is to ours. |
 | `distance_weighted` | Our model keeps half. The peers share the other half in proportion to how far their models are from ours. |
-| `trust_weighted` | Our model weighs 1 and each peer's model weighs `(trust + 1) / 2`, where trust is what `p2p_trust` computes for the peer, between -0.5 and 0.85. Peers with no trust yet are left out. |
+| `trust_weighted` | Our model weighs 1 and each peer's model weighs `(trust + 1) / 2`, where trust is what `p2p_trust` computes for the peer, between -0.5 and 0.85. Peers with no trust yet are left out, as if they had sent no model. |
 
 
 ## Evidence
 
 For each flow the merged model finds malicious, the module sets a
 `FEDERATED_NN_MALICIOUS_FLOW` evidence: threat level low, confidence 0.1, with
-the flow's source IP as the attacker. Nothing is checked before the first
-merge.
+the flow's source IP as the attacker. There is no merged model, so nothing is
+checked, until a peer has sent its model and our model or a peer's has trained.
+A Slips without peers sets no evidence.
 
-The module's own evidence must never label the flows it learns from,
-otherwise it would learn its own mistakes. That's why `ignored_modules` of the
-flow labeler lists `federated_nn_module` by default.
+`ignored_modules` of the flow labeler lists `federated_nn_module` by default, so
+the module's own evidence never labels a flow it learns from. Its evidence
+still adds to the hosts' scores, so it can help raise an alert whose other
+evidence labels flows.
 
 
 ## Comparing the models with the ground truth
@@ -95,14 +97,13 @@ truth are not counted, so on live traffic the line ends with
 `with ground truth 0`. For example:
 
 ```
-2026/12/09 10:00:00 - 2026/12/09 10:05:00 | malicious 38 | benign 3079 | trained on 76 flows | merged with 2 peers | with ground truth 3117 | local TP 35 FP 4 TN 3075 FN 3 F1 0.909 | merged TP 36 FP 2 TN 3077 FN 2 F1 0.947
+2026/12/09 10:00:00 - 2026/12/09 10:05:00 | malicious 41 | benign 3079 | trained on 82 flows | merged with 2 peers | with ground truth 3120 | local TP 40 FP 6 TN 3067 FN 7 F1 0.860 | merged TP 43 FP 4 TN 3069 FN 4 F1 0.915
 ```
 
 
 ## Settings
 
-In the `federated_nn_module` section of `config/slips.yaml`. The defaults are
-the settings that worked best in testbed experiments.
+In the `federated_nn_module` section of `config/slips.yaml`.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -117,6 +118,10 @@ the settings that worked best in testbed experiments.
 - The models live in memory. When Slips restarts, they start over.
 - A peer keeps the latest model of every peer it heard from, also after that
   peer leaves the network.
+- Any peer's model is merged as long as it has the right shape, so one peer can
+  skew or take over the merged model, and with it this module's evidence. No
+  merge rule prevents it; `trust_weighted` only lowers a distrusted peer's
+  weight to 0.25.
 - The labels come from Slips' alerts, so the module learns what Slips and its
   peers detect, including their mistakes.
 - The module works on the flow labeler's windows, so the labeler's limits
