@@ -10,7 +10,16 @@ import numpy as np
 
 
 def merge_average(own: dict, peers: dict) -> dict:
-    """Average our model and every peer's model."""
+    """
+    Average our model and every peer's model.
+
+    Parameters:
+        own: our model's weights.
+        peers: each peer's model weights.
+
+    Returns:
+        The merged weights.
+    """
     models = [own, *peers.values()]
     return {
         name: np.mean([model[name] for model in models], axis=0).astype(
@@ -26,6 +35,13 @@ def merge_proximity(own: dict, peers: dict) -> dict:
     far from ours count less. A model at distance d weighs
     exp(-d^2 / (2 * s^2)), where s is the median distance between all pairs
     of models for that layer. When all models are the same, it's an average.
+
+    Parameters:
+        own: our model's weights.
+        peers: each peer's model weights.
+
+    Returns:
+        The merged weights.
     """
     models = [own, *peers.values()]
     merged = {}
@@ -62,6 +78,13 @@ def merge_distance_weighted(own: dict, peers: dict) -> dict:
     Keep half of our model, and split the other half between the peers in
     proportion to how far each peer's model is from ours, so peers that
     learned something different count more. All layers form one distance.
+
+    Parameters:
+        own: our model's weights.
+        peers: each peer's model weights.
+
+    Returns:
+        The merged weights.
     """
     own_vector = np.concatenate([own[name].ravel() for name in own])
     distances = {
@@ -99,6 +122,9 @@ def merge_trust_weighted(own: dict, peers: dict, trusts: dict) -> dict:
         own: our model's weights.
         peers: each peer's model weights.
         trusts: the trust of each of these peers.
+
+    Returns:
+        The merged weights.
     """
     weights = {peer: (trusts[peer] + 1) / 2 for peer in peers}
     total = 1 + sum(weights.values())

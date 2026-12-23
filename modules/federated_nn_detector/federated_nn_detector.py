@@ -134,7 +134,15 @@ class FederatedNNDetector(IModule):
                 self.check_live_flow(json.loads(message["data"]))
 
     def scale_features(self, rows: list) -> np.ndarray:
-        """Scale feature rows with the global scaler."""
+        """
+        Scale feature rows with the global scaler.
+
+        Parameters:
+            rows: feature rows, as extract_features() gives them.
+
+        Returns:
+            The scaled rows, one per flow.
+        """
         rows = np.array(rows, dtype=np.float64).reshape(-1, len(FEATURES))
         return ((rows - self.scaler_mean) / self.scaler_scale).astype(
             np.float32
@@ -144,10 +152,16 @@ class FederatedNNDetector(IModule):
         self, window_end: float
     ) -> tuple[list[str], np.ndarray, np.ndarray]:
         """
-        Read the flows of a labeled window: the ground truth each flow came
-        with (BENIGN, MALICIOUS or another label), their scaled features,
-        and their labels, 1 for malicious and 0 for benign. Flows whose
-        features can't be read, e.g. with a broken IP, are left out.
+        Read the flows of a labeled window. Flows whose features can't be
+        read, e.g. with a broken IP, are left out.
+
+        Parameters:
+            window_end: the window's end, as the flow labeler announced it.
+
+        Returns:
+            The ground truth each flow came with (BENIGN, MALICIOUS or
+            another label), the scaled features, and the labels, 1 for
+            malicious and 0 for benign.
         """
         ground_truths, rows, labels = [], [], []
         for flow, label in self.db.get_alert_labeled_flows(window_end):
@@ -209,7 +223,17 @@ class FederatedNNDetector(IModule):
     def undersample(
         self, features: np.ndarray, labels: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Keep all flows of the smaller class and as many of the other."""
+        """
+        Keep all flows of the smaller class and as many of the other,
+        picked at random.
+
+        Parameters:
+            features: scaled features, one row per flow.
+            labels: 1 for malicious, 0 for benign.
+
+        Returns:
+            The kept features and labels.
+        """
         rng = np.random.default_rng([UNDERSAMPLING_SEED, self.windows_learned])
         malicious = np.flatnonzero(labels == 1)
         benign = np.flatnonzero(labels == 0)
@@ -232,6 +256,10 @@ class FederatedNNDetector(IModule):
         fine-tune it. The peers get the model from before the fine-tune.
         The fine-tune starts from a copy of the optimizer state, so it
         doesn't change how the next window trains.
+
+        Parameters:
+            features: the window's scaled features, one row per flow.
+            labels: 1 for malicious, 0 for benign.
 
         Returns:
             The undersampled batch, or None when the window has one label.
@@ -304,8 +332,13 @@ class FederatedNNDetector(IModule):
         return len(peers)
 
     def has_trained(self, weights: dict) -> bool:
-        """Tell whether a model has trained, that is whether its weights
-        moved from the ones every peer starts from."""
+        """
+        Tell whether a model has trained, that is whether its weights
+        moved from the ones every peer starts from.
+
+        Parameters:
+            weights: the model's learned weights.
+        """
         return any(
             not np.array_equal(weights[name], initial)
             for name, initial in self.initial_weights.items()
@@ -313,8 +346,11 @@ class FederatedNNDetector(IModule):
 
     def read_peer_trusts(self) -> dict:
         """
-        Read the latest trust p2p_trust saved for each peer we have a
+        Read the newest trust p2p_trust saved for each peer we have a
         model of. Peers it saved no trust for are left out.
+
+        Returns:
+            The trust of each peer, between -0.5 and 0.85.
         """
         trusts = {}
         for peer in self.peer_weights:
@@ -437,6 +473,12 @@ class FederatedNNDetector(IModule):
         flows that have one, as in the labeled datasets. Only those flows
         are predicted.
 
+        Parameters:
+            model: the model to score, or None when there is none.
+            ground_truths: the ground truth of each flow, as read_window()
+                gives it.
+            features: the scaled features, one row per flow.
+
         Returns:
             TP, FP, TN and FN, or None with no model.
         """
@@ -473,6 +515,16 @@ class FederatedNNDetector(IModule):
         Write one line about what the module did with a window, and how
         both models did on the flows that have a ground truth. A model that
         doesn't exist or never trained shows as none.
+
+        Parameters:
+            window: the new_window_flows_labeled message.
+            labels: the window's labels, 1 for malicious, 0 for benign.
+            batch: the undersampled batch, or None when the window wasn't
+                trained on.
+            merged_peer_count: how many peers' models were merged.
+            ground_truths: the ground truth of each flow.
+            local_scores: the local model's TP, FP, TN and FN, or None.
+            merged_scores: the merged model's TP, FP, TN and FN, or None.
         """
         start, end = (
             utils.convert_ts_format(window[key], "%Y/%m/%d %H:%M:%S")
@@ -501,7 +553,15 @@ class FederatedNNDetector(IModule):
 
     @staticmethod
     def describe_scores(scores: dict | None) -> str:
-        """Describe a model's TP, FP, TN, FN and F1."""
+        """
+        Describe a model's TP, FP, TN, FN and F1.
+
+        Parameters:
+            scores: the TP, FP, TN and FN counts, or None without a model.
+
+        Returns:
+            The text for the log line, "none" without a model.
+        """
         if scores is None:
             return "none"
         f1 = compute_binary_metrics(scores)["f1"]

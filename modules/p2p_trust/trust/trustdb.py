@@ -420,9 +420,10 @@ class TrustDB(ISQLite):
 
     def get_latest_peer_trust(self, peerid: str) -> float | None:
         """
-        Returns the trust in the given peer that
-        store_peer_trust_samples() saved last, or None when no trust was
-        saved for it.
+        Returns the newest trust in the given peer, the sample with the
+        latest update_time, or None when no trust was saved for it.
+
+        :param peerid: the peer's id
         """
         res = self.select(
             table_name="peer_trust_history",

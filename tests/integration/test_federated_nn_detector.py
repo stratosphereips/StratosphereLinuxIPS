@@ -7,8 +7,8 @@ Each peer labels its flows from its own alerts and learns from them, and
 the modules send each other their models through p2p_trust's channels.
 The peer that raised no alerts then finds the scan with the merged model.
 
-Each peer has a real flows database, flow labeler, federated module and
-the p2p_trust part that reads the pigeon's messages. Redis and the pigeon
+Each peer has a real flows database, flow labeler, federated NN detector
+and the p2p_trust part that reads the pigeon's messages. Redis and the pigeon
 are in-memory queues, and the time is a number the test moves forward.
 """
 

@@ -496,9 +496,11 @@ def test_peer_trust_samples_are_kept_on_disk_and_old_ones_deleted(
     "peerid, expected",
     [("peer", 0.85), ("other peer", -0.15), ("unknown peer", None)],
 )
-def test_the_latest_saved_trust_of_a_peer_is_read(
+def test_the_newest_trust_of_a_peer_is_read(
     tmp_path: Path, peerid: str, expected: float | None
 ) -> None:
+    """The trust measured last wins, also when an older measurement was
+    saved after it."""
     trust_db = open_trust_db(tmp_path / "trust.db")
     trust_db.store_peer_trust_samples(
         [

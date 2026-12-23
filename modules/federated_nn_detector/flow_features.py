@@ -32,6 +32,7 @@ FEATURES = [
     "throughput",
     "history_len",
 ]
+# same as MLBaseDetection._encode_proto(), which the global scaler was fit with
 PROTOCOLS = {"tcp": 0.0, "udp": 1.0, "icmp": 2.0, "icmp-ipv6": 3.0, "arp": 4.0}
 APPLICATION_PROTOCOLS = {
     "http": 0.0,
@@ -48,7 +49,12 @@ APPLICATION_PROTOCOLS = {
 
 
 def read_number(value: Any) -> float:
-    """Read a flow field as a number. Missing or text values count as 0."""
+    """
+    Read a flow field as a number. Missing or text values count as 0.
+
+    Parameters:
+        value: the field's value.
+    """
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -63,6 +69,11 @@ def encode_state(state: str, spkts: float, dpkts: float) -> float:
     Tell whether a connection was established (1) or not (0).
     Same as MLBaseDetection._infer_state(), which the global scaler was
     fit with.
+
+    Parameters:
+        state: the flow's state, e.g. "SF" or "established".
+        spkts: the packets the source sent.
+        dpkts: the packets the destination sent.
     """
     packets = int(spkts + dpkts)
     prefix = state.split("_")[0]
@@ -87,7 +98,12 @@ def encode_state(state: str, spkts: float, dpkts: float) -> float:
 
 
 def encode_ip(address: Any) -> float:
-    """Turn an IP into a number of at most 6 digits, 0 when it's missing."""
+    """
+    Turn an IP into a number of at most 6 digits, 0 when it's missing.
+
+    Parameters:
+        address: the IP address.
+    """
     if not address:
         return 0.0
     return float(int(ipaddress.ip_address(str(address))) % 1_000_000)

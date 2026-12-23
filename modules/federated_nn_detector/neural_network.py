@@ -48,6 +48,9 @@ class NeuralNetwork:
 
         Parameters:
             projection: the fixed (18, 256) random projection.
+
+        Returns:
+            The network with the initial weights.
         """
         rng = np.random.default_rng(INITIAL_WEIGHTS_SEED)
         inputs = projection.shape[1]
@@ -69,6 +72,9 @@ class NeuralNetwork:
     def compute_layers(self, features: np.ndarray) -> tuple:
         """
         Run the network on scaled features.
+
+        Parameters:
+            features: scaled features, one row per flow.
 
         Returns:
             The projection after its LeakyReLU, the hidden layer before and
@@ -94,7 +100,12 @@ class NeuralNetwork:
         return projected.astype(np.float32), hidden_input, hidden, output
 
     def predict_malicious(self, features: np.ndarray) -> np.ndarray:
-        """Tell for each row of scaled features whether it's malicious."""
+        """
+        Tell for each row of scaled features whether it's malicious.
+
+        Parameters:
+            features: scaled features, one row per flow.
+        """
         return self.compute_layers(features)[3].argmax(axis=1) == 1
 
     def compute_gradients(
@@ -107,6 +118,9 @@ class NeuralNetwork:
         Parameters:
             features: scaled features, one row per flow.
             labels: 1 for malicious, 0 for benign.
+
+        Returns:
+            The gradient of each learned weight, named as in WEIGHT_NAMES.
         """
         projected, hidden_input, hidden, output = self.compute_layers(features)
         malicious = int(labels.sum())
@@ -176,7 +190,15 @@ class NeuralNetwork:
 
 
 def encode_weights(weights: dict) -> str:
-    """Turn the learned weights into text a P2P message can carry."""
+    """
+    Turn the learned weights into text a P2P message can carry.
+
+    Parameters:
+        weights: the learned weights, named as in WEIGHT_NAMES.
+
+    Returns:
+        The weights as base64 of little-endian float32 values.
+    """
     vector = np.concatenate([weights[name].ravel() for name in WEIGHT_NAMES])
     return base64.b64encode(vector.astype("<f4").tobytes()).decode()
 

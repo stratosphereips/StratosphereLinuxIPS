@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +18,7 @@ from tests.module_factory import ModuleFactory
 
 
 def test_the_features_of_a_conn_flow() -> None:
+    """A conn flow gives the 18 features the global scaler was fit on."""
     _module = ModuleFactory().create_federated_nn_detector_obj()
     flow = Conn(
         starttime="1700000000.0",
@@ -122,6 +124,8 @@ def test_the_features_of_an_arp_record() -> None:
 def test_the_state_is_encoded_like_the_ml_modules_do(
     state: str, packets: float
 ) -> None:
+    """The global scaler was fit with MLBaseDetection._infer_state(), so
+    the copy must stay equal."""
     _module = ModuleFactory().create_federated_nn_detector_obj()
 
     assert encode_state(state, packets, 0.0) == MLBaseDetection._infer_state(
@@ -129,7 +133,22 @@ def test_the_state_is_encoded_like_the_ml_modules_do(
     )
 
 
+@pytest.mark.parametrize(
+    "proto", ["tcp", "udp", "icmp", "icmp-ipv6", "arp", " UDP ", "gre", ""]
+)
+def test_the_protocol_is_encoded_like_the_ml_modules_do(proto: str) -> None:
+    """The global scaler was fit with MLBaseDetection._encode_proto(), so
+    the copy must stay equal."""
+    _module = ModuleFactory().create_federated_nn_detector_obj()
+    features = dict(
+        zip(FEATURES, extract_features(SimpleNamespace(proto=proto)))
+    )
+
+    assert features["proto"] == MLBaseDetection._encode_proto(None, proto)
+
+
 def test_a_scaler_fit_on_other_features_is_refused(tmp_path: Path) -> None:
+    """A scaler whose features don't match the module's is refused."""
     _module = ModuleFactory().create_federated_nn_detector_obj()
     scaler = tmp_path / "scaler.json"
     scaler.write_text(
