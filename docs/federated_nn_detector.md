@@ -60,9 +60,9 @@ benign traffic still gets its peers' models.
   malicious). The projection is in `artifacts/random_projection.npy` and never
   learns. The hidden and the output layer learn, and they are what peers send
   each other.
-- **Training**: one AdamW step per epoch on the whole batch, with the loss
-  weighted so both classes count the same. Every peer starts from the same
-  weights, because averaging models that started apart doesn't work.
+- **Training**: one AdamW step per epoch on the whole batch. Every peer starts
+  from the same weights, because averaging models that started apart doesn't
+  work.
 
 
 ## Merge rules

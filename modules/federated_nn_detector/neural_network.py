@@ -7,7 +7,7 @@ The 18 scaled features go through a fixed random projection to 256 numbers,
 a LeakyReLU, a hidden layer of 16 units with a ReLU, and an output layer of
 2 (benign, malicious). Only the hidden and the output layer learn, and they
 are what peers send each other. Training takes one AdamW step per epoch on
-the whole batch, with the loss weighted so both classes count the same.
+the whole batch.
 """
 
 import base64
@@ -112,8 +112,7 @@ class NeuralNetwork:
         self, features: np.ndarray, labels: np.ndarray
     ) -> dict:
         """
-        Get the gradient of the class weighted cross entropy loss of each
-        weight.
+        Get the gradient of the cross entropy loss of each weight.
 
         Parameters:
             features: scaled features, one row per flow.
@@ -123,22 +122,10 @@ class NeuralNetwork:
             The gradient of each learned weight, named as in WEIGHT_NAMES.
         """
         projected, hidden_input, hidden, output = self.compute_layers(features)
-        malicious = int(labels.sum())
-        benign = len(labels) - malicious
-        class_weights = np.array(
-            [
-                len(labels) / (2 * max(benign, 1)),
-                len(labels) / (2 * max(malicious, 1)),
-            ],
-            dtype=np.float32,
-        )
-        row_weights = class_weights[labels]
         probabilities = np.exp(output - output.max(axis=1, keepdims=True))
         probabilities /= probabilities.sum(axis=1, keepdims=True)
         probabilities[np.arange(len(labels)), labels] -= 1
-        output_gradient = (
-            probabilities * (row_weights / row_weights.sum())[:, None]
-        )
+        output_gradient = probabilities / len(labels)
         hidden_gradient = (output_gradient @ self.weights["output_weight"]) * (
             hidden_input > 0
         )

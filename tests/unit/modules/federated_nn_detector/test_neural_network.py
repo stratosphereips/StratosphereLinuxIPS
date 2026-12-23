@@ -15,14 +15,14 @@ from tests.module_factory import ModuleFactory
 # outputs of the torch code the module was developed with, for the start,
 # batch and test rows create_known_example() makes
 OUTPUT_AFTER_TRAINING = [
-    [0.12683520, -0.35330743],
-    [-0.23480678, -0.14662962],
-    [0.22132050, -0.39786011],
+    [0.22449750, -0.44143748],
+    [0.01925023, -0.30681637],
+    [0.32421410, -0.49627465],
 ]
 OUTPUT_AFTER_FINETUNE = [
-    [0.36574239, -0.54026091],
-    [-0.16280472, -0.19791616],
-    [0.47499457, -0.60113239],
+    [0.39278969, -0.57532263],
+    [0.01832080, -0.29917097],
+    [0.55199564, -0.67384291],
 ]
 
 
