@@ -78,9 +78,9 @@ benign traffic still gets its peers' models.
 ## Evidence
 
 Only the merged model checks flows, never the local one. For each flow the
-merged model finds malicious, the module sets a `FEDERATED_NN_MALICIOUS_FLOW`
-evidence: threat level low, confidence 0.1, with the flow's source IP as the
-attacker.
+merged model finds malicious, except Slips' own P2P connections, the module sets
+a `FEDERATED_NN_MALICIOUS_FLOW` evidence: threat level low, confidence 0.1, with
+the flow's source IP as the attacker.
 
 A model that never trained predicts nothing, so it is never merged: peers whose
 model never trained are left out, as if they had sent no model, and while our
