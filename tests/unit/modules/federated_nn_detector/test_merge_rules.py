@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2021 Sebastian Garcia <sebastian.garcia@agents.fel.cvut.cz>
 # SPDX-License-Identifier: GPL-2.0-only
 import math
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -79,6 +80,8 @@ def test_without_any_trust_there_is_no_merged_model() -> None:
     """With trust_weighted, peers without a trust count as no peers."""
     module = create_module_with_peers("trust_weighted", 2.0, {"peer": 5.0})
     module.db.get_latest_peer_trust.return_value = None
+    # merged at an earlier window
+    module.merged_model = Mock()
 
     assert module.merge_with_peers(None) == 0
     assert module.merged_model is None

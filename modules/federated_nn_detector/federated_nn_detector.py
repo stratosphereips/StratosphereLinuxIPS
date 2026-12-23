@@ -256,9 +256,14 @@ class FederatedNNDetector(IModule):
         of every peer, and fine-tune it on this window's batch when there
         is one. The merged model checks the live flows until the next
         window, then it's thrown away; the local model never takes it.
-        There is no merged model without a peer's model to merge, or while
-        none of the models has trained: a model that never trained predicts
-        nothing.
+        A model that never trained predicts nothing, so it isn't merged:
+        peers whose model never trained are left out, and while our model
+        never trained, the average of the peers' models stands in for it.
+        Without a peer's model to merge there is no merged model.
+
+        Parameters:
+            batch: the window's undersampled flows and labels, or None when
+                the window wasn't trained on.
 
         Returns:
             How many peers' models were merged.
@@ -267,14 +272,26 @@ class FederatedNNDetector(IModule):
         if self.merge_rule == "trust_weighted":
             trusts = self.read_peer_trusts()
             peers = {peer: peers[peer] for peer in trusts}
-        models = [self.shared_weights, *peers.values()]
-        if not peers or not any(map(self.has_trained, models)):
+        peers = {
+            peer: weights
+            for peer, weights in peers.items()
+            if self.has_trained(weights)
+        }
+        if not peers:
             self.merged_model = None
             return 0
+        own = self.shared_weights
+        if not self.has_trained(own):
+            own = {
+                name: np.mean(
+                    [model[name] for model in peers.values()], axis=0
+                )
+                for name in own
+            }
         if self.merge_rule == "trust_weighted":
-            weights = merge_trust_weighted(self.shared_weights, peers, trusts)
+            weights = merge_trust_weighted(own, peers, trusts)
         else:
-            weights = MERGE_RULES[self.merge_rule](self.shared_weights, peers)
+            weights = MERGE_RULES[self.merge_rule](own, peers)
         merged_model = NeuralNetwork(self.local_model.projection, weights)
         if batch is not None:
             merged_model.optimizer_state = copy.deepcopy(

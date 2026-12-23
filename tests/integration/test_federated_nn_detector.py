@@ -373,15 +373,15 @@ def test_a_peer_that_raises_no_alerts_finds_the_scan_with_the_merged_model(
     # the module's own evidence never labels a flow
     assert set(silent.read_labels().values()) == {"benign"}
 
-    # the alerting peer trains on every window, the silent one never does,
-    # and both merge with the other's model
+    # the alerting peer trains on every window and the silent one never
+    # does, so only the silent peer has a model that trained to merge
     alerting_log = Path(alerting.module.quality_log_path).read_text()
     silent_log = Path(silent.module.quality_log_path).read_text()
     assert len(alerting_log.splitlines()) == len(labeled_windows)
     assert len(silent_log.splitlines()) == len(labeled_windows)
-    # each peer learns the first window before the other's model arrives
-    for line in alerting_log.splitlines()[1:]:
-        assert "| trained on 40 flows | merged with 1 peers |" in line
+    for line in alerting_log.splitlines():
+        assert "| trained on 40 flows | merged with 0 peers |" in line
+    # the silent peer learns the first window before the model arrives
     for line in silent_log.splitlines()[1:]:
         assert "| not trained, one label | merged with 1 peers |" in line
         # a model that never trained isn't scored

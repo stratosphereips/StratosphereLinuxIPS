@@ -168,10 +168,13 @@ def test_a_window_with_both_labels_is_trained_and_shared(
 def test_a_window_with_one_label_is_not_trained_but_still_merged(
     tmp_path: Path, label: str
 ) -> None:
-    """Our untrained model is still merged with a peer's model."""
+    """Our model, trained on an earlier window, is still merged with a
+    peer's model."""
     module = create_module(tmp_path)
+    learn(module, create_window(np.random.default_rng(1), 5, 5))
     module.peer_weights = {"peer": create_uniform_weights(module, 1.0)}
-    initial_weights = module.local_model.weights["hidden_weight"].copy()
+    trained_weights = module.local_model.weights["hidden_weight"].copy()
+    shared_weights = module.shared_weights["hidden_weight"].copy()
     window = [
         (flow, label)
         for flow, _ in create_window(np.random.default_rng(2), 5, 5)
@@ -180,11 +183,11 @@ def test_a_window_with_one_label_is_not_trained_but_still_merged(
     learn(module, window)
 
     assert np.array_equal(
-        module.local_model.weights["hidden_weight"], initial_weights
+        module.local_model.weights["hidden_weight"], trained_weights
     )
     assert np.allclose(
         module.merged_model.weights["hidden_weight"],
-        (initial_weights + 1.0) / 2,
+        (shared_weights + 1.0) / 2,
     )
 
 
@@ -318,6 +321,26 @@ def test_models_that_never_trained_are_not_merged(tmp_path: Path) -> None:
     line = Path(module.quality_log_path).read_text().strip()
     assert "| not trained, one label | merged with 0 peers |" in line
     assert line.endswith("| local none | merged none")
+
+
+def test_models_that_never_trained_are_left_out_of_the_merge(
+    tmp_path: Path,
+) -> None:
+    """Peers whose model never trained are left out, and while our model
+    never trained, the trained peers' average stands in for it."""
+    module = create_module(tmp_path)
+    module.peer_weights = {
+        "trained": create_uniform_weights(module, 1.0),
+        **{
+            f"untrained{number}": copy.deepcopy(module.initial_weights)
+            for number in range(5)
+        },
+    }
+
+    assert module.merge_with_peers(None) == 1
+
+    for weights in module.merged_model.weights.values():
+        assert np.allclose(weights, 1.0)
 
 
 @pytest.mark.parametrize("is_malicious", [True, False])

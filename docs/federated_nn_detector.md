@@ -38,7 +38,8 @@ Each time the flow labeler announces a labeled window, the module:
 3. Sends its model to the peers, as it was before the fine-tune.
 4. Merges its model with the latest model of every peer, using the
    `merge_rule`, and fine-tunes the merged model on the window's flows when
-   the window was trained on.
+   the window was trained on. Models that never trained are not merged, see
+   [Evidence](#evidence).
 
 The merged model checks every conn flow and ARP record Slips reads until the
 next window, then it is thrown away and merged again. The local model never
@@ -81,9 +82,11 @@ merged model finds malicious, the module sets a `FEDERATED_NN_MALICIOUS_FLOW`
 evidence: threat level low, confidence 0.1, with the flow's source IP as the
 attacker.
 
-A model that never trained predicts nothing. So there is no merged model, and
-nothing is checked, until a peer has sent its model and our model or a peer's
-has trained. A Slips without peers sets no evidence.
+A model that never trained predicts nothing, so it is never merged: peers whose
+model never trained are left out, as if they had sent no model, and while our
+own model never trained, the average of the peers' models stands in for it.
+There is no merged model, and nothing is checked, until a peer has sent a model
+that trained. A Slips without such peers sets no evidence.
 
 `config/slips.yaml` lists `federated_nn_detector` in the flow labeler's
 `ignored_modules`, so the module's own evidence never labels a flow it learns
