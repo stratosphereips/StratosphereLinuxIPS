@@ -402,7 +402,8 @@ class FederatedNNDetector(IModule):
         """
         Let the merged model check a flow Slips just read, and set evidence
         when it finds it malicious. Nothing is checked while there is no
-        merged model.
+        merged model, and Slips' own P2P connections never get evidence,
+        as in the ML modules.
 
         Parameters:
             message: a new_flow or new_arp message.
@@ -414,8 +415,13 @@ class FederatedNNDetector(IModule):
             features = self.scale_features([extract_features(flow)])
         except (TypeError, ValueError, KeyError):
             return
-        if self.merged_model.predict_malicious(features)[0]:
-            self.set_evidence_malicious_flow(flow, message["twid"])
+        if not self.merged_model.predict_malicious(features)[0]:
+            return
+        if self.db.is_p2p_related_flow(
+            flow.saddr, flow.sport, flow.daddr, flow.dport, flow.proto
+        ):
+            return
+        self.set_evidence_malicious_flow(flow, message["twid"])
 
     def set_evidence_malicious_flow(self, flow: Any, twid: str) -> None:
         """

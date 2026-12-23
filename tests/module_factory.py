@@ -676,6 +676,7 @@ class ModuleFactory:
         )
         module._setup()
         module.db.channels = Channels()
+        module.db.is_p2p_related_flow.return_value = False
         module.print = Mock()
         return module
 

@@ -394,6 +394,23 @@ def test_the_merged_model_sets_evidence_for_malicious_live_flows(
     assert (evidence.src_port, evidence.dst_port) == ports
 
 
+def test_slips_own_p2p_connections_get_no_evidence(tmp_path: Path) -> None:
+    """A flow of Slips' own P2P connections is never evidence, as in the ML
+    modules, even when the merged model finds it malicious."""
+    module = create_module(tmp_path)
+    module.merged_model = Mock()
+    module.merged_model.predict_malicious.return_value = np.array([True])
+    module.db.is_p2p_related_flow.return_value = True
+    flow = create_conn_flow(np.random.default_rng(12), "C1", True)
+
+    module.check_live_flow({"flow": flow, "twid": "timewindow1"})
+
+    module.db.is_p2p_related_flow.assert_called_once_with(
+        flow["saddr"], flow["sport"], flow["daddr"], flow["dport"], "tcp"
+    )
+    module.db.set_evidence.assert_not_called()
+
+
 def test_a_window_is_logged_with_the_models_scores(tmp_path: Path) -> None:
     """Both models are scored against the ground truth before they train
     on the window."""
