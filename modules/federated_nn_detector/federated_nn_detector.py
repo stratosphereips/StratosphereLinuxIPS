@@ -186,8 +186,8 @@ class FederatedNNDetector(IModule):
         """
         Train the local model on a labeled window, send it to the peers and
         merge it with their models. A window without both labels can't be
-        undersampled, so it isn't trained on, but the latest local model is
-        still merged with the peers' models.
+        undersampled, so it isn't trained on, but the models are still
+        merged.
 
         Parameters:
             window: the new_window_flows_labeled message.
@@ -338,6 +338,9 @@ class FederatedNNDetector(IModule):
 
         Parameters:
             weights: the model's learned weights.
+
+        Returns:
+            Whether any weight moved.
         """
         return any(
             not np.array_equal(weights[name], initial)

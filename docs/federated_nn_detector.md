@@ -37,8 +37,8 @@ Each time the flow labeler announces a labeled window, the module:
    window with one label is not trained on.
 3. Sends its model to the peers, as it was before the fine-tune.
 4. Merges its model with the latest model of every peer, using the
-   `merge_rule`, and fine-tunes the merged model on the window's flows when
-   the window was trained on. Models that never trained are not merged, see
+   `merge_rule`, and fine-tunes the merged model on the kept flows when the
+   window was trained on. Models that never trained are not merged, see
    [Evidence](#evidence).
 
 The merged model checks every conn flow and ARP record Slips reads until the
@@ -126,10 +126,11 @@ In the `federated_nn_detector` section of `config/slips.yaml`.
 - The models live in memory. When Slips restarts, they start over.
 - A peer keeps the latest model of every peer it heard from, also after that
   peer leaves the network.
-- Any peer's model is merged as long as it has the right shape, so one peer can
-  skew or take over the merged model, and with it this module's evidence. No
-  merge rule prevents it; `trust_weighted` only lowers a distrusted peer's
-  weight to 0.25.
+- Any peer's model that trained and has the right shape is merged, so one peer
+  can skew or take over the merged model, and with it this module's evidence.
+  No merge rule prevents it: `trust_weighted` only lowers a distrusted peer's
+  weight, and while our model never trained, a lone trained peer's model is
+  the merged model whatever its trust.
 - The labels come from Slips' alerts, so the module learns what Slips and its
   peers detect, including their mistakes.
 - The module works on the flow labeler's windows, so the labeler's limits

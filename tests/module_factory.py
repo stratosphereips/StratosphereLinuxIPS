@@ -654,7 +654,8 @@ class ModuleFactory:
     def create_federated_nn_detector_obj(self, mock_db: Mock) -> object:
         """
         Create the federated NN detector with a mocked database whose
-        channel names are the real ones.
+        channel names are the real ones, and that sees no flow as one of
+        Slips' own P2P connections.
 
         Parameters:
             mock_db: Patched database constructor.

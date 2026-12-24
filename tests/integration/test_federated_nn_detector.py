@@ -310,8 +310,9 @@ def clock() -> Iterator[SimpleNamespace]:
         yield clock
 
 
-# with one peer, the other merge rules only weigh the same two models
-# differently; the unit tests cover them
+# the peer without alerts never trains, so every merge rule gives it the
+# alerting peer's model; trust_weighted also needs the peer's trust from
+# p2p_trust. The unit tests cover the merge rules themselves
 @pytest.mark.parametrize("merge_rule", ["average", "trust_weighted"])
 def test_a_peer_that_raises_no_alerts_finds_the_scan_with_the_merged_model(
     tmp_path: Path, clock: SimpleNamespace, merge_rule: str

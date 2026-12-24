@@ -105,6 +105,9 @@ class NeuralNetwork:
 
         Parameters:
             features: scaled features, one row per flow.
+
+        Returns:
+            True for each malicious row, False for each benign one.
         """
         return self.compute_layers(features)[3].argmax(axis=1) == 1
 

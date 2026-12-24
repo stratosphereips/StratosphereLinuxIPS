@@ -54,6 +54,9 @@ def read_number(value: Any) -> float:
 
     Parameters:
         value: the field's value.
+
+    Returns:
+        The value as a number.
     """
     try:
         number = float(value)
@@ -74,6 +77,9 @@ def encode_state(state: str, spkts: float, dpkts: float) -> float:
         state: the flow's state, e.g. "SF" or "established".
         spkts: the packets the source sent.
         dpkts: the packets the destination sent.
+
+    Returns:
+        1.0 when the connection was established, else 0.0.
     """
     packets = int(spkts + dpkts)
     prefix = state.split("_")[0]
@@ -103,6 +109,9 @@ def encode_ip(address: Any) -> float:
 
     Parameters:
         address: the IP address.
+
+    Returns:
+        The IP as a number.
     """
     if not address:
         return 0.0

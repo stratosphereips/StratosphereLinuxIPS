@@ -305,9 +305,11 @@ def test_without_peers_there_is_no_merged_model(tmp_path: Path) -> None:
     module.db.set_evidence.assert_not_called()
 
 
-def test_models_that_never_trained_are_not_merged(tmp_path: Path) -> None:
-    """While neither our model nor a peer's has trained, there is no merged
-    model, as an untrained model's verdicts mean nothing."""
+def test_without_a_trained_peer_model_there_is_no_merged_model(
+    tmp_path: Path,
+) -> None:
+    """A peer's model that never trained is not merged, as its verdicts mean
+    nothing, so without another peer's model there is no merged model."""
     module = create_module(tmp_path)
     module.peer_weights = {"peer": copy.deepcopy(module.initial_weights)}
     window = [
