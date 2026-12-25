@@ -15,11 +15,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from slips_files.common.ml_modules_utils.base_utils import (
-    compute_binary_metrics,
     compute_multi_metrics,
     ensure_dir,
     parse_testing_log_line,
     plot_major_metrics_together,
+)
+from slips_files.common.ml_modules_utils.binary_classification import (
+    compute_binary_metrics,
 )
 
 

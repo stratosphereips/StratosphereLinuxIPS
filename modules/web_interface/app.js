@@ -132,6 +132,10 @@ const MACHINE_LEARNING_EVIDENCE = {
     name: "ML suspicious flow (online)",
     explanation: "Machine learning (ML) flagged this flow using the online model, which trains on labeled flows one at a time.",
   },
+  FEDERATED_NN_MALICIOUS_FLOW: {
+    name: "ML suspicious flow (federated)",
+    explanation: "Machine learning (ML) flagged this flow using the federated model, which trains on flows labeled from alerts and merges with the P2P peers' models.",
+  },
 };
 const VIEW_PREFERENCES_KEY = "slips-view-preferences-v1";
 const HISTORY_RANGE_IDS = ["alerts", "evidence", "hosts", "host", "p2p", "p2p-graph"].map((name) => `${name}-range`);

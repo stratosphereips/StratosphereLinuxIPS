@@ -37,6 +37,7 @@ and how to change it.
 | Profiles and time windows | RAM (Redis) | the current time window and the one before it | deleted | `time_window_width` |
 | Ordinary flows | `<output_dir>/databases/flows.sqlite` | 24 hours | deleted | `flow_retention` |
 | Flows behind an evidence | `<output_dir>/databases/flows.sqlite` | 30 days | deleted | `flow_retention` |
+| Flow labels of the flow labeler | `<output_dir>/databases/flows.sqlite` | as long as their flow | deleted with the flow | `flow_retention` |
 | Alerts and evidence | `<output_dir>/databases/flows.sqlite` | 90 days | moved to an archive file | `detection_history` |
 | Archived alerts and evidence | `<output_dir>/databases/archives/` | 30 days after the last write | deleted | `detection_history` |
 | Slips logs | `<output_dir>/` and `<output_dir>/alerts/` | until the file reaches 64 MB | old copies kept, then deleted | `detection_history` |

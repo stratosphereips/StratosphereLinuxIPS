@@ -54,6 +54,10 @@ and the ML steps below do not apply to it:
 - It skips records labeled malicious, malware or attack.
 - Its modes are `train`, `auto` and `detect`.
 
+The ML steps below do not apply to the
+[Federated NN detector](federated_nn_detector.md) either: it has no train or
+test mode, and learns from the flow labeler's labels while Slips runs.
+
 ## Reproducible training workflow
 
 1. Choose one module and set only that module's `mode: train`.

@@ -770,6 +770,40 @@ ml_online_model:
   pca_batch_size: 500
 
 #############################
+flow_labeler:
+  # Labels each conn flow and ARP record malicious or benign from Slips'
+  # own alerts, one window at a time, for modules that learn from them.
+  # These labels never replace the ground truth of labeled datasets.
+  enabled: false
+  # Length of a labeling window, in seconds.
+  window_seconds: 300
+  # How many more windows to wait for late alerts before a window is labeled.
+  wait_windows: 1
+  # How many windows before a flow's own window an alert can be raised
+  # and still label that flow.
+  lookback_windows: 1
+  # Evidence from these modules never labels a flow.
+  # federated_nn_detector learns from these labels, so its own evidence
+  # must not label the flows it learns from.
+  ignored_modules: [federated_nn_detector]
+
+#############################
+federated_nn_detector:
+  # Learns to find malicious flows from the flow labeler's labels together
+  # with the other Slips peers, and sets evidence for the flows it finds
+  # malicious. It runs when the flow labeler and local P2P are both on.
+  # How to combine our model with the peers' models:
+  # average, proximity, distance_weighted or trust_weighted.
+  merge_rule: average
+  # How fast the model learns.
+  learning_rate: 0.015
+  # How many training steps the model takes on each window's flows.
+  local_training_epochs: 15
+  # Extra steps that fit our model and the merged model to our own flows.
+  # 0 turns them off.
+  finetune_epochs: 5
+
+#############################
 brute_force_detector:
   # Minimum number of SSH attempts from one source to one destination
   # before Slips considers it brute forcing.

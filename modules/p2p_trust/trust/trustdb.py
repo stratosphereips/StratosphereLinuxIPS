@@ -418,6 +418,23 @@ class TrustDB(ISQLite):
                 (timestamp - max(1, retention_days) * 86400,),
             )
 
+    def get_latest_peer_trust(self, peerid: str) -> float | None:
+        """
+        Returns the newest trust in the given peer, the sample with the
+        latest update_time, or None when no trust was saved for it.
+
+        :param peerid: the peer's id
+        """
+        res = self.select(
+            table_name="peer_trust_history",
+            columns="trust",
+            condition="peerid = ?",
+            params=(peerid,),
+            order_by="update_time DESC",
+            limit=1,
+        )
+        return res[0] if res else None
+
     def insert_go_reliability(
         self, peerid: str, reliability: float, timestamp: int = None
     ):
