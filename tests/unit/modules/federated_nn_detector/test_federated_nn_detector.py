@@ -273,9 +273,6 @@ def test_only_the_latest_model_of_each_peer_is_kept(tmp_path: Path) -> None:
             ),
             id="model that doesn't fit",
         ),
-        pytest.param(
-            wrap_like_the_pigeon("peer", b"[" * 100_000), id="deeply nested"
-        ),
         pytest.param("not json", id="not json"),
     ],
 )

@@ -390,8 +390,7 @@ class FederatedNNDetector(IModule):
             contents = pigeon_message["message_contents"]
             message = json.loads(base64.b64decode(contents["message"]))
             peer = str(contents["reporter"])
-        # json.loads() raises RecursionError on deeply nested input
-        except (KeyError, TypeError, ValueError, RecursionError):
+        except (KeyError, TypeError, ValueError):
             return
         if not isinstance(message, dict) or (
             message.get("message_type") != MODEL_MESSAGE_TYPE
