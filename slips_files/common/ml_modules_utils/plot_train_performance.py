@@ -15,11 +15,13 @@ if __package__ in (None, ""):
 import matplotlib.pyplot as plt
 
 from slips_files.common.ml_modules_utils.base_utils import (
-    compute_binary_metrics,
     compute_multi_metrics,
     ensure_dir,
     parse_training_log_line,
     plot_major_metrics_together,
+)
+from slips_files.common.ml_modules_utils.binary_classification import (
+    compute_binary_metrics,
 )
 
 

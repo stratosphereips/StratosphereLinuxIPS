@@ -624,6 +624,64 @@ class ModuleFactory:
         return alert_summary
 
     @patch(MODULE_DB_MANAGER, name="mock_db")
+    def create_flow_labeler_obj(self, mock_db: Mock) -> object:
+        """
+        Create a flow labeler with a mocked database whose channel names
+        are the real ones.
+
+        Parameters:
+            mock_db: Patched database constructor.
+        """
+        from modules.flow_labeler.flow_labeler import FlowLabeler
+        from slips_files.core.database.redis_db.constants import Channels
+
+        flow_labeler = FlowLabeler(
+            logger=self.logger,
+            output_dir="dummy_output_dir",
+            redis_port=6379,
+            termination_event=Mock(),
+            slips_args=Mock(),
+            conf=Mock(),
+            ppid=Mock(),
+            bloom_filters_manager=Mock(),
+        )
+        flow_labeler._setup()
+        flow_labeler.db.channels = Channels()
+        flow_labeler.print = Mock()
+        return flow_labeler
+
+    @patch(MODULE_DB_MANAGER, name="mock_db")
+    def create_federated_nn_detector_obj(self, mock_db: Mock) -> object:
+        """
+        Create the federated NN detector with a mocked database whose
+        channel names are the real ones, and that sees no flow as one of
+        Slips' own P2P connections.
+
+        Parameters:
+            mock_db: Patched database constructor.
+        """
+        from modules.federated_nn_detector.federated_nn_detector import (
+            FederatedNNDetector,
+        )
+        from slips_files.core.database.redis_db.constants import Channels
+
+        module = FederatedNNDetector(
+            logger=self.logger,
+            output_dir="dummy_output_dir",
+            redis_port=6379,
+            termination_event=Mock(),
+            slips_args=Mock(),
+            conf=Mock(),
+            ppid=Mock(),
+            bloom_filters_manager=Mock(),
+        )
+        module._setup()
+        module.db.channels = Channels()
+        module.db.is_p2p_related_flow.return_value = False
+        module.print = Mock()
+        return module
+
+    @patch(MODULE_DB_MANAGER, name="mock_db")
     def create_t_cell_obj(self, mock_db):
         from modules.t_cell.t_cell import TCell
 

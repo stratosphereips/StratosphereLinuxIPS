@@ -1780,6 +1780,105 @@ class ConfigParser(object):
             value = 2
         return max(0, value)
 
+    def flow_labeler_enabled(self) -> bool:
+        """Tell whether the flow labeler module should run."""
+        value = self.read_configuration("flow_labeler", "enabled", False)
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in ("true", "1", "yes", "on")
+
+    def flow_labeler_window_seconds(self) -> float:
+        """Read the length of a labeling window. Defaults to 5 minutes."""
+        value = self.read_configuration("flow_labeler", "window_seconds", 300)
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return 300.0
+        if value > 0:
+            return value
+        return 300.0
+
+    def flow_labeler_wait_windows(self) -> int:
+        """Read how many windows the labeler waits for late alerts."""
+        return self._read_non_negative_int("flow_labeler", "wait_windows", 1)
+
+    def flow_labeler_lookback_windows(self) -> int:
+        """Read how many windows before a flow an alert can label it."""
+        return self._read_non_negative_int(
+            "flow_labeler", "lookback_windows", 1
+        )
+
+    def _read_non_negative_int(
+        self, section: str, name: str, default: int
+    ) -> int:
+        """
+        Read a setting that is a count.
+
+        Parameters:
+            section: Section of slips.yaml the setting is in.
+            name: Name of the setting.
+            default: The count to use when it's missing, negative or not a
+                number.
+
+        Returns:
+            The count, or the default.
+        """
+        value = self.read_configuration(section, name, default)
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            return default
+        if value >= 0:
+            return value
+        return default
+
+    def flow_labeler_ignored_modules(self) -> List[str]:
+        """Read the modules whose evidence never labels a flow."""
+        value = self.read_configuration("flow_labeler", "ignored_modules", [])
+        if not isinstance(value, list):
+            return []
+        return [str(module).strip() for module in value if str(module).strip()]
+
+    def federated_nn_merge_rule(self) -> str:
+        """Read how federated_nn_detector merges its model with its peers'."""
+        value = self.read_configuration(
+            "federated_nn_detector", "merge_rule", "average"
+        )
+        value = str(value).strip().lower()
+        if value in (
+            "average",
+            "proximity",
+            "distance_weighted",
+            "trust_weighted",
+        ):
+            return value
+        return "average"
+
+    def federated_nn_learning_rate(self) -> float:
+        """Read the learning rate of federated_nn_detector's network."""
+        value = self.read_configuration(
+            "federated_nn_detector", "learning_rate", 0.015
+        )
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return 0.015
+        if value > 0:
+            return value
+        return 0.015
+
+    def federated_nn_local_training_epochs(self) -> int:
+        """Read how many steps federated_nn_detector trains on a window."""
+        return self._read_non_negative_int(
+            "federated_nn_detector", "local_training_epochs", 15
+        )
+
+    def federated_nn_finetune_epochs(self) -> int:
+        """Read how many steps federated_nn_detector fine-tunes its models."""
+        return self._read_non_negative_int(
+            "federated_nn_detector", "finetune_epochs", 5
+        )
+
     def t_cell_enabled(self) -> bool:
         value = self.read_configuration("t_cell", "enabled", True)
         if isinstance(value, bool):

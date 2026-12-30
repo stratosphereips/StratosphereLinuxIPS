@@ -11,6 +11,12 @@ import numpy
 import pandas as pd
 
 from slips_files.common.abstracts.imodule import IModule
+from slips_files.common.ml_modules_utils.binary_classification import (
+    BACKGROUND,
+    BENIGN,
+    MALICIOUS,
+    normalize_binary_label,
+)
 from slips_files.common.ml_safe_unpickler import safe_pickle_load
 from slips_files.common.parsers.config_parser import ConfigParser
 from slips_files.common.slips_utils import utils
@@ -27,9 +33,6 @@ from slips_files.core.structures.evidence import (
     Victim,
 )
 
-BACKGROUND = "Background"
-BENIGN = "Benign"
-MALICIOUS = "Malicious"
 # in test mode, at most this many waiting flows are given to the model
 # in one call. predicting many flows at once is much faster than one by
 # one, and the limit keeps one round of main() short.
@@ -434,8 +437,8 @@ class MLBaseDetection(IModule, ABC):
         ]:
             return
 
-        original_label = self._normalize_binary_label(original_label)
-        predicted_label = self._normalize_binary_label(predicted_label)
+        original_label = normalize_binary_label(original_label)
+        predicted_label = normalize_binary_label(predicted_label)
 
         if not hasattr(self, "malware_metrics"):
             self.malware_metrics = {"TP": 0, "FP": 0, "TN": 0, "FN": 0}
@@ -699,14 +702,14 @@ class MLBaseDetection(IModule, ABC):
             original_label = processed_flow["ground_truth_label"].iloc[0]
         except KeyError:
             original_label = self.ground_truth_config_label
-        original_label = self._normalize_binary_label(original_label)
+        original_label = normalize_binary_label(original_label)
 
         processed_flow = self.drop_labels(processed_flow)
         pred = self.detect(processed_flow)
         if pred is None or getattr(pred, "size", 0) == 0:
             return
 
-        predicted_label = self._normalize_binary_label(pred[0])
+        predicted_label = normalize_binary_label(pred[0])
 
         if predicted_label == MALICIOUS:
             self.set_evidence_malicious_flow(flow, self.twid)
@@ -758,12 +761,12 @@ class MLBaseDetection(IModule, ABC):
             self.flow, self.twid, self.profileid = flows_to_test[
                 int(flow_index)
             ]
-            original_label = self._normalize_binary_label(
+            original_label = normalize_binary_label(
                 flows_features.loc[flow_index].get(
                     "ground_truth_label", self.ground_truth_config_label
                 )
             )
-            predicted_label = self._normalize_binary_label(model_prediction)
+            predicted_label = normalize_binary_label(model_prediction)
             if predicted_label == MALICIOUS:
                 self.set_evidence_malicious_flow(self.flow, self.twid)
             self.store_testing_results(original_label, predicted_label)
@@ -800,7 +803,7 @@ class MLBaseDetection(IModule, ABC):
                 "module_labels": new_flow_msg["module_labels"],
             }
         )
-        flow["ground_truth_label"] = self._normalize_binary_label(
+        flow["ground_truth_label"] = normalize_binary_label(
             flow.get("ground_truth_label") or self.ground_truth_config_label
         )
         if flow["ground_truth_label"] == BACKGROUND:
@@ -1133,7 +1136,7 @@ class MLBaseDetection(IModule, ABC):
                     self.ground_truth_config_label
                 )
 
-            self.flow["ground_truth_label"] = self._normalize_binary_label(
+            self.flow["ground_truth_label"] = normalize_binary_label(
                 self.flow["ground_truth_label"]
             )
 
@@ -1200,19 +1203,9 @@ class MLBaseDetection(IModule, ABC):
         attrs = ["mean_", "scale_", "var_", "data_min_", "data_max_"]
         return any(hasattr(self.preprocessor, attr) for attr in attrs)
 
-    @staticmethod
-    def _normalize_binary_label(label):
-        if isinstance(label, str):
-            normalized = label.strip().lower()
-            if normalized in {"benign", "normal"}:
-                return BENIGN
-            if normalized in {"malicious", "malware"}:
-                return MALICIOUS
-        return label
-
     def _normalize_binary_labels(self, labels):
         if labels is None:
             return None
         return numpy.asarray(
-            [self._normalize_binary_label(label) for label in labels]
+            [normalize_binary_label(label) for label in labels]
         )

@@ -2236,6 +2236,7 @@ def test_p2p_report_shows_what_the_peer_detected_in_evidence_hosts_and_p2p_tabs(
             ("unknown port", "Unknown port"), ("ARP_SCAN", "ARP scan"),
             ("CONNECTION_WITHOUT_DNS", "Connection without DNS"),
             ("ML_ONLINE_MALICIOUS_FLOW", "ML suspicious flow (online)"),
+            ("FEDERATED_NN_MALICIOUS_FLOW", "ML suspicious flow (federated)"),
             ("TLS_PROVIDER_IMPERSONATION", "Suspected TLS provider impersonation"),
             ("HTTP_BINARY_POST_WITHOUT_CONTENT_TYPE", "Binary HTTP POST without Content-Type"),
         ]:

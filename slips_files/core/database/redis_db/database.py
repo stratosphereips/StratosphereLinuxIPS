@@ -137,6 +137,7 @@ class RedisDB(
         "new_zeek_fields_line",
         "llm_request",
         "llm_response",
+        "new_window_flows_labeled",
     }
 
     separator = "_"
