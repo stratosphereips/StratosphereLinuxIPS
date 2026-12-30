@@ -322,6 +322,9 @@ class SetEvidenceHelper:
         description = (
             f"Unencrypted HTTP traffic from {flow.saddr} to" f" {flow.daddr}."
         )
+        host = str(flow.host or "").strip()
+        if host not in ("", "-", "(empty)"):
+            description += f" HTTP host: {host}."
 
         evidence: Evidence = Evidence(
             evidence_type=EvidenceType.HTTP_TRAFFIC,

@@ -986,6 +986,7 @@ When found, slips alerts pastebin download with threat level low because not all
 
 When slip sees an HTTP unencrypted traffic in zeek's http.log it generates
 an evidence with threat_level low
+The evidence description includes the HTTP host when the request provides one.
 
 
 ### Non-HTTP connections on port 80
