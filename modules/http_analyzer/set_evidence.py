@@ -324,7 +324,13 @@ class SetEvidenceHelper:
         )
         host = str(flow.host or "").strip()
         if host not in ("", "-", "(empty)"):
-            description += f" HTTP host: {host}."
+            # Keep control characters out of logs and terminal alerts while
+            # preserving readable internationalized host names.
+            safe_host = "".join(
+                char if char.isprintable() else repr(char)[1:-1]
+                for char in host
+            )
+            description += f" HTTP host: {safe_host}."
 
         evidence: Evidence = Evidence(
             evidence_type=EvidenceType.HTTP_TRAFFIC,

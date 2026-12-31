@@ -345,6 +345,19 @@ def test_detect_executable_mime_types(mime_types, expected):
         (None, ""),
         ("-", ""),
         ("(empty)", ""),
+        ("bücher.example", " HTTP host: bücher.example."),
+        (
+            "example.com\x1b[2J",
+            r" HTTP host: example.com\x1b[2J.",
+        ),
+        (
+            "example.com\r\n\tfake\x00\x7f\x9b",
+            r" HTTP host: example.com\r\n\tfake\x00\x7f\x9b.",
+        ),
+        (
+            "example.com\u2028\u202e",
+            r" HTTP host: example.com\u2028\u202e.",
+        ),
     ],
 )
 def test_set_evidence_http_traffic(mocker, host, expected_suffix):
