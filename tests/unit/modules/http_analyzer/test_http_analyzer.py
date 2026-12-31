@@ -336,7 +336,31 @@ def test_detect_executable_mime_types(mime_types, expected):
     assert http_analyzer.detect_executable_mime_types(twid, flow) is expected
 
 
-def test_set_evidence_http_traffic(mocker):
+@pytest.mark.parametrize(
+    "host, expected_suffix",
+    [
+        ("google.com", " HTTP host: google.com."),
+        ("example.org:8080", " HTTP host: example.org:8080."),
+        ("", ""),
+        (None, ""),
+        ("-", ""),
+        ("(empty)", ""),
+        ("bücher.example", " HTTP host: bücher.example."),
+        (
+            "example.com\x1b[2J",
+            r" HTTP host: example.com\x1b[2J.",
+        ),
+        (
+            "example.com\r\n\tfake\x00\x7f\x9b",
+            r" HTTP host: example.com\r\n\tfake\x00\x7f\x9b.",
+        ),
+        (
+            "example.com\u2028\u202e",
+            r" HTTP host: example.com\u2028\u202e.",
+        ),
+    ],
+)
+def test_set_evidence_http_traffic(mocker, host, expected_suffix):
     http_analyzer = ModuleFactory().create_http_analyzer_obj()
     mocker.spy(http_analyzer.db, "set_evidence")
     flow = HTTP(
@@ -345,7 +369,7 @@ def test_set_evidence_http_traffic(mocker):
         saddr="192.168.1.5",
         daddr="147.32.80.7",
         method="",
-        host="google.com",
+        host=host,
         uri="/",
         version=0,
         user_agent="",
@@ -360,7 +384,11 @@ def test_set_evidence_http_traffic(mocker):
 
     http_analyzer.db.set_evidence.assert_called_once()
     evidence = http_analyzer.db.set_evidence.call_args.args[0]
-    assert evidence.victim.queries == ["google.com"]
+    assert evidence.victim.queries == ([host] if host else [])
+    assert evidence.description == (
+        "Unencrypted HTTP traffic from 192.168.1.5 to 147.32.80.7."
+        + expected_suffix
+    )
 
 
 def test_set_evidence_weird_http_method(mocker):
